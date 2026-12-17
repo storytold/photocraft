@@ -351,6 +351,25 @@ fn an_uncached_calculations_shape_keeps_its_position_on_either_source() {
 }
 
 #[test]
+fn a_merged_pattern_calculations_preview_keeps_the_pattern_at_its_document_scale() {
+    let mut app = proxy_fixture(64);
+    app.session.set_active(0);
+    run(&mut app, "layer.newFillLayer.pattern", json!({"pattern": "Checkerboard", "scale": 150, "phase": [3, -4]}));
+    let white = app.session.documents()[1].doc.layers[0].id.0.to_string();
+    app.session.set_active(1);
+    let id = open(&mut app);
+    reduced_preview(&mut app, id, 1, 0, "merged");
+    reduced_preview(&mut app, id, 2, 1, &white);
+    set(&mut app, id, "blending", json!("multiply")).unwrap();
+
+    let (k, shown) = shown_plane(&mut app);
+    assert_eq!(k, 1, "procedural pattern placement does not shrink with the preview");
+    let (low, high) = shown.iter().copied().fold((1.0f32, 0.0f32), |(low, high), pixel| (low.min(pixel), high.max(pixel)));
+    assert!(high - low > 0.1, "the test actually renders both checker tones");
+    assert_plane_matches_ok(&mut app, id, shown);
+}
+
+#[test]
 fn a_large_unfaithful_calculations_request_drops_the_previous_overlay() {
     let mut app = proxy_fixture(1000);
     run(&mut app, "layer.new.layer", json!({"name": "Styled"}));

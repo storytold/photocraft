@@ -397,14 +397,19 @@ fn uncached_shape(layer: &photocraft_doc::Layer) -> bool {
     matches!(&layer.content, LayerContent::Shape(shape) if shape.cache.is_none())
 }
 
-fn visible_uncached_shape(layers: &[photocraft_doc::Layer]) -> bool {
-    layers.iter().filter(|layer| layer.visible).any(|layer| uncached_shape(layer) || layer.children().is_some_and(visible_uncached_shape))
+fn visible_unscaled_content(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|layer| layer.visible).any(|layer| {
+        // The proxy downsamples a matching cache, but leaves procedural pattern placement unchanged.
+        let uncached_pattern = matches!(&layer.content, LayerContent::Fill(fill @ photocraft_doc::Fill::Pattern { .. })
+            if layer.fill_cache.as_ref().is_none_or(|cache| &cache.fill != fill));
+        uncached_shape(layer) || uncached_pattern || layer.children().is_some_and(visible_unscaled_content)
+    })
 }
 
 impl ResolvedSource {
     fn proxy_faithful(&self) -> bool {
         let doc = &self.doc;
-        let merged = || photocraft_compose::proxy::proxy_faithful(doc) && !visible_uncached_shape(&doc.layers);
+        let merged = || photocraft_compose::proxy::proxy_faithful(doc) && !visible_unscaled_content(&doc.layers);
         match self.r {
             ChanRef::Composite | ChanRef::Color(_) => {
                 if let Some(id) = self.layer {
