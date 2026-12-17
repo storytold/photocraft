@@ -166,6 +166,80 @@ fn an_opaque_pixel_under_the_selection_keeps_the_patch_allowed() {
     assert_eq!(state(&s).1, steps + 1, "destination mode");
 }
 
+/// Destination mode copies the selected source into the dragged-to area, which may be transparent (#24835).
+#[test]
+fn destination_can_patch_transparent_pixels_from_an_opaque_selection() {
+    let mut s = blank(|s| {
+        s.execute("select.rect", json!({"x": 10, "y": 16, "width": 32, "height": 32})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#d04020"})).unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let source_before = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(24, 30);
+    assert!(source_before[3] > 0.0);
+    assert_eq!(s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3], 0.0);
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(24, 30), source_before, "the selected source stays intact");
+    let destination_after = surface.rgba(74, 30);
+    assert!(destination_after[3] > 0.0, "the transparent destination receives donor alpha");
+    assert_eq!(destination_after, source_before, "the transparent destination receives the donor color and alpha");
+}
+
+/// An opaque Destination remains accepted when the selected donor is transparent, as on Main.
+#[test]
+fn destination_with_transparent_source_keeps_the_opaque_target_control() {
+    let mut s = blank(|s| {
+        s.execute("select.rect", json!({"x": 66, "y": 22, "width": 20, "height": 20})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#d04020"})).unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(24, 30)[3], 0.0);
+    let target_before = surface.rgba(74, 30);
+    assert!(target_before[3] > 0.0);
+    let steps = state(&s).1;
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    assert_eq!(state(&s).1, steps + 1, "the formerly accepted destination remains accepted");
+    assert_eq!(
+        s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30),
+        target_before,
+        "source-over with a transparent donor preserves the opaque target"
+    );
+}
+
+/// A translucent Destination retains the pre-existing solved alpha instead of taking the donor alpha.
+#[test]
+fn destination_keeps_solver_alpha_on_a_translucent_target() {
+    let mut s = blank(|s| {
+        s.edit("translucent destination", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let pixel = photocraft_raster::from_rgba(&surface.format(), [0.4, 0.2, 0.1, 0.5]);
+            surface.fill_rect(Rect::new(60, 16, 92, 48), &pixel);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 16, "width": 32, "height": 32})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#d04020"})).unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let target_alpha = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3];
+    assert!((0.0..1.0).contains(&target_alpha), "the stored target alpha is quantized but translucent: {target_alpha}");
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    let actual_alpha = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(74, 30)[3];
+    let composited_alpha = target_alpha + target_alpha * (1.0 - target_alpha);
+    let quantized_alpha = (composited_alpha * 255.0).round() / 255.0;
+    assert_eq!(actual_alpha, quantized_alpha, "nontransparent targets keep the solver's existing alpha and source-over composition");
+}
+
 /// The verdict of [`super::changes_a_pixel`] over the whole selection, read `band_rows` rows at a time.
 fn changes(s: &Session, shift: (i32, i32), band_rows: i32) -> bool {
     let st = s.active().unwrap();
