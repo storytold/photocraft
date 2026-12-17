@@ -29,7 +29,7 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
         .unwrap();
     s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
     assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture", "wallGuides": [[0, 0, 32, 0], [8, 0, 40, 0]]})).is_err());
-    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
     let mockup = LayerId(converted["layer"].as_u64().unwrap());
     assert_eq!(converted["depthSource"], "luminance");
     s.execute("layer.smartFilter.setParams", json!({"layer": mockup.0, "index": 0, "params": {"__mockupDepth": 0}})).unwrap();

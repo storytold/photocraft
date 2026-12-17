@@ -354,6 +354,20 @@ impl Session {
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
     pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, record, false, f)
+    }
+
+    pub(crate) fn edit_after_calibration<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, true, true, f)
+    }
+
+    fn apply_edit<R>(
+        &mut self,
+        label: &str,
+        record: bool,
+        calibration_current: bool,
+        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>,
+    ) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -364,6 +378,7 @@ impl Session {
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
+        let has_restriction = restrict.is_some();
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
@@ -384,6 +399,9 @@ impl Session {
         }
         if let Some(id) = filter_mask_layer {
             smart_cmds::refresh_after_filter_mask_edit(&mut doc, id)?;
+        }
+        if !calibration_current || has_restriction || filter_mask_layer.is_some() {
+            smart_cmds::mockup::refresh_changed_calibration(&before, &mut doc)?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {

@@ -554,7 +554,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         // the outline too (#16770).
         // Layers on different boards (or some on a board, some loose) are cut by different
         // edges, which one picture can't follow: those drags keep the outline too.
-        let clip = snapshot_clip(&doc, &ids, canvas);
+        let calibrated_fabric = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
+                f.visible && f.params["__mockupMode"] == "fabric" && f.params["__mockupDepthSource"] == "fabric"
+            ))
+        });
+        let clip = if calibrated_fabric { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
             Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
                 bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
