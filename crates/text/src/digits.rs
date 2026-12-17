@@ -1,5 +1,6 @@
-//! Digit style: the digits a style's 0–9 are drawn with (Western, or an Indic script's). The
-//! layer's text keeps the digits as typed; only the shaped paragraph text changes.
+//! Digit style: the digits a style's 0–9 are drawn with (Western, Arabic-Indic, Persian, or an
+//! Indic script's). The layer's text keeps the digits as typed; only the shaped paragraph text
+//! changes.
 
 use photocraft_doc::text::Digits;
 
@@ -7,6 +8,11 @@ use photocraft_doc::text::Digits;
 const INDIC_FIRST: u32 = 0x0900;
 const INDIC_END: u32 = 0x0D80;
 const DIGITS_AT: u32 = 0x66;
+
+/// Arabic-Indic digits (U+0660–U+0669) and Extended Arabic-Indic digits (U+06F0–U+06F9), the
+/// Persian and Urdu forms.
+const ARABIC_INDIC_ZERO: u32 = 0x0660;
+const PERSIAN_ZERO: u32 = 0x06F0;
 
 /// The block start of an Indic script's digits, for a style naming one.
 fn block_of(d: Digits) -> Option<u32> {
@@ -20,15 +26,24 @@ fn block_of(d: Digits) -> Option<u32> {
         Digits::Telugu => 0x0C00,
         Digits::Kannada => 0x0C80,
         Digits::Malayalam => 0x0D00,
-        Digits::AsTyped | Digits::Western | Digits::Contextual => return None,
+        Digits::AsTyped | Digits::Western | Digits::Contextual | Digits::ArabicIndic | Digits::Persian => return None,
     })
 }
 
-/// The value 0–9 of a Western or Indic digit.
+/// The value 0–9 of an Arabic-Indic or Extended Arabic-Indic digit.
+fn arabic_digit_value(ch: char) -> Option<u32> {
+    let c = ch as u32;
+    [ARABIC_INDIC_ZERO, PERSIAN_ZERO].into_iter().find(|zero| (*zero..*zero + 10).contains(&c)).map(|zero| c - zero)
+}
+
+/// The value 0–9 of a Western, Arabic-script or Indic digit.
 fn digit_value(ch: char) -> Option<u32> {
     let c = ch as u32;
     if ch.is_ascii_digit() {
         return Some(c - '0' as u32);
+    }
+    if let Some(v) = arabic_digit_value(ch) {
+        return Some(v);
     }
     let off = c.checked_sub(INDIC_FIRST)? % 0x80;
     ((INDIC_FIRST..INDIC_END).contains(&c) && (DIGITS_AT..DIGITS_AT + 10).contains(&off)).then(|| off - DIGITS_AT)
@@ -84,14 +99,18 @@ pub(crate) fn styled(ch: char, d: Digits, ctx: Context) -> char {
     let Some(v) = digit_value(ch) else {
         return ch;
     };
-    let block = match d {
-        Digits::Western => None,
-        Digits::Contextual => ctx.0,
-        _ => block_of(d),
+    let zero = match d {
+        Digits::Western => '0' as u32,
+        Digits::ArabicIndic => ARABIC_INDIC_ZERO,
+        Digits::Persian => PERSIAN_ZERO,
+        Digits::Contextual => match ctx.0 {
+            Some(b) => b + DIGITS_AT,
+            // Without an Indic letter before them, Arabic-script digits stay as typed: the
+            // context cannot tell Arabic from Persian or Urdu text.
+            None if arabic_digit_value(ch).is_some() => return ch,
+            None => '0' as u32,
+        },
+        _ => block_of(d).map_or('0' as u32, |b| b + DIGITS_AT),
     };
-    let c = match block {
-        Some(b) => b + DIGITS_AT + v,
-        None => '0' as u32 + v,
-    };
-    char::from_u32(c).unwrap_or(ch)
+    char::from_u32(zero + v).unwrap_or(ch)
 }
