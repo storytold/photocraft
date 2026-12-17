@@ -129,8 +129,10 @@ fn track_abandoned(registry: &Mutex<Vec<AbandonedInit>>, init: &AbandonedInit) {
     list.push(init.clone());
 }
 
-/// Wait up to `limit` for every thread in `registry`, then prune the finished ones. The lock is
-/// not held while waiting, so a timed-out request can still be tracked meanwhile.
+/// Wait up to `limit` for every thread in `registry`, then prune the finished ones. Returns whether
+/// no tracked thread is still running. The lock is not held while waiting, so a timed-out request
+/// can still be tracked meanwhile; such a thread is not in the snapshot, so the registry is checked
+/// again after the prune.
 fn wait_all(registry: &Mutex<Vec<AbandonedInit>>, limit: Duration) -> bool {
     let start = Instant::now();
     let threads: Vec<AbandonedInit> = registry.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -138,8 +140,9 @@ fn wait_all(registry: &Mutex<Vec<AbandonedInit>>, limit: Duration) -> bool {
     for init in &threads {
         all_finished &= init.wait_from(start, limit);
     }
-    registry.lock().unwrap_or_else(PoisonError::into_inner).retain(|tracked| !tracked.is_finished());
-    all_finished
+    let mut list = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    list.retain(|tracked| !tracked.is_finished());
+    all_finished && list.is_empty()
 }
 
 /// Run `work` on its own thread and wait up to `timeout` for its result. When the wait times out,
@@ -489,6 +492,40 @@ mod tests {
         release.send(()).unwrap();
         assert!(wait_all(&registry, Duration::from_secs(60)));
         assert!(registry.lock().unwrap().is_empty(), "a finished thread is pruned");
+    }
+
+    #[test]
+    fn a_thread_tracked_during_a_registry_wait_keeps_the_wait_false() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let first = AbandonedInit::spawn(move |waiting| {
+            // Runs once the waiter has started waiting for it, so the waiter's snapshot holds only `first`.
+            let _ = waiting.recv();
+            let _ = started_tx.send(());
+            let _ = released.recv();
+        })
+        .unwrap();
+        let registry = Mutex::new(Vec::new());
+        track_abandoned(&registry, &first);
+
+        let (hold_tx, hold) = std::sync::mpsc::channel::<()>();
+        let late = AbandonedInit::spawn(move |_| {
+            let _ = hold.recv();
+        })
+        .unwrap();
+
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| wait_all(&registry, Duration::from_secs(60)));
+            started.recv().unwrap();
+            // Tracked after the snapshot, and still running when `first` finishes.
+            track_abandoned(&registry, &late);
+            release.send(()).unwrap();
+            assert!(!waiter.join().unwrap(), "a thread tracked during the wait is still running, so the wait is not complete");
+        });
+        assert_eq!(registry.lock().unwrap().len(), 1, "the still-running thread stays tracked");
+
+        hold_tx.send(()).unwrap();
+        assert!(late.wait(Duration::MAX));
     }
 
     #[test]
