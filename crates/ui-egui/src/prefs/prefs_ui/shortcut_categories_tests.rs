@@ -55,7 +55,7 @@ fn dropdown(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// The categories in the order the dialog lists them, and the dropdown's own AccessKit value reads
-/// the category in use. Panel Menus and Taskspaces have no rows yet (#14447 and the taskspace rows of #14315), and
+/// the category in use. Panel Menus and Taskspaces have no rows yet (#25169 and #25170), and
 /// stay in the dropdown all the same, so it does not change shape as they arrive.
 #[test]
 fn the_shortcuts_for_dropdown_lists_the_categories_in_order() {
@@ -163,7 +163,7 @@ fn panel_toggles_and_workspace_openers_stay_under_application_menus() {
         let row = rows.iter().find(|row| row.command.id == command).expect(command);
         areas.iter().find(|area| area.id == id).is_some_and(|area| (area.rows)(row))
     };
-    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#14447)");
+    assert!(!holds(PANEL_AREA, "window.panel.actions"), "Panel Menus waits for the flyout rows (#25169)");
     assert!(!holds(TASKSPACES_AREA, "select.selectAndMask"), "Taskspaces waits for the keys used inside a workspace");
 }
 
@@ -209,4 +209,35 @@ fn a_key_assigned_in_the_tools_category_lands_on_that_command() {
     assert_eq!(h.state().session.prefs().shortcuts.get("tools.select.pencil").map(String::as_str), Some("F8"), "the key reached the tool");
     open(&mut h);
     assert_eq!(area(h.state()), TOOL_AREA, "the category stays after OK");
+}
+
+/// The command column's header and the search field's placeholder name the category in use, and
+/// change with it: "Application Menu Command" and "Search in Application Menus" on opening, "Tool
+/// Panel Command" and "Search in Tools" once Tools is chosen.
+#[test]
+fn the_column_header_and_search_placeholder_follow_the_category() {
+    let mut h = harness();
+    open(&mut h);
+    let headers = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.run_steps(2);
+        h.query_all_by_role(Role::ColumnHeader).map(|n| label(&n)).collect()
+    };
+    let placeholders = |h: &mut Harness<'_, Box<PhotocraftApp>>| -> Vec<String> {
+        h.query_all(by().role(Role::SearchInput))
+            .chain(h.query_all(by().role(Role::TextInput)))
+            .filter_map(|n| n.accesskit_node().placeholder().map(str::to_owned))
+            .collect()
+    };
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Application Menu Command"), "the menu category names the column: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Command"), "in place of the framework's word: {shown:?}");
+    assert!(placeholders(&mut h).iter().any(|p| p == "Search in Application Menus"), "the search says where it looks");
+
+    choose(&mut h, TOOL_AREA);
+    let shown = headers(&mut h);
+    assert!(shown.iter().any(|c| c == "Tool Panel Command"), "the column follows the category: {shown:?}");
+    assert!(!shown.iter().any(|c| c == "Application Menu Command"), "the old header is gone: {shown:?}");
+    let hints = placeholders(&mut h);
+    assert!(hints.iter().any(|p| p == "Search in Tools"), "and so does the search: {hints:?}");
+    assert!(!hints.iter().any(|p| p == "Search in Application Menus"), "the old placeholder is gone: {hints:?}");
 }

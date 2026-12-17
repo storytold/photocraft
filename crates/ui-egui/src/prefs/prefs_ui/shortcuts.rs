@@ -61,7 +61,7 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
 }
 
 /// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
+/// no rows for either yet (#25169 brings the flyout rows, #25170 the keys used
 /// inside a workspace), so these two categories are empty. The panel toggles and the commands that
 /// open a workspace stay under Application Menus, in the menu that lists them.
 const PANEL_ROWS: [&str; 0] = [];
@@ -103,13 +103,20 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
 }
 
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
-/// menus, the panel commands, the tools, and the full-window workspaces.
+/// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
+/// after itself and says where the search field searches (#14315).
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
+            .heading(tl!("Application Menu Command"))
+            .search_hint(tl!("Search in Application Menus")),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
+            .heading(tl!("Panel Menu Command"))
+            .search_hint(tl!("Search in Panel Menus")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
+            .heading(tl!("Taskspace Command"))
+            .search_hint(tl!("Search in Taskspaces")),
     ]
 }
 
