@@ -70,6 +70,17 @@ fn a_line_beside_a_triangle_is_stored() {
     assert_eq!(stored(&s), 1);
 }
 
+/// #23968 review: a non-finite coordinate in a later subpath is refused even when an earlier
+/// subpath encloses area (the scan must not stop at the first subpath with area), in either order.
+#[test]
+fn a_non_finite_later_subpath_is_refused_after_a_finite_rectangle() {
+    let nan = Subpath::polygon(&[(f64::NAN, 5.0), (40.0, 5.0), (40.0, 40.0)]);
+    let rect = Subpath::polygon(&[(5.0, 5.0), (50.0, 5.0), (50.0, 50.0), (5.0, 50.0)]);
+    for subpaths in [vec![rect.clone(), nan.clone()], vec![nan, rect]] {
+        refused_as_empty(Path::new(subpaths));
+    }
+}
+
 #[test]
 fn a_path_that_only_subtracts_does_nothing() {
     let mut sub = Subpath::polygon(&[(20.0, 20.0), (80.0, 20.0), (80.0, 70.0), (20.0, 70.0)]);

@@ -168,7 +168,8 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     // is refused only when every subpath encloses no area.
     let lines = photocraft_vector::flatten_path(path, 0.05);
     let mut hostile = false;
-    let encloses = path.subpaths.iter().enumerate().any(|(i, sp)| {
+    let mut encloses = false;
+    for (i, sp) in path.subpaths.iter().enumerate() {
         let mut pts: Vec<(f64, f64)> = lines.get(i).map(|l| l.pts.clone()).unwrap_or_default();
         // A curve flattened to one piece keeps only its end points, so the handles that shape each segment
         // count too: a subpath whose anchors are on a line but whose handles bulge encloses area
@@ -179,9 +180,10 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
             let (from, to) = (&sp.knots[j], &sp.knots[(j + 1) % n]);
             pts.extend([(from.out_ctrl.x, from.out_ctrl.y), (to.in_ctrl.x, to.in_ctrl.y)]);
         }
+        // Scan every subpath: an earlier one with area must not hide a later non-finite one.
         hostile |= pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite());
-        !collinear(&pts)
-    });
+        encloses |= !collinear(&pts);
+    }
     (hostile || !encloses).then_some(ShapeRefusal::Empty)
 }
 
