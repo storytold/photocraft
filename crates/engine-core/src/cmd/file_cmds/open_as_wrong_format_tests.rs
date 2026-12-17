@@ -69,3 +69,25 @@ fn open_without_a_format_keeps_detecting_the_content() {
     opens("png-named.jpg", &bytes("png"), None);
     opens("jpeg-named.png", &bytes("jpg"), None);
 }
+
+/// A colour-mapped Targa with 16-bit indices and no footer: the sniffer does not
+/// recognise it, so it opens as Targa only through the name (or Open As).
+fn unrecognised_targa() -> Vec<u8> {
+    let mut b = vec![0, 1, 1, 0, 0, 4, 0, 24, 0, 0, 0, 0, 2, 0, 1, 0, 16, 0];
+    b.extend_from_slice(&[0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255]);
+    b.extend_from_slice(&[0, 0, 2, 0]);
+    b
+}
+
+#[test]
+fn open_as_targa_from_a_non_targa_name_keeps_no_source_path() {
+    // Decoded only via the synthesised `.tga` name: attaching the `.bin` path would
+    // leave Revert reloading by that name and refusing the same bytes.
+    let mut s = Session::new();
+    open_bytes_as(&mut s, "palette.bin", &unrecognised_targa(), Some("tga"), Some("/tmp/palette.bin".into())).unwrap();
+    assert_eq!(s.active().unwrap().path, None, "no ordinarily revertible source");
+    // Named as a Targa, the same bytes reopen by name, so the path stays.
+    let mut s = Session::new();
+    open_bytes_as(&mut s, "palette.tga", &unrecognised_targa(), Some("tga"), Some("/tmp/palette.tga".into())).unwrap();
+    assert_eq!(s.active().unwrap().path.as_deref(), Some("/tmp/palette.tga"));
+}

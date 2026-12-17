@@ -100,7 +100,7 @@ pub fn import_flat_with(name: &str, bytes: &[u8], ctl: &Interrupt) -> Result<Imp
 /// off to get the whole-image path to compare with).
 #[cfg(test)]
 fn import_flat_impl(name: &str, bytes: &[u8], ctl: &Interrupt, stream_min: Option<u64>) -> Result<ImportResult, IoError> {
-    import_flat_impl_with_options(name, bytes, &crate::ImportOptions::default(), ctl, stream_min)
+    import_flat_impl_with_options(name, bytes, &crate::ImportOptions::default(), ctl, stream_min, None)
 }
 
 /// [`import_flat`] with the user's import settings and the job's cancellation.
@@ -116,7 +116,20 @@ pub(crate) fn import_flat_with_options(
     opts: &crate::ImportOptions,
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<ImportResult, IoError> {
-    import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
+    import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES), None)
+}
+
+/// [`import_flat_with_options`] with an explicit format selector (`File › Open As`): the
+/// selector governs, so neither a recognised signature nor the name's extension may
+/// substitute another decoder for the one chosen.
+pub(crate) fn import_flat_with_options_as(
+    name: &str,
+    bytes: &[u8],
+    as_ext: Option<&str>,
+    opts: &crate::ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<ImportResult, IoError> {
+    import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES), as_ext)
 }
 
 /// Whether `name` carries a Targa extension (`.tga`, `.icb`, `.vda` or `.vst`), resolved
@@ -134,14 +147,20 @@ fn import_flat_impl_with_options(
     opts: &crate::ImportOptions,
     ctl: &Interrupt,
     stream_min: Option<u64>,
+    as_ext: Option<&str>,
 ) -> Result<ImportResult, IoError> {
     // Detected once; every step below branches on it. A Targa has no signature, and the
     // sniffer only accepts the header shapes it can tell from other data: a colour-mapped
     // file with 16-bit indices (or a colour map a true-colour image does not use) and no
     // TGA 2.0 footer is not recognised, although the decoder reads it. The name is the
     // other evidence a Targa offers, so a file named as one is decoded as one when the
-    // bytes match nothing; a recognised signature still wins over the name.
-    let format = codecs::detect(bytes).or_else(|| named_targa(name).then_some(Format::Tga));
+    // bytes match nothing; a recognised signature still wins over the name. An explicit
+    // selector (Open As) governs instead: the chosen decoder alone runs, so a `.tga`
+    // name cannot rescue bytes the user asked to read as PNG.
+    let format = match as_ext {
+        Some(ext) => codecs::from_extension(ext.trim_start_matches('.').to_ascii_lowercase().as_str()),
+        None => codecs::detect(bytes).or_else(|| named_targa(name).then_some(Format::Tga)),
+    };
     if format == Some(Format::Tiff) {
         // The banded decoder checks the cancellation between groups; a decode error is reported
         // as itself, not as the cancel that follows it.
