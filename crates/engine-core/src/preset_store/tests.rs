@@ -1453,6 +1453,45 @@ fn a_failing_group_write_does_not_rewrite_its_tips_on_every_sync() {
     assert!(photocraft_paint::presets::find(&t.tools.presets, "Big").is_some());
 }
 
+/// The same when the group file is refused because the store is full: the tips fit, the group
+/// file does not, and the retry needs the same tips.
+#[test]
+fn a_group_write_refused_for_a_full_store_does_not_rewrite_its_tips_on_every_sync() {
+    use std::sync::atomic::Ordering::SeqCst;
+    // How many bytes the new group's tips take.
+    let mut r = crate::session();
+    r.attach_preset_store(open(Box::new(FlakyGroups::default())));
+    std::sync::Arc::make_mut(&mut *r.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    r.brush_presets_changed();
+    r.sync_preset_store();
+    let new_tips: u64 = r.preset_store().unwrap().tips.values().sum();
+
+    let backend = FlakyGroups::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(backend.clone())));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Stay", "Old", tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let old = group_file_name("Old");
+    let real_bytes = s.preset_store().unwrap().groups[&old].bytes;
+    let old_tips: u64 = s.preset_store().unwrap().tips.values().sum();
+    s.preset_store_mut().unwrap().groups.get_mut(&old).unwrap().bytes = MAX_STORE_BYTES - old_tips - new_tips;
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!s.preset_store().unwrap().groups.contains_key(&group_file_name("New")), "the group file was refused");
+    let (writes, removes) = (backend.tip_writes.load(SeqCst), backend.tip_removes.load(SeqCst));
+    for _ in 0..5 {
+        s.sync_preset_store();
+    }
+    assert_eq!(backend.tip_writes.load(SeqCst), writes, "no tip is encoded and written again");
+    assert_eq!(backend.tip_removes.load(SeqCst), removes, "no tip is deleted");
+    s.preset_store_mut().unwrap().groups.get_mut(&old).unwrap().bytes = real_bytes;
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "the retry saves the group");
+    assert_eq!(backend.tip_writes.load(SeqCst), writes, "the retry reuses the tips on disk");
+}
+
 /// A symlink planted among the presets must not carry a managed write to its target: the
 /// document writer follows links on purpose, the store confines itself to its directory.
 #[cfg(unix)]

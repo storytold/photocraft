@@ -1215,8 +1215,9 @@ impl PresetStore {
             }
         }
         // Tips nothing references any more. The tips of a group write that failed stay for the
-        // retry, unless everything is saved or the store is full (deleting them frees the space).
-        if full || !pending {
+        // retry, also when the store is full: the retry needs the same tips, so deleting them frees
+        // nothing it can use. They are dropped once everything is saved.
+        if !pending {
             self.fresh_tips.clear();
         }
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
