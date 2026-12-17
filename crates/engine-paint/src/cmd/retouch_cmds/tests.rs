@@ -3621,7 +3621,23 @@ fn a_wrapped_dab_bigger_than_the_canvas_stays_on_it() {
 }
 
 #[test]
-fn a_wrapped_held_airbrush_clone_stroke_stays_within_the_coverage_budget() {
+fn a_wrapped_clone_stroke_completes_through_live_retouch() {
+    let mut s = session(WRAP.0, WRAP.1, 8, "rgb");
+    paint_layer(&mut s, |x, _| if x < 12 { [0.0, 0.0, 0.0, 1.0] } else { [1.0; 4] });
+    s.execute("tools.setBrush", json!({"brush": {"buildUp": true, "buildUpRate": 1000.0}})).unwrap();
+    let points = vec![[24, 18]; 100];
+    let params = json!({"points": points, "source": [4, 18], "size": 1000, "hardness": 100, "flow": 10, "wrap": true});
+
+    // Clone Stamp's command points are untimed here, so repeats do not create held Airbrush dabs.
+    // The following timed test covers grouping those repeated dabs.
+    let live = LiveRetouch::begin(&s, "paint.cloneStamp", &params).unwrap_or_else(|e| panic!("live Clone Stamp: {e}"));
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = live.doc.layer(id).unwrap().surface().unwrap().rgba(24, 18)[0];
+    assert!(red < 1.0 && red > 0.8, "the live Clone Stamp applies the low-flow source pixel: {red}");
+}
+
+#[test]
+fn repeated_timed_airbrush_dabs_stay_within_the_coverage_budget() {
     let mut s = session(WRAP.0, WRAP.1, 8, "rgb");
     paint_layer(&mut s, |_, _| [1.0; 4]);
     let before = s.active().unwrap().doc.clone();
