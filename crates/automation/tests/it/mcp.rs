@@ -1028,6 +1028,12 @@ async fn doc_replace_smart_object_is_capability_scoped() {
     let layer = placed["layer"].clone();
     let replaced = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer})).await;
     assert_ne!(replaced.is_error, Some(true), "{}", text(&replaced));
+    // #8065: `fit` reaches the command: a known value is taken, another one is refused by it.
+    let fitted = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "contain"})).await;
+    assert_ne!(fitted.is_error, Some(true), "{}", text(&fitted));
+    let bad_fit = call(&client, "doc_replace_smart_object", json!({"path": "inside.png", "layer": layer, "fit": "stretch"})).await;
+    assert_eq!(bad_fit.is_error, Some(true));
+    assert!(text(&bad_fit).contains("`fit` is"), "{}", text(&bad_fit));
     let refused = call(&client, "doc_replace_smart_object", json!({"path": outside.join("outside.png").to_string_lossy(), "layer": layer})).await;
     assert_eq!(refused.is_error, Some(true));
     assert!(text(&refused).contains("must be inside an automation read root"), "{}", text(&refused));

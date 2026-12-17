@@ -243,13 +243,17 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
-    // Layer › Copy SVG, likewise, as plain text (#18300).
+    // Layer › Copy SVG, likewise, as plain text (#18300). The filter layers SVG can't hold are
+    // left out, and a notice lists them.
     if id == photocraft_engine::layer_svg_cmds::ID {
-        return Some(app.run(id, params.clone()).inspect(|r| {
-            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+        let r = app.run(id, params.clone());
+        if let Ok(v) = &r {
+            if let Some(svg) = v.get("svg").and_then(Value::as_str) {
                 ctx.copy_text(svg.to_string());
             }
-        }));
+            crate::notices::io_result_warnings(app, v, crate::i18n::t("Copied SVG"));
+        }
+        return Some(r);
     }
     if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
         return Some(crate::type_tool::insertion_style::plain_paste(app));
@@ -598,6 +602,19 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
     }
 }
 
+/// Layer Content Options on a filter layer: its filter's dialog on the layer's parameters, as a
+/// double-click on its thumbnail opens it (the keyboard's way there, #11408). `None` when the
+/// active layer is not a filter layer.
+fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> {
+    let st = app.session.active()?;
+    let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))))?;
+    Some(match crate::filter_layer_dialog::open(app, layer) {
+        Ok(Some(dialog)) => Ok(dialog_reply(dialog)),
+        Ok(None) => Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("This filter has no settings to change.").into() }),
+        Err(e) => Err(EngineError::Other(e)),
+    })
+}
+
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
     #[cfg(test)]
     DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
@@ -697,6 +714,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
         // Fill dialog; other adjustment / fill / shape controls use Properties.
         "layer.layerContentOptions" => {
+            if let Some(r) = filter_layer_options(app) {
+                return r;
+            }
             if let Some(dialog) = crate::solid_fill_ui::open(app).or_else(|| crate::shape_fill_ui::open(app)) {
                 return Ok(dialog_reply(dialog));
             }
