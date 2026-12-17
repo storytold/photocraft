@@ -28,7 +28,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // horizontal target keeps the suite's caret.
         .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
-    bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
+    let mut source = font_state.source();
+    // Escape in the family field gives the keys back to the canvas, so the next Q toggles Quick Mask (#19861).
+    source.escape_leaves = true;
+    bar = bar.font_picker(source).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
     // A mixed selection leaves the anti-aliasing menu without a shown method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
