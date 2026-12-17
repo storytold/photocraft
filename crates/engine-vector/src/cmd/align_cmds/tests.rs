@@ -287,6 +287,110 @@ fn panorama_preserves_coverage_where_a_vector_mask_hides_the_other_layer() {
     assert!((seamless[80][3] - before[80][3]).abs() < 1.0 / 255.0, "seamless coverage: {:?}", seamless[80]);
 }
 
+#[test]
+fn panorama_refuses_a_constant_fallback_for_an_oversized_vector_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":7000,"height":6500,"background":"transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("Sparse corners", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        for (x, y) in [(0, 0), (6999, 6499)] {
+            surface.fill_rect(Rect::new(x, y, x + 1, y + 1), &[1.; 4]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[7000,0],[7000,6500],[0,6500]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":id.0, "path":path})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let layer = doc.layer(id).unwrap();
+    assert!(panorama_mask(layer, doc.bounds(), doc.bounds()).is_err());
+    let clipped = panorama_mask(layer, Rect::new(0, 0, 32, 32), doc.bounds()).unwrap().unwrap();
+    assert!(clipped.pixel(10, 10)[0] > 0.99);
+
+    let other = texture_layer(&mut s, "Other", 0, 0);
+    select(&mut s, &[id, other]);
+    let error = s.execute("edit.autoBlendLayers", json!({"method":"panorama", "seamlessTones": false})).unwrap_err();
+    assert!(error.to_string().contains("vector mask"), "{error}");
+    assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
+}
+
+#[test]
+fn panorama_counts_all_retained_feather_halos_before_rendering() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8192,"height":8192,"background":"transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[4100,0],[4100,8192],[0,8192]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":id.0,"path":path})).unwrap();
+    let mut ids = vec![id];
+    s.edit("Tiny images with large masks", |doc, _| {
+        let layer = doc.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(4096, 4096, 4106, 4106), &[1.; 4]);
+        layer.vector_mask.as_mut().unwrap().feather = 1000.0;
+        let source = layer.clone();
+        for _ in 1..64 {
+            let mut copy = source.clone();
+            copy.id = LayerId::fresh();
+            ids.push(copy.id);
+            doc.layers.push(copy);
+        }
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &ids);
+    let err = s.execute("edit.autoBlendLayers", json!({"method":"panorama"})).unwrap_err();
+    assert!(err.to_string().contains("blend fewer"), "{err}");
+    assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
+}
+
+#[test]
+fn panorama_preserves_feather_at_the_canvas_edge() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
+    let left = s.active().unwrap().active_layer.unwrap();
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[200,0],[200,256],[0,256]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":left.0,"path":path})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let right = s.active().unwrap().active_layer.unwrap();
+    s.edit("Paint", |doc, _| {
+        let layer = doc.layer_mut(left).unwrap();
+        layer.vector_mask.as_mut().unwrap().feather = 10.0;
+        layer.surface_mut().unwrap().fill_rect(Rect::new(-10, 0, 200, 256), &[1.; 4]);
+        doc.layer_mut(right).unwrap().surface_mut().unwrap().fill_rect(Rect::new(100, 0, 512, 256), &[1.; 4]);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[left, right]);
+    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 128, 1, 129)).px[0][3];
+    assert_eq!(sample(&s), 1.0);
+    let result = s.execute("edit.autoBlendLayers", json!({})).unwrap();
+    assert_eq!(sample(&s), 1.0);
+    let merged = LayerId(result["blended"].as_u64().unwrap());
+    let outside = s.active().unwrap().doc.layer(merged).unwrap().surface().unwrap().pixel(-1, 128)[3];
+    assert!(outside > 0.0 && outside < 1.0, "Reveal All keeps the feather outside the canvas: {outside}");
+}
+
+#[test]
+fn panorama_keeps_the_feather_tail_crossing_a_raster_edge() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
+    let left = texture_layer(&mut s, "Left", 0, 0);
+    let right = texture_layer(&mut s, "Right", 256, 0);
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[256,0],[256,256],[0,256]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":right.0,"path":path})).unwrap();
+    s.edit("Feather", |doc, _| {
+        doc.layer_mut(right).unwrap().vector_mask.as_mut().unwrap().feather = 10.0;
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[left, right]);
+    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(256, 128, 257, 129)).px[0][3];
+    let before = sample(&s);
+    assert!(before > 0.0 && before < 1.0);
+    s.execute("edit.autoBlendLayers", json!({"method":"panorama","seamlessTones":false})).unwrap();
+    assert!((sample(&s) - before).abs() < 1.0 / 255.0);
+}
+
 /// #14214: the Background can't take a mask, and Auto-Blend leaves it the Background (no mask).
 #[test]
 fn auto_blend_keeps_the_background() {
@@ -664,108 +768,4 @@ fn auto_blend_stack_depth_map() {
             assert!(s.active().unwrap().doc.layer(LayerId(r["depth"].as_u64().unwrap())).is_none());
         }
     }
-}
-
-#[test]
-fn panorama_refuses_a_constant_fallback_for_an_oversized_vector_mask() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width":7000,"height":6500,"background":"transparent"})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
-    s.edit("Sparse corners", |doc, _| {
-        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
-        for (x, y) in [(0, 0), (6999, 6499)] {
-            surface.fill_rect(Rect::new(x, y, x + 1, y + 1), &[1.; 4]);
-        }
-        Ok(())
-    })
-    .unwrap();
-    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[7000,0],[7000,6500],[0,6500]]}]});
-    s.execute("layer.vectorMask.add", json!({"layer":id.0, "path":path})).unwrap();
-    let doc = &s.active().unwrap().doc;
-    let layer = doc.layer(id).unwrap();
-    assert!(panorama_mask(layer, doc.bounds(), doc.bounds()).is_err());
-    let clipped = panorama_mask(layer, Rect::new(0, 0, 32, 32), doc.bounds()).unwrap().unwrap();
-    assert!(clipped.pixel(10, 10)[0] > 0.99);
-
-    let other = texture_layer(&mut s, "Other", 0, 0);
-    select(&mut s, &[id, other]);
-    let error = s.execute("edit.autoBlendLayers", json!({"method":"panorama", "seamlessTones": false})).unwrap_err();
-    assert!(error.to_string().contains("vector mask"), "{error}");
-    assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
-}
-
-#[test]
-fn panorama_counts_all_retained_feather_halos_before_rendering() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width":8192,"height":8192,"background":"transparent"})).unwrap();
-    let id = s.active().unwrap().active_layer.unwrap();
-    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[4100,0],[4100,8192],[0,8192]]}]});
-    s.execute("layer.vectorMask.add", json!({"layer":id.0,"path":path})).unwrap();
-    let mut ids = vec![id];
-    s.edit("Tiny images with large masks", |doc, _| {
-        let layer = doc.layer_mut(id).unwrap();
-        layer.surface_mut().unwrap().fill_rect(Rect::new(4096, 4096, 4106, 4106), &[1.; 4]);
-        layer.vector_mask.as_mut().unwrap().feather = 1000.0;
-        let source = layer.clone();
-        for _ in 1..64 {
-            let mut copy = source.clone();
-            copy.id = LayerId::fresh();
-            ids.push(copy.id);
-            doc.layers.push(copy);
-        }
-        Ok(())
-    })
-    .unwrap();
-    select(&mut s, &ids);
-    let err = s.execute("edit.autoBlendLayers", json!({"method":"panorama"})).unwrap_err();
-    assert!(err.to_string().contains("blend fewer"), "{err}");
-    assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
-}
-
-#[test]
-fn panorama_preserves_feather_at_the_canvas_edge() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
-    let left = s.active().unwrap().active_layer.unwrap();
-    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[200,0],[200,256],[0,256]]}]});
-    s.execute("layer.vectorMask.add", json!({"layer":left.0,"path":path})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    let right = s.active().unwrap().active_layer.unwrap();
-    s.edit("Paint", |doc, _| {
-        let layer = doc.layer_mut(left).unwrap();
-        layer.vector_mask.as_mut().unwrap().feather = 10.0;
-        layer.surface_mut().unwrap().fill_rect(Rect::new(-10, 0, 200, 256), &[1.; 4]);
-        doc.layer_mut(right).unwrap().surface_mut().unwrap().fill_rect(Rect::new(100, 0, 512, 256), &[1.; 4]);
-        Ok(())
-    })
-    .unwrap();
-    select(&mut s, &[left, right]);
-    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 128, 1, 129)).px[0][3];
-    assert_eq!(sample(&s), 1.0);
-    let result = s.execute("edit.autoBlendLayers", json!({})).unwrap();
-    assert_eq!(sample(&s), 1.0);
-    let merged = LayerId(result["blended"].as_u64().unwrap());
-    let outside = s.active().unwrap().doc.layer(merged).unwrap().surface().unwrap().pixel(-1, 128)[3];
-    assert!(outside > 0.0 && outside < 1.0, "Reveal All keeps the feather outside the canvas: {outside}");
-}
-
-#[test]
-fn panorama_keeps_the_feather_tail_crossing_a_raster_edge() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
-    let left = texture_layer(&mut s, "Left", 0, 0);
-    let right = texture_layer(&mut s, "Right", 256, 0);
-    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[256,0],[256,256],[0,256]]}]});
-    s.execute("layer.vectorMask.add", json!({"layer":right.0,"path":path})).unwrap();
-    s.edit("Feather", |doc, _| {
-        doc.layer_mut(right).unwrap().vector_mask.as_mut().unwrap().feather = 10.0;
-        Ok(())
-    })
-    .unwrap();
-    select(&mut s, &[left, right]);
-    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(256, 128, 257, 129)).px[0][3];
-    let before = sample(&s);
-    assert!(before > 0.0 && before < 1.0);
-    s.execute("edit.autoBlendLayers", json!({"method":"panorama","seamlessTones":false})).unwrap();
-    assert!((sample(&s) - before).abs() < 1.0 / 255.0);
 }
