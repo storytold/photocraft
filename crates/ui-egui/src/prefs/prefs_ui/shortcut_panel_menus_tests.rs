@@ -104,7 +104,7 @@ fn assigned_layers_command_runs_from_the_keyboard() {
 #[test]
 fn rendered_panel_headings_are_alphabetical() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     let mut h = harness();
     let ctx = h.ctx.clone();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
