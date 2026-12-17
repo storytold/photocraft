@@ -34,6 +34,7 @@ const TABLES: &[Table] = &[
     ("layer_list_cmds", crate::layer_list_cmds::specs),
     ("filters", crate::filters::specs),
     ("filters_ext", crate::filters_ext::specs),
+    ("filter_layer", crate::filter_layer::specs),
     ("color_to_alpha_cmds", crate::color_to_alpha_cmds::specs),
     ("gallery_cmds", crate::gallery_cmds::specs),
     ("gradient_fill_cmds", crate::gradient_fill_cmds::specs),
@@ -143,6 +144,8 @@ pub fn install() -> Result<()> {
 /// all cut out of this one, it holds their hooks. A stage runs its hooks in the order written
 /// here: store comes last so that `sync_preset_store` runs after the other after-command hooks.
 pub fn register(install: &mut Install) {
+    // The compositor runs filter layers' filters through the engine's.
+    crate::filter_layer::install_renderer();
     install.incomplete.push(crate::param_check::INCOMPLETE);
     // Session slots, by owner crate. model:
     install.slot::<crate::color_cmds::ColorState>();
