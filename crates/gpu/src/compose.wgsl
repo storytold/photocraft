@@ -1432,7 +1432,9 @@ fn stroke_edge_coverage(d: vec2<i32>) -> f32 {
 // before its interior effects); 3 A with its alpha × B's alpha (the shape's own alpha); 4 the
 // vector stroke C over A, relative to the shape B, at `opacity`; 5 A's colour with alpha
 // `opacity` × A's alpha relative to B's (the layer within a filled shape's outline); 6 the
-// outside-stroke seed (0, A's alpha, edge coverage); 7 A with alpha joined with the effect shape (map).
+// outside-stroke seed (0, A's alpha, edge coverage); 7 A with alpha joined with the effect shape (map);
+// 8 A replaced (premultiplied) by D, bound as layer_tex, by the vector stroke C's coverage relative
+// to the shape B.
 @fragment
 fn fs_fxinit(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
@@ -1454,6 +1456,12 @@ fn fs_fxinit(in: VOut) -> @location(0) vec4<f32> {
         }
         case 6: { return vec4(0.0, c.a, stroke_edge_coverage(doc_px(p)), 0.0); }
         case 7: { return vec4(c.rgb, max(c.a, map_value(doc_px(p), 0.0))); }
+        case 8: {
+            let a = textureLoad(tex_b, p, 0).a;
+            let s = textureLoad(tex_c, p, 0);
+            if (s.a <= 0.0 || a <= INSIDE_EPS) { return c; }
+            return mix_premul(c, textureLoad(layer_tex, p, 0), min(s.a / a, 1.0));
+        }
         default: { return vec4(c.rgb, c.a * op.opacity); }
     }
 }
