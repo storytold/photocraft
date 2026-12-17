@@ -459,6 +459,15 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
+    // The shortcut dialog groups rows in catalog order. Panel commands can
+    // originate in several catalogs, so order their groups by panel title.
+    // Keep the order of all other rows and of commands within each panel.
+    if hide_unsaved_converts {
+        rows.sort_by_cached_key(|row| {
+            let panel = (category_of(row) == PANEL_AREA).then(|| row.paths.first().and_then(|path| path.first()).cloned()).flatten();
+            (panel.is_some(), panel)
+        });
+    }
     Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 

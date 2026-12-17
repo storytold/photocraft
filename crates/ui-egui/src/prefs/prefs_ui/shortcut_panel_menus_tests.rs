@@ -105,31 +105,69 @@ fn assigned_layers_command_runs_from_the_keyboard() {
 fn rendered_panel_headings_are_alphabetical() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
-    let mut h = harness();
+    use std::collections::BTreeSet;
+
+    // The table mounts only rows in its scroll viewport. Visit overlapping
+    // viewports in a fixed locale to compare headings in screen order.
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|p| p.interface.language = "en".into());
+    let mut h = super::shortcut_capture_tests::harness_with(session);
     let ctx = h.ctx.clone();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
     set_area(h.state_mut(), &ctx, PANEL_AREA).expect("Panel Menus");
-    // Keep the full Panel Menus list mounted while checking heading positions.
     h.run_steps(3);
-    let roster = crate::panels::panel_docking::shortcut_panel_rows(h.state());
-    // The dock exposes its own headings. Restrict the query to the named
-    // shortcut dialog, whose Dialog role contains the table's section rows.
-    let dialogs: Vec<_> =
-        h.query_all_by_role(Role::Dialog).filter(|node| node.accesskit_node().label().as_deref() == Some("Keyboard Shortcuts and Menus")).collect();
-    assert_eq!(dialogs.len(), 1, "one shortcut dialog");
-    let dialog = dialogs[0].accesskit_node().id();
-    let ancestors = |node: egui_kittest::Node<'_>| std::iter::successors(node.parent(), |n| n.parent()).map(|n| n.accesskit_node().id()).collect::<Vec<_>>();
-    let nodes: Vec<_> = h
-        .query_all_by_role(Role::Heading)
-        .filter(|node| ancestors(*node).contains(&dialog))
-        .filter_map(|node| {
-            let label = node.accesskit_node().label()?.to_string();
-            roster.iter().any(|(panel, _, _)| panel == &label).then_some((node, label))
-        })
+
+    let expected: BTreeSet<_> = h
+        .state()
+        .prefs_rt
+        .shortcuts
+        .as_ref()
+        .expect("editor")
+        .keymap
+        .catalog()
+        .iter()
+        .filter(|row| category_of(row) == PANEL_AREA)
+        .filter_map(|row| row.paths.first()?.first().cloned())
+        // The dialog also has an unrelated History heading outside the table.
+        .filter(|title| title != "History")
         .collect();
-    let mut headings: Vec<_> = nodes.into_iter().map(|(node, label)| (node.rect().top(), label)).collect();
-    headings.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let headings: Vec<_> = headings.into_iter().map(|(_, label)| label).collect();
-    assert!(headings.len() >= 2, "multiple panel headings are visible: {headings:?}");
+    assert!(expected.len() >= 2 && expected.contains("Layers") && expected.contains("Properties"));
+    let mut seen = BTreeSet::new();
+    let mut headings = Vec::new();
+    let mut pointer = None;
+    for _ in 0..1500 {
+        let dialogs: Vec<_> =
+            h.query_all_by_role(Role::Dialog).filter(|node| node.accesskit_node().label().as_deref() == Some("Keyboard Shortcuts and Menus")).collect();
+        assert_eq!(dialogs.len(), 1, "one shortcut dialog");
+        let dialog = dialogs[0].accesskit_node().id();
+        let mut visible: Vec<_> = h
+            .query_all_by_role(Role::Heading)
+            .filter(|node| std::iter::successors(node.parent(), |n| n.parent()).any(|n| n.accesskit_node().id() == dialog))
+            .filter_map(|node| {
+                let label = node.accesskit_node().label()?.to_string();
+                expected.contains(&label).then_some((node.rect(), label))
+            })
+            .collect();
+        visible.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+        for (_, label) in &visible {
+            if seen.insert(label.clone()) {
+                headings.push(label.clone());
+            }
+        }
+        if seen == expected {
+            break;
+        }
+        let at = *pointer.get_or_insert_with(|| visible.first().expect("initial panel heading").0.center());
+        h.hover_at(at);
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(3);
+    }
+    assert_eq!(seen, expected, "all panel headings must be reached");
     assert!(headings.windows(2).all(|pair| pair[0] <= pair[1]), "{headings:?}");
 }
