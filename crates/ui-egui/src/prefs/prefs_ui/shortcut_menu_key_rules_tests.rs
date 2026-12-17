@@ -140,3 +140,12 @@ fn the_dialog_and_the_engine_refuse_the_same_commands_a_bare_key() {
     assert!(rows > 500, "the dialog has a row for most commands ({rows})");
     assert!(differ.is_empty(), "{} disagreements:\n{}", differ.len(), differ.join("\n"));
 }
+
+#[test]
+fn moved_menu_commands_keep_the_menu_key_rule() {
+    let h = harness();
+    assert!(accept(h.state(), "layer.mergeVisible", "A").is_err());
+    assert!(accept(h.state(), "layer.mergeVisible", "Ctrl+A").is_ok());
+    assert!(accept(h.state(), "layer.mergeVisible", "F12").is_ok());
+    assert!(accept(h.state(), "layersPanel:showFilters", "A").is_ok());
+}

@@ -666,6 +666,8 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
+    let in_menus = in_menus
+        || def.paths.iter().any(|path| path.get(1).is_some_and(|part| part == "Panel Menus") && path.get(3).is_some_and(|part| part == "Application Menus"));
     let chord = binding.trigger.chord;
     let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)

@@ -406,10 +406,13 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
         if !panel_keys.insert(key.clone()) || (key == command.id && is_bridged(&command.id)) {
             continue;
         }
-        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        let mut path = vec![panel, "Panel Menus".into(), label.clone()];
         if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
             if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
                 continue;
+            }
+            if def.paths.iter().filter_map(|path| path.first()).any(|top| crate::menus::TOP_MENUS.contains(&top.as_str())) {
+                path.push("Application Menus".into());
             }
             def.import_paths.append(&mut def.paths);
             def.paths.push(path);
@@ -463,8 +466,11 @@ pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if !is_bridged(&command.id) || command.key() != command.id {
             continue;
         }
-        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        let mut path = vec![panel, "Panel Menus".into(), label.clone()];
         if let Some(def) = rows.iter_mut().find(|def| def.command.key() == command.key()) {
+            if def.paths.iter().filter_map(|path| path.first()).any(|top| crate::menus::TOP_MENUS.contains(&top.as_str())) {
+                path.push("Application Menus".into());
+            }
             def.import_paths.append(&mut def.paths);
             def.paths.push(path);
         } else {
