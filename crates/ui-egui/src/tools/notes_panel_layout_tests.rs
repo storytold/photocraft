@@ -68,6 +68,16 @@ fn the_notes_window_menu_tracks_its_flyout() {
 }
 
 #[test]
+fn the_notes_toggle_in_the_options_bar_tracks_its_flyout() {
+    let mut app = app();
+    invoke(&mut app, "window.panel.notes", json!({}));
+    assert!(crate::tools::analysis::bars::notes_toggle_pressed(&app), "the open flyout reads pressed");
+    invoke(&mut app, "window.panel.notes", json!({}));
+    assert!(is_shown(&app, "notes"), "dismissing the flyout keeps Notes in the dock");
+    assert!(!crate::tools::analysis::bars::notes_toggle_pressed(&app), "a hidden Notes panel reads unpressed");
+}
+
+#[test]
 fn hiding_notes_closes_only_its_own_flyout() {
     let mut app = app();
     invoke(&mut app, "window.panel.notes", json!({ "show": true }));
