@@ -204,10 +204,10 @@ pub(crate) fn document_converter(app: &PhotocraftApp) -> Option<CmykConverter> {
 
 /// Tool colours use the active CMYK document's profile so the picker's fields and the sampled RGB
 /// stand-in describe the same inks. Other targets and modes use the session's working CMYK.
-fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
+pub(crate) fn converter(app: &PhotocraftApp, target: &PickTarget) -> CmykConverter {
     use craft::theme::ColorModel as _;
 
-    let working = || CmykConverter::new(app.session.color().working(photocraft_doc::ColorMode::Cmyk)).unwrap_or_else(|_| CmykConverter::coated().clone());
+    let working = || app.session.color().working_cmyk_converter();
     let (role, [r, g, b, _]) = match target {
         PickTarget::Foreground => (0, app.session.tools.foreground),
         PickTarget::Background => (1, app.session.tools.background),

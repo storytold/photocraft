@@ -206,7 +206,8 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     if let Some(item) = find(rows, "type.convertTextShape") {
         let (label, enabled) = super::state::type_convert_slot(app);
         item.label = label;
-        item.enabled = enabled;
+        // The row's own state already asked every rule, a running job's included.
+        item.enabled = item.enabled && enabled;
     }
 }
 
