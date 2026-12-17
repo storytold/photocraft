@@ -66,6 +66,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
+const F_PREMERGE: u32 = 33554432u;   // fx merge / fx stroke: premerged layer (B already holds backdrop; mix A towards B by layer_tex.a)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;
@@ -1514,12 +1515,21 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     if ((op.flags & F_REPLACE) != 0u) {
         // effects.rs: a Normal inside stroke knocks the layer out by its coverage and adds the
         // stroke (`layer × (1 − coverage) + stroke × opacity × coverage`, premultiplied), also on
-        // Lab documents (no CIELAB mix).
+        // Lab documents (no CIELAB mix). When the layer was premerged into `tex_c`, replacing the
+        // layer reveals `tex_c` beneath the translucent part of the stroke.
         let sa = c.a * k;
         if (sa <= 0.0) { return dst; }
-        let kept = dst.a * (1.0 - clamp(m, 0.0, 1.0));
-        let ao = kept + sa;
-        return vec4((dst.rgb * kept + c.rgb * sa) / ao, min(ao, 1.0));
+        let cov = clamp(m, 0.0, 1.0);
+        let kept = dst.a * (1.0 - cov);
+        var bg = vec4(0.0);
+        var kept_bg = 0.0;
+        if ((op.flags & F_PREMERGE) != 0u) {
+            bg = textureLoad(tex_c, p, 0);
+            kept_bg = bg.a * max(cov - sa, 0.0);
+        }
+        let ao = kept + kept_bg + sa;
+        if (ao <= 0.0) { return dst; }
+        return vec4((dst.rgb * kept + bg.rgb * kept_bg + c.rgb * sa) / ao, min(ao, 1.0));
     }
     return fx_composite(d, dst, vec4(c.rgb, c.a * k));
 }
@@ -1540,8 +1550,13 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
     let cv = textureLoad(tex_c, p, 0);
     let cover = cv.r;
     let lay_a = cv.g;
+    let premerged = (op.flags & F_PREMERGE) != 0u;
     var k = map_value(d, 0.0);
-    if (outline) {
+    if (premerged) {
+        if (!outline && vector && a > INSIDE_EPS) {
+            k = 0.0;
+        }
+    } else if (outline) {
         k = k * outline_share(a, lay_a);
     } else if (a > INSIDE_EPS) {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
@@ -1591,6 +1606,25 @@ fn mix_premul(a: vec4<f32>, b: vec4<f32>, k: f32) -> vec4<f32> {
     return vec4((a.rgb * a.a + (b.rgb * b.a - a.rgb * a.a) * k) / alpha, alpha);
 }
 
+fn mix_premul_g(a: vec4<f32>, b: vec4<f32>, k: f32, gamma_on: bool) -> vec4<f32> {
+    let lab = !gamma_on && (op.flags & F_LAB) != 0u;
+    if (!gamma_on && !lab) { return mix_premul(a, b, k); }
+    let alpha = a.a + (b.a - a.a) * k;
+    if (alpha <= 0.0) { return vec4(0.0); }
+    let wa = (1.0 - k) * a.a / alpha;
+    let wb = k * b.a / alpha;
+    if (lab) {
+        if (wa > 0.0 && wb > 0.0) {
+            let m = srgb_to_lab(a.rgb) * wa + srgb_to_lab(b.rgb) * wb;
+            return vec4(lab_to_srgb(m), alpha);
+        }
+        return mix_premul(a, b, k);
+    }
+    let g = op.p4.w;
+    let pw = wa * text_enc(a.rgb, g) + wb * text_enc(b.rgb, g);
+    return vec4(text_dec(pw, g), alpha);
+}
+
 // The layer with its interior effects (B) over the exterior result (A) in the layer's mode, then
 // layer opacity against the backdrop C. F_ATOP: C is a clipping base: effects were painted over
 // it as if opaque and the base keeps its alpha.
@@ -1604,7 +1638,14 @@ fn fs_fxmerge(in: VOut) -> @location(0) vec4<f32> {
         // fs_fxinit INIT_INSIDE then INIT_ALPHA, on the shape in B.
         l = vec4(l.rgb, select(0.0, op.p0.x, l.a > INSIDE_EPS) * min(l.a, 1.0));
     }
-    if (l.a > 0.0 && (op.flags & F_NO_LAYER) == 0u) { w = composite_g(op.mode, w, l, 1.0, (op.flags & F_TEXT_GAMMA) != 0u); }
+    if ((op.flags & F_NO_LAYER) == 0u) {
+        if ((op.flags & F_PREMERGE) != 0u) {
+            let k = min(textureLoad(layer_tex, p, 0).a, 1.0);
+            if (k > 0.0) { w = mix_premul_g(w, l, k, (op.flags & F_TEXT_GAMMA) != 0u); }
+        } else if (l.a > 0.0) {
+            w = composite_g(op.mode, w, l, 1.0, (op.flags & F_TEXT_GAMMA) != 0u);
+        }
+    }
     let atop = (op.flags & F_ATOP) != 0u;
     var before = c;
     if (atop) { before = vec4(c.rgb, 1.0); }

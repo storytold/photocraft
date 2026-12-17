@@ -438,20 +438,33 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
         pass.paint_interior(&mut lay, &shape);
         pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
     }
-    pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
+    pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, premerge.then_some(&work), alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
-    // The shape's own alpha.
-    for (p, a) in lay.px.iter_mut().zip(&shape.v) {
-        p[3] *= a.min(1.0);
+    // The shape's own alpha. A premerged layer already holds the backdrop, so its final merge
+    // mixes `work` towards `lay` by the shape's coverage instead of compositing over `work` again
+    // (#23867).
+    if !premerge {
+        for (p, a) in lay.px.iter_mut().zip(&shape.v) {
+            p[3] *= a.min(1.0);
+        }
     }
     pass.paint_outside_strokes_with(&mut work, &lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut work, BevelPaint::Outer, None);
 
     // Layer (with interior effects) onto the exterior result, in the layer's mode.
-    let mode = if premerge || layer.blend == BlendMode::PassThrough { BlendMode::Normal } else { layer.blend };
-    for (wp, lp) in work.px.iter_mut().zip(&lay.px) {
-        if lp[3] > 0.0 {
-            *wp = psblend::composite_gamma(mode, *wp, *lp, 1.0, gamma);
+    if premerge {
+        for ((wp, lp), &a) in work.px.iter_mut().zip(&lay.px).zip(&shape.v) {
+            let k = a.min(1.0);
+            if k > 0.0 {
+                *wp = mix_premul_gamma(*wp, *lp, k, gamma);
+            }
+        }
+    } else {
+        let mode = if layer.blend == BlendMode::PassThrough { BlendMode::Normal } else { layer.blend };
+        for (wp, lp) in work.px.iter_mut().zip(&lay.px) {
+            if lp[3] > 0.0 {
+                *wp = psblend::composite_gamma(mode, *wp, *lp, 1.0, gamma);
+            }
         }
     }
     // Emboss styles shade the composited layer (their maps cover inside and outside). Painting
@@ -474,18 +487,25 @@ fn inside_stroke_coverage(alpha: f32, distance: f32, limit: f32) -> f32 {
 }
 
 /// A Normal stroke replaces the layer beneath its band by coverage, then adds its own paint.
+/// When the layer was premerged into `bg`, replacing the layer reveals `bg` beneath the
+/// translucent part of the stroke instead of dropping backdrop alpha.
 #[inline]
-fn replace_under_stroke(pixel: &mut [f32; 4], paint: [f32; 4], coverage: f32) {
+fn replace_under_stroke(pixel: &mut [f32; 4], bg: Option<[f32; 4]>, paint: [f32; 4], coverage: f32) {
     if paint[3] <= 0.0 {
         return;
     }
-    let kept = pixel[3] * (1.0 - coverage.clamp(0.0, 1.0));
-    let alpha = kept + paint[3];
+    let cov = coverage.clamp(0.0, 1.0);
+    let kept = pixel[3] * (1.0 - cov);
+    let (bg_rgb, kept_bg) = match bg {
+        Some(w) => ([w[0], w[1], w[2]], w[3] * (cov - paint[3]).max(0.0)),
+        None => ([0.0; 3], 0.0),
+    };
+    let alpha = kept + kept_bg + paint[3];
     if alpha > 0.0 {
         *pixel = [
-            (pixel[0] * kept + paint[0] * paint[3]) / alpha,
-            (pixel[1] * kept + paint[1] * paint[3]) / alpha,
-            (pixel[2] * kept + paint[2] * paint[3]) / alpha,
+            (pixel[0] * kept + bg_rgb[0] * kept_bg + paint[0] * paint[3]) / alpha,
+            (pixel[1] * kept + bg_rgb[1] * kept_bg + paint[1] * paint[3]) / alpha,
+            (pixel[2] * kept + bg_rgb[2] * kept_bg + paint[2] * paint[3]) / alpha,
             alpha.min(1.0),
         ];
     }
@@ -789,6 +809,7 @@ impl<'a> EffectPass<'a> {
         shape: &Map,
         strokes: &[&photocraft_doc::StrokeFx],
         fields: &StrokeFields,
+        premerged: Option<&Buffer>,
         alloc: &A,
     ) -> Result<(), A::Error> {
         // A fill layer (or a group holding one) renders on past the canvas, where its effect shape
@@ -814,14 +835,15 @@ impl<'a> EffectPass<'a> {
             if let (BlendMode::Normal, FxPaint::Color(color)) = (st.common.blend, &st.paint) {
                 // Solid colour is constant, so we can paint and replace in one pass.
                 let [r, g, b] = rgb(color);
-                for ((pixel, &a), &distance) in lay.px.iter_mut().zip(&shape.v).zip(&fields.din) {
+                for (i, ((pixel, &a), &distance)) in lay.px.iter_mut().zip(&shape.v).zip(&fields.din).enumerate() {
                     let coverage = inside_stroke_coverage(a, distance, limit);
                     let alpha = coverage * opacity;
                     if alpha <= 0.0 {
                         continue;
                     }
                     let paint = psblend::composite(BlendMode::Normal, [0.0; 4], [r, g, b, alpha], 1.0);
-                    replace_under_stroke(pixel, paint, coverage);
+                    let bg = premerged.and_then(|w| w.px.get(i).copied());
+                    replace_under_stroke(pixel, bg, paint, coverage);
                 }
                 continue;
             }
@@ -837,8 +859,9 @@ impl<'a> EffectPass<'a> {
             if st.common.blend == BlendMode::Normal {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
                 paint_stroke(&mut stroke_px, BlendMode::Normal);
-                for ((pixel, &paint), &coverage) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v) {
-                    replace_under_stroke(pixel, paint, coverage);
+                for (i, ((pixel, &paint), &coverage)) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v).enumerate() {
+                    let bg = premerged.and_then(|w| w.px.get(i).copied());
+                    replace_under_stroke(pixel, bg, paint, coverage);
                 }
             } else {
                 paint_stroke(lay, st.common.blend);
@@ -1031,15 +1054,22 @@ impl<'a> EffectPass<'a> {
         let d = outside_field(fields, out_w, vector_outline);
         let estimated = if vector_outline { fields.vcov.as_deref() } else { None };
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
+        let premerge = premerges_layer(self.layer);
         for (i, sh) in share.iter_mut().enumerate() {
             let coverage = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
             // An unfilled outline has no path to measure an edge pixel against: its coverage is
             // estimated from its neighbours, so the stroke fills the rest of the pixel beneath
             // the edge (a hard 0 here let the backdrop show between a line and its stroke).
+            // A premerged layer already holds its backdrop: its stroke never doubles that share
+            // (none beneath a vector outline, the whole band beneath a shape's own pixels).
             let geom = if inside(shape.v[i]) {
-                // A vector outline with no estimate (a soft fill) counts as fully covered.
-                let cov = if vector_outline { estimated.and_then(|c| c.get(i)).copied().unwrap_or(1.0) } else { shape.v[i] };
-                coverage * outline_share(cov, lay.px[i][3])
+                if premerge {
+                    if vector_outline { 0.0 } else { coverage }
+                } else {
+                    // A vector outline with no estimate (a soft fill) counts as fully covered.
+                    let cov = if vector_outline { estimated.and_then(|c| c.get(i)).copied().unwrap_or(1.0) } else { shape.v[i] };
+                    coverage * outline_share(cov, lay.px[i][3])
+                }
             } else {
                 coverage
             };
@@ -1185,6 +1215,35 @@ fn mix_premul(a: [f32; 4], b: [f32; 4], k: f32) -> [f32; 4] {
     let mut out = [0.0; 4];
     for c in 0..3 {
         out[c] = (a[c] * a[3] + (b[c] * b[3] - a[c] * a[3]) * k) / alpha;
+    }
+    out[3] = alpha;
+    out
+}
+
+fn mix_premul_gamma(a: [f32; 4], b: [f32; 4], k: f32, gamma: f32) -> [f32; 4] {
+    let lab = gamma == 1.0 && psblend::LAB_MIX.with(|l| l.get());
+    if gamma == 1.0 && !lab {
+        return mix_premul(a, b, k);
+    }
+    let alpha = a[3] + (b[3] - a[3]) * k;
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let wa = (1.0 - k) * a[3] / alpha;
+    let wb = k * b[3] / alpha;
+    if lab {
+        if wa > 0.0 && wb > 0.0 {
+            let la = photocraft_color::convert::srgb_to_lab([a[0], a[1], a[2]]);
+            let lb = photocraft_color::convert::srgb_to_lab([b[0], b[1], b[2]]);
+            let m: [f32; 3] = std::array::from_fn(|i| la[i] * wa + lb[i] * wb);
+            let r = photocraft_color::convert::lab_to_srgb(m);
+            return [r[0], r[1], r[2], alpha];
+        }
+        return mix_premul(a, b, k);
+    }
+    let mut out = [0.0; 4];
+    for c in 0..3 {
+        out[c] = psblend::text_decode(wa * psblend::text_encode(a[c], gamma) + wb * psblend::text_encode(b[c], gamma), gamma);
     }
     out[3] = alpha;
     out
