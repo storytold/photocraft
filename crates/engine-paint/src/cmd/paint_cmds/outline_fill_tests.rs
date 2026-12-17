@@ -56,6 +56,60 @@ fn transparency_lock_keeps_empty_pixels_empty() {
     assert!(px(&s, 10, 4)[3] < 0.01, "transparent pixels stay transparent: {:?}", px(&s, 10, 4));
 }
 
+#[test]
+fn behind_on_opaque_pixels_preserves_redo() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let before = past(&s);
+    let blue = px(&s, 4, 4);
+    assert!(s.active().unwrap().history.can_redo());
+    assert_eq!(s.execute("paint.outlineFill", fill(json!({"mode": "behind"}))).unwrap()["filled"], false);
+    assert_eq!(past(&s), before);
+    assert_eq!(px(&s, 4, 4), blue);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(px(&s, 4, 4)[1] > 0.99);
+}
+
+#[test]
+fn behind_on_a_transparent_layer_still_fills_and_records_history() {
+    let mut s = white();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = past(&s);
+    assert_eq!(s.execute("paint.outlineFill", fill(json!({"mode": "behind"}))).unwrap()["filled"], true);
+    assert!(red(&px(&s, 4, 4)));
+    assert_eq!(past(&s), before + 1);
+}
+
+#[test]
+fn indexed_pixel_fill_does_not_mutate_the_document() {
+    let mut s = white();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    let before = past(&s);
+    let doc = s.active().unwrap().doc.clone();
+    let err = s.execute("paint.outlineFill", fill(json!({}))).unwrap_err();
+    assert!(err.to_string().contains("Indexed Color"));
+    assert_eq!(past(&s), before);
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+}
+
+#[test]
+fn outline_does_not_add_layers_in_nonlayered_color_modes() {
+    for (mode, convert, label) in [("rgb", "image.mode.indexedColor", "Indexed Color"), ("cmyk", "image.mode.multichannel", "Multichannel")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20, "mode": mode, "background": "white"})).unwrap();
+        s.execute(convert, json!({})).unwrap();
+        let doc = s.active().unwrap().doc.clone();
+        let before = past(&s);
+        let err = s.execute("paint.outlineFill", fill(json!({"newLayer": true}))).unwrap_err();
+        assert!(err.to_string().contains(label), "{err}");
+        assert_eq!(past(&s), before);
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    }
+}
+
 /// The whole 20x20 canvas.
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
 
