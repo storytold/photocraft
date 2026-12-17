@@ -61,7 +61,7 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
 }
 
 /// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
+/// no rows for either yet (#25169 brings the flyout rows, #25170 the keys used
 /// inside a workspace), so these two categories are empty. The panel toggles and the commands that
 /// open a workspace stay under Application Menus, in the menu that lists them.
 const PANEL_ROWS: [&str; 0] = [];
@@ -103,13 +103,20 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
 }
 
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
-/// menus, the panel commands, the tools, and the full-window workspaces.
+/// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
+/// after itself and says where the search field searches (#14315).
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
+            .heading(tl!("Application Menu Command"))
+            .search_hint(tl!("Search in Application Menus")),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
+            .heading(tl!("Panel Menu Command"))
+            .search_hint(tl!("Search in Panel Menus")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
+            .heading(tl!("Taskspace Command"))
+            .search_hint(tl!("Search in Taskspaces")),
     ]
 }
 
@@ -624,7 +631,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options() -> Options {
+fn options(platform: Platform) -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -643,7 +650,7 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(command_key));
+        o.accept = Some(Box::new(move |def, binding| command_key(def, binding, platform)));
         o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
@@ -654,9 +661,9 @@ fn options() -> Options {
 
 /// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
 /// Ctrl or an F-key ([`menu_command_key`]).
-fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+fn command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     tool_key(def, binding)?;
-    menu_command_key(def, binding)
+    menu_command_key(def, binding, platform)
 }
 
 /// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
@@ -684,7 +691,7 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
-pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
     let chord = binding.trigger.chord;
     let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
@@ -695,7 +702,7 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
     {
         return Ok(());
     }
-    let key = binding.trigger.display(Platform::current());
+    let key = binding.trigger.display(platform);
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
@@ -726,7 +733,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let session_id = session.id;
     let rows = crate::menus::base_rows(app);
     let panel_rows = panel_menu_rows(app, ui.ctx());
-    let options = options();
+    let options = options(session.keymap.platform());
     let builtins = builtins();
     let ShortcutsSession {
         id: _,
@@ -1820,7 +1827,7 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
-    let options = options();
+    let options = options(session.keymap.platform());
     let builtins = builtins();
     let mut out = Err("the dialog drew no pass".to_owned());
     crate::testing::run_ui(ctx, Default::default(), |ui| {
