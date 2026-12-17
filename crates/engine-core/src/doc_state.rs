@@ -49,6 +49,10 @@ pub struct DocState {
     damage_log: std::collections::VecDeque<(u64, u64, Option<photocraft_geom::Rect>)>,
     /// Coalescing key of the latest history step (see [`Session::execute`]'s `coalesce` param).
     pub coalesce: Option<String>,
+    /// Unique among all documents this session opened and never reused, unlike `doc.id`, which a
+    /// later document can take once this one closes. Lets a handle to a document (a script's
+    /// `Document`) tell its own document from a newer one. 0 until the session admits it.
+    pub serial: u64,
     /// The open type editing session's changes inside its one history state, for Undo and Redo
     /// while it is open (`type.editStep`, #16374). Not history.
     pub type_steps: crate::type_edit_steps::TypeSteps,
@@ -263,6 +267,7 @@ impl DocState {
             damage_span: None,
             damage_log: Default::default(),
             coalesce: None,
+            serial: 0,
             type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
