@@ -88,7 +88,7 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     doc["file"] = json!(file.to_string_lossy());
     // Drop per-session noise.
     if let Value::Object(m) = &mut doc {
-        for k in ["history", "canUndo", "canRedo", "revision"] {
+        for k in ["history", "historySelection", "canUndo", "canRedo", "revision"] {
             m.remove(k);
         }
     }
