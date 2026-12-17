@@ -1155,6 +1155,8 @@ mod transform_selection_rules_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod saved_history_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;

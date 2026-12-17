@@ -1084,6 +1084,13 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Save the undo history in `.pcraft` documents, so it is still there when the document is
+    /// opened again (#6053). The file then keeps what earlier steps removed. Off: saves write no
+    /// history.
+    pub save_history_in_document: bool,
+    /// Most bytes, in MB (uncompressed), that a saved history may add to a document: the newest
+    /// states that fit are saved.
+    pub history_in_document_mb: u32,
 }
 
 impl Performance {
@@ -1121,6 +1128,11 @@ impl Performance {
             }
             None => pref,
         }
+    }
+
+    /// [`Self::history_in_document_mb`] in bytes.
+    pub fn history_in_document_bytes(&self) -> u64 {
+        u64::from(self.history_in_document_mb).saturating_mul(1 << 20)
     }
 
     /// The byte limit History enforces now: none (only History States) while the scratch disk
@@ -1168,6 +1180,8 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            save_history_in_document: false,
+            history_in_document_mb: 1024,
         }
     }
 }

@@ -2465,7 +2465,7 @@ pub(super) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &
 fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = copy_to_save(app)?;
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let suggested = suggested_copy_name(&doc.name, has_file, app.session.prefs().file_handling.copy_suffix());
     // The copy is of the document as it was when asked.
@@ -2501,6 +2501,13 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
         app.session.journal.push(("file.saveACopy".into(), step));
         Ok(r)
     })
+}
+
+/// The active document as Save a Copy writes it: as every save writes it, so with Save History
+/// in Document on a `.pcraft` copy keeps the undo history (#6053).
+pub(crate) fn copy_to_save(app: &PhotocraftApp) -> Result<std::sync::Arc<photocraft_doc::Document>, String> {
+    let st = app.session.active().ok_or("no document")?;
+    Ok(app.session.active_index().and_then(|i| app.session.document_to_save(i)).unwrap_or_else(|| st.doc.clone()))
 }
 
 /// Writes `doc` to `path` as a copy (Save a Copy, and its replayed action step): the document's

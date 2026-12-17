@@ -564,11 +564,12 @@ impl PhotocraftApp {
             let path = params.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("Save a Copy needs a `path`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
             crate::type_tool::commit_before_reading(self);
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let doc = crate::view_cmds::copy_to_save(self)?;
             // A step with Alpha Channels off (`file.saveACopy`'s `alphaChannels: false`) leaves the alpha channels
-            // and the Quick Mask out of the copy, as the command does (#19865).
+            // and the Quick Mask out of the copy, as the command does (#19865), with the saved history that holds them.
             if params.get("alphaChannels").and_then(Value::as_bool) == Some(false) {
                 let mut copy = (*doc).clone();
+                copy.saved_history = None;
                 let tiff_layers = choices.apply(self.save_settings()).tiff_layers;
                 photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut copy, path, tiff_layers);
                 return crate::view_cmds::write_copy(self, &copy, path, choices);
@@ -678,8 +679,9 @@ impl PhotocraftApp {
         let st = self.session.active().ok_or("no document")?;
         ensure_memory_to_save(&st.doc, &path)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
+        let to_save = self.session.active_index().and_then(|i| self.session.document_to_save(i)).unwrap_or_else(|| st.doc.clone());
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, &path, settings)?;
+        let (bytes, warnings) = export(&to_save, &path, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
@@ -956,8 +958,9 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or_else(no_document)?;
         ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
+        let to_save = self.session.active_index().and_then(|i| self.session.document_to_save(i)).unwrap_or_else(|| state.doc.clone());
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
-        let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
+        let (bytes, warnings) = export(&to_save, &target, &settings).map_err(EngineError::Other)?;
         let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
             code: AutomationErrorCode::PathNotAuthorized,
             message: "automation write authority is not configured".into(),

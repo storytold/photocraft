@@ -23,7 +23,7 @@ mod dispatch;
 mod options;
 
 pub(crate) use arrange::{document_area_laid_out, document_is_floating};
-pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
+pub(crate) use dialogs::{DATA_SETS, copy_to_save, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
 pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, show_dashed};

@@ -696,6 +696,39 @@ impl History {
         self.undo.len()
     }
 
+    /// The past states, oldest first (what a save with history writes, #6053).
+    pub fn past_states(&self) -> impl DoubleEndedIterator<Item = &HistoryState> + ExactSizeIterator {
+        self.undo.iter()
+    }
+
+    /// Label and layers of the current state.
+    pub fn current(&self) -> (&str, &LayerTarget) {
+        (&self.current_label, &self.current_layers)
+    }
+
+    /// Replace the history with `past` (oldest first) leading up to a current document made by
+    /// step `label` with `layers` targeted, as when a document opens with its saved history.
+    /// There is nothing to redo. Only the newest [`History::max_states`] states are kept; the
+    /// caller trims to the byte budget. Every state, the current one included, gets a fresh id
+    /// ([`HistoryState::id`] in `past` is ignored), so no id names an earlier state.
+    pub fn restore(&mut self, past: Vec<HistoryState>, label: impl Into<String>, layers: LayerTarget) {
+        self.clear();
+        let skip = past.len().saturating_sub(self.max_states);
+        self.undo = past
+            .into_iter()
+            .skip(skip)
+            .map(|mut s| {
+                s.id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1);
+                s
+            })
+            .collect();
+        self.current_id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.current_label = label.into();
+        self.current_layers = layers;
+    }
+
     /// Rename the current step (e.g. after folding several steps into one with [`Self::purge_last`]).
     pub fn set_current_label(&mut self, label: impl Into<String>) {
         self.changed();

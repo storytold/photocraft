@@ -732,6 +732,10 @@ impl ColorState {
     /// `preserve` (keep the embedded profile, or leave an untagged file as is), `convert` to the
     /// working space, `discard` the embedded profile, or `assignWorking` (untagged files).
     pub fn resolve_open(&self, doc: &mut Document, action: &str) -> Result<()> {
+        drop_history_on_colour_change(doc, |doc| self.resolve_open_colour(doc, action))
+    }
+
+    fn resolve_open_colour(&self, doc: &mut Document, action: &str) -> Result<()> {
         match action {
             "preserve" | "useEmbedded" => Ok(()),
             // An untagged document already lives in the working space, so converting it to that
@@ -2154,6 +2158,19 @@ fn profile_mismatch(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+/// Runs `step`, a colour step on a document being opened (the Color Settings policy or the
+/// answer to the profile prompt). A saved history (#6053) leads to the document as it was saved:
+/// one converted or stripped of its profile on the way in no longer follows from those states, so
+/// the history is dropped.
+fn drop_history_on_colour_change<R>(doc: &mut Document, step: impl FnOnce(&mut Document) -> R) -> R {
+    let colour = doc.saved_history.is_some().then(|| (doc.icc_profile.clone(), doc.mode, doc.depth));
+    let r = step(doc);
+    if colour.is_some_and(|c| c != (doc.icc_profile.clone(), doc.mode, doc.depth)) {
+        doc.saved_history = None;
+    }
+    r
+}
+
 /// Colour management on a session: its [`ColorState`] (a session slot of this module) and opening
 /// documents under the Color Settings policy.
 pub trait ColorExt {
@@ -2175,7 +2192,8 @@ impl ColorExt for Session {
         self.slot_or_default_mut::<ColorState>()
     }
     fn open_document(&mut self, mut doc: Document, path: Option<String>) -> (usize, Value) {
-        let report = self.color().open_policy(&mut doc, self.prefs().file_handling.ignore_exif_profile_tag);
+        let ignore_exif = self.prefs().file_handling.ignore_exif_profile_tag;
+        let report = drop_history_on_colour_change(&mut doc, |doc| self.color().open_policy(doc, ignore_exif));
         let i = self.add_document(doc, path);
         if let Some(st) = self.active_mut() {
             crate::fx_view_cmds::collapse_all(st);
@@ -2564,6 +2582,27 @@ mod settings_tests {
 
     // The Blend Text Colors Using Gamma test is `tests/text_gamma.rs`: it changes the
     // process-wide text gamma, which would race every unit test here that composites type.
+
+    #[test]
+    fn a_profile_prompt_answer_that_changes_the_colour_drops_the_saved_history() {
+        // #6053: the prompt path applies its answer before add_document restores the history,
+        // so the answer must drop a history it no longer follows from, as the policy path does.
+        let s = crate::session();
+        let with_history = || {
+            let mut d = tagged("adobe-rgb-compat");
+            d.saved_history = Some(std::sync::Arc::new(photocraft_doc::SavedHistory { current_label: "Open".into(), ..Default::default() }));
+            d
+        };
+        for (action, kept) in [("preserve", true), ("useEmbedded", true), ("convert", false), ("discard", false), ("assignWorking", false)] {
+            let mut d = with_history();
+            s.color().resolve_open(&mut d, action).unwrap();
+            assert_eq!(d.saved_history.is_some(), kept, "{action}");
+        }
+        // A refused answer changes nothing, the history included.
+        let mut d = with_history();
+        assert!(s.color().resolve_open(&mut d, "explode").is_err());
+        assert!(d.saved_history.is_some());
+    }
 
     #[test]
     fn open_question_asks_only_when_set_and_resolve_open_applies_each_answer() {
