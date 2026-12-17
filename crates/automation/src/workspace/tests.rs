@@ -1563,6 +1563,14 @@ fn svg_update_keeps_inline_and_builtin_smart_filters_working() {
 
 /// Distinguish filesystem parameters from descriptions of inline vector paths.
 fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
+    // These commands use presetPath for an in-memory row of preset names.
+    // Remove only that field and its description before checking for other paths.
+    let params = if matches!(id, "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit")
+    {
+        params.replace("\"presetPath\":[names]? (exact row path)", "")
+    } else {
+        params.to_owned()
+    };
     // These commands return settings, installed-profile or saved preset set paths; they do not
     // accept a host filesystem path as an automation input.
     if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list") {
@@ -1640,6 +1648,17 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
         return false;
     }
     params.to_ascii_lowercase().contains("path")
+}
+
+#[test]
+fn inline_preset_row_paths_do_not_hide_filesystem_parameters() {
+    for id in ["gradient.presets.select", "gradient.presets.apply", "gradient.presets.edit", "pattern.presets.edit", "style.presets.edit"] {
+        let inline = r#""presetPath":[names]? (exact row path)"#;
+        assert!(!documents_filesystem_path_params(id, inline), "{id}");
+        let with_file = format!(r#"{inline},"filePath":string"#);
+        assert!(documents_filesystem_path_params(id, &with_file), "{id}");
+    }
+    assert!(documents_filesystem_path_params("other.command", r#""presetPath":[names]? (exact row path)"#));
 }
 
 #[test]

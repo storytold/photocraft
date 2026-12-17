@@ -367,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            params: r##"{"path":".grd file"?, "presets":[string | [name] | [parent, subgroup, name]]? (legacy names, top-level names, or exact subgroup paths), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_grd,
             journal: false,
@@ -378,12 +378,6 @@ pub fn specs() -> Vec<CommandSpec> {
 // ------------------------------------------------------------------ gradients (.grd)
 
 const EXPORT_GRD: &str = "gradient.presets.exportGrd";
-
-fn selected_names<'a>(p: &'a Value, key: &str) -> Result<std::collections::BTreeSet<&'a str>> {
-    let Some(value) = p.get(key) else { return Ok(Default::default()) };
-    let invalid = || bad(EXPORT_GRD, format!("`{key}` must be an array of non-empty names"));
-    value.as_array().ok_or_else(invalid)?.iter().map(|entry| gradient_selection_name(entry).ok_or_else(invalid)).collect()
-}
 
 fn gradient_selection_name(value: &Value) -> Option<&str> {
     value.as_str().filter(|name| !name.trim().is_empty())
@@ -404,6 +398,24 @@ fn selected_gradient_groups(p: &Value) -> Result<std::collections::BTreeSet<Vec<
         .collect()
 }
 
+/// Preset selectors may be legacy names or exact row paths.
+fn selected_gradient_presets(p: &Value) -> Result<std::collections::BTreeSet<(bool, Vec<&str>)>> {
+    let Some(value) = p.get("presets") else { return Ok(Default::default()) };
+    let invalid = || bad(EXPORT_GRD, "`presets` must contain names or preset paths");
+    value
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|entry| match entry {
+            Value::String(name) if !name.trim().is_empty() => Ok((false, vec![name.as_str()])),
+            Value::Array(path) if matches!(path.len(), 1 | 3) => {
+                path.iter().map(|part| gradient_selection_name(part).ok_or_else(invalid)).collect::<Result<Vec<_>>>().map(|parts| (true, parts))
+            }
+            _ => Err(invalid()),
+        })
+        .collect()
+}
+
 fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::presets::gradients::StopColor;
     use craft_psd::grd::{GrdColor, GrdGradient, GrdStop};
@@ -414,9 +426,8 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(EXPORT_GRD, "`path` must be a non-empty string")),
     };
     let groups = selected_gradient_groups(p)?;
-    let presets = selected_names(p, "presets")?;
     let mut missing_groups = groups.clone();
-    let mut missing_presets = presets.clone();
+    let mut missing_presets = selected_gradient_presets(p)?;
     let mut gradients = Vec::new();
     let mut folders = Vec::new();
     // The library in drawing order (a group's subgroups before its own presets, as `Group::all_items`), each preset
@@ -431,12 +442,14 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         entries.extend(group.items.iter().map(|preset| (vec![group.name.as_str()], preset)));
     }
-    // A preset named in `presets` is the first one of that name in drawing order, as `find` picks it.
-    let mut named = std::collections::BTreeSet::new();
     for (base, preset) in entries {
         {
             let name = preset.name.as_str();
-            missing_presets.remove(name);
+            let mut row_path = base.clone();
+            row_path.push(name);
+            // Consume each selector at its first match, even when another selector or group also selects this item.
+            let legacy = missing_presets.remove(&(false, vec![name]));
+            let exact = if base.len() == 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
             let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.
@@ -445,7 +458,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
                 missing_groups.remove(prefix);
                 group_selected |= groups.contains(prefix);
             }
-            if !group_selected && !(presets.contains(name) && named.insert(name)) {
+            if !group_selected && !exact && !legacy {
                 continue;
             }
             let stops = preset
