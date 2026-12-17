@@ -49,7 +49,7 @@ fn glow_fx(technique: GlowTechnique, source: GlowSource) -> Glow {
 }
 
 fn stroke_fx(size: f32, position: StrokePosition) -> Effect {
-    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false })
+    Effect::Stroke(StrokeFx { common: common(), size, position, paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)), overprint: false, fill: Default::default() })
 }
 
 fn bevel(technique: BevelTechnique, texture: Option<BevelTexture>) -> Effect {
@@ -227,6 +227,7 @@ fn non_local_effects_rebuild_after_a_move() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient::default()),
         overprint: false,
+        fill: Default::default(),
     });
     let stacks = [
         ("precise glow", Effect::OuterGlow(glow_fx(GlowTechnique::Precise, GlowSource::Edge))),

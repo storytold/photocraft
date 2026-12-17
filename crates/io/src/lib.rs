@@ -50,6 +50,7 @@ pub mod export_estimate;
 mod exr_native;
 pub mod exr_parts;
 mod flat;
+mod generative_map;
 pub mod gradient_bake;
 pub mod guides_map;
 mod png_size;
@@ -96,7 +97,7 @@ pub mod vector_preview;
 mod xcf;
 
 use craft_psd::{PsdError, PsdFile};
-pub use export_estimate::estimate_export_bytes;
+pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
 use photocraft_codecs::{CodecError, EncodeOptions};
 pub use photocraft_codecs::{DdsCompression, DdsOptions, DpxBits};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
