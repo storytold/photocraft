@@ -130,8 +130,8 @@ fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
     let id = pending(&h);
     assert_eq!(
         h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"],
-        true,
-        "reset warnings restores the existing checked-box convention"
+        false,
+        "the Full Screen notice starts unchecked after reset"
     );
 }
 
@@ -140,6 +140,7 @@ fn only_confirmed_dont_show_again_suppresses_later_toolbar_notices() {
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
     click(&mut h, Modifiers::NONE);
     let id = pending(&h);
+    assert_eq!(h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"], false);
     assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog":id,"field":"skip","value":true}))["ok"], true);
     assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
     h.run_steps(4);
@@ -203,4 +204,29 @@ fn explicit_menu_automation_returns_an_answerable_prompt_without_waiting() {
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
     assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
+}
+
+#[test]
+fn view_menu_selection_waits_for_confirmation() {
+    use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
+    use egui::accesskit::Role;
+
+    let app = app(ScreenMode::Standard, false);
+    let ctx = app.ctx().clone();
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
+    let mut h = app_harness(app);
+    h.get_by_role_and_label(Role::MenuItem, "View").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, "Screen Mode").click();
+    h.run_steps(4);
+    h.get_by_label("Full Screen Mode").click();
+    h.run_steps(4);
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
 }
