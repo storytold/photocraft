@@ -64,17 +64,22 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, Label> {
     let st = app.session.active().ok_or_else(none)?;
     let history = &st.history;
     let past = history.past_len();
-    let default = history.row_id(past).ok_or_else(none)?.to_string();
+    // The History panel leaves out the states a Type Mask being typed holds and shows the state before them as current.
+    let held = crate::type_tool::typing_mask_rows(app, st);
+    let current = past.checked_sub(held).ok_or_else(none)?;
+    let default = history.row_id(current).ok_or_else(none)?.to_string();
     let labels = history.entries().into_iter().chain(history.redo_labels().map(str::to_owned));
     let rows: Vec<_> = history
         .row_ids()
         .zip(labels)
         .enumerate()
-        .map(|(index, (id, name))| {
-            let position = (index + 1).to_string();
+        .filter(|(index, _)| !(*index <= past && index + held > past))
+        .enumerate()
+        .map(|(shown, (index, (id, name)))| {
+            let position = (shown + 1).to_string();
             let name = crate::panels::history::step_text(&name);
             let label = crate::i18n::fmt(
-                if index == past { tl!("{position}. {name} (Current)") } else { tl!("{position}. {name}") },
+                if index == current { tl!("{position}. {name} (Current)") } else { tl!("{position}. {name}") },
                 &[("position", &position), ("name", &name)],
             );
             (id.to_string(), Label::from(label))
@@ -122,7 +127,9 @@ pub(super) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 
 pub(super) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let outcome = selected_row(app, &result).map_err(|e| e.as_str().to_owned()).and_then(|row| {
-        if app.session.active().is_some_and(|st| row == st.history.past_len()) {
+        // While a Type Mask is typed the shown current row is the state before it, which the command would not copy.
+        let held = app.session.active().map_or(0, |st| crate::type_tool::typing_mask_rows(app, st));
+        if held == 0 && app.session.active().is_some_and(|st| row == st.history.past_len()) {
             // Dispatch settles any floating pixels before it resolves the current state.
             app.run("history.newDocument", json!({}))
         } else {
