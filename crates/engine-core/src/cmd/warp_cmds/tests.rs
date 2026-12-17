@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_algo::warp::warp_mesh_surface_with;
 
 #[test]
 fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_layer_did() {
@@ -597,4 +598,24 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let ctl = Interrupt::cancel_only(&|| true);
     let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+}
+
+#[test]
+fn composite_warp_matches_the_existing_composite_and_obeys_cancel() {
+    let r = Rect::new(0, 0, 2, 1);
+    let mut base = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    base.write_region(r, &[0.2, 0.4, 0.6, 1.0, 0.5, 0.2, 0.1, 0.4]);
+    let mut top = Surface::new(base.format());
+    top.write_region(r, &[0.8, 0.1, 0.3, 0.5, 0.1, 0.8, 0.4, 1.0]);
+    let mut expected = base.clone();
+    crate::transform_cmds::composite_over(&mut expected, &top);
+    let mut actual = base.clone();
+    crate::transform_cmds::composite_over_checked(&mut actual, &top, &Interrupt::NONE).unwrap();
+    assert_eq!(actual.read_region(r), expected.read_region(r));
+    let mut cancelled_result = base.clone();
+    assert!(matches!(
+        crate::transform_cmds::composite_over_checked(&mut cancelled_result, &top, &Interrupt::cancel_only(&|| true)),
+        Err(EngineError::Cancelled)
+    ));
+    assert_eq!(cancelled_result.read_region(r), base.read_region(r));
 }

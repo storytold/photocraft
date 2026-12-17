@@ -1330,3 +1330,45 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         assert_eq!(commands, ["filter.blur.gaussianBlur", id], "{id}: added as a smart filter, as from the menu");
     }
 }
+
+#[test]
+fn linked_mask_refusal_discards_the_successful_pixel_step() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut s = masked_session(8, &[(20, 24)]);
+    let state = s.active().unwrap();
+    let id = state.active_layer.unwrap();
+    assert!(state.doc.layer(id).unwrap().mask.as_ref().unwrap().linked);
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+    let pixels_done = Arc::new(AtomicBool::new(false));
+    let mask_called = Arc::new(AtomicBool::new(false));
+    let (pixel_step, mask_step) = (pixels_done.clone(), pixels_done.clone());
+    let mask_seen = mask_called.clone();
+    let result = run_on_layer(
+        &mut s,
+        PERSPECTIVE,
+        "Perspective Warp",
+        &json!({}),
+        true,
+        Box::new(move |surf, _, _, _| {
+            let mut changed = surf.clone();
+            changed.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+            assert_ne!(changed.pixel(0, 0), surf.pixel(0, 0));
+            pixel_step.store(true, Ordering::Relaxed);
+            Ok(Some(changed))
+        }),
+        Some(Box::new(move |_, _, _| {
+            assert!(mask_step.load(Ordering::Relaxed));
+            mask_seen.store(true, Ordering::Relaxed);
+            Err(photocraft_raster::AllocationError::SizeOverflow.into())
+        })),
+        None,
+        |v| v,
+    );
+    assert!(matches!(result, Err(EngineError::Other(ref message)) if message.contains("not enough memory")));
+    assert!(mask_called.load(Ordering::Relaxed));
+    let after = s.active().unwrap();
+    assert!(after.doc == before);
+    assert_eq!(after.history.past_len(), history);
+}

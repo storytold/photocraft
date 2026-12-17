@@ -16,7 +16,7 @@ use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
 use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
-use photocraft_algo::warp::{Fold, warp_mesh_gray_ctl, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartFilter};
 use photocraft_geom::Rect;
@@ -255,17 +255,17 @@ pub fn puppet_surface_with(surf: &Surface, w: &PuppetWarp, interp: Interp, ctl: 
 
 /// Perspective-warps a surface's content.
 pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Surface {
-    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).unwrap_or_else(|| surf.clone())
+    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| surf.clone())
 }
 
 /// [`perspective_surface`], checking `ctl` per destination tile; `None` once it is cancelled.
-pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Result<Option<Surface>> {
     let b = surf.content_bounds();
     if PerspectiveMap::is_identity(planes) || b.is_empty() {
-        return Some(surf.clone());
+        return Ok(Some(surf.clone()));
     }
-    let Some(m) = PerspectiveMap::new(planes) else { return Some(surf.clone()) };
-    warp_mesh_surface_with(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, ctl)
+    let Some(m) = PerspectiveMap::new(planes) else { return Ok(Some(surf.clone())) };
+    Ok(warp_mesh_surface_checked(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, Outline::Antialiased, ctl)?)
 }
 
 /// Smart-filter hook: re-applies a stored Liquify / Puppet / Perspective Warp to a rendered
@@ -303,7 +303,7 @@ pub fn apply_to_surface_with(id: &str, params: &Value, surf: &Surface, canvas: R
         }
         PERSPECTIVE | PERSPECTIVE_SMART => {
             let planes = perspective_params(id, params).ok()?;
-            Some(perspective_surface_with(surf, &planes, interp(params), ctl).ok_or(EngineError::Cancelled))
+            Some(perspective_surface_with(surf, &planes, interp(params), ctl).and_then(|s| s.ok_or(EngineError::Cancelled)))
         }
         _ => None,
     }
@@ -677,7 +677,7 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // the whole layer, and the reference application ignores the selection here.
     let mask_fn: MaskFn = Some(Box::new(move |m, _, ctl| {
         let Some(map) = &map else { return Ok(m.clone()) };
-        warp_mesh_gray_ctl(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled)
+        warp_mesh_gray_checked(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl)?.ok_or(EngineError::Cancelled)
     }));
     let warped = planes.clone();
     let name = cmd.to_owned();
@@ -688,7 +688,7 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         p,
         true,
         Box::new(move |surf, _, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
+            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
         }),
         mask_fn,
         None,
