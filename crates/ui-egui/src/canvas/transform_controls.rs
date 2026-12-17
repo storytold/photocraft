@@ -15,10 +15,10 @@ use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 /// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
-    if !app.ui.view.shows(app.ui.view.show.layer_edges) {
+    let st = app.session.documents().get(idx)?;
+    if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
         return None;
     }
-    let st = app.session.documents().get(idx)?;
     let mut path = BezPath::new();
     for &id in st.selected_layers() {
         if st.doc.is_background(id) {
@@ -81,6 +81,8 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && app.ui.transform.is_none()
         && !app.canvas_tools.mover.dragging()
         && (pressed || !crate::shape_controls::editing(app))
+        // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
+        && !crate::blur_pins::gallery_open(app)
 }
 
 fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {

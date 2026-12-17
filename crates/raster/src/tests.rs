@@ -1031,9 +1031,9 @@ fn translated_stores_no_tiles_of_only_the_default_pixel() {
     for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::GRAY8] {
         for default in [0.0, 0.25] {
             let mut s = Surface::with_default(fmt, &vec![default; fmt.channels()]);
-            s.fill_rect(Rect::new(0, 0, 300, 300), &vec![1.0; fmt.channels()]);
-            s.fill_rect(Rect::new(2000, 1000, 2300, 1300), &vec![0.5; fmt.channels()]);
-            let all = Rect::new(-600, -600, 3000, 2000);
+            s.fill_rect(Rect::new(0, 0, 200, 200), &vec![1.0; fmt.channels()]);
+            s.fill_rect(Rect::new(600, 300, 800, 500), &vec![0.5; fmt.channels()]);
+            let all = Rect::new(-300, -300, 1050, 750);
             let mut t = s.clone();
             for (dx, dy) in [(100, 56), (-100, -56), (10, 7), (-3, 40), (130, -90), (-137, 43)] {
                 let moved = t.translated(dx, dy, t.content_bounds());
@@ -1644,6 +1644,9 @@ fn convert_region_into_advances_the_generation_only_when_it_adds_tiles() {
 
 #[test]
 fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    // The proof reads as None while any tile in the process is unreadable, so this must not run
+    // alongside the spill tests that fail a tile on purpose (#24481).
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let r = Rect::new(-8, 3, 300, 280);
     let mut surface = Surface::new(PixelFormat::GRAY8);
     surface.fill_rect(r, &[1.0]);

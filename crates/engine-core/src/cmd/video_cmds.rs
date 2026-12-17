@@ -106,6 +106,12 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document".into())
 }
 
+/// Render Video needs a layer other than the Background, in any mode and depth (#18258).
+fn render_video_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document")?;
+    if d.doc.layers.iter().any(|l| !d.doc.is_background(l.id)) { Ok(()) } else { Err(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY.into()) }
+}
+
 /// Grow the timeline to at least `frames` frames (never shrink it). Only a work area that reached
 /// the old end follows the new end; a narrowed one stays where the user put it (#4170).
 fn grow_duration(t: &mut Timeline, frames: usize) {
@@ -576,7 +582,8 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 /// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
 /// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
 /// footage becomes the file's frame, and so does the frame shown unless it was painted on (only
-/// Restore Frame and Restore All Frames discard paint). Every other frame keeps its footage and
+/// Restore Frame and Restore All Frames discard paint). On a layer saved before footage frames
+/// were stored, the frame shown stays, as it may be painted. Every other frame keeps its footage and
 /// its edits. A file that no longer reaches the frame is an error and changes nothing.
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let (src, fmt) = {
@@ -607,14 +614,15 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         // A layer saved before footage frames were stored has no footage stack, and what it shows
         // may be painted. Its footage is the file's frames, not its painted ones, so Restore Frame
         // can still discard paint on the other frames. Nothing says what its frame at the
-        // playhead was before, so that one is taken as unpainted.
+        // playhead was before, so that one may be painted: it stays as shown, and Restore Frame
+        // brings the new footage.
         let legacy = v.original_frames.is_none();
         let n = v.frames.len();
         let original = v.original_frames.get_or_insert_with(|| (0..n).map(|i| frames.get(i).cloned().unwrap_or_else(|| blank_of(fmt))).collect());
         let fresh = frames.swap_remove(at);
         // Paint on the frame stays: the shown frame follows the file only while it is still the
         // footage. Restore Frame and Show Altered Video off then show the new file frame.
-        let unpainted = legacy || original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));
+        let unpainted = !legacy && original.get(at).is_none_or(|footage| v.frames.get(at) == Some(footage));
         if let Some(footage) = original.get_mut(at) {
             *footage = fresh.clone();
         }
@@ -657,7 +665,7 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 *surf = f;
             }
             above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::Above;
+            place = crate::layer_place::Place::AboveNew;
         }
         *active = above;
         Ok(())
@@ -952,7 +960,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
-            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], has_doc, |s, p| render_video(s, p))
+            ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], render_video_enabled, |s, p| render_video(s, p))
         },
     ]
 }
@@ -965,3 +973,7 @@ mod tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_enabled_tests.rs"]
+mod render_video_enabled_tests;

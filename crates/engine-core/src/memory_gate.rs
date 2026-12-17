@@ -189,19 +189,21 @@ pub(crate) fn smart_render_need(bytes: &[u8]) -> u64 {
     source_pixels(bytes).saturating_mul(SMART_RENDER_BYTES_PER_PX.saturating_add(layers))
 }
 
-/// The existing resampled-layer forecast, before counting distinct Smart sources.
+/// The resampled-layer forecast, before counting distinct Smart sources.
+/// Generative variations are charged whole; ordinary layer pixels and masks are capped at the canvas.
 /// Kept separate so a positive-noise intermediate can credit precisely the layer
 /// allocation this estimate already assigns to it.
-pub(crate) fn image_size_surface_need(doc: &Document, nw: u32, nh: u32) -> impl Fn(usize) -> u64 + use<> {
+pub(crate) fn image_size_surface_need(doc: &Document, nw: u32, nh: u32) -> impl Fn(usize, bool) -> u64 + use<> {
     let bpp = doc.pixel_format().bytes_per_pixel().max(1) as u64;
     let old_px = (u64::from(doc.size.width) * u64::from(doc.size.height)).max(1);
     let new_px = u64::from(nw) * u64::from(nh);
     let canvas_bytes = new_px.saturating_mul(bpp);
     let tile_bytes = (TILE_SIZE as u64) * (TILE_SIZE as u64) * bpp;
-    move |tiles| {
+    move |tiles, whole| {
         let old = (tiles as u64).saturating_mul(tile_bytes);
         let scaled = (old as u128 * u128::from(new_px) / u128::from(old_px)).min(u128::from(u64::MAX)) as u64;
-        scaled.max(tile_bytes.min(canvas_bytes)).min(canvas_bytes)
+        let at_least_one_tile = scaled.max(tile_bytes.min(canvas_bytes));
+        if whole { at_least_one_tile } else { at_least_one_tile.min(canvas_bytes) }
     }
 }
 
@@ -214,10 +216,15 @@ pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
     let mut seen = std::collections::HashSet::new();
     for (_, _, layer) in doc.walk() {
         if let Some(s) = layer.surface() {
-            need = need.saturating_add(resized(s.tile_count()));
+            need = need.saturating_add(resized(s.tile_count(), false));
+        }
+        // A generative layer's variations are resized with it, each to a surface of its own
+        // (#17243), whole: pixels past the canvas are scaled too, so they aren't capped at it.
+        for v in layer.generative.iter().flat_map(|g| &g.variations) {
+            need = need.saturating_add(resized(v.tile_count(), true));
         }
         if let Some(m) = &layer.mask {
-            need = need.saturating_add(resized(m.surface.tile_count()));
+            need = need.saturating_add(resized(m.surface.tile_count(), false));
         }
         if let LayerContent::Smart(so) = &layer.content {
             let embedded = match &so.source {
@@ -237,6 +244,49 @@ pub(crate) fn image_size_need(doc: &Document, nw: u32, nh: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #17243: Image Size resizes a generative layer's variations as well as the pixels it shows,
+    /// each to a surface of its own, so they are charged too.
+    #[test]
+    fn image_size_counts_generative_variations() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_doc::{Generative, Layer, Size};
+        use photocraft_raster::Surface;
+        let mut doc = Document::new("g", Size::new(256, 256), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        let mut v = Surface::new(fmt);
+        v.fill_rect(photocraft_geom::Rect::new(0, 0, 256, 256), &[1.0, 0.0, 0.0, 1.0]);
+        let mut layer = Layer::raster("g", fmt);
+        *layer.surface_mut().expect("a raster layer") = v.clone();
+        doc.layers = vec![layer].into();
+        let plain = image_size_need(&doc, 512, 512);
+        doc.layers[0].generative = Some(std::sync::Arc::new(Generative::new("a cloud", vec![v; 8])));
+        let generative = image_size_need(&doc, 512, 512);
+        // Eight more surfaces of the new canvas, each at least as large as the one showing.
+        assert!(generative >= plain + 8 * 512 * 512 * 4, "{plain} vs {generative}");
+    }
+
+    /// #17243: a variation larger than the canvas is resized whole, so a resize charges all of
+    /// it, not one canvas of it.
+    #[test]
+    fn image_size_counts_variations_past_the_canvas() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_doc::{Generative, Layer, Size};
+        use photocraft_raster::Surface;
+        let mut doc = Document::new("g", Size::new(256, 256), ColorMode::Rgb, SampleType::U8);
+        let fmt = doc.pixel_format();
+        let mut v = Surface::new(fmt);
+        v.fill_rect(photocraft_geom::Rect::new(-128, -128, 384, 384), &[1.0, 0.0, 0.0, 1.0]);
+        let mut layer = Layer::raster("g", fmt);
+        layer.generative = Some(std::sync::Arc::new(Generative::new("a cloud", vec![v; 3])));
+        doc.layers = vec![layer].into();
+        let mut plain = doc.clone();
+        plain.layers[0].generative = None;
+        let added = image_size_need(&doc, 2048, 2048) - image_size_need(&plain, 2048, 2048);
+        // Each 512 × 512 variation is 8 times as wide and tall after the resize: 4096 × 4096 RGBA8
+        // pixels, four times the new canvas.
+        assert!(added >= 3 * 4096 * 4096 * 4, "{added}");
+    }
 
     #[test]
     fn megabytes_are_rounded_up_and_grouped() {

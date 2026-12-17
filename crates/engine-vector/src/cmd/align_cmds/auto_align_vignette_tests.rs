@@ -261,3 +261,21 @@ fn a_pixel_locked_reference_keeps_its_pixels() {
     assert!(r["warnings"].as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|m| m.contains("\"A\""))), "{r}");
     assert!(corners(&s, b) > dark * 1.1, "{r}");
 }
+
+/// Vignette Removal brightens a generative layer's variations as it brightens the pixels the
+/// layer shows, the reference's included, so showing a variation again doesn't take it back
+/// (#17243).
+#[test]
+fn vignette_removal_reaches_every_variation_of_a_generative_layer() {
+    let (mut s, ids) = pair(-0.5, (60, 40));
+    for id in ids {
+        super::tests::make_generative(&mut s, id);
+    }
+    s.execute("layer.select", json!({"layer": ids[0].0})).unwrap();
+    s.execute("layer.select", json!({"layer": ids[1].0, "mode": "add"})).unwrap();
+    let r = align(&mut s, json!({"projection": "auto", "vignetteRemoval": true}));
+    assert_eq!(r["warnings"], json!([]), "a falloff was removed: {r}");
+    for (i, id) in ids.into_iter().enumerate() {
+        assert!(super::tests::variations_match_what_it_shows(&s, id), "layer {i}'s variations were brightened too: {r}");
+    }
+}

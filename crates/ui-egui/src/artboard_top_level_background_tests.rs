@@ -11,9 +11,12 @@ use serde_json::json;
 
 use super::{doc_rect, uncovered};
 
+/// Whether `point` shows the pasteboard, in a 1:1 view of the canvas with a 40 px margin.
 fn in_pasteboard(doc: &Document, point: Point) -> bool {
-    let screen = Rect::from_min_max(pos2(-40.0, -40.0), pos2(340.0, 240.0));
-    let view = CanvasView::new(screen, Point::new(150.0, 100.0), 1.0);
+    let canvas = doc.bounds();
+    let (w, h) = (canvas.x1 as f32, canvas.y1 as f32);
+    let screen = Rect::from_min_max(pos2(-40.0, -40.0), pos2(w + 40.0, h + 40.0));
+    let view = CanvasView::new(screen, Point::new(f64::from(w) / 2.0, f64::from(h) / 2.0), 1.0);
     let pages: Vec<_> = doc.artboards().into_iter().map(|(_, _, board)| PageFrame::new(doc_rect(board.rect))).collect();
     let point = view.to_screen(point);
     Pasteboard::quads(&view, &pages, &uncovered(doc)).iter().any(|quad| Rect::from_points(quad).contains(point))
@@ -55,4 +58,24 @@ fn a_converted_background_shows_around_the_board_but_stops_at_the_canvas() {
 
     session.execute("layer.setProps", json!({"layer": layer.0, "visible": false})).unwrap();
     assert!(in_pasteboard(&session.active().unwrap().doc, around), "a hidden Background leaves the usual pasteboard");
+}
+
+#[test]
+fn a_deleted_board_past_the_background_leaves_the_pasteboard() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
+    // Layer > New > Artboard keeps the Background; boards past its edge grow the canvas.
+    session.execute("layer.new.artboard", json!({"rect": [320, 0, 150, 200]})).unwrap();
+    let second = session.execute("layer.new.artboard", json!({"rect": [490, 0, 150, 200]})).unwrap()["layer"].as_u64().unwrap();
+    let (on_background, on_first, on_second) = (Point::new(150.0, 100.0), Point::new(400.0, 100.0), Point::new(560.0, 100.0));
+    let doc = &session.active().unwrap().doc;
+    assert!(doc.background().is_some());
+    assert!(doc.bounds().x1 >= 640, "the canvas grew over both boards");
+    assert!(!in_pasteboard(doc, on_second));
+    session.execute("layer.delete", json!({"layer": second})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    assert!(in_pasteboard(doc, on_second), "the deleted board's area is pasteboard again");
+    assert!(!in_pasteboard(doc, on_background), "the Background still shows");
+    assert!(!in_pasteboard(doc, on_first));
+    assert!(in_pasteboard(doc, Point::new(900.0, 100.0)), "the grown canvas past the Background is pasteboard");
 }

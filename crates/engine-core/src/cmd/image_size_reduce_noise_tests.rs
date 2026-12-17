@@ -408,7 +408,7 @@ fn positive_noise_forecast_adds_only_the_uncredited_physical_input_and_packed_re
     let intermediate = resize_surface_in_canvas(original, 2.0, 2.0, Resample::PreserveDetails, doc.bounds());
     assert_eq!(intermediate.tile_count(), 1, "a 16 px resize still allocates one whole physical tile");
     let source_bytes = photocraft_raster::stored_tiles_bytes(source_tiles as u64, &original.format());
-    let credit = crate::memory_gate::image_size_surface_need(doc, 16, 16)(original.tile_count());
+    let credit = crate::memory_gate::image_size_surface_need(doc, 16, 16)(original.tile_count(), false);
     assert_eq!(credit, crate::memory_gate::image_size_need(doc, 16, 16));
     assert!(source_bytes > credit, "the dense-canvas estimate credits only the small canvas, not a whole tile");
     let worker = photocraft_algo::resize_noise::workspace_bytes(source_tiles, output_tiles, original.format()).unwrap();
@@ -418,4 +418,28 @@ fn positive_noise_forecast_adds_only_the_uncredited_physical_input_and_packed_re
     let peak = image_size_noise_peak(doc, 16, 16).unwrap();
     assert_eq!(peak.worker_bytes, worker, "do not change the existing worker cap");
     assert_eq!(credit + peak.forecast_extra, source_bytes + worker as u64 + packed, "do not charge the baseline credit twice");
+}
+
+#[test]
+fn positive_noise_resizes_stored_variations_like_displayed_pixels() {
+    let mut session = session("rgb", 8);
+    let original = surface(&session).clone();
+    let canvas = session.active().unwrap().doc.bounds();
+    let bounds = Rect::new(0, 0, 16, 16);
+    session
+        .edit("synthetic variations", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("authored checker", vec![original.clone()])));
+            Ok(())
+        })
+        .unwrap();
+
+    resize(&mut session, "preserveDetails", 16, Some(json!(100)));
+    let state = session.active().unwrap();
+    let stored = &state.doc.layer(state.active_layer.unwrap()).unwrap().generative.as_ref().unwrap().variations[0];
+    let plain = resize_surface_in_canvas(&original, 2.0, 2.0, Resample::PreserveDetails, canvas);
+    let remembered = stored.try_read_region(bounds).unwrap();
+    assert_eq!(state.doc.size, Size::new(16, 16));
+    assert_ne!(remembered, plain.try_read_region(bounds).unwrap(), "the alternate variation also receives Reduce Noise");
+    assert_eq!(remembered, surface(&session).try_read_region(bounds).unwrap());
 }

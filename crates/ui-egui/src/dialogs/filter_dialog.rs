@@ -32,6 +32,7 @@ mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
+mod warp_text_styles;
 pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
@@ -160,9 +161,20 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
 fn full_resolution_preview(command: &str, params: &Value) -> bool {
     let choice = |key: &str| params.get(key).and_then(Value::as_str);
     FULL_RESOLUTION_PREVIEW.contains(&command)
+        || (command == "filter.distort.displace" && params["__mockupSurface"] == true)
         || command.starts_with("filter.gallery.")
         || (command == "image.mode.indexedColor" && choice("dither") != Some("none"))
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))
+}
+
+/// The filter a New Filter Layer command adds (`layer.newFilterLayer.blur.gaussianBlur` is
+/// `filter.blur.gaussianBlur`), whose rows and preview rules its dialog follows (#11408); any other
+/// command as it is.
+fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
+    match command.strip_prefix(photocraft_engine::filter_layer::NEW_PREFIX) {
+        Some(filter) => std::borrow::Cow::Owned(format!("filter.{filter}")),
+        None => std::borrow::Cow::Borrowed(command),
+    }
 }
 
 /// Proxy factor for a live preview of `command` with `params`, given the document's reduced factor
@@ -171,6 +183,13 @@ fn full_resolution_preview(command: &str, params: &Value) -> bool {
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
+    // the document's other filter layers in document pixels: full resolution.
+    if command == photocraft_engine::filter_layer::SET {
+        return 1;
+    }
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     if k <= 1 || full_resolution_preview(command, params) {
         return 1;
     }
@@ -254,7 +273,10 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
+    command.starts_with("filter.")
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
+        || command == "plugin.run"
+        || PREVIEWED.contains(&command)
 }
 
 /// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
@@ -277,6 +299,8 @@ pub fn has_dialog(command: &str) -> bool {
         return false;
     }
     (command.starts_with("filter.")
+        // A new filter layer asks for its filter's parameters (#11408).
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
         || command.starts_with("select.modify.")
         || PREVIEWED.contains(&command)
         || matches!(
@@ -296,7 +320,7 @@ pub fn has_dialog(command: &str) -> bool {
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
-    photocraft_engine::commands::find(key).is_some()
+    key == "filter.mockup.settings" || photocraft_engine::commands::find(key).is_some()
 }
 
 /// The byte offsets of the `:doc` markers of `spec`: parameters that name an open document.
@@ -409,6 +433,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -489,9 +515,21 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 {
                     options.retain(|(id, _)| allowed.contains(id));
                 }
+                // The 32-bit Assign Profile dialog shows the untagged choice, but does not take it.
+                // The same disabled option also refuses saved or control-channel picks without changing the engine.
+                if command == "edit.assignProfile"
+                    && p.key == "profile"
+                    && app.session.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::F32)
+                {
+                    p = p.disabled_options(["none".to_owned()]);
+                }
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+            }
+            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
+            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
+                p = warp_text_styles::style_row(p);
             }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
@@ -825,6 +863,19 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
+fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
+    if command == "image.applyImage" {
+        // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
+        crate::dialogs::blend_options::remember_blending(ctx, result);
+    } else {
+        result.remember(ctx);
+    }
+    if command == super::fade_modes::COMMAND {
+        remember_fade_opacity(ctx, &result.fields);
+    }
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -933,7 +984,7 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
-        if key == "edit.definePattern" {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         if let Some(canvas) = canvas {
@@ -1077,6 +1128,22 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     open_as(app, command, previews(command))
 }
 
+/// Edit-menu Define Brush Preset reports an empty source before asking for a name.
+pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if app
+        .session
+        .active()
+        .is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
+        && photocraft_engine::brush_cmds::brush_source_is_empty(&app.session).is_ok_and(|empty| empty)
+    {
+        // The same message as the refusal after naming (#14281).
+        return Ok(crate::dialogs::alerts::alert(app, tl!(photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA)));
+    }
+    open(app, "edit.defineBrushPreset")
+}
+
 /// [`open`] with the Preview box whether or not `command`'s dialog has one. Rotate Canvas has none (#14462), but the
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
@@ -1089,7 +1156,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
-    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
+    let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -1112,6 +1179,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         Label::from(tl!("Scale Layer Effects"))
     } else if command == "edit.definePattern" {
         Label::from(tl!("Pattern Name"))
+    } else if command == super::define_brush_dialog::COMMAND {
+        Label::from(tl!("Brush Name"))
     } else {
         dialog_title(command, spec.label)
     };
@@ -1137,18 +1206,29 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     Ok(id)
 }
 
+/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
+const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
+
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
-fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
     use craft::ui::contract::{Props as _, ShowContainer as _};
+    let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
     let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
         let name = fields.text("name").unwrap_or_default().to_owned();
         craft::ui::layout_components::Row::new()
             .show(ui, |ui, _| {
+                preview.show(ui);
                 craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
-                    let shown =
-                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    // The field takes at most 240 UTF-16 units, as the reference application's does; the command
+                    // itself stays unlimited for scripts (#18231).
+                    let shown = craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone()))
+                        .width_chars(24)
+                        .max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS)
+                        .default_stop()
+                        .select_on_focus()
+                        .show(ui);
                     if let Some(value) = shown.value() {
                         fields.set("name", FieldValue::Text(value.clone()));
                     }
@@ -1754,11 +1834,17 @@ mod define_brush_empty_area_tests;
 /// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     use photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA;
+    use photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR;
 
     let command = result.key.clone();
     if let Err(error) = run_command(app, ctx, &command, result) {
         if command == "edit.defineBrushPreset" && error == EMPTY_BRUSH_AREA {
             crate::dialogs::alerts::alert(app, tl!(EMPTY_BRUSH_AREA));
+        } else if command == "edit.definePattern" && error.contains(EMPTY_AREA_ERROR) {
+            // The failed run put the error in the status bar; the alert that says it takes its place.
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
             crate::notices::error(app, error);
         }
@@ -1886,6 +1972,14 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
+    if let Ok(r) = &outcome
+        && cmd == "file.automate.createDroplet"
+        && token.is_none()
+        && let Some(warning) = r.get("shimWarning").and_then(Value::as_str)
+    {
+        crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Create Droplet"), warning.to_owned()));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
@@ -1899,10 +1993,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        result.remember(ctx);
-        if cmd == super::fade_modes::COMMAND {
-            remember_fade_opacity(ctx, &result.fields);
-        }
+        remember_successful_dialog_options(ctx, &cmd, result);
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -2097,7 +2188,11 @@ pub(crate) fn preview_document_for_target(
     }
     s.active_mut()?.channel_view.target = target;
     s.execute(command, p).ok()?;
-    s.active().map(|d| crate::proxy::proxy_document(&d.doc, reduce_k))
+    let result = &s.active()?.doc;
+    // Calculations ran as its New Document result: show that channel's values as grey (#14530).
+    let new_document = command == crate::dialogs::calculations_ui::COMMAND && params.get("result").and_then(Value::as_str) == Some("newDocument");
+    let picture = if new_document { Some(crate::dialogs::calculations_ui::preview_picture(result)?) } else { None };
+    Some(crate::proxy::proxy_document(picture.as_ref().unwrap_or(result), reduce_k))
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.
@@ -2262,6 +2357,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
+#[path = "define_brush_name_length_tests.rs"]
+mod define_brush_name_length_tests;
+#[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
 #[cfg(test)]
@@ -2394,5 +2492,16 @@ mod multi_channel_dialog_tests {
 mod assign_profile_cancel_memory_tests;
 
 #[cfg(test)]
+#[path = "assign_profile_32bit_tests.rs"]
+mod assign_profile_32bit_tests;
+
+#[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "../define_brush_empty_area_before_name_tests.rs"]
+mod define_brush_empty_area_before_name_tests;
+#[cfg(test)]
+#[path = "filter_dialog/warp_text_styles_tests.rs"]
+mod warp_text_styles_tests;

@@ -12,7 +12,7 @@ use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
 use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
-use super::layout::{doc_point, hit_at, is_vertical, layout, path_warp};
+use super::layout::{deform, doc_point, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
 /// A type layer's text, layout and formatting for one editing session. Geometry is in document units.
@@ -37,7 +37,7 @@ impl<'a> LayerHost<'a> {
 
     fn laid_out(&mut self) -> Option<Laid> {
         let (l, aff, text) = layout(self.app, self.layer)?;
-        let warp = path_warp(self.app, self.layer, &l);
+        let warp = deform(self.app, self.layer, &l);
         Some(Laid { l, aff, text, warp })
     }
 }
@@ -217,16 +217,23 @@ impl TextEditorHost for LayerHost<'_> {
                 g.l.clusters.iter().filter(|c| c.line == li && c.range.start >= a && c.range.end <= b).map(|c| (c.x, c.x + c.advance)).collect();
             let (mut x0, mut x1) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, q)| (lo.min(*p), hi.max(*q)));
             // A selected line break shows as a small sliver past the line end.
+            let mut sliver = None;
             if b > ln.range.end && a <= ln.range.end {
-                x1 = x1.max(ln.x1 + (ln.ascent + ln.descent) * 0.25);
+                let end = ln.x1 + (ln.ascent + ln.descent) * 0.25;
+                x1 = x1.max(end);
                 x0 = x0.min(ln.x1);
+                sliver = Some((ln.x1, end));
             }
             let baseline = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end));
             let (top, bot) = (baseline - ln.ascent, baseline + ln.descent);
             let quad = |p: f32, q: f32| [g.at(p, top), g.at(q, top), g.at(q, bot), g.at(p, bot)];
             if let Some(w) = &g.warp {
-                // On a path each glyph turns on its own; glyphs past the path's end are not drawn, so neither is their highlight.
+                // On a path or warped each glyph bends on its own; glyphs past the path's end are not drawn, so neither is their highlight.
                 for (p, q) in xs.into_iter().filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
+                    out.push(quad(p, q));
+                }
+                // The break has no glyph of its own: its sliver bends with the line, so a selected break or empty line shows.
+                if let Some((p, q)) = sliver.filter(|&(p, q)| w.place_glyph(f64::from(p + q) / 2.0) != Placement::Hidden) {
                     out.push(quad(p, q));
                 }
             } else if x0 < x1 {
@@ -250,7 +257,7 @@ impl TextEditorHost for LayerHost<'_> {
                 continue;
             }
             let y = ln.baseline - g.l.range_shift(a.max(ln.range.start)..b.min(ln.range.end)) + ln.descent * 0.5;
-            // On a path the run is cut into short pieces so the line bends with it.
+            // On a path or warped the run is cut into short pieces so the line bends with it.
             let n = if g.warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
             for i in 0..n {
                 let (p, q) = (x0 + (x1 - x0) * i as f32 / n as f32, x0 + (x1 - x0) * (i + 1) as f32 / n as f32);
