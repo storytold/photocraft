@@ -1395,6 +1395,7 @@ fn an_inside_stroke_emboss_counts_as_an_interior_blend() {
             position,
             paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::BLACK),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let layer = |effects: Vec<Effect>| {
@@ -1422,6 +1423,7 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
             position,
             paint: photocraft_doc::FxPaint::Color(photocraft_color::Color::BLACK),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let emboss = Effect::BevelEmboss(bevel_of(BevelStyle::StrokeEmboss, BevelTechnique::Smooth));

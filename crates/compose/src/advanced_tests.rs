@@ -353,6 +353,7 @@ fn inside_stroke() -> Effect {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -363,6 +364,7 @@ fn outside_stroke() -> Effect {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -384,6 +386,7 @@ fn shapeless_stroke_tile_skips_match_full_region_across_blending_settings() {
                             position,
                             paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
                             overprint: false,
+                            fill: Default::default(),
                         })];
                         l.blend = blend;
                         l.fill_opacity = fill;

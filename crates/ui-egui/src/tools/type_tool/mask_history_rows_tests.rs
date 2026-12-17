@@ -82,6 +82,32 @@ fn the_panel_actions_leave_a_typed_mask_alone() {
     }
 }
 
+/// The History Copy picker lists the rows the panel lists and preselects the panel's current row; confirming it copies
+/// the state before the mask, without the mask's hidden working layer.
+#[test]
+fn the_history_copy_picker_follows_the_panel_while_a_mask_is_typed() {
+    use craft::ui::patterns::panels::HistoryEvent;
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        let ctx = app.ctx().clone();
+        let layers = app.session.active().unwrap().doc.layers.len();
+        let source_id = app.session.active().unwrap().doc.id;
+        type_mask(&mut app, paragraph);
+        let key = current_key(&app).unwrap();
+        let HistoryKey::State(current) = key else { panic!("{what}: the current row is a state") };
+        crate::panels::history::apply(&mut app, HistoryEvent::NewDocument);
+        let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref().is_some_and(crate::dialogs::history_copy::owns));
+        let dialog = dialog.unwrap_or_else(|| panic!("{what}: the picker is open"));
+        assert_eq!(dialog.fields.unwrap().get("historyState").and_then(|v| v.as_str()), Some(current.to_string().as_str()), "{what}: the panel's current row");
+        crate::dialogs::confirm(&mut app, &ctx, dialog.id).unwrap();
+        assert_eq!(app.session.documents().len(), 2, "{what}: a copy opened");
+        let copy = app.session.active().unwrap();
+        assert_ne!(copy.doc.id, source_id, "{what}: the copy is another document");
+        assert_eq!(copy.doc.layers.len(), layers, "{what}: no working layer of the mask");
+    }
+}
+
 /// Done when: committing the mask adds exactly one state, named "Type Mask Tool".
 #[test]
 fn a_committed_type_mask_lists_one_type_mask_tool_row() {

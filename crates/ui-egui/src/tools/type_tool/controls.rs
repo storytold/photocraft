@@ -75,8 +75,9 @@ impl MaskSource for GlyphMask<'_> {
     }
 }
 
-/// The controls of the open text edit, over the canvas `canvas`. Does nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
+/// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
+/// nothing without an edit in this document.
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -94,6 +95,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() {
         app.ui.text_edit = None;
         app.ui.text_edit_return_tool = None;
+        app.ui.type_mask_layer_changes = None;
         return;
     }
     let ctx = ui.ctx().clone();
@@ -101,7 +103,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     let Some(view) = crate::type_transform::view_of(ui) else { return };
     let transform_shown = crate::type_transform::visible(app, craft::ui::runtime::pointer::mods(&ctx));
     if ed.mask {
-        mask_tint(app, ui, canvas, id);
+        type_mask_tint(app, ui, canvas, id, output);
     }
     if !transform_shown {
         outline(app, ui, canvas, id);
@@ -120,26 +122,50 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
-/// the selection-to-be. The glyphs are the hidden working layer's pixels.
-fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+/// the selection-to-be, on the canvas showing the active document on display `output`. With the default Quick Mask
+/// Options the tint is blended in linear light over the document's picture, as the reference application shows it
+/// (#12083: 255, 187, 187 over white); with options changed (not measured) it is blended as Quick Mask's is. The
+/// glyphs are the hidden working layer's pixels.
+fn type_mask_tint(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId, output: Option<u32>) {
+    let linear = app.session.quick_mask_options == photocraft_engine::channel_cmds::QuickMaskOptions::default();
+    let prep = app.session.active_index().filter(|_| linear).and_then(|idx| crate::canvas::CompositePrep::new(app, &ui.ctx().clone(), idx, output, None));
+    let app: &PhotocraftApp = app;
     let Some(st) = app.session.active() else { return };
-    tint(app, ui, canvas, &st.doc, st.revision, id);
+    let backdrop = prep.map(|prep| prep.source(app));
+    // A picture laid out in other pixels than the document's (a size-changing preview) is no backdrop.
+    let backdrop = backdrop.as_ref().filter(|b| b.bounds() == st.doc.bounds());
+    tint(app, ui, canvas, &st.doc, st.revision, id, backdrop.map(|b| b as &dyn craft::ui::canvas::RasterSource));
 }
 
-/// [`mask_tint`] over the glyphs of `doc`, a display document under the display key `key`: ordinary Type in the modes
-/// that show it the mask way, whose transform, font and box previews build a document of their own.
+/// [`type_mask_tint`] with Quick Mask's blend over the glyphs of `doc`, a display document under the display key `key`:
+/// ordinary Type in the modes that show it the mask way (Indexed, Bitmap and Multichannel), whose transform, font and
+/// box previews build a document of their own.
 pub(crate) fn mask_tint_of(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, key: u64, id: LayerId) {
     let Some(st) = app.session.active() else { return };
-    tint(app, ui, canvas, doc, egui::Id::unique((st.revision, key)).value(), id);
+    tint(app, ui, canvas, doc, egui::Id::unique((st.revision, key)).value(), id, None);
 }
 
-fn tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, revision: u64, id: LayerId) {
+/// Quick Mask's colour over `doc` with layer `id`'s glyphs clear, over `backdrop` in linear light when given.
+fn tint(
+    app: &PhotocraftApp,
+    ui: &mut egui::Ui,
+    canvas: egui::Rect,
+    doc: &photocraft_doc::Document,
+    revision: u64,
+    id: LayerId,
+    backdrop: Option<&dyn craft::ui::canvas::RasterSource>,
+) {
     let surface = text_layer(doc, id).and_then(|t| t.cache.as_ref());
     let mask = GlyphMask { surface, revision, size: [doc.size.width, doc.size.height] };
     let options = app.session.quick_mask_options;
     let rgb = options.color.to_rgb();
     let look = QuickMaskLook { color: Srgba::rgb(rgb[0], rgb[1], rgb[2]), opacity: options.opacity, indicates: ColorIndicates::MaskedAreas };
-    SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look).show_at(ui, canvas);
+    let overlay = SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look);
+    match backdrop {
+        Some(backdrop) => overlay.backdrop(backdrop),
+        None => overlay,
+    }
+    .show_at(ui, canvas);
 }
 
 fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {

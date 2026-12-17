@@ -23,9 +23,11 @@ fn fill_layer_active(st: &photocraft_engine::DocState) -> bool {
 /// measured on an Invert adjustment layer with a mask. Other adjustment kinds, and a layer with no mask, keep their
 /// behaviour (not measured).
 pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState) -> bool {
-    st.active_layer
-        .and_then(|id| st.doc.layer(id))
-        .is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)))
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(mixer_refuses_layer)
+}
+
+fn mixer_refuses_layer(l: &photocraft_doc::Layer) -> bool {
+    l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
 }
 
 impl PhotocraftApp {
@@ -88,7 +90,12 @@ impl PhotocraftApp {
         // A filter mask is painted, filled and filtered in place; it doesn't float or move, and
         // Edit › Transform, Apply Image and the dialog filters act on the smart object.
         // The Mixer Brush on measured adjustment content takes the mask only when it is targeted, not by a fallback.
-        let mixer_content = id == "paint.mixerBrush" && self.session.active().is_some_and(mixer_refuses_adjustment_content);
+        // The layer the command addresses (a script's `layer` param, else the active one), and not with a vector mask targeted.
+        let mixer_content = id == "paint.mixerBrush"
+            && !self.vector_mask_targeted()
+            && self.session.active().is_some_and(|st| {
+                photocraft_engine::cmd::layer_param(&self.session, &params).ok().and_then(|l| st.doc.layer(l)).is_some_and(mixer_refuses_layer)
+            });
         let target = if self.filter_mask_targeted() && photocraft_engine::channel_cmds::follows_filter_mask(id) {
             "filterMask"
         } else if self.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id) {

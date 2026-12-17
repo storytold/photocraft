@@ -714,7 +714,9 @@ fn lorem_update_fonts_and_default_styles() {
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
     // Default type styles: save from one layer, new layers and Load use them.
-    assert!(!s.is_enabled("type.loadDefaultTypeStyles"));
+    // #18524: Load is enabled with any open document; without saved defaults it is an error.
+    assert!(s.is_enabled("type.loadDefaultTypeStyles"));
+    assert!(s.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no saved defaults");
     s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
     s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
     s.select_layer(box_id).unwrap();
@@ -878,7 +880,7 @@ fn replacing_missing_family_preserves_a_resolved_run_with_the_same_label() {
 }
 
 /// `source` renamed in memory to `family` with the PostScript name `ps`; no font file is added.
-fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
+pub(super) fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..*r + 4] == b"name").unwrap();
@@ -1166,4 +1168,20 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
     let r = s.execute("type.setPathPlacement", json!({"start": 5.0, "end": 45.0, "flip": true})).unwrap();
     assert_eq!(r, json!({"start": 5.0, "end": 45.0, "flip": true}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 5.0, end: Some(45.0), flip: true, .. }));
+}
+
+/// The missing font of a layer with no characters is its one zero-length run: Replace needs the range `(0, 0)` to
+/// restyle it, and the ranges of text with characters are unchanged.
+#[test]
+fn missing_font_ranges_cover_an_empty_layer_and_the_runs_of_a_filled_one() {
+    let mut s = session(8);
+    let id = text_layer(&mut s, "Hello");
+    s.execute("type.setStyle", json!({"layer": id.0, "font": "No Such Font Family"})).unwrap();
+    assert_eq!(missing_font_ranges(text(&s, id)), vec![(0, 5)]);
+    s.execute("type.edit", json!({"layer": id.0, "text": ""})).unwrap();
+    assert_eq!(missing_fonts_in_layer(text(&s, id)), vec!["No Such Font Family".to_owned()], "the empty layer's font is missing");
+    assert_eq!(missing_font_ranges(text(&s, id)), vec![(0, 0)]);
+    let runs = json!([{"start": 0, "end": 0, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontStyle": "Regular"}]);
+    s.execute("type.edit", json!({"layer": id.0, "runs": runs})).unwrap();
+    assert!(missing_font_ranges(text(&s, id)).is_empty(), "the replacement restyles the empty run");
 }

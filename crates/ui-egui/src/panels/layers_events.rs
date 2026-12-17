@@ -34,6 +34,30 @@ fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
 
+/// The panel's own step after a row click on an artboard with the Move tool: the Artboard tool once the select landed.
+const ARTBOARD_TOOL_AFTER_ROW_CLICK: &str = "ui.artboardToolAfterRowClick";
+
+/// The Move tool is the tool shown and the one chosen: a spring-loaded Move over another tool, or another tool
+/// spring-loaded over Move, is not.
+fn move_is_current(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::Move && crate::tool_memory::selected(app) == crate::state::Tool::Move
+}
+
+/// A plain click on a layer's own row: no key, right-click or filter bar select, no modifier, no sub-row and no mask
+/// thumbnail.
+fn plain_row_click(select: &LayerSelect<LayerId>) -> bool {
+    select.click && select.row.is_none() && select.mods == Mods::default() && matches!(select.part, None | Some(LayerPart::Pixels))
+}
+
+/// A plain click on an artboard's row with the Move tool makes the Artboard tool current, as in the reference
+/// application (#19671); any other select, row or tool, and `layer.select` over automation, keep the tool. The switch
+/// runs once the select landed.
+fn artboard_tool_on_row_click(app: &PhotocraftApp, l: &Layer, plain_click: bool, actions: &mut Vec<Action>) {
+    if plain_click && l.artboard().is_some() && move_is_current(app) {
+        actions.push((ARTBOARD_TOOL_AFTER_ROW_CLICK.into(), json!({"layer": l.id.0})));
+    }
+}
+
 fn mask_kind(part: LayerPart) -> Option<MaskKind> {
     match part {
         LayerPart::LayerMask => Some(MaskKind::Pixel),
@@ -110,6 +134,12 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
     for row in &toggle.rows {
         match (toggle.column, row) {
             (LayerColumn::Visibility, LayerRowKey::Layer(id)) => {
+                if doc.mode == photocraft_color::ColorMode::Indexed
+                    && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
+                    && doc.is_background(*id)
+                {
+                    continue;
+                }
                 if layer(id).is_some_and(|l| l.visible != on) {
                     let mut p = json!({"layer": id.0, "visible": on});
                     if let Some(key) = &coalesce {
@@ -233,10 +263,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 target_on_click(app, frame, active == Some(frame.id), select.part, actions);
                 return;
             }
+            let plain_click = plain_row_click(&select);
             selection_actions(select.change, selection, actions);
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
             target_on_click(app, l, active == Some(id), select.part, actions);
+            artboard_tool_on_row_click(app, l, plain_click, actions);
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
         LayersEvent::ShowOnly(row) | LayersEvent::UndoShowOnly(row) => {
@@ -343,6 +375,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 }
                 _ => {}
             }
+        }
+        // A mask thumbnail let go over a row with no drop (its own row, or a row that refuses it) selects the mask's
+        // layer and targets its composite, as in the reference application (#20875). Nothing moved: no history step.
+        LayersEvent::MaskReleased { layer: id, .. } => {
+            let Some(l) = layer(&id) else { return };
+            crate::smart_ui::deselect(&mut app.smart_filter_picks, doc.id);
+            selection_actions(SelectionChange::Set(vec![id]), selection, actions);
+            target_on_click(app, l, active == Some(id), Some(LayerPart::Pixels), actions);
         }
         LayersEvent::Footer(action) => footer(app, picked, action, actions),
         LayersEvent::FooterDrop { button, rows, mods, .. } => {
@@ -471,10 +511,23 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
+                if doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some()) {
+                    return;
+                }
                 // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts
                 // at once with the defaults (#14819). The event carries no modifiers, so they are read here.
                 let at_once = ctx.input(|i| i.modifiers.alt);
                 actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
+                return;
+            }
+            // A filter layer's thumbnail reopens its filter's dialog on the layer's parameters (#11408).
+            if on == ActivateOn::Thumbnail(LayerPart::Pixels) && l.frame.is_none() && matches!(l.content, LayerContent::Filter(_)) {
+                if active != Some(id) && !actions.is_empty() {
+                    run_actions(app, ctx, std::mem::take(actions));
+                }
+                if let Err(e) = crate::filter_layer_dialog::open(app, id) {
+                    crate::notices::error(app, e);
+                }
                 return;
             }
             let command = match on {
@@ -485,9 +538,10 @@ fn activate(
                     if kind == MaskKind::Pixel || !ctx.input(|i| i.modifiers.is_none()) {
                         actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
                     }
-                    match crate::mask_thumbs_ui::double_click_command(app, kind) {
-                        Some((cmd, val)) => actions.push((cmd.into(), val)),
-                        None => actions.push(("ui.properties".into(), json!(true))),
+                    if kind == MaskKind::Pixel {
+                        actions.push(("ui.pixelMaskDoubleClick".into(), json!(id.0)));
+                    } else {
+                        actions.push(("ui.properties".into(), json!(true)));
                     }
                     return;
                 }
@@ -900,6 +954,22 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.select_filter_mask_target(p.as_u64());
             continue;
         }
+        if id == ARTBOARD_TOOL_AFTER_ROW_CLICK {
+            // Only when the row click's select landed on the board (a refused one leaves it unselected) and Move is
+            // still the tool.
+            let landed =
+                p.get("layer").and_then(Value::as_u64).is_some_and(|board| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(board))));
+            if landed && move_is_current(app) {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
+            continue;
+        }
+        if id == "ui.pixelMaskDoubleClick" {
+            if let Some(layer) = p.as_u64() {
+                crate::mask_thumbs_ui::activate_pixel(app, ctx, LayerId(layer));
+            }
+            continue;
+        }
         // Double-clicking a mask thumbnail opens its settings: show Properties.
         if id == "ui.properties" {
             if let Err(e) = crate::panel_docking::show_panel(app, "properties", Some(true)) {
@@ -941,6 +1011,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
 mod layer_alt_drag_duplicate_tests;
 
 #[cfg(test)]
+#[path = "layers_selection_into_group_tests.rs"]
+mod layers_selection_into_group_tests;
+
+#[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]
 mod layers_vector_mask_click_tests;
 
@@ -951,6 +1025,10 @@ mod vector_mask_alt_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "mask_dblclick_question_tests.rs"]
+mod mask_dblclick_question_tests;
 
 #[cfg(test)]
 #[path = "../layers_frame_content_click_tests.rs"]
@@ -967,3 +1045,11 @@ mod layers_blank_video_ctrl_click_tests;
 #[cfg(test)]
 #[path = "layers_fill_row_target_tests.rs"]
 mod layers_fill_row_target_tests;
+
+#[cfg(test)]
+#[path = "layers_artboard_row_tool_tests.rs"]
+mod layers_artboard_row_tool_tests;
+
+#[cfg(test)]
+#[path = "mask_drag_no_drop_select_tests.rs"]
+mod mask_drag_no_drop_select_tests;

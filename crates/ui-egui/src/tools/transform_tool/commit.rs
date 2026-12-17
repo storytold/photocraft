@@ -529,8 +529,12 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     if let Some(c) = pv.clip.as_mut() {
         c.follow(&st.doc, LayerId(t.layer));
         c.hide_in(&mut pd);
-        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && pv.styled.is_none() {
-            pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+        // A layer composited only for its unlinked mask (#4560) is styled already, but its texels
+        // still hold the adjustments over it, which the group's composite now applies itself.
+        if (c.grouped() || crate::transform_fx::blends_with_backdrop(&st.doc, LayerId(t.layer))) && !pv.bare {
+            let session = pv.session;
+            pv.styled.get_or_insert_with(|| craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{session}-styled")));
+            pv.bare = true;
             bare = Some(c.frame());
         }
     }
@@ -712,14 +716,24 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
                 return Some(Err(error.to_string()));
             }
             let now = app.nudge_bundle.now;
+            let bar_click = params.get(TASK_BAR_CLICK).and_then(serde_json::Value::as_bool) == Some(true);
             if let Some(t) = app.ui.transform.as_mut() {
                 let preset = on_screen(preset, t.session.state());
-                t.session.apply(TransformEdit::Preset(preset), now);
+                // Task bar clicks in a row are one undo step (#19622); menu presets stay one each.
+                if bar_click {
+                    t.session.apply_grouped_preset(preset);
+                } else {
+                    t.session.apply(TransformEdit::Preset(preset), now);
+                }
             }
             Some(Ok(json!({"transform": app.ui.transform})))
         }
     }
 }
+
+/// The parameter the Contextual Task Bar's Rotate and Flip buttons send with their preset: clicks in
+/// a row, with no other edit of the box between them, undo as one step (#19622).
+pub(crate) const TASK_BAR_CLICK: &str = "_taskBar";
 
 /// A flip mirrors the box as it lies on screen (#19621). With the box's top and bottom edges
 /// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
@@ -769,3 +783,11 @@ mod warp_history_name_tests;
 #[cfg(test)]
 #[path = "../../transform_flip_after_rotate_tests.rs"]
 mod transform_flip_after_rotate_tests;
+
+#[cfg(test)]
+#[path = "../../transform_bar_clicks_undo_tests.rs"]
+mod transform_bar_clicks_undo_tests;
+
+#[cfg(test)]
+#[path = "../../transform_rotate180_readout_tests.rs"]
+mod transform_rotate180_readout_tests;

@@ -6,9 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -152,6 +150,20 @@ impl ThumbnailCache {
         *stamp = Stamp { generation: stamp.generation + 1, ..Stamp::default() };
     }
 
+    /// The size of the file at `path` from its last stat, which the thumbnails' revision makes within each pass's stat
+    /// budget (#12234); `None` before that stat, when it is missing, and on the web, which has no files.
+    fn size(&self, path: &str) -> Option<u64> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stamps.get(path)?.disk.as_ref()?.seen.map(|(_, len)| len)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = path;
+            None
+        }
+    }
+
     /// The paths whose file on disk has been statted.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn statted(&self) -> Vec<&str> {
@@ -273,10 +285,30 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
     }
 }
 
-/// The first `cap` recent files, newest first as the app keeps them. PhotoCraft stores no opened or created
-/// times, so the start screen's dates stay empty.
+/// The first `cap` recent files, newest first as the app keeps them, with when each was last opened or saved, its format and its
+/// size for the list's columns. A file opened before open times were kept has no time, one whose extension PhotoCraft
+/// does not name shows the extension, and a missing file has no size. PhotoCraft keeps no created times.
 pub(crate) fn recent_files(app: &PhotocraftApp, cap: usize) -> Vec<RecentFile> {
-    app.ui.recent_files.iter().take(cap).map(|p| RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p))).collect()
+    let opened = &app.session.prefs().file_handling.recent_opened;
+    let cache = lock(&app.thumbnail_cache);
+    app.ui
+        .recent_files
+        .iter()
+        .take(cap)
+        .map(|p| {
+            let mut file = RecentFile::new(PathBuf::from(p), crate::file_open::display_name(p));
+            if let Some(&at) = opened.get(p) {
+                file = file.opened(at);
+            }
+            if let Some(kind) = Path::new(p).extension().and_then(|ext| ext.to_str()).and_then(crate::file_dialog::format_name) {
+                file = file.kind(tl!(kind));
+            }
+            if let Some(size) = cache.size(p) {
+                file = file.size(size);
+            }
+            file
+        })
+        .collect()
 }
 
 /// Run the start screen's `action` when it is a recent-file or Open action, and report whether it was one. New,

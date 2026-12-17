@@ -552,6 +552,9 @@ impl GradientMapping {
             GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
             GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
             GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
+            // A fill's point on the start ray takes the start colour, as the painted gradient's does (#13061); the
+            // angle's rounding would otherwise put some of them at the far end of the sweep. Overlays weren't measured.
+            GradientStyle::Angle if !self.overlay && along >= 0.0 && across.abs() <= 1e-5 * (dx.abs() + dy.abs()) => 0.0,
             // Clockwise sweep starting at the gradient angle.
             GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
         };
@@ -616,15 +619,30 @@ pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
     (t / 255.0).clamp(0.0, 1.0)
 }
 
-/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
-pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels. `dither` adds
+/// the same noise as [`paint_gradient`]'s (a Shape Burst stroke's Dither, #16766).
+pub(super) fn paint_burst(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Gradient,
+    position: impl Fn(usize) -> f32,
+    dither: Option<Option<f32>>,
+    blend: BlendMode,
+    opacity: f32,
+) {
     let prepared = PreparedGradient::new(g);
+    let big = dst.rect;
+    let w = big.width().max(1) as usize;
     paint(
         dst,
         m,
         |i| {
             let t = position(i);
-            prepared.sample(if g.reverse { 1.0 - t } else { t })
+            let mut c = prepared.sample(if g.reverse { 1.0 - t } else { t });
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, big.x0 + (i % w) as i32, big.y0 + (i / w) as i32, quantum);
+            }
+            c
         },
         blend,
         opacity,

@@ -14,7 +14,8 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::patterns::presets::{
     CellShape, DefaultOpen, PresetBrowser, PresetCommands, PresetEvent, PresetExport, PresetFileRequest, PresetFiles, PresetFns, PresetFooterEvent,
-    PresetFooterOptions, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView, ThumbFn, ThumbInfo,
+    PresetFooterOptions, PresetListStyle, PresetMenuAction, PresetPanelMenu, PresetPicker, PresetReorder, PresetRow, PresetSource, PresetState, PresetView,
+    ThumbFn, ThumbInfo,
 };
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::primitives::{ContentPainterCx, FacePaint, IconSpec};
@@ -33,7 +34,10 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use super::preset_panels::{PresetUi, current_tool_only, remember_current_tool_only, run, tool_presets};
+use super::preset_panels::{
+    PickerView, PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets,
+    tool_presets, tool_presets_list_style,
+};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -75,19 +79,28 @@ pub(crate) const SHAPES: PresetPanel =
 pub(crate) const TOOL_PRESETS: PresetPanel =
     PresetPanel { id: "toolPresets", label: "Tool Presets", prefix: "tool.presets", new_params: || json!({}), rename_new: true };
 
-/// A folder of a panel: its name, the label it shows and its presets as (key, name). The name is what the panel's
-/// commands and folder order use; the label is only what is drawn, so a translation never reaches the stored name.
+/// Separator between a subgroup folder's parent path and its name, and between a subgroup preset's folder path
+/// and its name, in panel row keys (#23542 review): Legacy Gradients holds a Pastels subgroup and Harmony_01
+/// presets whose bare names collide with top-level ones, so a subgroup row's identity cannot be the bare name.
+pub(crate) const SUBGROUP_SEP: char = '\u{1f}';
+
+/// A folder of a panel: its name, its row key (the name, or the qualified subgroup path), the label it shows, its
+/// presets as (key, name), with any subgroups (the Gradients panel's Legacy Gradients subgroups, #17550; every other
+/// panel leaves it empty and keys rows by name). The name is what the panel's commands and folder order use; the label
+/// is only what is drawn, so a translation never reaches the stored name.
 #[derive(MemoProps)]
 pub(crate) struct Folder {
     pub(crate) name: String,
+    pub(crate) key: String,
     pub(crate) label: String,
     pub(crate) items: Vec<(String, String)>,
+    pub(crate) subgroups: Vec<Folder>,
 }
 
 impl Folder {
     /// A folder that shows its own name.
     pub(crate) fn new(name: String, items: Vec<(String, String)>) -> Self {
-        Folder { label: name.clone(), name, items }
+        Folder { label: name.clone(), key: name.clone(), name, items, subgroups: Vec::new() }
     }
 
     /// The same folder drawn as `label`.
@@ -114,12 +127,19 @@ impl<T: MemoProps> PanelInputs<T> {
     }
 }
 
-/// The browser's rows: the folders in their order, each followed by its presets.
+/// The browser's rows: the folders in their order, each followed by its presets. A folder's subgroups are drawn
+/// under it first, each as a nested group with its presets one level deeper (#17550).
 fn panel_rows<T>(inputs: &PanelInputs<T>, _: &Env) -> Vec<PresetRow<PresetKey>> {
+    fn folder_rows(folder: &Folder, depth: usize, rows: &mut Vec<PresetRow<PresetKey>>) {
+        rows.push(PresetRow::group(PresetKey::Group(folder.key.clone()), folder.label.clone(), depth));
+        for subgroup in &folder.subgroups {
+            folder_rows(subgroup, depth + 1, rows);
+        }
+        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), depth + 1)));
+    }
     let mut rows = Vec::new();
     for folder in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(folder.name.clone()), folder.label.clone(), 0));
-        rows.extend(folder.items.iter().map(|(key, name)| PresetRow::item(PresetKey::Item(key.clone()), name.clone(), 1)));
+        folder_rows(folder, 0, &mut rows);
     }
     rows
 }
@@ -271,6 +291,9 @@ fn canvas_zone(app: &PhotocraftApp) -> DropZone {
 /// The browser footer's own controls.
 type Footer<'a> = Box<dyn Fn(&mut egui::Ui) + 'a>;
 
+/// A panel's own rows of a row's right-click menu, after the standard ones.
+type RowItems<'a> = Box<dyn Fn(&PresetKey) -> Vec<Entry<String>> + 'a>;
+
 /// How one panel's browser differs from the common one.
 #[derive(Default)]
 struct Look<'a> {
@@ -286,6 +309,17 @@ struct Look<'a> {
     leading: Option<Footer<'a>>,
     /// The panel has no folders: no New Group button and no reordering.
     flat: bool,
+    /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
+    list_style: Option<PresetListStyle>,
+    /// The cell width over the row height of the columns the list view's rows flow into once the list is as wide as two
+    /// cells.
+    list_columns: Option<f32>,
+    /// The panel's own rows of a row's right-click menu, after Rename and Delete; they report `PresetEvent::Menu`.
+    row_items: Option<RowItems<'a>>,
+    /// A number that changes whenever `row_items` would answer differently.
+    host_version: Option<u64>,
+    /// A right-click that hits no row opens no row menu, also while a preset is selected.
+    row_menu_needs_row: bool,
 }
 
 /// Shows `panel`'s browser over the presets of `source`, and returns its events with the keys of the rows it showed,
@@ -306,7 +340,8 @@ fn show(
     });
     let mut gradient_selection = if panel.id == GRADIENTS.id { gradient_export::selection(presets) } else { Selection::default() };
     let can_delete = if panel.id == GRADIENTS.id { matches!(gradient_selection.items.as_slice(), [PresetKey::Item(_)]) } else { selected.is_some() };
-    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(can_delete);
+    // A set row height leaves the size slider nothing to change.
+    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(can_delete).slider(look.list_style.is_none());
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
@@ -335,11 +370,26 @@ fn show(
     if look.list {
         browser = browser.view_lock(PresetView::List);
     }
+    if let Some(style) = look.list_style {
+        browser = browser.list_style(style);
+    }
+    if let Some(aspect) = look.list_columns {
+        browser = browser.list_columns(aspect);
+    }
     if let Some(text) = look.empty {
         browser = browser.empty(text.to_owned());
     }
     if !look.flat {
         browser = browser.reorder(PresetReorder::items_and_groups());
+    }
+    if let Some(items) = look.row_items {
+        browser = browser.row_items(move |key: &PresetKey| items(key));
+    }
+    if let Some(version) = look.host_version {
+        browser = browser.host_version(version);
+    }
+    if look.row_menu_needs_row {
+        browser = browser.row_menu_needs_row(true);
     }
     let out = browser.browser_id(browser_id(panel)).default_open(DefaultOpen::First).thumb_range(THUMB_RANGE).drop_zone(zone).footer(footer).show(ui);
     if panel.id == GRADIENTS.id {
@@ -511,18 +561,61 @@ pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<ResolvedGradient>>) {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let groups = &app.session.presets().gradients;
-    let folders: Vec<Folder> = groups
-        .iter()
-        .map(|group| Folder::new(group.name.clone(), group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect()))
-        .collect();
+    fn folder(group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>, prefix: &str) -> Folder {
+        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        Folder {
+            name: group.name.clone(),
+            label: group.name.clone(),
+            items: group
+                .items
+                .iter()
+                .map(|preset| {
+                    let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+                    (item_key, preset.name.clone())
+                })
+                .collect(),
+            subgroups: group.subgroups.iter().map(|sg| folder(sg, &key)).collect(),
+            key,
+        }
+    }
+    fn collect_stops(
+        group: &photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>,
+        prefix: &str,
+        fg: [f32; 4],
+        bg: [f32; 4],
+        out: &mut Vec<ResolvedGradient>,
+    ) {
+        let key = if prefix.is_empty() { group.name.clone() } else { format!("{prefix}{SUBGROUP_SEP}{}", group.name) };
+        for preset in &group.items {
+            let item_key = if prefix.is_empty() { preset.name.clone() } else { format!("{key}{SUBGROUP_SEP}{}", preset.name) };
+            out.push((item_key, preset.folder.clone(), preset.resolve(fg, bg)));
+        }
+        for sg in &group.subgroups {
+            collect_stops(sg, &key, fg, bg, out);
+        }
+    }
+    let folders: Vec<Folder> = groups.iter().map(|g| folder(g, "")).collect();
     let names = names_of(&folders);
-    let stops: Vec<ResolvedGradient> =
-        groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.folder.clone(), preset.resolve(fg, bg))).collect();
+    let mut stops: Vec<ResolvedGradient> = Vec::new();
+    for group in groups {
+        collect_stops(group, "", fg, bg, &mut stops);
+    }
     (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
-/// A gradient preset's name and its stops (offset, RGBA), resolved against the current colours.
+/// A gradient preset's row key (its name, or its qualified subgroup key), its folder path below its group or
+/// subgroup, and its stops (offset, RGBA), resolved against the current colours.
 type ResolvedGradient = (String, Vec<String>, Vec<(f32, [f32; 4])>);
+
+/// The folder of `folders`, or of their subgroups, that holds the preset row `item`.
+fn folder_holding<'a>(folders: &'a [Folder], item: &str) -> Option<&'a Folder> {
+    folders.iter().find_map(|folder| if folder.items.iter().any(|(key, _)| key == item) { Some(folder) } else { folder_holding(&folder.subgroups, item) })
+}
+
+/// The presets of `folder` and of its subgroups.
+fn folder_count(folder: &Folder) -> usize {
+    folder.items.len() + folder.subgroups.iter().map(folder_count).sum::<usize>()
+}
 
 fn gradient_source(
     inputs: PanelInputs<Vec<ResolvedGradient>>,
@@ -539,9 +632,9 @@ fn gradient_source(
                 return !target.is_some_and(|key| matches!(key, PresetKey::GradientFolder(_)));
             };
             let folder_of = |item: &str| {
-                let group = inputs.folders.iter().find(|group| group.items.iter().any(|(key, _)| key == item))?;
+                let group = folder_holding(&inputs.folders, item)?;
                 let (_, path, _) = inputs.thumbs.iter().find(|(key, _, _)| key == item)?;
-                Some((group.name.as_str(), path.as_slice()))
+                Some((group.key.as_str(), path.as_slice()))
             };
             let Some((group, folder)) = folder_of(name) else { return false };
             match target {
@@ -561,21 +654,30 @@ fn gradient_rows(inputs: &PanelInputs<Vec<ResolvedGradient>>, _: &Env) -> Vec<Pr
     let paths: std::collections::BTreeMap<_, _> = inputs.thumbs.iter().map(|(name, path, _)| (name.as_str(), path.as_slice())).collect();
     let mut rows = Vec::new();
     for group in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
-        rows.push(PresetRow::group(PresetKey::Group(group.name.clone()), group.name.clone(), 0).count(group.items.len()));
-        let mut items: Vec<_> = group.items.iter().map(|(key, name)| (paths.get(key.as_str()).copied().unwrap_or_default(), key, name)).collect();
-        items.sort_by_key(|(left, ..)| *left);
-        let mut previous: &[String] = &[];
-        for (path, key, name) in items {
-            let shared = path.iter().zip(previous).take_while(|(left, right)| left == right).count();
-            for (index, label) in path.iter().enumerate().skip(shared) {
-                let key = std::iter::once(&group.name).chain(&path[..=index]).cloned().collect();
-                rows.push(PresetRow::group(PresetKey::GradientFolder(key), label.clone(), index + 1));
-            }
-            rows.push(PresetRow::item(PresetKey::Item(key.clone()), name.clone(), path.len() + 1));
-            previous = path;
-        }
+        gradient_folder_rows(group, 0, &paths, &mut rows);
     }
     rows
+}
+
+/// The rows of the gradient `folder` at `depth`: its header, its subgroups' rows one level deeper (#17550), then its
+/// presets under the folders of their paths.
+fn gradient_folder_rows(folder: &Folder, depth: usize, paths: &std::collections::BTreeMap<&str, &[String]>, rows: &mut Vec<PresetRow<PresetKey>>) {
+    rows.push(PresetRow::group(PresetKey::Group(folder.key.clone()), folder.label.clone(), depth).count(folder_count(folder)));
+    for subgroup in &folder.subgroups {
+        gradient_folder_rows(subgroup, depth + 1, paths, rows);
+    }
+    let mut items: Vec<_> = folder.items.iter().map(|(key, name)| (paths.get(key.as_str()).copied().unwrap_or_default(), key, name)).collect();
+    items.sort_by_key(|(left, ..)| *left);
+    let mut previous: &[String] = &[];
+    for (path, key, name) in items {
+        let shared = path.iter().zip(previous).take_while(|(left, right)| left == right).count();
+        for (index, label) in path.iter().enumerate().skip(shared) {
+            let key = std::iter::once(&folder.key).chain(&path[..=index]).cloned().collect();
+            rows.push(PresetRow::group(PresetKey::GradientFolder(key), label.clone(), depth + index + 1));
+        }
+        rows.push(PresetRow::item(PresetKey::Item(key.clone()), name.clone(), depth + path.len() + 1));
+        previous = path;
+    }
 }
 
 /// A gradient panel thumbnail: the preset's stops, resolved against the current colours.
@@ -1000,10 +1102,14 @@ fn merged(mut params: Value, more: Value) -> Value {
     params
 }
 
-/// The params that name the preset of `key` in `panel`'s commands: `preset`, and for a shape its group and position
-/// when its name is shared ([`shape_ref`]).
+/// The params that name the preset of `key` in `panel`'s commands: `preset`, for a shape its group and position
+/// when its name is shared ([`shape_ref`]), and for a subgroup preset its subgroup (`group`, [`item_key_parts`]).
 fn item_ref(panel: PresetPanel, key: &str, with_position: bool) -> Value {
-    if panel.id == SHAPES.id { shape_ref(key, with_position) } else { json!({"preset": key}) }
+    if panel.id == SHAPES.id {
+        return shape_ref(key, with_position);
+    }
+    let (preset, subgroup, _) = item_key_parts(key);
+    with_qualifier(json!({"preset": preset}), subgroup, None)
 }
 
 /// A Shapes panel thumbnail: the shape's raster, inset from the tile's edge.
@@ -1165,10 +1271,27 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
-pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
+/// `add_to` joins the shape to that shape layer with the given path operation instead of making a
+/// new layer: the tool's `fill` and `stroke` are then not sent, and no placement is recorded (a
+/// join into the layer just placed retires its record).
+pub fn finish_custom_shape(
+    app: &mut PhotocraftApp,
+    rect: [f64; 4],
+    keep: bool,
+    fill: Value,
+    stroke: Value,
+    add_to: Option<(photocraft_doc::LayerId, &'static str)>,
+) {
     let key = app.ui.presets_ui.shape().to_string();
     let name = shape_name(&key);
-    let params = json!({"rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
+    let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
+    if let Some((target, op)) = add_to {
+        params["addTo"] = json!(target.0);
+        params["op"] = json!(op);
+    } else {
+        params["fill"] = fill;
+        params["stroke"] = stroke;
+    }
     // A shape picked by position whose library changed since falls back to the first shape of its name.
     let r = match app.run("shape.presets.place", merged(shape_ref(&key, true), params.clone())) {
         Ok(v) => Some(v),
@@ -1185,7 +1308,12 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
         let doc = app.session.active().map(|st| st.doc.id);
         let layer = r.get("layer").and_then(Value::as_u64);
         if let (Some(doc), Some(layer)) = (doc, layer) {
-            app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            if add_to.is_none() {
+                app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            } else if app.ui.presets_ui.placed_custom_shape == Some((doc, layer)) {
+                // A join edits the existing layer: its earlier placement must not keep a box round the combined path.
+                app.ui.presets_ui.placed_custom_shape = None;
+            }
         }
     }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
@@ -1196,125 +1324,56 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 
 // ------------------------------------------------------------------ Tool Presets
 
-const CONVERT_ALL_TOOL_PRESETS: &str = "tool.presets.convertAll";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
-#[command(prefix = "toolPresetsPanel")]
-enum ToolPresetsMenu {
-    #[command(label = "New Tool Preset…")]
-    New,
-    #[command(label = "Delete Tool Preset")]
-    Delete,
-    #[command(label = "Show All Tool Presets")]
-    ShowAll,
-    #[command(label = "Show Current Tool Presets")]
-    ShowCurrent,
-    #[command(label = "Sort by Tool")]
-    SortByTool,
-    #[command(label = "Convert All to Brush Presets…")]
-    ConvertAll,
-    #[command(label = "Reset Tool")]
-    ResetTool,
-    #[command(label = "Reset All Tools")]
-    ResetAll,
-    #[command(label = "Preset Manager…")]
-    Manager,
-}
-
-const TOOL_PRESETS_MENU: &[Option<ToolPresetsMenu>] = &[
-    Some(ToolPresetsMenu::New),
-    None,
-    Some(ToolPresetsMenu::Delete),
-    None,
-    Some(ToolPresetsMenu::ShowAll),
-    Some(ToolPresetsMenu::ShowCurrent),
-    Some(ToolPresetsMenu::SortByTool),
-    None,
-    Some(ToolPresetsMenu::ConvertAll),
-    None,
-    Some(ToolPresetsMenu::ResetTool),
-    Some(ToolPresetsMenu::ResetAll),
-    None,
-    Some(ToolPresetsMenu::Manager),
-];
-
 #[cfg(test)]
 #[path = "tool_presets_panel_menu_tests.rs"]
 mod tool_presets_panel_menu_tests;
 
-pub(crate) fn tool_presets_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
-    TOOL_PRESETS_MENU.iter().map(|row| row.map_or(PanelRow::Separator, |command| PanelRow::Command(command.into()))).collect()
-}
+#[cfg(test)]
+#[path = "tool_presets_empty_area_right_click_tests.rs"]
+mod tool_presets_empty_area_right_click_tests;
 
-fn has_selected_tool_preset(app: &PhotocraftApp) -> bool {
-    app.ui.presets_ui.selected.get(TOOL_PRESETS.id).is_some_and(|name| {
-        let only = current_tool_only(app);
-        let current = app.ui.tool;
-        app.session.presets().tool_presets.iter().any(|preset| preset.name == *name && (!only || Tool::from_name(&preset.tool) == Some(current)))
-    })
-}
+/// The command value of the Tool Presets row menu's Convert to Brush Preset.
+const CONVERT_TO_BRUSH_PRESET: &str = "convertToBrushPreset";
 
-pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
-    let only = current_tool_only(app);
-    let selected = has_selected_tool_preset(app);
-    let sorted = app.session.presets().tool_presets_sorted;
-    let convertible = app.session.is_enabled(CONVERT_ALL_TOOL_PRESETS);
-    let lang = crate::i18n::current();
-    crate::app::framework::derived_states(app, name, &(only, selected, sorted, convertible, lang.code()), || {
-        TOOL_PRESETS_MENU
-            .iter()
-            .flatten()
-            .map(|&command| {
-                let state = match command {
-                    ToolPresetsMenu::New => CommandState::new().title(tl!("New Tool Preset…")),
-                    ToolPresetsMenu::Delete => CommandState::new().enabled(selected).title(tl!("Delete Tool Preset")),
-                    ToolPresetsMenu::ShowAll => CommandState::new().checked(!only).title(tl!("Show All Tool Presets")),
-                    ToolPresetsMenu::ShowCurrent => CommandState::new().checked(only).title(tl!("Show Current Tool Presets")),
-                    ToolPresetsMenu::SortByTool => CommandState::new().checked(sorted).title(tl!("Sort by Tool")),
-                    ToolPresetsMenu::ConvertAll => CommandState::new().enabled(convertible).title(tl!("Convert All to Brush Presets…")),
-                    ToolPresetsMenu::ResetTool => CommandState::new().title(tl!("Reset Tool")),
-                    ToolPresetsMenu::ResetAll => CommandState::new().title(tl!("Reset All Tools")),
-                    ToolPresetsMenu::Manager => CommandState::new().title(tl!("Preset Manager…")),
-                };
-                (command.into(), state)
-            })
-            .collect()
-    })
-}
-
-pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    let Some(command) = ToolPresetsMenu::from_ref(command) else { return false };
-    match command {
-        ToolPresetsMenu::New => apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]),
-        ToolPresetsMenu::Delete if has_selected_tool_preset(app) => {
-            apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
-        }
-        ToolPresetsMenu::Delete => {
-            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
-            app.ui.status_error = true;
-        }
-        ToolPresetsMenu::ShowAll | ToolPresetsMenu::ShowCurrent => remember_current_tool_only(app, command == ToolPresetsMenu::ShowCurrent),
-        ToolPresetsMenu::SortByTool => {
-            let was_sorted = app.session.presets().tool_presets_sorted;
-            if run(app, "tool.presets.sortByTool", json!({})).is_some() && !was_sorted {
-                app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
-            }
-        }
-        ToolPresetsMenu::ConvertAll => ask_convert_all_tool_presets(app),
-        ToolPresetsMenu::ResetTool | ToolPresetsMenu::ResetAll | ToolPresetsMenu::Manager => {
-            let id = match command {
-                ToolPresetsMenu::ResetTool => "tool.reset",
-                ToolPresetsMenu::ResetAll => "tool.resetAll",
-                _ => "edit.presets.presetManager",
-            };
-            if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
-                app.ui.status = error;
-                app.ui.status_error = true;
-            }
-        }
+/// The Tool Presets panel's own rows of a preset's right-click menu: Convert to Brush Preset, greyed for a preset of
+/// another tool than the Brush. `presets` are the listed presets as (name, tool name).
+fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
+    let PresetKey::Item(name) = key else { return Vec::new() };
+    let Some((_, tool)) = presets.iter().find(|(preset, _)| preset == name) else { return Vec::new() };
+    let entry = Entry::new(CONVERT_TO_BRUSH_PRESET.to_owned(), tl!("Convert to Brush Preset").to_owned());
+    if photocraft_engine::presets::tools::converts_to_brush_preset(tool) {
+        vec![entry]
+    } else {
+        vec![entry.enabled(false).disabled_reason(tl!("Only presets of the brush tools convert to brush presets.").to_owned())]
     }
-    ctx.request_repaint();
-    true
+}
+
+/// The row menu of the options bar's tool preset picker (#19787): New Tool Preset…, Rename Tool Preset… and Delete Tool
+/// Preset, a divider, then the Tool Presets panel's own Convert to Brush Preset, greyed as there. `presets` are the
+/// listed presets as (name, tool name); a key that names none of them has no menu.
+pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
+    let convert = tool_preset_row_items(presets, key);
+    if convert.is_empty() {
+        return Vec::new();
+    }
+    let row = |command: ToolPresetsCommand| Entry::new(CommandRef::from(command).id.to_string(), tool_presets_title(command).to_owned());
+    let mut entries = vec![row(ToolPresetsCommand::New), row(ToolPresetsCommand::Rename), row(ToolPresetsCommand::Delete), Entry::separator()];
+    entries.extend(convert);
+    entries
+}
+
+/// Runs the row `command` of the tool preset picker's row menu for the preset `name` (#19787). The right-click applied
+/// and selected that preset, so New, Rename and Delete take the Tool Presets panel menu's paths (its dialogs and
+/// confirmation), and Convert to Brush Preset the panel row menu's.
+pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str, command: &str) {
+    let panel_command =
+        [ToolPresetsCommand::New, ToolPresetsCommand::Rename, ToolPresetsCommand::Delete].into_iter().find(|known| CommandRef::from(*known).id == command);
+    if let Some(command) = panel_command {
+        let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
+    } else if command == CONVERT_TO_BRUSH_PRESET && run(app, "tool.presets.convert", json!({"preset": name})).is_some() {
+        // As the panel's row menu does: the new brush preset shows in the Brushes panel.
+        let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+    }
 }
 
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
@@ -1331,11 +1390,21 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         flag.set(on);
     };
     let zone = canvas_zone(app);
+    let style = tool_presets_list_style(app);
+    let list_style = tool_presets_rows_style(style, &Env::of(ui));
+    let mut version = DefaultHasher::new();
+    presets.hash(&mut version);
     let look = Look {
         list: true,
         flat: true,
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
+        list_style: Some(list_style),
+        list_columns: Some(tool_presets_columns(style, &Env::of(ui))),
+        row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
+        host_version: Some(version.finish()),
+        // A right-click below the rows opens nothing, as in the reference application (#19815).
+        row_menu_needs_row: true,
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
@@ -1372,37 +1441,6 @@ pub(super) fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<Pr
         .collect()
 }
 
-struct PendingToolPresetConversion;
-
-fn ask_convert_all_tool_presets(app: &mut PhotocraftApp) {
-    if !app.session.is_enabled(CONVERT_ALL_TOOL_PRESETS) {
-        crate::dialogs::alerts::report_error(app, tl!("There are no tool presets that can be converted to brush presets."));
-        return;
-    }
-    let prompt = StandardPrompt::custom(tl!("Convert the compatible tool presets to brush presets?").to_owned())
-        .title(tl!("Convert All to Brush Presets").to_owned())
-        .button(PromptChoice::Proceed, tl!("OK").to_owned())
-        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
-        .tag(PendingToolPresetConversion);
-    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
-        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then convert the tool presets again."));
-    }
-}
-
-/// Convert in the engine's current Tool Presets list order, then reveal the Brushes panel.
-pub(crate) fn answer_tool_preset_conversion(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    if answer.take_tag::<PendingToolPresetConversion>().is_none() {
-        return false;
-    }
-    if answer.choice == PromptChoice::Proceed
-        && run(app, CONVERT_ALL_TOOL_PRESETS, json!({})).is_some()
-        && let Err(error) = crate::panels::panel_docking::show_panel(app, "brushes", Some(true))
-    {
-        crate::dialogs::alerts::report_error(app, error);
-    }
-    true
-}
-
 struct PendingToolPresetDelete(ToolPreset);
 
 fn ask_to_delete_tool_preset(app: &mut PhotocraftApp, name: &str) {
@@ -1433,6 +1471,408 @@ pub(crate) fn answer_tool_preset_delete(app: &mut PhotocraftApp, _ctx: &egui::Co
     true
 }
 
+/// The Tool Presets list's cell width over the height of its own rows under `style`: the cells are as wide as the
+/// reference application measures them (#19844: 175, 191 and 245 pt for Text Only, Small List and Large List), and the
+/// list flows a cell as wide as its row height times this ratio (a text row for Text Only, a control row otherwise). Once the list is as wide as two cells, its rows keep the
+/// cell width and fill a column as tall as the list shows before the next one to the right; a narrower list keeps one
+/// column across its width.
+fn tool_presets_columns(style: ToolPresetsListStyle, env: &Env) -> f32 {
+    let size = &env.tokens.size;
+    let (cell, row) = match style {
+        ToolPresetsListStyle::TextOnly => (175.0, size.row.text),
+        ToolPresetsListStyle::SmallList => (191.0, size.row.item),
+        // The list lays every row out a control row high; the thumbnail sits inside it.
+        ToolPresetsListStyle::LargeList => (245.0, size.row.item),
+    };
+    cell / row.max(1.0)
+}
+
+/// How the Tool Presets list shows its rows under `style`: names alone, or the tool icon in rows a picked row's height
+/// (Small List) or a small fitted thumbnail with a tight gap above and below (Large List) high, from the theme's sizes.
+fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetListStyle {
+    let size = &env.tokens.size;
+    let points = |length: f32| length.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+    match style {
+        ToolPresetsListStyle::TextOnly => PresetListStyle::TextOnly,
+        ToolPresetsListStyle::SmallList => PresetListStyle::ThumbnailRows(points(size.row.item)),
+        ToolPresetsListStyle::LargeList => PresetListStyle::ThumbnailRows(points(size.thumb.fit.sm + 2.0 * env.tokens.space.gap.tight)),
+    }
+}
+
+/// The Tool Presets panel's own menu rows; the dock adds Close and the group rows after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet, MemoProps)]
+#[command(prefix = "toolPresetsPanel", scope = "app")]
+pub(crate) enum ToolPresetsCommand {
+    /// Store the current tool's options as a new preset, as the footer's New button does.
+    #[command(label = "New Tool Preset…")]
+    New,
+    /// Rename the selected preset in the Tool Preset Name dialog.
+    #[command(label = "Rename Tool Preset…")]
+    Rename,
+    /// Delete the selected preset, after the confirmation.
+    #[command(label = "Delete Tool Preset")]
+    Delete,
+    /// Sort the list by tool, then by name, and keep later presets in sorted place while on (#17819).
+    #[command(label = "Sort by Tool")]
+    SortByTool,
+    /// List every tool's presets: Current Tool Only off.
+    #[command(label = "Show All Tool Presets", kind = "radio", group = "toolPresetsPanel.shown")]
+    ShowAll,
+    /// List the current tool's presets: Current Tool Only on.
+    #[command(label = "Show Current Tool Presets", kind = "radio", group = "toolPresetsPanel.shown")]
+    ShowCurrent,
+    /// Names alone.
+    #[command(label = "Text Only", kind = "radio", group = "toolPresetsPanel.view")]
+    TextOnly,
+    /// A small tool icon beside each name.
+    #[command(label = "Small List", kind = "radio", group = "toolPresetsPanel.view")]
+    SmallList,
+    /// A larger tool icon in taller rows.
+    #[command(label = "Large List", kind = "radio", group = "toolPresetsPanel.view")]
+    LargeList,
+    /// Reset the current tool's options (`tool.reset`).
+    #[command(label = "Reset Tool")]
+    ResetTool,
+    /// Reset every tool's options after asking (`tool.resetAll`).
+    #[command(label = "Reset All Tools")]
+    ResetAllTools,
+    /// Open the Preset Manager.
+    #[command(label = "Preset Manager…")]
+    PresetManager,
+    /// Ask to replace the list with the default presets, or append them (#17820).
+    #[command(label = "Reset Tool Presets…")]
+    ResetPresets,
+    /// Append the tool presets of a chosen file.
+    #[command(label = "Load Tool Presets…")]
+    LoadPresets,
+    /// Save every tool preset to a file, which the menu then lists.
+    #[command(label = "Save Tool Presets…")]
+    SavePresets,
+    /// Ask to save the list, then put a chosen file's tool presets in its place.
+    #[command(label = "Replace Tool Presets…")]
+    ReplacePresets,
+    /// Make a brush preset of the selected tool preset, enabled for a preset of a brush tool.
+    #[command(label = "Convert to Brush Preset")]
+    ConvertOne,
+    /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
+    #[command(label = "Convert All to Brush Presets…")]
+    ConvertAll,
+    /// Ask to replace the list with the bundled print-size set, or append it.
+    #[command(label = "Print Size Presets")]
+    PrintSizeSet,
+    /// Ask to replace the list with the bundled type set, or append it.
+    #[command(label = "Type Size Presets")]
+    TypeSet,
+    /// Ask to replace the list with a saved set, or append it; its row carries the set's `path`.
+    #[command(label = "Saved Tool Preset Set")]
+    SavedSet,
+}
+
+/// The selected tool preset when the panel lists it: Rename and Delete act on it alone, so a preset that Current Tool
+/// Only hides is never renamed or deleted unseen.
+fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
+    let selected = app.ui.presets_ui.selected.get(TOOL_PRESETS.id)?;
+    tool_presets::listed(app).iter().any(|(name, _)| name == selected).then(|| selected.clone())
+}
+
+/// The Tool Presets panel menu's rows, in the reference application's order; the saved sets come last, by name, each
+/// under its file name.
+pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    use ToolPresetsCommand as C;
+    let groups: [&[ToolPresetsCommand]; 9] = [
+        &[C::New],
+        &[C::Rename, C::Delete],
+        &[C::SortByTool, C::ShowAll, C::ShowCurrent],
+        &[C::TextOnly, C::SmallList, C::LargeList],
+        &[C::ResetTool, C::ResetAllTools],
+        &[C::PresetManager],
+        &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
+        &[C::ConvertOne, C::ConvertAll],
+        &[C::PrintSizeSet, C::TypeSet],
+    ];
+    let mut rows = Vec::new();
+    for (at, group) in groups.iter().enumerate() {
+        if at > 0 {
+            rows.push(PanelRow::Separator);
+        }
+        rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
+    }
+    let saved = photocraft_engine::presets::tools::saved_sets(&app.session);
+    if !saved.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    for (name, path) in saved {
+        let mut command = CommandRef::from(C::SavedSet);
+        command.params = json!({"path": path});
+        rows.push(PanelRow::Labelled(name.into(), command));
+    }
+    rows
+}
+
+/// The Tool Presets panel menu's rows as menu entries, with the panel menu's titles and enabled and checked rules and
+/// no shortcuts: the options bar's tool preset picker shows them in its gear menu (#16797). The dock's Close rows and
+/// the saved sets, which a picker entry cannot name, are not among them.
+pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
+    let states = ToolPresetsMenuFacts::of(app).states();
+    let mut rows = tool_presets_rows(app);
+    rows.retain(|row| !matches!(row, PanelRow::Labelled(..)));
+    while matches!(rows.last(), Some(PanelRow::Separator)) {
+        rows.pop();
+    }
+    rows.into_iter()
+        .filter_map(|row| match row {
+            PanelRow::Command(command) => {
+                let value = ToolPresetsCommand::from_ref(&command)?;
+                let state = states.iter().find(|(listed, _)| *listed == command).map(|(_, state)| state.clone()).unwrap_or_default();
+                let entry = Entry::new(value, tool_presets_title(value).to_owned()).enabled(state.is_enabled());
+                Some(match state.is_checked() {
+                    Some(on) => entry.checked(on),
+                    None => entry,
+                })
+            }
+            PanelRow::Separator => Some(Entry::separator()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the Tool Presets menu's states read: whether a listed preset is selected, Sort by Tool, Current Tool Only and the
+/// list style.
+#[derive(MemoProps)]
+struct ToolPresetsMenuFacts {
+    selected: bool,
+    /// The selected listed preset belongs to a tool that converts to a brush preset.
+    convertible: bool,
+    sorted: bool,
+    current_tool_only: bool,
+    style: ToolPresetsListStyle,
+    /// The interface language: the states carry translated titles.
+    lang: String,
+    /// The saved sets' paths: each has its own row.
+    saved_sets: Vec<String>,
+}
+
+impl ToolPresetsMenuFacts {
+    fn of(app: &PhotocraftApp) -> Self {
+        ToolPresetsMenuFacts {
+            selected: visible_tool_preset(app).is_some(),
+            convertible: visible_tool_preset(app)
+                .and_then(|name| tool_presets::listed(app).into_iter().find(|(preset, _)| *preset == name))
+                .is_some_and(|(_, tool)| photocraft_engine::presets::tools::converts_to_brush_preset(&tool)),
+            sorted: app.session.presets().tool_presets_sorted,
+            current_tool_only: current_tool_only(app),
+            style: tool_presets_list_style(app),
+            lang: crate::i18n::current().code().to_owned(),
+            saved_sets: app.session.presets().tool_preset_sets.clone(),
+        }
+    }
+
+    /// The state of each command: Rename and Delete need a listed selected preset; Sort by Tool is checked while on; the
+    /// radio pairs mark the filter and the list style.
+    fn states(&self) -> Vec<(CommandRef, CommandState)> {
+        use ToolPresetsCommand as C;
+        let checked = |on: bool| CommandState::new().checked(on);
+        vec![
+            (C::Rename.into(), CommandState::new().enabled(self.selected)),
+            (C::Delete.into(), CommandState::new().enabled(self.selected)),
+            (C::ConvertOne.into(), CommandState::new().enabled(self.convertible)),
+            (C::SortByTool.into(), checked(self.sorted)),
+            (C::ShowAll.into(), checked(!self.current_tool_only)),
+            (C::ShowCurrent.into(), checked(self.current_tool_only)),
+            (C::TextOnly.into(), checked(self.style == ToolPresetsListStyle::TextOnly)),
+            (C::SmallList.into(), checked(self.style == ToolPresetsListStyle::SmallList)),
+            (C::LargeList.into(), checked(self.style == ToolPresetsListStyle::LargeList)),
+        ]
+    }
+}
+
+/// The state of each command the Tool Presets menu offers, derived from [`ToolPresetsMenuFacts`].
+/// Every state carries its row's translated title, so the cache is keyed by the language too and a language switch
+/// refreshes the menu.
+pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
+    let facts = ToolPresetsMenuFacts::of(app);
+    crate::app::framework::derived_states(app, name, &facts, || {
+        let mut states = facts.states();
+        for command in tool_presets_rows(app).into_iter().filter_map(|row| match row {
+            PanelRow::Command(command) | PanelRow::Labelled(_, command) => Some(command),
+            _ => None,
+        }) {
+            if !states.iter().any(|(listed, _)| *listed == command) {
+                states.push((command, CommandState::new()));
+            }
+        }
+        states
+            .into_iter()
+            .map(|(command, state)| {
+                // A saved set's row is titled by its file name.
+                let title = ToolPresetsCommand::from_ref(&command).filter(|c| *c != ToolPresetsCommand::SavedSet).map(tool_presets_title);
+                (
+                    command,
+                    match title {
+                        Some(title) => state.title(title),
+                        None => state,
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// The translated title of a Tool Presets menu row.
+fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
+    use ToolPresetsCommand as C;
+    match command {
+        C::New => tl!("New Tool Preset…"),
+        C::Rename => tl!("Rename Tool Preset…"),
+        C::Delete => tl!("Delete Tool Preset"),
+        C::SortByTool => tl!("Sort by Tool"),
+        C::ShowAll => tl!("Show All Tool Presets"),
+        C::ShowCurrent => tl!("Show Current Tool Presets"),
+        C::TextOnly => tl!("Text Only"),
+        C::SmallList => tl!("Small List"),
+        C::LargeList => tl!("Large List"),
+        C::ResetTool => tl!("Reset Tool"),
+        C::ResetAllTools => tl!("Reset All Tools"),
+        C::PresetManager => tl!("Preset Manager…"),
+        C::ResetPresets => tl!("Reset Tool Presets…"),
+        C::LoadPresets => tl!("Load Tool Presets…"),
+        C::SavePresets => tl!("Save Tool Presets…"),
+        C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertOne => tl!("Convert to Brush Preset"),
+        C::ConvertAll => tl!("Convert All to Brush Presets…"),
+        C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
+        C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
+        C::SavedSet => tl!("Saved Tool Preset Set"),
+    }
+}
+
+/// Runs a Tool Presets menu command; `false` when `cmd` is not one of its commands.
+pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd: &CommandRef) -> bool {
+    let Some(command) = ToolPresetsCommand::from_ref(cmd) else { return false };
+    let menu_command = |app: &mut PhotocraftApp, id: &str| {
+        if let Err(error) = crate::menus::invoke(app, ctx, id, json!({})) {
+            crate::dialogs::alerts::report_error(app, error);
+        }
+    };
+    match command {
+        ToolPresetsCommand::New => apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]),
+        ToolPresetsCommand::Rename => {
+            if let Some(name) = visible_tool_preset(app) {
+                open_tool_preset_name(app, &name);
+            }
+        }
+        ToolPresetsCommand::Delete if visible_tool_preset(app).is_some() => {
+            apply(app, ctx, TOOL_PRESETS, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
+        }
+        ToolPresetsCommand::Delete => {
+            app.ui.status = tl!("Select a tool preset shown in the list first.").to_owned();
+            app.ui.status_error = true;
+        }
+        ToolPresetsCommand::SortByTool => {
+            // Turning it on sorts the list and clears the selection (#17819); turning it off keeps the order and the
+            // selection.
+            let was_sorted = app.session.presets().tool_presets_sorted;
+            if run(app, "tool.presets.sortByTool", json!({})).is_some() && !was_sorted {
+                app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+            }
+        }
+        ToolPresetsCommand::ShowAll => remember_current_tool_only(app, false),
+        ToolPresetsCommand::ShowCurrent => remember_current_tool_only(app, true),
+        ToolPresetsCommand::TextOnly => remember_tool_presets_list_style(app, ToolPresetsListStyle::TextOnly),
+        ToolPresetsCommand::SmallList => remember_tool_presets_list_style(app, ToolPresetsListStyle::SmallList),
+        ToolPresetsCommand::LargeList => remember_tool_presets_list_style(app, ToolPresetsListStyle::LargeList),
+        ToolPresetsCommand::ResetTool => menu_command(app, crate::tools::tool_reset::RESET),
+        ToolPresetsCommand::ResetAllTools => menu_command(app, crate::tools::tool_reset::RESET_ALL),
+        // PLAN: the Preset Manager has no Tools type yet; it opens on its first type until one exists.
+        ToolPresetsCommand::PresetManager => menu_command(app, "edit.presets.presetManager"),
+        ToolPresetsCommand::ResetPresets => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Defaults),
+        ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
+        ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
+        ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertOne => {
+            // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
+            if let Some(name) = visible_tool_preset(app)
+                && run(app, "tool.presets.convert", json!({"preset": name})).is_some()
+                && !app.ui.tool_preset_picker
+            {
+                let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            }
+        }
+        ToolPresetsCommand::ConvertAll => {
+            crate::dialogs::convert_tool_presets_dialog::open(app);
+        }
+        ToolPresetsCommand::PrintSizeSet => {
+            tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
+        }
+        ToolPresetsCommand::TypeSet => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::TYPE_SET)),
+        ToolPresetsCommand::SavedSet => match cmd.params.get("path").and_then(Value::as_str) {
+            Some(path) => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Saved(path.to_owned())),
+            None => crate::dialogs::alerts::report_error(app, tl!("Choose a saved tool preset set from the Tool Presets panel menu.")),
+        },
+    }
+    ctx.request_repaint();
+    true
+}
+
+/// The key of the Tool Preset Name dialog.
+const TOOL_PRESET_NAME: &str = "toolPresets.name";
+
+/// The Tool Preset Name dialog's result handler.
+pub(crate) const TOOL_PRESET_NAME_FAMILY: crate::dialogs::params::ParamFamily = crate::dialogs::params::ParamFamily {
+    check: Some(check_tool_preset_name),
+    ..crate::dialogs::params::ParamFamily::new(|key| key == TOOL_PRESET_NAME, run_tool_preset_name)
+};
+
+/// Rename Tool Preset…: the Tool Preset Name dialog over the preset `name`, its name selected.
+fn open_tool_preset_name(app: &mut PhotocraftApp, name: &str) {
+    use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
+    let current = name.to_owned();
+    crate::dialogs::params::open_param_unsaved(app, TOOL_PRESET_NAME, DialogFields::new(), json!({"preset": name}), move |fields: &mut DialogFields| {
+        let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(current.clone())).select_on_focus()];
+        ParamDialog::command(TOOL_PRESET_NAME, tl!("Tool Preset Name"), rows).values(Bind::bound(fields))
+    });
+}
+
+/// Tags the alert an empty Tool Preset Name opens.
+struct ToolPresetNameAlert;
+
+/// The message of the alert an empty Tool Preset Name opens.
+const TOOL_PRESET_NAME_ALERT: &str = "You must specify a name for the tool preset.";
+
+/// Keeps the dialog open on an empty or blank name, and says why in an alert.
+fn check_tool_preset_name(app: &mut PhotocraftApp, result: &craft::ui::patterns::form_dialogs::ParamResult) -> Result<(), craft::ui::runtime::env::Label> {
+    if result.fields.text("name").is_some_and(|name| !name.trim().is_empty()) {
+        return Ok(());
+    }
+    let message = tl!(TOOL_PRESET_NAME_ALERT).to_owned();
+    let alert = StandardPrompt::custom(message.clone())
+        .title(tl!("PhotoCraft").to_owned())
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .tag(ToolPresetNameAlert);
+    // One alert at a time: an OK pressed again while it is up opens no second one.
+    let _ = crate::dialogs::alerts::open_prompt(app, alert);
+    Err(craft::ui::runtime::env::Label::from(message))
+}
+
+/// Takes the answer of the empty-name alert, which only closes it.
+pub(crate) fn answer_tool_preset_name_alert(_app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    answer.take_tag::<ToolPresetNameAlert>().is_some()
+}
+
+/// OK: renames the preset the dialog opened on (the engine cuts a long name), and the selection follows it.
+fn run_tool_preset_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: craft::ui::patterns::form_dialogs::ParamResult) {
+    let captured = crate::dialogs::params::captured(app, TOOL_PRESET_NAME);
+    let Some(preset) = captured["preset"].as_str().map(str::to_owned) else { return };
+    let name = result.fields.text("name").unwrap_or_default().to_owned();
+    let Some(reply) = run(app, "tool.presets.edit", json!({"action": "rename", "preset": preset, "name": name})) else { return };
+    if let Some(renamed) = reply["name"].as_str()
+        && app.ui.presets_ui.selected.get(TOOL_PRESETS.id) == Some(&preset)
+    {
+        app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), renamed.to_owned());
+    }
+}
+
 // ------------------------------------------------------------------ events
 
 /// What an event does: an engine command, a change of the panel's folder order (app UI state, no command), or a
@@ -1453,6 +1893,52 @@ pub(crate) enum Act {
     Rename(String),
     /// The Tool Presets New button: the name dialog, after the Brush tool's brush preset question.
     NewToolPreset,
+}
+
+/// A subgroup item's row key split apart: `(preset name, subgroup name, top group name)`. An unqualified key
+/// (every other panel, and top-level presets) comes back whole with `None`s.
+fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
+    let parts: Vec<&str> = key.split(SUBGROUP_SEP).collect();
+    if parts.len() >= 3 {
+        (parts[parts.len() - 1].to_string(), Some(parts[parts.len() - 2].to_string()), Some(parts[0].to_string()))
+    } else {
+        (key.to_string(), None, None)
+    }
+}
+
+/// The gradient preset a picker row key names: a top group's preset by its bare name, or a subgroup's preset (a legacy
+/// gradient) by its qualified key `Parent<sep>Subgroup<sep>Preset` (#23542).
+pub(crate) fn gradient_of_key<'a>(
+    groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>],
+    key: &str,
+) -> Option<&'a photocraft_engine::presets::gradients::GradientPreset> {
+    match item_key_parts(key) {
+        (name, Some(subgroup), Some(parent)) => groups
+            .iter()
+            .filter(|group| group.name == parent)
+            .flat_map(|group| &group.subgroups)
+            .filter(|sub| sub.name == subgroup)
+            .flat_map(|sub| &sub.items)
+            .find(|preset| preset.name == name),
+        (name, ..) => groups.iter().flat_map(|group| &group.items).find(|preset| preset.name == name),
+    }
+}
+
+/// A subgroup folder's row key split apart: `(subgroup name, top group name)`.
+fn group_key_parts(key: &str) -> (String, Option<String>) {
+    let parts: Vec<&str> = key.split(SUBGROUP_SEP).collect();
+    if parts.len() >= 2 { (parts[parts.len() - 1].to_string(), Some(parts[0].to_string())) } else { (key.to_string(), None) }
+}
+
+/// `params` with `"group"` set when the row key named a subgroup (the engine's lookup qualifier).
+fn with_qualifier(mut params: Value, group: Option<String>, parent: Option<String>) -> Value {
+    if let Some(group) = group {
+        params["group"] = json!(group);
+    }
+    if let Some(parent) = parent {
+        params["parent"] = json!(parent);
+    }
+    params
 }
 
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
@@ -1476,11 +1962,18 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
             }
             run(params)
         }
-        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
+        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
+            let (name, parent) = group_key_parts(group);
+            run(with_qualifier(json!({"action": "renameGroup", "group": name, "name": text}), None, parent))
+        }
         PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
-        PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
+        PresetEvent::Delete(PresetKey::Group(group)) => {
+            let (name, parent) = group_key_parts(group);
+            run(with_qualifier(json!({"action": "deleteGroup", "group": name}), None, parent))
+        }
         PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } => {
-            run(merged(json!({"action": "move", "to": group}), item_ref(panel, key, false)))
+            let (to, parent) = group_key_parts(group);
+            run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
         PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
@@ -1501,10 +1994,14 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                 .collect();
             match &mv.key {
                 PresetKey::Group(from) => {
-                    // The next folder after the landing place, in the order without the moved one.
+                    // Subgroup folders have no place in the top-level folder order; their drags do nothing.
+                    if from.contains(SUBGROUP_SEP) {
+                        return None;
+                    }
+                    // The next top-level folder after the landing place, in the order without the moved one.
                     let before = remaining[mv.to.min(remaining.len())..].iter().find_map(|key| match key {
-                        PresetKey::Group(name) => Some(name.clone()),
-                        PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
+                        PresetKey::Group(name) if !name.contains(SUBGROUP_SEP) => Some(name.clone()),
+                        PresetKey::Group(_) | PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
                     Some(Act::MoveFolder { from: from.clone(), before })
                 }
@@ -1517,7 +2014,8 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     } else {
                         head.len() - folder - 1
                     };
-                    run(merged(json!({"action": "move", "to": group, "index": index}), item_ref(panel, key, false)))
+                    let (to, parent) = group_key_parts(group);
+                    run(with_qualifier(merged(json!({"action": "move", "to": to, "index": index}), item_ref(panel, key, false)), None, parent))
                 }
                 PresetKey::GradientFolder(_) => None,
             }
@@ -1533,6 +2031,12 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::NewToolPreset);
     }
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Menu { target: PresetKey::Item(key), command, .. } = event
+        && command == CONVERT_TO_BRUSH_PRESET
+    {
+        return Some(Act::Run("tool.presets.convert".into(), json!({"preset": key})));
+    }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
         PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, Some(*at)),
@@ -1542,7 +2046,10 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
         "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
-        "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
+        "gradients" if select => {
+            let (preset, subgroup, _) = item_key_parts(key);
+            Act::Run("gradient.presets.select".into(), with_qualifier(json!({"preset": preset}), subgroup, None))
+        }
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
         "gradients" => {
@@ -1551,7 +2058,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
             if !app.session.active()?.doc.bounds().contains(x, y) {
                 return None;
             }
-            Act::Run("gradient.presets.apply".into(), json!({"preset": key, "at": [x, y]}))
+            let (preset, subgroup, _) = item_key_parts(key);
+            Act::Run("gradient.presets.apply".into(), with_qualifier(json!({"preset": preset, "at": [x, y]}), subgroup, None))
         }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
@@ -1602,6 +2110,21 @@ fn gradient_move_params(
     Some(json!({"action": "move", "preset": name, "to": group, "index": index}))
 }
 
+/// Whether the gradient reorder `mv` moves a preset of a Legacy Gradients subgroup or lands in one (#17550): such a
+/// move names the subgroup ([`act`]), where [`gradient_move_params`] knows only the top groups.
+fn subgroup_move(mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> bool {
+    let qualified = |key: &PresetKey| match key {
+        PresetKey::Item(key) | PresetKey::Group(key) => key.contains(SUBGROUP_SEP),
+        PresetKey::GradientFolder(path) => path.first().is_some_and(|root| root.contains(SUBGROUP_SEP)),
+    };
+    if qualified(&mv.key) {
+        return true;
+    }
+    let remaining: Vec<_> = rows.iter().filter(|key| !mv.keys.contains(key)).collect();
+    let at = mv.to.min(remaining.len());
+    mv.parent.as_ref().or_else(|| remaining[..at].iter().rev().copied().find(|key| matches!(key, PresetKey::Group(_)))).is_some_and(qualified)
+}
+
 #[cfg(test)]
 mod gradient_folder_move_tests {
     use super::*;
@@ -1636,6 +2159,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             && let PresetEvent::Reorder(edit) = &event
             && let Some(mv) = edit.value()
             && matches!(mv.key, PresetKey::Item(_))
+            && !subgroup_move(mv, rows)
         {
             if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None)
                 && let Some(params) = gradient_move_params(&app.session.presets().gradients, mv, rows)
@@ -1700,7 +2224,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
                 }
                 let Some(reply) = run(app, &command, params) else { continue };
-                after(app, ctx, panel, &event, &reply);
+                after(app, ctx, panel, &event, &reply, rows);
                 if let Some(chosen) = chosen {
                     keep_chosen_shapes(app, chosen);
                 }
@@ -1875,9 +2399,39 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
     }
 }
 
-/// What a command's reply changes in the panel: the selection follows a rename, a delete clears it, a new group and a
-/// new preset open their rename.
-fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value) {
+/// The key the row `key` has once the row `old` is renamed `text`: `old` itself (`itself`), whose qualified key keeps its
+/// path with the new name last, or a row under the folder `old` (`under`, #17550), whose key starts with that path.
+/// `None` for any other row.
+fn renamed_row_key(old: &str, text: &str, key: &str, itself: bool, under: bool) -> Option<String> {
+    let renamed = || match old.rfind(SUBGROUP_SEP) {
+        Some(at) => format!("{}{SUBGROUP_SEP}{text}", &old[..at]),
+        None => text.to_owned(),
+    };
+    if key == old {
+        return itself.then(renamed);
+    }
+    let rest = key.strip_prefix(old).filter(|rest| under && rest.starts_with(SUBGROUP_SEP))?;
+    Some(format!("{}{rest}", renamed()))
+}
+
+/// The selected key of the preset named by `item_key` once it stands in folder `dest` (a top group's bare name, or
+/// a subgroup's qualified path).
+fn moved_key(item_key: &str, dest: &str) -> String {
+    let (preset, _, _) = item_key_parts(item_key);
+    if dest.contains(SUBGROUP_SEP) { format!("{dest}{SUBGROUP_SEP}{preset}") } else { preset }
+}
+
+/// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
+/// folder) and a move to the preset's new folder, a delete clears it, a new group and a new preset open their
+/// rename, and a tool preset converted to a brush preset opens the Brushes panel.
+fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Menu { command, .. } = event
+        && command == CONVERT_TO_BRUSH_PRESET
+    {
+        let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+        return;
+    }
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
     let ui = &mut app.ui.presets_ui;
@@ -1886,14 +2440,19 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         && let PresetEvent::Rename { key, text, .. } = event
     {
         for selected in selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()) {
-            match (key, selected) {
-                (PresetKey::Item(old), PresetKey::Item(name)) | (PresetKey::Group(old), PresetKey::Group(name)) if name.as_str() == old.as_str() => {
-                    name.clone_from(text);
-                }
-                (PresetKey::Group(old), PresetKey::GradientFolder(path)) if path.first() == Some(old) => {
-                    path[0].clone_from(text);
-                }
-                _ => {}
+            let (name, itself) = match (key, selected) {
+                (PresetKey::Item(_), PresetKey::Item(name)) => (Some(name), true),
+                (PresetKey::Group(_), PresetKey::Group(name)) => (Some(name), true),
+                // A preset named like the renamed folder is a preset, not the folder: only a subgroup preset follows.
+                (PresetKey::Group(_), PresetKey::Item(name)) => (Some(name), false),
+                (PresetKey::Group(_), PresetKey::GradientFolder(path)) => (path.first_mut(), true),
+                _ => (None, false),
+            };
+            let (PresetKey::Item(old) | PresetKey::Group(old)) = key else { continue };
+            if let Some(name) = name
+                && let Some(renamed) = renamed_row_key(old, text, name.as_str(), itself, matches!(key, PresetKey::Group(_)))
+            {
+                *name = renamed;
             }
         }
     }
@@ -1916,7 +2475,59 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     }
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
-            ui.selected.insert(panel.id.into(), text.clone());
+            // A subgroup preset keeps its qualified key, with the new name in the last segment.
+            let renamed = match key.rfind(SUBGROUP_SEP) {
+                Some(at) => format!("{}{SUBGROUP_SEP}{}", &key[..at], text),
+                None => text.clone(),
+            };
+            ui.selected.insert(panel.id.into(), renamed);
+        }
+        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } if ui.selected.get(panel.id) == Some(key) => {
+            let moved = moved_key(key, group);
+            ui.selected.insert(panel.id.into(), moved);
+        }
+        PresetEvent::Reorder(edit) => {
+            // The moved preset's selection follows it into its landing folder (the last folder above the
+            // landing row, as `act` reads it); a moved folder's presets keep their keys.
+            if let Some(mv) = edit.value()
+                && let PresetKey::Item(key) = &mv.key
+                && ui.selected.get(panel.id) == Some(key)
+            {
+                let mut moving_folder = false;
+                let remaining: Vec<&PresetKey> = rows
+                    .iter()
+                    .filter(|key| {
+                        let moved = mv.keys.contains(key);
+                        if matches!(key, PresetKey::Group(_)) {
+                            moving_folder = moved;
+                        }
+                        !moved && !(moving_folder && matches!(key, PresetKey::Item(_)))
+                    })
+                    .collect();
+                let head = &remaining[..mv.to.min(remaining.len())];
+                if let Some(folder) = head.iter().rposition(|key| matches!(key, PresetKey::Group(_)))
+                    && let PresetKey::Group(group) = head[folder]
+                    && let PresetKey::Item(key) = &mv.key
+                {
+                    let moved = moved_key(key, group);
+                    ui.selected.insert(panel.id.into(), moved);
+                }
+            }
+        }
+        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
+            // A subgroup preset's key starts with its folder's qualified path: a rename rewrites that prefix
+            // (a top group's presets key by bare name, so they are not affected). The selection holds item keys
+            // only, so a preset whose bare name equals the renamed group is not inside it (#23542 review).
+            if let Some(selected) = ui.selected.get(panel.id).cloned()
+                && selected.starts_with(&format!("{group}{SUBGROUP_SEP}"))
+            {
+                let renamed_group = match group.rfind(SUBGROUP_SEP) {
+                    Some(at) => format!("{}{SUBGROUP_SEP}{}", &group[..at], text),
+                    None => text.clone(),
+                };
+                let renamed = format!("{}{}", renamed_group, &selected[group.len()..]);
+                ui.selected.insert(panel.id.into(), renamed);
+            }
         }
         PresetEvent::Delete(PresetKey::Item(_)) | PresetEvent::Footer(PresetFooterEvent::Delete) => {
             ui.selected.remove(panel.id);
@@ -2003,10 +2614,37 @@ pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui
 
 /// The gradient picker's key in `PresetUi::browsers`, where its view and zoom are kept apart from the panel's.
 const GRADIENT_PICKER: &str = "gradientPicker";
+/// The key of the gradient fill task bar's picker in `PresetUi::browsers`: its own view, zoom and renames.
+const GRADIENT_FILL_PICKER: &str = "gradientFillPicker";
 
-/// The id of the gradient picker's browser, which its renames name.
-fn gradient_picker_browser() -> egui::Id {
-    egui::Id::unique(("preset-picker", GRADIENT_PICKER))
+/// The id of a gradient picker's browser (`key`: its key in `PresetUi::browsers`), which its renames name.
+fn gradient_picker_browser(key: &str) -> egui::Id {
+    egui::Id::unique(("preset-picker", key))
+}
+
+/// What a gradient picker picks for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GradientPickerFor {
+    /// The Gradient tool: a pick selects the gradient (`gradient.presets.select`) and the Gradients panel's selection
+    /// follows.
+    Tool,
+    /// A gradient fill layer's task bar: a pick goes back to the caller and rings the picked preset, apart from the
+    /// Gradients panel's selection, which it leaves alone.
+    Fill(FillPicker),
+}
+
+/// The gradient fill layer a [`GradientPickerFor::Fill`] picker is for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FillPicker {
+    /// The layer.
+    pub layer: u64,
+    /// The `gradient.presets.new` stops of its gradient (`stops`, `transparency`): New makes a preset of them.
+    pub stops: Value,
+}
+
+/// Where a fill picker keeps the preset it rings for `layer`.
+fn fill_ring_id(layer: u64) -> egui::Id {
+    egui::Id::unique(("gradient-fill-picker-ring", layer))
 }
 
 /// A row of the gradient picker's gear menu, or its New button.
@@ -2015,96 +2653,259 @@ enum GradientGear {
     New,
     Rename,
     Delete,
-    View(PresetView),
-    Load,
+    View(PickerView),
+    AppendDefaults,
+    Import,
+    Export,
 }
 
-/// The gradient picker's toolbar: the gear menu, then the New button. `selected`: a gradient is selected, which
-/// Rename and Delete act on.
-fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<GradientGear> {
+/// The gradient picker's toolbar: the gear menu, then the New button (#18646). `selected`: a gradient is selected,
+/// which Rename, Delete and Export Selected Gradients act on.
+fn gradient_gear(ui: &mut egui::Ui, view: PickerView, selected: bool) -> Option<GradientGear> {
     let label = tl!("Gradient Options").to_string();
     let gear = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(label.clone()).popup(PopupKind::Menu).show(ui);
-    let new = tl!("New Gradient…").to_string();
-    let entries = [
+    let new = tl!("New Gradient Preset…").to_string();
+    let mut entries = vec![
         Entry::new(GradientGear::New, new.clone()),
-        Entry::new(GradientGear::Rename, tl!("Rename…").to_string()).enabled(selected),
-        Entry::new(GradientGear::Delete, tl!("Delete").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::View(PresetView::Grid), tl!("Grid View").to_string()).checked(view == PresetView::Grid),
-        Entry::new(GradientGear::View(PresetView::List), tl!("List View").to_string()).checked(view == PresetView::List),
+        Entry::new(GradientGear::Rename, tl!("Rename Gradient…").to_string()).enabled(selected),
+        Entry::new(GradientGear::Delete, tl!("Delete Gradient…").to_string()).enabled(selected),
         Entry::separator(),
-        Entry::new(GradientGear::Load, tl!("Load Gradients…").to_string()),
     ];
+    entries.extend(PickerView::ALL.map(|each| Entry::new(GradientGear::View(each), tl!(each.label()).to_string()).checked(each == view)));
+    entries.extend([
+        Entry::separator(),
+        Entry::new(GradientGear::AppendDefaults, tl!("Append Default Gradients…").to_string()),
+        Entry::new(GradientGear::Import, tl!("Import Gradients…").to_string()),
+        Entry::new(GradientGear::Export, tl!("Export Selected Gradients…").to_string()).enabled(selected),
+    ]);
     let picked = Menu::new(label).opened_by(&gear, Trigger::Press).pick(ui, &entries).picked;
     let add = IconButton::new(IconId::new("plus")).label(new.clone()).tooltip(new).show(ui).clicked();
     picked.or(add.then_some(GradientGear::New))
 }
 
+/// How a gradient picker in `view` shows its presets: the browser's view, its thumbnail zoom and its list rows. Small
+/// Thumbnail is the browser's default zoom and Large Thumbnail twice it, as the reference's thumbnails are; the lists
+/// take the Tool Presets list's rows, from the theme's sizes.
+fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle) {
+    let small = THUMB_RANGE.default_value();
+    let large = (2.0 * small).min(*THUMB_RANGE.range().end());
+    match view {
+        PickerView::TextOnly => (PresetView::List, small, PresetListStyle::TextOnly),
+        PickerView::SmallThumbnail => (PresetView::Grid, small, PresetListStyle::Zoom),
+        PickerView::LargeThumbnail => (PresetView::Grid, large, PresetListStyle::Zoom),
+        PickerView::SmallList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::SmallList, env)),
+        PickerView::LargeList => (PresetView::List, small, tool_presets_rows_style(ToolPresetsListStyle::LargeList, env)),
+    }
+}
+
+/// The prompt tag of Append Default Gradients….
+struct PendingAppendDefaultGradients;
+
+/// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
+fn ask_append_default_gradients(app: &mut PhotocraftApp) {
+    let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
+        .title(tl!("Append Default Gradients").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .tag(PendingAppendDefaultGradients);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then append the default gradients again."));
+    }
+}
+
+/// Handles the Append Default Gradients… prompt: OK appends, Cancel changes nothing.
+pub(crate) fn answer_append_default_gradients(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(PendingAppendDefaultGradients) = answer.take_tag::<PendingAppendDefaultGradients>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        let _ = run(app, "gradient.presets.reset", json!({"append": true}));
+    }
+    true
+}
+
+/// Export Selected Gradients…: `name`'s preset as a `.grd` (`gradient.presets.exportGrd`), written where the save
+/// dialog says, suggested under the preset's name.
+fn export_selected_gradient(app: &mut PhotocraftApp, name: &str) {
+    let Some(reply) = run(app, "gradient.presets.exportGrd", json!({"presets": [name]})) else { return };
+    let Some(bytes) = reply["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode) else {
+        crate::dialogs::alerts::report_error(app, tl!("The gradients could not be exported."));
+        return;
+    };
+    let count = reply["count"].as_u64().unwrap_or(1);
+    let stem: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let stem = if stem.trim().is_empty() { "Gradients" } else { stem.trim() };
+    let picked = app.pick_save(&format!("{stem}.grd"), move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        app.ui.status_error = false;
+        app.ui.status = crate::i18n::fmt(
+            &crate::i18n::trn(crate::i18n::current(), count, "Exported {n} gradient to {file}", "Exported {n} gradients to {file}"),
+            &[("file", &crate::file_open::display_name(&path))],
+        );
+        Ok(json!({"path": path}))
+    });
+    if let Err(error) = picked
+        && error != "cancelled"
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
 /// The gradient preset picker, open at screen point `at` while `open` holds; every close writes `false`. It shows the
 /// Gradients panel's presets in the panel's folders and order, Basics open, with a gear menu and a New button. A
-/// click selects a gradient for the Gradient tool and keeps the picker open; a double click or Enter selects it and
-/// closes (`gradient.presets.select`: no history state, and the panel's selection follows). Escape or a press outside
-/// closes it and selects nothing. Renames, deletes and new presets run as the panel's do.
-pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool) {
+/// click picks a gradient and keeps the picker open; a double click or Enter picks it and closes. Escape or a press
+/// outside closes it and picks nothing. Renames, deletes and new presets run as the panel's do.
+///
+/// For the Gradient tool (`GradientPickerFor::Tool`) a pick selects the gradient (`gradient.presets.select`: no
+/// history state, and the panel's selection follows). For a gradient fill layer's task bar (`GradientPickerFor::Fill`)
+/// the picked preset's name is returned for the caller to apply, the picker rings it apart from the panel's selection,
+/// and New makes a preset of the layer's gradient. Returns the name picked in this pass.
+pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool, target: &GradientPickerFor) -> Option<String> {
+    let fill = match target {
+        GradientPickerFor::Tool => None,
+        GradientPickerFor::Fill(fill) => Some(fill),
+    };
+    let key = if fill.is_some() { GRADIENT_FILL_PICKER } else { GRADIENT_PICKER };
+    let browser = gradient_picker_browser(key);
+    let ring = fill.map(|fill| fill_ring_id(fill.layer));
+    let current = |app: &PhotocraftApp, ui: &egui::Ui| match ring {
+        Some(ring) => ui.data(|data| data.get_temp::<String>(ring)).map(PresetKey::Item),
+        None => app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item),
+    };
+    let set_current = |app: &mut PhotocraftApp, ui: &egui::Ui, name: String| match ring {
+        Some(ring) => {
+            ui.data_mut(|data| data.insert_temp(ring, name));
+        }
+        None => {
+            app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+        }
+    };
     let (names, inputs) = gradient_inputs(app);
     let source = gradient_source(inputs, gradient_thumb);
-    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    let selected = current(app, ui);
     let mut value = selected.clone();
-    let mut state = app.ui.presets_ui.browsers.get(GRADIENT_PICKER).cloned().unwrap_or_else(|| {
+    let mut state = app.ui.presets_ui.browsers.get(key).cloned().unwrap_or_else(|| {
         let mut state = PresetState::new();
         state.zoom = THUMB_RANGE.default_value();
         state
     });
-    let view = state.view;
+    // The gear menu's view sets the browser's view and zoom (#18646).
+    let picker_view = app.ui.presets_ui.picker_views.get(key).copied().unwrap_or_default();
+    let (view, zoom, list_style) = picker_look(picker_view, &Env::of(ui));
+    state.view = view;
+    state.zoom = zoom;
     let mut gear = None;
     let out = PresetPicker::new(tl!("Gradients"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
         .cell_shape(CellShape::ratio(32, 18))
         .view(view)
+        .list_style(list_style)
         .default_open(DefaultOpen::First)
         .thumb_range(THUMB_RANGE)
         .toolbar(true)
         .search(false)
-        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, view, selected.is_some()).or(gear))
-        .browser_id(gradient_picker_browser())
+        .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, picker_view, selected.is_some()).or(gear))
+        .browser_id(browser)
         .keep_open()
         .open_at(at, Bind::bound(open))
         .show(ui);
-    app.ui.presets_ui.browsers.insert(GRADIENT_PICKER.to_string(), state);
+    app.ui.presets_ui.browsers.insert(key.to_string(), state);
     let ctx = ui.ctx().clone();
-    if let Some(PresetKey::Item(name)) = out.picked
-        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
-    {
-        app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
-        app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+    let mut picked = None;
+    if let Some(PresetKey::Item(name)) = out.picked {
+        if fill.is_some() {
+            set_current(app, ui, name.clone());
+            picked = Some(name);
+        } else {
+            // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
+            // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
+            let (preset, subgroup, _) = item_key_parts(&name);
+            if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+                app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+                set_current(app, ui, name);
+            }
+        }
     }
     if !out.events.is_empty() {
+        // A rename of the ringed preset keeps its ring.
+        if ring.is_some() {
+            for event in &out.events {
+                if let PresetEvent::Rename { key: PresetKey::Item(from), text, .. } = event
+                    && current(app, ui) == Some(PresetKey::Item(from.clone()))
+                {
+                    set_current(app, ui, text.clone());
+                }
+            }
+        }
         let keys: Vec<PresetKey> = source.rows(&ctx, &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
         apply(app, &ctx, GRADIENTS, &names, &keys, out.events);
     }
-    let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
+    let selected = current(app, ui);
     match gear {
         // The new gradient opens its rename in the picker, not in the Gradients panel.
         Some(GradientGear::New) => {
-            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), (GRADIENTS.new_params)())
+            let params = match fill {
+                // The layer's gradient, under the ringed preset's name.
+                Some(fill) => {
+                    let mut params = fill.stops.clone();
+                    // The ringed row's key is qualified for a legacy (subgroup) gradient: the new preset takes its bare name.
+                    let name = match &selected {
+                        Some(PresetKey::Item(key)) => item_key_parts(key).0,
+                        _ => "Custom".to_string(),
+                    };
+                    params["name"] = json!(name);
+                    params
+                }
+                None => (GRADIENTS.new_params)(),
+            };
+            if let Some(reply) = run(app, &format!("{}.new", GRADIENTS.prefix), params)
                 && let Some(name) = reply.get("name").and_then(Value::as_str)
             {
-                app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name.to_string());
-                app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.to_string())));
-                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &PresetKey::Item(name.to_string()));
+                set_current(app, ui, name.to_string());
+                if fill.is_none() {
+                    app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.to_string())));
+                }
+                PresetBrowser::request_rename(&ctx, browser, &PresetKey::Item(name.to_string()));
             }
         }
         Some(GradientGear::Rename) => {
             if let Some(key) = selected {
-                PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &key);
+                PresetBrowser::request_rename(&ctx, browser, &key);
             }
         }
-        Some(GradientGear::Delete) => {
-            if let Some(key) = selected {
-                apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Delete(key)]);
+        Some(GradientGear::Delete) => match (ring, selected) {
+            // The ringed preset, leaving the panel's selection alone unless it was that preset.
+            (Some(ring), Some(PresetKey::Item(name))) => {
+                if run(app, &format!("{}.edit", GRADIENTS.prefix), json!({"action": "delete", "preset": name})).is_some() {
+                    ui.data_mut(|data| data.remove::<String>(ring));
+                    if app.ui.presets_ui.selected.get(GRADIENTS.id) == Some(&name) {
+                        app.ui.presets_ui.selected.remove(GRADIENTS.id);
+                    }
+                }
+            }
+            (Some(_), _) | (None, None) => {}
+            // The picker's selected preset, which the panel's own selection may not be.
+            (None, Some(key)) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Delete(key)]),
+        },
+        Some(GradientGear::View(view)) => {
+            let (shown, zoom, _) = picker_look(view, &Env::of(ui));
+            let state = app.ui.presets_ui.browsers.entry(key.to_string()).or_default();
+            state.view = shown;
+            state.zoom = zoom;
+            if view == PickerView::default() {
+                app.ui.presets_ui.picker_views.remove(key);
+            } else {
+                app.ui.presets_ui.picker_views.insert(key.to_string(), view);
             }
         }
-        Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(GRADIENT_PICKER.to_string()).or_default().view = view,
-        Some(GradientGear::Load) => {
+        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app),
+        Some(GradientGear::Export) => {
+            if let Some(PresetKey::Item(name)) = selected {
+                export_selected_gradient(app, &name);
+            }
+        }
+        Some(GradientGear::Import) => {
             let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {
                 Some(result) => result.map(|()| Value::Null),
                 None => Err(crate::i18n::fmt(tl!("{file} is not a gradient library (.grd)"), &[("file", &crate::file_open::display_name(&name))])),
@@ -2118,6 +2919,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         }
         None => {}
     }
+    picked
 }
 
 #[cfg(test)]
@@ -2144,12 +2946,24 @@ mod tool_presets_row_tooltip_tests;
 mod tool_presets_row_icon_tests;
 
 #[cfg(test)]
+#[path = "tool_presets_columns_tests.rs"]
+mod tool_presets_columns_tests;
+
+#[cfg(test)]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
 
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_prompt_yes_tests.rs"]
+mod tool_presets_prompt_yes_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_preset_sets_tests.rs"]
+mod tool_preset_sets_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]
