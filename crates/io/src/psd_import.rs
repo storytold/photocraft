@@ -521,6 +521,21 @@ impl Ctx<'_> {
         l.mask = self.record_mask(rec, &name);
     }
 
+    /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
+    /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
+    fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
+        use photocraft_doc::text::DynamicLayout;
+        let layout = match layout {
+            DynamicLayout::Block => "block",
+            DynamicLayout::Circle => "circle",
+            DynamicLayout::Arch => "arch",
+            DynamicLayout::Bow => "bow",
+        };
+        let shown =
+            if drawn { "the text shows the file's pixels until it is edited" } else { "the file has no pixels for it, so it is drawn as ordinary type" };
+        self.warn(format!("layer \"{name}\": its {layout} layout is kept and saved, but not drawn yet; {shown}"));
+    }
+
     fn layer_from_record(&mut self, rec: &LayerRecord) -> Layer {
         let name = rec.name();
         let fill_key = [b"SoCo", b"GdFl", b"PtFl"].into_iter().find(|k| rec.block(k).is_some());
@@ -601,6 +616,9 @@ impl Ctx<'_> {
                 let cache = self.record_surface(rec, &name);
                 let drawn = !cache.content_bounds().is_empty() || photocraft_text::psd::engine_text_is_blank(&block.data);
                 t.cache = drawn.then_some(cache);
+                if let Some(d) = t.dynamic {
+                    self.warn_dynamic_layout(&name, d.layout, drawn);
+                }
                 t.cache_from_file = Some(drawn);
                 t.psd_raw = principal(b"TySh");
                 LayerContent::Text(t)
@@ -758,6 +776,7 @@ impl Ctx<'_> {
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
             // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
+            source_size: None,
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
@@ -1222,6 +1241,9 @@ fn read_initial_metadata(
     let header = &file.header;
     // An unusable resolution is reported after the loop, once no later resource can set one.
     let (mut resolution_set, mut unusable_resolution) = (false, None);
+    // Each opened saved path's position among the file's saved path resources: the `pths` block
+    // lists them in that order.
+    let (mut saved_paths, mut path_ordinals) = (0usize, Vec::new());
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
@@ -1253,15 +1275,21 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                Some(path) => doc.paths.push(photocraft_doc::NamedPath {
-                    name: String::from_utf8_lossy(&resource.name).into_owned(),
-                    path,
-                    psd_raw: Some(Arc::new(resource.data.clone())),
-                    symmetry: None,
-                }),
-                None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
-            },
+            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
+                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
+                    Some(path) => {
+                        path_ordinals.push(saved_paths);
+                        doc.paths.push(photocraft_doc::NamedPath {
+                            name: String::from_utf8_lossy(&resource.name).into_owned(),
+                            path,
+                            psd_raw: Some(Arc::new(resource.data.clone())),
+                            symmetry: None,
+                        });
+                    }
+                    None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+                }
+                saved_paths += 1;
+            }
             crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
             crate::vector_map::CLIPPING_PATH => {
                 let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
@@ -1280,6 +1308,10 @@ fn read_initial_metadata(
         ));
     }
     crate::guides_map::apply_colors(doc);
+    let first_path = doc.paths.len().saturating_sub(path_ordinals.len());
+    if let Some(opened) = doc.paths.get_mut(first_path..) {
+        crate::path_symmetry_map::apply(global, &path_ordinals, opened);
+    }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's
@@ -1456,6 +1488,7 @@ fn finish_import(mut doc: Document, mut cx: Ctx<'_>, ctl: &photocraft_raster::In
     cx.warnings.extend(warnings);
     crate::slices_map::import(&mut doc);
     cx.warnings.extend(crate::text_styles_map::import(&mut doc));
+    cx.warnings.extend(crate::timeline_map::import(&mut doc));
     if ctl.cancelled() {
         return None;
     }
@@ -1794,3 +1827,7 @@ mod tests;
 #[cfg(test)]
 #[path = "psd_import_embedded_smart_source_tests.rs"]
 mod embedded_smart_source_tests;
+
+#[cfg(test)]
+#[path = "psd_import_library_link_tests.rs"]
+mod library_link_tests;

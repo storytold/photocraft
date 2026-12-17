@@ -284,6 +284,13 @@ impl Headless {
         Some(std::fs::canonicalize(&location).unwrap_or(location))
     }
 
+    fn replaces_source(&self, requested: &str, source: &Path) -> bool {
+        if let Filesystem::Workspace(workspace) = &self.filesystem {
+            return workspace.replaces_file(requested, source);
+        }
+        self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -462,6 +469,13 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let effective =
+            format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
+            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
+        {
+            return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
+        }
         // Headless edits and saves often run back to back, before the idle pool drains.
         // Free unused filter buffers before allocating the encoder's working set (#1637).
         photocraft_raster::scratch::release();

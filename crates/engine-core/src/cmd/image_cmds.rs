@@ -448,6 +448,7 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = None;
+        crate::smart_cmds::mockup::scale_calibration(l, canvas, sx, sy);
         if scale_styles {
             scale_effects(&mut l.effects, k);
         }
@@ -468,8 +469,11 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     // Vector geometry, guides and marks scale with the pixels; vectors re-render sharp.
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
+    crate::canvas_geom::refresh_before_mockups(doc);
     let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    for id in crate::layer_multi_cmds::affected_mockups(doc, &[], true) {
+        crate::smart_cmds::refresh(doc, id)?;
+    }
     Ok(())
 }
 
@@ -591,8 +595,12 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
         return Err(bad(cmd, format!("moving the document by ({dx}, {dy}) would push its pixels outside the 32-bit coordinate range")));
     }
     for_each_surface(&mut doc.layers, true, &mut |surf, _| *surf = translate_surface(surf, dx, dy));
-    // The stored PSD rects move with the pixels they were read around.
-    for_each_layer(&mut doc.layers, &mut |l| l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy)));
+    // The stored PSD rects and mockup calibration move with their document coordinates.
+    let canvas = doc.bounds();
+    for_each_layer(&mut doc.layers, &mut |l| {
+        l.psd_rect = l.psd_rect.map(|r| r.translate(dx, dy));
+        crate::smart_cmds::mockup::offset_calibration(l, canvas, dx, dy);
+    });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = translate_surface(&ch.surface, dx, dy);
     }
@@ -781,7 +789,7 @@ const ANCHORS: [(&str, (f64, f64)); 9] = [
 /// Resolves an anchor name to its (x, y) factors, matching the nine documented values exactly.
 /// Anything else is an error naming `anchor` and listing them, rather than resolving the two axes
 /// independently (which let a misspelling like `"topleft"` land between two valid anchors, #2946).
-fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
+pub(crate) fn anchor_factors(cmd: &str, a: &str) -> Result<(f64, f64)> {
     ANCHORS.iter().find(|(name, _)| *name == a).map(|&(_, f)| f).ok_or_else(|| {
         let names = ANCHORS.iter().map(|&(n, _)| n).collect::<Vec<_>>().join("|");
         bad(cmd, format!("`anchor` must be one of {names}"))
