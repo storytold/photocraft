@@ -381,7 +381,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
     // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
     if !shared_letters.is_empty() {
-        let bridged = bridged_rows();
+        let bridged = bridged_rows(app);
         for (letter, _) in shared_letters {
             let id = next_in_group_id(letter);
             let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
@@ -397,9 +397,8 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     let mut panel_keys = std::collections::HashSet::new();
     for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
         let key = command.key();
-        // The runtime AppCatalog indexes by id, so parameterized variants
-        // cannot safely share an id with another definition yet.
-        if !panel_keys.insert(key.clone()) || key != command.id || is_bridged(&command.id) {
+        // Plain bridged commands are placed in the panel category in bridged_rows.
+        if !panel_keys.insert(key.clone()) || (key == command.id && is_bridged(&command.id)) {
             continue;
         }
         let path = vec![panel, "Panel Menus".into(), label.clone()];
@@ -445,8 +444,8 @@ pub(crate) fn keymap_command(id: &str) -> CommandRef {
 /// The rows of the commands the runtime defines ([`RUNTIME_COMMANDS`]) under their PhotoCraft ids, as the engine's
 /// catalog gives them with their default keys. The Keyboard Shortcuts dialog and a `.kys` import edit them with the
 /// rows of [`command_rows`]; the runtime's own catalog holds them under the framework commands.
-pub(crate) fn bridged_rows() -> Vec<CommandDef> {
-    photocraft_engine::keymap_defs::command_defs()
+pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
+    let mut rows: Vec<_> = photocraft_engine::keymap_defs::command_defs()
         .into_iter()
         .map(|mut def| {
             if def.paths.is_empty() {
@@ -455,7 +454,20 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
             def
         })
         .filter(|def| is_bridged(&def.command.id))
-        .collect()
+        .collect();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        if !is_bridged(&command.id) || command.key() != command.id {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == command.key()) {
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
+    rows
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`

@@ -441,7 +441,7 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows(app)).collect();
     if hide_unsaved_converts {
         let prefs = app.session.prefs();
         let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
