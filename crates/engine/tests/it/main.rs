@@ -239,6 +239,7 @@ mod type_format_targets;
 mod type_ideographic_space_wrap;
 mod type_multichannel_commit;
 mod type_name_psd_reopen;
+mod type_paragraph_lists;
 mod type_point_first_line_indent;
 mod type_postscript_font;
 mod undo_keeps_active_layer;

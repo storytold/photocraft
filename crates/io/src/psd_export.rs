@@ -574,6 +574,9 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
+            self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
+        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
