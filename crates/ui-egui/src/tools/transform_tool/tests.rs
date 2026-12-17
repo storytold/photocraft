@@ -3048,6 +3048,24 @@ fn save_copy_via_the_menu_writes_the_committed_transform() {
     assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))));
 }
 
+/// #24867: Export As and Quick Export, from the File and the Layer menu, commit the open Free Transform
+/// first, as Save does, so they write what the canvas shows.
+#[test]
+fn export_commands_commit_the_open_transform() {
+    let square = photocraft_geom::Rect::new(8, 8, 24, 24);
+    for id in ["file.export.exportAs", "file.export.quickExportAsPng", "layer.exportAs", "layer.quickExportAsPng"] {
+        let mut app = app_with_square(64, square);
+        app.background_jobs = false;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        set_quad(&mut app, corners([16.0, 8.0, 32.0, 24.0]));
+        assert!(before_save(&mut app, id, &json!({})).is_none(), "{id}");
+        assert!(app.ui.transform.is_none(), "{id} committed the transform");
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))), "{id} exports the moved pixels");
+    }
+}
+
 /// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
 /// reads the unit it draws after the number.
 #[test]

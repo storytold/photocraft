@@ -2350,7 +2350,7 @@ impl Session {
                 }
             }
         }));
-        if !journal {
+        if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
