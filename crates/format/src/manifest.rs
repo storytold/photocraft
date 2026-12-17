@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
     Adjustment, ClippingPath, Effect, Fill, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
 };
-use photocraft_geom::{Affine, Size};
+use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
 
 pub use craft_pcraft_format::{FORMAT_VERSION, Hash, TileRef};
@@ -26,6 +26,9 @@ pub type Manifest = craft_pcraft_format::Manifest<DocM>;
 pub struct DocM {
     pub id: u64,
     pub name: String,
+    /// Recovery metadata committed with this snapshot in an updated editor's private profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_recovery: Option<serde_json::Value>,
     pub size: Size,
     pub resolution_dpi: f32,
     pub mode: ColorMode,
@@ -54,6 +57,10 @@ pub struct DocM {
     /// Quick Mask was entered with no selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options the document holds (absent in older files and in documents that
+    /// leave them to the session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,
@@ -232,6 +239,9 @@ pub struct LayerM {
     /// (4-char key as hex, blob)
     pub psd_blocks: Vec<(String, Hash)>,
     pub psd_id: Option<u32>,
+    /// The PSD layer record's rect (missing in older files = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psd_rect: Option<photocraft_doc::Rect>,
     pub fill_cache: Option<FillCacheM>,
     /// Link Layers group (`None` = not linked).
     #[serde(default)]
@@ -282,6 +292,8 @@ pub enum ContentM {
         color: Color,
         transform: Affine,
         cache: Option<SurfaceM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_from_file: Option<bool>,
         psd_raw: Option<Hash>,
         #[serde(default)]
         runs: Vec<text::TextRun>,
@@ -295,6 +307,9 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Dynamic Text layout (missing in older files = ordinary type).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dynamic: Option<text::DynamicText>,
     },
     Shape {
         fill: Option<Fill>,
@@ -330,8 +345,12 @@ pub enum ContentM {
         #[serde(default)]
         contents_id: Option<u64>,
         source: SmartSourceM,
+        #[serde(default, deserialize_with = "read_source_size", skip_serializing_if = "Option::is_none")]
+        source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -344,6 +363,8 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,
@@ -357,8 +378,18 @@ pub struct VectorPreviewM {
     pub svg: Hash,
 }
 
+// A stale size hint can be dropped without losing the source or the saved pixels.
+fn read_source_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Size>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {
@@ -414,6 +445,20 @@ pub struct MetadataM {
     pub psd_resources: Vec<(u16, String, Hash)>,
     /// (signature hex, key hex, blob)
     pub psd_global_blocks: Vec<(String, String, Hash)>,
+    /// What each linked smart object file was when its layers last read it (older files: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_stamps: Vec<LinkedStampM>,
+}
+
+/// A linked file's size and modification time, by the path the document stores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedStampM {
+    pub path: String,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified_secs: u64,
+    /// Nanoseconds past `modified_secs`.
+    pub modified_nanos: u32,
 }
 
 /// Optional historical information. Both record and binary payloads use the normal blob store.

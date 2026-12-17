@@ -34,7 +34,15 @@ const BACKUP_SUFFIX: &str = "pre-0.37";
 /// alone (eframe then ignores what it cannot read).
 pub fn sanitize(path: Option<&Path>) {
     let Some(path) = path else { return };
-    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not read {}: {e}", path.display());
+            }
+            return;
+        }
+    };
     if let Err(why) = check(&text) {
         log::warn!("ignoring saved window layout {}: {why}", path.display());
         if let Err(e) = std::fs::remove_file(path) {

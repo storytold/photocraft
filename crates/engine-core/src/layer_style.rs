@@ -85,6 +85,9 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
     let c = color_of(p, k).map_or(d, |c| c.to_rgb());
     Color::rgb(c[0], c[1], c[2])
 }
+/// A gradient's Smoothness (0..=100) when the params leave it out, as in Photoshop.
+pub const DEFAULT_SMOOTHNESS: f32 = 100.0;
+
 /// The stops of a two-colour gradient, baked with Photoshop's interpolation when `method` names
 /// one (`classic`, `perceptual`, `linear`, `smooth`; `smoothness` 0..=100, default 100 as in
 /// Photoshop): the compositors interpolate stops linearly, so the curve becomes dense stops, as on
@@ -93,7 +96,7 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
 fn gradient_stops(p: &Value, from: Color, to: Color) -> Vec<(f32, Color)> {
     let stops = vec![(0.0, from), (1.0, to)];
     match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
-        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0), m),
+        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", DEFAULT_SMOOTHNESS) / 100.0).clamp(0.0, 1.0), m),
         None => stops,
     }
 }
@@ -124,7 +127,7 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
 }
 
 /// Most stops a gradient parameter may carry.
-const MAX_STOPS: usize = 256;
+pub const MAX_STOPS: usize = 256;
 
 /// Explicit colour stops (#5177): `"stops": [[position 0..1, "#rrggbb" | [r, g, b]], …]`, at
 /// least 2 and at most [`MAX_STOPS`], returned sorted by position. `None` without the key.
@@ -175,16 +178,17 @@ fn opacity_stops_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> 
 pub fn effect_defaults(kind: &str) -> Value {
     match kind {
         "dropShadow" => {
-            json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "spread": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
+            // The reference application's 35 %, Distance 3, Size 7 (#14878).
+            json!({"blend": "Multiply", "color": "#000000", "opacity": 35, "angle": 120, "useGlobalLight": true, "distance": 3, "spread": 0, "size": 7, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
         }
         "innerShadow" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "choke": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "outerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
@@ -210,7 +214,8 @@ pub type ContourPoint = (f32, f32, bool);
 /// Built-in contour presets, in the order of Photoshop's default contour picker. Each is Photoshop's
 /// own curve as measured in Photoshop 27.11 (a Satin of each preset against a Linear one, 38
 /// levels per curve, read back through Satin's mirrored lookup — see
-/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %), joined by straight
+/// `photocraft_compose::effects::satin_lut` — and thinned to within 1 %, except Ring's point at
+/// 0.914, which is adjusted to fit the measured Anti-aliased Satin column), joined by straight
 /// segments (every inner point a corner). Imported PSD contours keep their own points.
 pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
     ("Linear", &[(0.0, 0.0, false), (1.0, 1.0, false)]),
@@ -347,7 +352,10 @@ pub const CONTOURS: &[(&str, &[ContourPoint])] = &[
             (0.836, 0.234, true),
             (0.859, 0.344, true),
             (0.891, 0.445, true),
-            (0.914, 0.547, true),
+            // 0.547 after thinning; lifted to 0.5625 so the Anti-aliased Ring Satin column of the
+            // #14984 document lands within 3 levels at y 100 (#17342). The column without
+            // Anti-aliased is within 3 levels there with either value.
+            (0.914, 0.5625, true),
             (0.945, 0.734, true),
             (0.977, 0.875, true),
             (1.0, 1.0, false),
@@ -588,14 +596,16 @@ fn blank_gradient_overlay() -> Effect {
 
 /// An effect of `kind` with its factory settings (before params are applied).
 fn fresh_effect(kind: &str) -> Option<Effect> {
+    // A Drop Shadow starts at the reference application's 35 %, Distance 3, Size 7 (#14878); the
+    // Inner Shadow keeps 75 %, 5, 5.
     let shadow = |inner: bool| Shadow {
-        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        common: FxCommon::new(BlendMode::Multiply, if inner { 0.75 } else { 0.35 }),
         color: Color::BLACK,
         angle: 120.0,
         use_global_light: true,
-        distance: 5.0,
+        distance: if inner { 5.0 } else { 3.0 },
         spread: 0.0,
-        size: 5.0,
+        size: if inner { 5.0 } else { 7.0 },
         contour: Contour::Linear,
         anti_alias: false,
         noise: 0.0,
@@ -761,19 +771,20 @@ fn overlay_common(c: &mut FxCommon, p: &Value) {
     }
 }
 
-/// The Inner Shadow page's typed ranges (#14940): Distance 0..30000 px, Size 0..250 px and an
-/// Angle of -360..360. `layer.layerStyle.innerShadow` follows them, as the epic's measured
-/// clamping table says; the Drop Shadow page's own ranges are #14893.
-const INNER_DISTANCE_RANGE: (f32, f32) = (0.0, 30_000.0);
-const INNER_SIZE_RANGE: (f32, f32) = (0.0, 250.0);
-const INNER_ANGLE_RANGE: (f32, f32) = (-360.0, 360.0);
+/// The typed ranges of the Inner Shadow page (#14940) and the Drop Shadow page (#14893), the same
+/// on both: Distance 0..30000 px, Size 0..250 px and an Angle of -360..360.
+/// `layer.layerStyle.innerShadow` and `layer.layerStyle.dropShadow` follow them, as the epics'
+/// measured clamping tables say.
+const SHADOW_DISTANCE_RANGE: (f32, f32) = (0.0, 30_000.0);
+const SHADOW_SIZE_RANGE: (f32, f32) = (0.0, 250.0);
+const SHADOW_ANGLE_RANGE: (f32, f32) = (-360.0, 360.0);
 
-/// The angle Photoshop stores for an Inner Shadow typed past half a turn: 200 becomes -160 and
-/// -200 becomes 160 (#14940). An angle already inside -180..180 is kept exactly, so in-range
+/// The angle Photoshop stores for a shadow typed past half a turn: 200 becomes -160 and -200
+/// becomes 160 (#14940, #14893). An angle already inside -180..180 is kept exactly, so in-range
 /// params, imported PSD values and the shared light angle stay as they were (a plain
 /// `rem_euclid` would move a stored 180 to -180).
-fn inner_shadow_angle(a: f32) -> f32 {
-    let a = a.clamp(INNER_ANGLE_RANGE.0, INNER_ANGLE_RANGE.1);
+fn shadow_angle(a: f32) -> f32 {
+    let a = a.clamp(SHADOW_ANGLE_RANGE.0, SHADOW_ANGLE_RANGE.1);
     if (-180.0..=180.0).contains(&a) { a } else { (a + 180.0).rem_euclid(360.0) - 180.0 }
 }
 
@@ -781,19 +792,19 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
     overlay_common(&mut s.common, p);
     overlay_color(p, "color", &mut s.color);
     if let Some(x) = f_of(p, "angle") {
-        s.angle = if inner { inner_shadow_angle(x) } else { x };
+        s.angle = shadow_angle(x);
     }
     if let Some(x) = b_of(p, "useGlobalLight") {
         s.use_global_light = x;
     }
     if let Some(x) = f_of(p, "distance") {
-        s.distance = if inner { x.clamp(INNER_DISTANCE_RANGE.0, INNER_DISTANCE_RANGE.1) } else { x };
+        s.distance = x.clamp(SHADOW_DISTANCE_RANGE.0, SHADOW_DISTANCE_RANGE.1);
     }
     if let Some(x) = f_of(p, if inner { "choke" } else { "spread" }) {
         s.spread = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "size") {
-        s.size = if inner { x.clamp(INNER_SIZE_RANGE.0, INNER_SIZE_RANGE.1) } else { x };
+        s.size = x.clamp(SHADOW_SIZE_RANGE.0, SHADOW_SIZE_RANGE.1);
     }
     overlay_contour(p, "contour", &mut s.contour);
     overlay_bool(p, "antiAlias", &mut s.anti_alias);
@@ -823,6 +834,10 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_bool(p, "antiAlias", &mut g.anti_alias);
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
+    }
+    // Jitter: Outer Glow's (#14949) and Inner Glow's (#14925).
+    if let Some(x) = f_of(p, "jitter") {
+        g.jitter = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "noise") {
         g.noise = (x / 100.0).clamp(0.0, 1.0);
@@ -1060,6 +1075,9 @@ pub(crate) fn allows_several(e: &Effect) -> bool {
     matches!(e, Effect::Stroke(_) | Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. })
 }
 
+/// The param a step loaded from a recorded Set of a layer's effects carries: the Set itself.
+pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
+
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
@@ -1082,6 +1100,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut list = Vec::with_capacity(entries.len());
     let mut pats = Vec::new();
+    // A step of a recorded Set of the layer's effects (#9805) carries the Set it was loaded from.
+    let recorded = p.get(RECORDED_SET).is_some();
     for e in entries {
         let kind = e.get("kind").and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect needs a `kind` string"))?;
         let mut params = match e.get("params") {
@@ -1128,7 +1148,17 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 fx
             }
         };
-        let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
+        let (fx, pat) = crate::pattern_cmds::resolve_effect_as(s, fx, recorded)?;
+        // A recorded Set's pattern stroke or bevel texture naming a pattern installed nowhere would
+        // draw nothing: the step stops, as for a Pattern Overlay, so the layer does not get an
+        // incomplete style (#9805). A switched-off one draws nothing either way and stays as
+        // recorded; the Layer Style dialog's edit passes such a reference through.
+        if recorded
+            && fx.enabled()
+            && let Some(why) = crate::pattern_cmds::missing_effect_pattern(s, &fx, pat.as_ref())
+        {
+            return Err(bad(CMD, why));
+        }
         if let Some(pat) = pat {
             pats.push(pat);
         }
@@ -1140,6 +1170,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => Err(bad(CMD, format!("`{key}` must be an object"))),
     };
     let blending = options("blendingOptions")?;
+    // A recorded Set of the layer's effects carries the list's master switch (#9805); the dialog
+    // leaves it out and keeps the layer's.
+    let visible = match p.get("effectsVisible") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`effectsVisible` must be true or false"))?),
+    };
     let light = options("globalLight")?
         .map(|params| {
             let current = s.active().ok_or(EngineError::NoDocument)?.doc.global_light;
@@ -1170,9 +1206,18 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
-        // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
-        // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        // survives the edit unless `effectsVisible` sets it: the dialog models per-effect state,
+        // not the switch (#3648). A layer with no effects yet still has the default
+        // `enabled: true`, so its style shows.
+        let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        // The dialog's draft carries existing effects in storage order and appends new ones; the
+        // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
+        // last), which also puts an older file's list back in order on the first style edit.
+        photocraft_doc::sort_effects_canonical(&mut items);
+        l.effects.items = items;
+        if let Some(visible) = visible {
+            l.effects.enabled = visible;
+        }
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1211,6 +1256,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 l.effects.items.push(fx);
             }
         }
+        // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
+        // (drop shadow last); same-kind instances keep their relative order.
+        photocraft_doc::sort_effects_canonical(&mut l.effects.items);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))
@@ -1225,7 +1273,11 @@ fn make_default(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(CMD, "`params` must be an object")),
     };
     crate::commands::check_f32_values(CMD, &params)?;
-    s.presets_mut().layer_defaults.insert(kind.to_string(), params);
+    let presets = s.presets_mut();
+    presets.layer_defaults.insert(kind.to_string(), params);
+    if kind == "satin" {
+        presets.last_satin = None;
+    }
     presets_changed(s);
     Ok(json!({"kind": kind}))
 }
@@ -1274,7 +1326,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "dropShadow",
             "Drop Shadow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=5,"spread":0..100,"size":px=5,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
+            r##"{"enabled":bool,"color":"#rrggbb","opacity":0..100=35,"blend":str="multiply","angle":-360..360=120 (clamped, then wrapped into -180..180: 200 -> -160, 400 -> 0),"useGlobalLight":bool,"distance":0..30000=3,"spread":0..100,"size":0..250=7,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
         ),
         style_cmd!(
             "innerShadow",
@@ -1284,45 +1336,49 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", technique "softer", source "edge", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
             "Stroke…",
             r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
-        style_cmd!("colorOverlay", "Color Overlay…", r##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
+        style_cmd!(
+            "colorOverlay",
+            "Color Overlay…",
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=100,"blend":str,"add":bool}"##
+        ),
         style_cmd!(
             "gradientOverlay",
             "Gradient Overlay…",
-            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"reverse":bool,"opacity":0..100,"blend":str,"add":bool}"##
+            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method; custom uses straight stops),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"offset":[x,y]? (fractions of the layer bounds; [0,0] is centered),"reverse":bool,"dither":bool,"opacity":0..100,"blend":str,"add":bool,"enabled":bool=true,"layer":id|name|{"name":str}|{"background":true}|{"index":index}|{"ordinal":str}?}"##
         ),
         style_cmd!(
             "patternOverlay",
             "Pattern Overlay…",
-            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool}"##
+            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool,"enabled":bool=true,"layer":id|name}"##
         ),
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
             "Satin…",
-            r##"{"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
         ),
         CommandSpec {
             id: "layer.layerStyle.replace",
             label: "Edit Layer Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}]} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
+            params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
             enabled: has_layer,
             run: replace_effects,
             journal: true,
@@ -1403,9 +1459,19 @@ mod gradient_overlay_defaults_tests;
 mod satin_defaults_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
+#[cfg(test)]
+mod satin_ring_preset_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
+#[cfg(test)]
+mod outer_glow_jitter_tests;
+
+#[cfg(test)]
+mod inner_glow_jitter_tests;
+
+#[cfg(test)]
+mod drop_shadow_ranges_tests;
 
 #[cfg(test)]
 mod inner_glow_defaults_tests;
@@ -1417,6 +1483,9 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+
+#[cfg(test)]
+mod drop_shadow_defaults_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?

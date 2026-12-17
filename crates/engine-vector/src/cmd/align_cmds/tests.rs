@@ -48,8 +48,9 @@ fn auto_align_repositions_at_all_depths() {
         assert!(s.is_enabled("edit.autoAlignLayers"));
         let r = s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
         assert_eq!(r["reference"], a.0);
+        // B lands on A, and the aligned box (A's 20,20) then moves to 0,0 (#14195).
         let bb = s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds();
-        assert!((bb.x0 - 20).abs() <= 1 && (bb.y0 - 20).abs() <= 1, "depth {depth}: {bb:?} {r}");
+        assert!(bb.x0.abs() <= 1 && bb.y0.abs() <= 1, "depth {depth}: {bb:?} {r}");
         s.undo();
         let bb = s.active().unwrap().doc.layer(b).unwrap().surface().unwrap().content_bounds();
         assert_eq!((bb.x0, bb.y0), (31, 13));
@@ -175,8 +176,9 @@ fn auto_align_warps_layer_masks_keeping_their_default() {
         assert_eq!(m.value(250, 200), outside, "{projection} reveal={reveal}: {r}");
         assert_eq!(m.value(5, 5), outside, "{projection} reveal={reveal}: {r}");
         if projection == "reposition" {
-            // The square moved with the layer (by about (-11, +7)).
-            assert!((m.value(94, 112) - inside).abs() < 0.01, "{r}");
+            // The square moved with the layer (by about (-11, +7)), then with the aligned box
+            // to 0,0 (by -20, -20, #14195).
+            assert!((m.value(74, 92) - inside).abs() < 0.01, "{r}");
         }
     }
 }
@@ -412,15 +414,18 @@ fn smooth_layer(s: &mut Session, name: &str, dx: i32, dy: i32) -> LayerId {
     s.execute("layer.new.layer", json!({"name": name})).unwrap();
     s.edit("smooth", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        for y in 0..150 {
-            for x in 0..200 {
+        let area = Rect::new(0, 0, 200, 150);
+        let mut pixels = Vec::with_capacity(area.width() as usize * area.height() as usize * 4);
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
                 let (u, v) = ((x - dx) as f32, (y - dy) as f32);
                 let blob = (-((u - 90.0).powi(2) + (v - 70.0).powi(2)) / (2.0 * 25.0f32.powi(2))).exp();
                 let blob2 = (-((u - 150.0).powi(2) + (v - 40.0).powi(2)) / (2.0 * 15.0f32.powi(2))).exp();
                 let g = 0.2 + 0.5 * blob + 0.25 * blob2 + 0.001 * u;
-                surf.fill_rect(Rect::new(x, y, x + 1, y + 1), &[g, g * 0.8, g * 0.6, 1.0]);
+                pixels.extend_from_slice(&[g, g * 0.8, g * 0.6, 1.0]);
             }
         }
+        surf.write_region(area, &pixels);
         Ok(())
     })
     .unwrap();

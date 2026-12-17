@@ -15,6 +15,10 @@ use crate::canvas::testing;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::direct_select::PathRef;
 
+// #13461: the Custom Shape tool's History step names (this file is a sibling of `tests`).
+#[path = "custom_shape_history_name_tests.rs"]
+mod custom_shape_history_name_tests;
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
@@ -596,6 +600,20 @@ fn align_edges_snaps_a_fractional_weight_to_the_nearest_pixel() {
     }
 }
 
+/// A Weight under 1 px, which the field takes, is the drawn line's weight: Align Edges doesn't raise it to 1 px.
+#[test]
+fn a_line_weight_under_one_pixel_is_kept() {
+    for weight in [0.0f32, 0.5] {
+        for end in [[70.0, 23.0], [10.0, 80.0], [70.0, 60.0]] {
+            let mut app = app();
+            app.ui.tool_options.line_weight = weight;
+            shape_drag(&mut app, Tool::Line, [10.0, 23.0], end);
+            let info = app.run("shape.info", json!({})).unwrap();
+            assert_eq!(info["live"]["weight"].as_f64(), Some(f64::from(weight)), "{weight} to {end:?}: {info}");
+        }
+    }
+}
+
 /// CodeRabbit on #9506: a ⇧-drag line (a 45° geometry) stays at 45° when its ends snap to whole
 /// pixels, even a short one (rounding each end on its own turned 10.1,10.49 → 11.3,11.69 into a 1 × 2 step).
 #[test]
@@ -647,13 +665,22 @@ fn shape_preview_is_the_committed_path() {
         let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("{tool:?}: no shape layer") };
         assert_eq!(sh.path, shown, "{tool:?}");
     }
+    // A drag narrower than a pixel: the drag lands its box on whole pixels (one pixel wide here), so whatever the
+    // preview shows is again what the release commits, and no preview means no new layer.
     app.ui.tool = Tool::Rectangle;
+    let layers = app.session.active().unwrap().doc.layers.len();
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, none);
     tool_event(&mut app, ToolEvent::Move { x: 10.2, y: 40.0, pressure: 1.0 }, none);
-    if let Some((kind, geometry)) = running(&app) {
-        assert!(shape_preview(&app, kind, &geometry).is_none(), "too thin to draw");
-    }
+    let shown = running(&app).and_then(|(kind, geometry)| shape_preview(&app, kind, &geometry)).map(|s| s.path);
     tool_event(&mut app, ToolEvent::Up { x: 10.2, y: 40.0 }, none);
+    let st = app.session.active().unwrap();
+    match shown {
+        Some(path) => {
+            let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("the thin drag made no shape layer") };
+            assert_eq!(sh.path, path, "the thin drag's preview is its committed path");
+        }
+        None => assert_eq!(st.doc.layers.len(), layers, "too thin to draw: no preview and no layer"),
+    }
 }
 
 #[test]
@@ -1103,7 +1130,8 @@ fn live_rectangle_corner_radius_edit_preserves_other_corners_and_history() {
 /// The options bar of `tool` edits the selected shape's fill and stroke, one history step per edit.
 fn shape_bar_harness(tool: Tool) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let mut app = app();
-    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 1.0];
+    app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
     shape_drag(&mut app, Tool::Rectangle, [20.0, 20.0], [120.0, 100.0]);
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 48.0)).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
@@ -1225,4 +1253,28 @@ fn path_rows_dragged_onto_the_trash_are_deleted() {
     // A shape layer's path row is not offered as a drag (its deletion is #6552's).
     assert!(!PathKind::ShapePath.drags());
     assert!(PathKind::Saved.drags() && PathKind::Work.drags());
+}
+
+/// #12745: with Convert Point, the first Escape only hides the targeted saved path's anchors. Targeting
+/// another path in the Paths panel and coming back starts at that first Escape again.
+#[test]
+fn convert_point_escape_stage_resets_when_the_panel_target_changes() {
+    let mut app = app();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[20, 20], [120, 20], [120, 120], [20, 120]]}]});
+    app.run("path.set", json!({"name": "A", "path": square.clone()})).unwrap();
+    app.run("path.set", json!({"name": "B", "path": square})).unwrap();
+    app.ui.tool = Tool::ConvertPoint;
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"));
+
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "the first Escape keeps A targeted");
+
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(1))));
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "after B, the next Escape is a first one again");
+
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(app.ui.selected_path, None, "two Escapes on an unchanged target untarget it");
 }

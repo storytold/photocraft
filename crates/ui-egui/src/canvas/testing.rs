@@ -113,6 +113,11 @@ fn held(mods: Modifiers) -> Mods {
 /// commands the last pass fired, and the window's Escape before the canvas or a dialog can take it), then draws the
 /// document area and the hosted dialogs.
 fn run_frame(app: &mut PhotocraftApp) {
+    raw_frame(app, Vec::new());
+}
+
+/// Runs an ordinary app frame with one batch of OS events, without serializing them through injected input.
+pub(crate) fn raw_frame(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
     // The app's frame reconciles the views with the open documents before anything draws.
     app.sync_views();
     let ctx = ctx(app);
@@ -121,7 +126,8 @@ fn run_frame(app: &mut PhotocraftApp) {
     app.framework_before_input(&ctx);
     // The platform completes an IME reset the framework asked for in the pass before; without it the engine drops
     // every composition event after an interrupted composition.
-    let os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    let mut os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    os_input.extend(events);
     frames.frame_without_input(os_input, |ui| {
         crate::shortcut_dispatch::record_view_commands(app);
         crate::shortcuts::handle(app, &ui.ctx().clone());
@@ -213,6 +219,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
@@ -274,14 +286,39 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 /// before the dock (a pending crop left by a tool switch, the tablet settings, landed redraws), then the area. Every
 /// harness that shows the area without the window shows it through this.
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    super::document_area::each_pass(app, ui.ctx());
-    super::document_area(app, ui);
+    // The canvas-only host captures the same pre-measure clipboard state as the app's ui_frame.
+    crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
+        super::document_area::each_pass(app, ui.ctx());
+        super::document_area(app, ui);
+        crate::layer_transfer::finish(app, ui.ctx());
+    });
+}
+
+/// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
+/// the zoom stop below its fit): for a test whose geometry was measured on a fitted view.
+pub(crate) fn open_fitted(app: &mut PhotocraftApp) {
+    app.sync_views();
+    for view in &mut app.ui.views {
+        if view.pending == [craft::ui::canvas::ViewRequest::Open] {
+            view.clear_pending();
+            view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
+        }
+    }
 }
 
 /// The window loses focus in the next pass, as the platform reports it: a press still down is cancelled as a lost
 /// pointer.
 pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
     ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(egui::Event::WindowFocused(false)));
+    run_frame(app);
+}
+
+/// The pointer moves through the document points `points` within the next pass, as moves that pile up during a slow
+/// frame reach the app; the window host's injected moves come on a pass each.
+pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
+    shown(app);
+    let moves: Vec<egui::Event> = points.iter().map(|at| egui::Event::PointerMoved(to_screen(app, *at))).collect();
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).extend(moves));
     run_frame(app);
 }
 

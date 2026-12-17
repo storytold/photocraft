@@ -22,6 +22,7 @@ mod eraser_reset_defaults;
 mod flatpak_updates;
 mod free_transform_preview_canvas;
 mod gpu_device_loss;
+mod headless_appearance_watcher;
 mod healing_reset_tip;
 // The interactive bench's `#[cfg(test)]` reporting tests: CI runs `--tests`, never examples.
 // Embedding the example leaves its other entrypoints unused in this binary.
@@ -34,8 +35,10 @@ mod mixer_reset_defaults;
 mod paint_bucket_all_layers;
 mod pending_remove_pointer;
 mod print_scale_range;
+mod print_size_link;
 mod radial_blur_center;
 mod save_memory_gate;
+mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
 mod variables_data_sets;

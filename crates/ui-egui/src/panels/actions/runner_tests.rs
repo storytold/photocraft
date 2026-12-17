@@ -520,14 +520,14 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     assert_eq!(app.ui.views[idx].pending.last(), Some(&ViewRequest::Command(ViewCommands::FitOnScreen)));
     // The commands asked, as the canvas runs them on a 100 x 100 canvas: the fit leaves its margin around the resized
     // document.
-    let target = crate::canvas::view_target(&app, idx);
+    let target = crate::canvas::view_target(&app, idx, 1.0, 0.0);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
     let mut camera = app.ui.views[idx].canvas_view(rect, 1.0, false, 1.0);
     for request in &app.ui.views[idx].pending {
-        request.command().apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
+        request.apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     }
     app.ui.views[idx].set_from(&camera, 1.0);
-    assert_eq!(app.ui.views[idx].zoom, 0.75);
+    assert_eq!(app.ui.views[idx].zoom, 0.975);
     assert_eq!(app.ui.views[idx].center, [40.0, 30.0]);
 }
 
@@ -1273,6 +1273,85 @@ fn a_dialog_toggled_step_pauses_playback_and_resumes_on_ok() {
     assert!(v.get("paused").is_none());
 }
 
+/// Image Size and Canvas Size steps with the dialog toggle on stop at their dialog, filled with the recorded size (#24997).
+#[test]
+fn a_dialog_toggled_sizing_step_shows_its_dialog() {
+    for command in ["image.imageSize", "image.canvasSize"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        let size = |app: &PhotocraftApp| app.session.active().unwrap().doc.size;
+        let before = size(&app);
+        let mut a = new_action("Size", vec![(command.into(), json!({"width": 20, "height": 15})), ("select.all".into(), json!({}))]);
+        a.dialogs.insert(0);
+        add_action(&mut app, a);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command}: {v}"));
+        assert_eq!(dialog_fields(&app, id)["width"], 20, "{command}: the dialog opens on the recorded size");
+        assert_eq!(size(&app), before, "{command}: nothing is resized before OK");
+        answer_ok(&mut app, id).unwrap();
+        assert!(size(&app).width < before.width, "{command}: OK applies the dialog's size");
+        assert!(app.session.active().unwrap().doc.selection.is_some(), "{command}: the step after the dialog ran");
+        // Cancel stops the action there.
+        app.run("select.deselect", json!({})).unwrap();
+        let resized = size(&app);
+        let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+        answer_cancel(&mut app, v["paused"]["dialog"].as_u64().unwrap()).unwrap();
+        assert_eq!(size(&app), resized, "{command}");
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{command}: Cancel stopped the action");
+    }
+}
+
+/// OK on an unchanged sizing dialog does what the step does without its dialog, whatever form the size was recorded in:
+/// a percentage, points, sides of another aspect ratio, a relative canvas, an anchor and an extension colour.
+#[test]
+fn an_unchanged_sizing_dialog_applies_the_recorded_step() {
+    let small = json!({"width": 40, "height": 30, "resolution": 144});
+    let large = json!({"width": 400, "height": 300, "resolution": 72});
+    let deep = json!({"width": 40, "height": 30, "depth": 32});
+    let cases = [
+        (&small, "image.imageSize", json!({"percent": 50})),
+        (&small, "image.imageSize", json!({"width": 18, "units": "pt"})),
+        // The sides round apart from the aspect ratio: 1.5 % is 6 x 4.5, and 1.5 pt is 1.5 x 1.125 px.
+        (&large, "image.imageSize", json!({"percent": 1.5})),
+        (&large, "image.imageSize", json!({"width": 1.5, "units": "pt"})),
+        (&small, "image.imageSize", json!({"width": 30, "height": 10})),
+        // Keep Print Size with only a resolution: the pixels follow it, whatever the ruler unit.
+        (&large, "image.imageSize", json!({"resolution": 144, "resample": "bicubic", "keepPrintSize": true})),
+        (&small, "image.canvasSize", json!({"width": 25, "units": "percent"})),
+        (&small, "image.canvasSize", json!({"width": 50, "units": "percent", "relative": true, "anchor": "topLeft", "extensionColor": "white"})),
+        (&small, "image.canvasSize", json!({"height": 10, "relative": true, "anchor": "bottom", "extensionColor": "foreground"})),
+        // The named Gray is not #808080 on a 32-bit document.
+        (&deep, "image.canvasSize", json!({"width": 60, "height": 30, "anchor": "left", "extensionColor": "gray"})),
+    ];
+    for (document, command, params) in cases {
+        let run = |dialog: bool| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            // Pixel rulers: a dialog in a print unit would keep the print size by itself.
+            app.session.prefs.edit(|p| p.units_and_rulers.rulers = photocraft_engine::prefs::Unit::Pixels);
+            app.run("file.new", document.clone()).unwrap();
+            app.run("edit.fill", json!({"color": [0.25, 0.25, 0.25]})).unwrap();
+            let mut a = new_action("Size", vec![(command.into(), params.clone())]);
+            if dialog {
+                a.dialogs.insert(0);
+            }
+            add_action(&mut app, a);
+            let v = play(&mut app, &json!({"action": "Size"})).unwrap();
+            if dialog {
+                let id = v["paused"]["dialog"].as_u64().unwrap_or_else(|| panic!("{command} {params}: {v}"));
+                answer_ok(&mut app, id).unwrap();
+            }
+            let doc = &app.session.active().unwrap().doc;
+            let background = doc.background().unwrap().surface().unwrap();
+            let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+            (doc.size, [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| background.pixel(x, y)))
+        };
+        let played = run(false);
+        let size = |key: &str| document[key].as_u64().unwrap() as u32;
+        assert_ne!(played.0, photocraft_engine::doc::Size::new(size("width"), size("height")), "{command} {params} changes the size");
+        assert_eq!(run(true), played, "{command} {params}");
+    }
+}
+
 #[test]
 fn equalize_step_with_a_selection_opens_its_choices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -1701,7 +1780,12 @@ fn paused_spelling_checks_the_live_gate_before_resuming_history() {
             }
             _ => {
                 app.automation_input = true;
-                app.services.automation_command = Some(Box::new(|id, _| if id == "edit.checkSpelling" { Err("live spelling gate".into()) } else { Ok(()) }));
+                app.services.automation_command =
+                    Some(Box::new(
+                        |id, _| {
+                            if id == "edit.checkSpelling" { Err(photocraft_engine::EngineError::Other("live spelling gate".into())) } else { Ok(()) }
+                        },
+                    ));
             }
         }
         assert!(spelling_change(&mut app, json!({"action":"changeAll","word":"Teh","replace":"The"})).is_err());
@@ -2083,6 +2167,53 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A shortcut-played action that fails on Exposure keeps its "Step N (id) failed" status line (the played action's
+/// status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
+    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
+    let cases = [
+        (crate::i18n::Lang::EN, "Exposure needs an RGB or Grayscale document (this one is CMYK Color)"),
+        (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
+    ];
+    for (lang, expected) in cases {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
+    }
+}
+
+#[test]
+fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    add_action(&mut app, new_action("Child", vec![("file.open".into(), json!({"path": "blocked.png"}))]));
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    app.session.authorize = Some(|id, _| {
+        if id == "file.open" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "open denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    });
+    let params = json!({"action": "Parent"});
+    let headless = app.session.execute("actions.play", params.clone()).unwrap();
+    app.programmatic_playback = true;
+    let shell = play(&mut app, &params).unwrap();
+    assert_eq!(shell, headless);
+    assert_eq!(shell["ran"], 0);
+    assert_eq!(shell["failed"]["errorCode"], "path_not_authorized");
+    let child = &shell["failed"]["result"]["failed"];
+    assert_eq!(child, &json!({"step": 0, "id": "file.open", "error": "open denied", "errorCode": "path_not_authorized"}));
+    assert!(app.session.documents().is_empty());
+}
+
 /// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
 /// action's status is not translated a second time on the shortcut path).
 #[test]
@@ -2269,4 +2400,118 @@ fn a_recorded_cmyk_channel_mixer_step_reports_the_editors_refusal() {
     let result = open_recorded_editor(&mut app, "image.adjustments.channelMixer", &json!({"cyan": [80, 0, 0, 0, 0]}));
     assert_eq!(result, Err(crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE.to_string()));
     assert_eq!(app.framework.dialogs.open_dialogs().len(), open, "no editor opened");
+}
+
+#[test]
+fn bucket_close_qualification_follows_actual_action_steps_including_nested_actions() {
+    for behind in [false, true] {
+        for add_layer in [false, true] {
+            for nested in [false, true] {
+                let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+                app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+                app.ui.tool = crate::state::Tool::PaintBucket;
+                app.ui.tool_options.bucket_clear = !behind;
+                app.ui.tool_options.bucket_behind = behind;
+                let mut commands = Vec::new();
+                if add_layer {
+                    commands.push(("layer.new.layer".into(), json!({})));
+                }
+                commands.push(("file.close".into(), json!({"save": "discard"})));
+                add_action(&mut app, new_action("Close", commands));
+                let index = if nested {
+                    add_action(&mut app, new_action("Outer", vec![("actions.play".into(), json!({"action": 0}))]));
+                    1
+                } else {
+                    0
+                };
+                let result = app.run("actions.play", json!({"action": index})).unwrap();
+                assert!(result.get("failed").is_none(), "{result}");
+                assert!(app.session.documents().is_empty());
+                assert_eq!(app.ui.tool_options.bucket_clear, add_layer && !behind, "add={add_layer}, nested={nested}");
+                assert_eq!(app.ui.tool_options.bucket_behind, add_layer && behind, "add={add_layer}, nested={nested}");
+            }
+        }
+    }
+}
+
+/// A document with one filled layer, and an Artboard from Layers step recorded with a custom background
+/// and its settings dialog on.
+fn app_with_custom_artboard_step() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 5, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let recorded = json!({"name": "Board", "width": 20, "height": 30, "background": "custom", "color": "#00ff00"});
+    let mut action = new_action("Board", vec![("layer.new.artboardFromLayers".into(), recorded)]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    app
+}
+
+/// The background of the only artboard of the active document.
+fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
+    let boards = app.session.active().unwrap().doc.artboards();
+    assert_eq!(boards.len(), 1);
+    boards[0].2.background.rgba()
+}
+
+/// The generic Duplicate Image editor seeds and stores the name as text for both action paths.
+#[test]
+fn a_recorded_duplicate_editor_uses_the_typed_copy_name() {
+    for record in [true, false] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let mut action = new_action("Duplicate", vec![("image.duplicate".into(), json!({"name": "Old", "mergedOnly": false}))]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+
+        let answer = if record {
+            record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap()
+        } else {
+            play(&mut app, &json!({"action": "Duplicate"})).unwrap()["paused"]["dialog"].as_u64().unwrap()
+        };
+        assert_eq!(dialog_fields(&app, answer)["name"], "Old");
+        set_field(&mut app, answer, "name", json!("Renamed copy")).unwrap();
+        answer_ok(&mut app, answer).unwrap();
+        assert!(app.session.documents().iter().any(|doc| doc.doc.name == "Renamed copy"));
+        let params = &app.session.actions().list.actions()[0].steps[0].params;
+        assert_eq!(params["name"], if record { "Renamed copy" } else { "Old" });
+        assert_eq!(params["mergedOnly"], false);
+    }
+}
+
+/// An older recorded step may have no name. A blank editor value keeps the generated copy name.
+#[test]
+fn a_duplicate_editor_with_no_name_keeps_the_generated_copy_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let expected = format!("{} copy", app.session.active().unwrap().doc.name);
+    add_action(&mut app, new_action("Duplicate", vec![("image.duplicate".into(), json!({"mergedOnly": false}))]));
+
+    let answer = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, answer).unwrap();
+    assert!(app.session.documents().iter().any(|doc| doc.doc.name == expected));
+    let params = &app.session.actions().list.actions()[0].steps[0].params;
+    assert!(params.get("name").is_none());
+}
+
+/// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the
+/// step with its dialog on and Record Again both keep a custom background.
+#[test]
+fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor() {
+    let green = Some([0.0, 1.0, 0.0, 1.0]);
+    let mut app = app_with_custom_artboard_step();
+    let paused = play(&mut app, &json!({"action": "Board"})).unwrap();
+    let dialog = paused["paused"]["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert_eq!(only_artboard_background(&app), green, "playing the step keeps its custom background");
+
+    let mut app = app_with_custom_artboard_step();
+    let result = record_again::open(&mut app, 0, 0).unwrap();
+    answer_ok(&mut app, result["dialog"].as_u64().unwrap()).unwrap();
+    let stored = &app.session.actions().list.actions()[0].steps[0].params;
+    assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
+    assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
