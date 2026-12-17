@@ -701,7 +701,8 @@ mod tests {
     fn diagnostics_report_includes_fallback_history_and_slow_frames() {
         use crate::render_path::{CpuReason, Path, note};
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        note(&mut app, 7, Path::Cpu(CpuReason::Unsupported("Advanced Blending on `Layer 1` (composited on the CPU)".into())));
+        let blending = photocraft_gpu::Unsupported::named("Advanced Blending on ", "Layer 1", " (composited on the CPU)");
+        note(&mut app, 7, Path::Cpu(CpuReason::Unsupported(blending)));
         note(&mut app, 7, Path::Gpu { full: true });
         let mut slow = crate::frame_stages::FrameStages::default();
         slow.refresh("full", 24_000_000, 80.0, 2.0);
@@ -735,19 +736,27 @@ mod tests {
         app.session.color_mut().set_displays(Err(format!("cannot read profile `{profile}`: not found")));
         app.run("file.new", json!({"width": 8, "height": 8, "name": "Jane_Smith_wedding_proofs.psd"})).unwrap();
         let doc = app.session.active().unwrap().doc.id.0;
-        let blending = "Advanced Blending on `Jane_Smith` (composited on the CPU)";
-        note(&mut app, doc, Path::Cpu(CpuReason::Unsupported(blending.into())));
+        // The layer's name is the user's: a backtick and other punctuation in it must not let any
+        // of it through.
+        let layer = "Jane`s retouch, v2 (final)";
+        let blending = photocraft_gpu::Unsupported::named("Advanced Blending on ", layer, " (composited on the CPU)");
+        let on_screen_reason = format!("Advanced Blending on `{layer}` (composited on the CPU)");
+        assert_eq!(blending.0, on_screen_reason);
+        note(&mut app, doc, Path::Cpu(CpuReason::Unsupported(blending)));
         note(&mut app, doc, Path::Cpu(CpuReason::ViewTransform));
         let copied = diagnostics_report(&app).join("\n");
         assert!(copied.contains("cannot read profile `~/Profiles/Mine.icc`"), "{copied}");
         assert!(!copied.contains(&profile) && !copied.contains("Jane_Smith"), "{copied}");
+        for part in ["Jane", "s retouch", "v2 (final)"] {
+            assert!(!copied.contains(part), "{part}: {copied}");
+        }
         assert!(copied.contains(&format!("document {doc}: CPU (viewTransform: ")), "{copied}");
         // A reason's quoted layer name is left out of the copy too.
         assert!(copied.contains(&format!("document {doc}: CPU (unsupported: Advanced Blending on `…` (composited on the CPU))")), "{copied}");
         // Help › System Info on screen still names the document and the layer.
         let on_screen = diagnostics_report_ui(&app);
         assert!(on_screen.iter().any(|l| l.contains("Jane_Smith_wedding_proofs.psd: CPU (")), "{on_screen:?}");
-        assert!(on_screen.iter().any(|l| l.contains(blending)), "{on_screen:?}");
+        assert!(on_screen.iter().any(|l| l.contains(&on_screen_reason)), "{on_screen:?}");
     }
 
     #[test]

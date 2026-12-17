@@ -155,7 +155,7 @@ impl Compositor {
         let job = |k: FieldKind| jobs.iter().find(|j| j.0 == k).map(|j| (j.1, j.2));
         let (bevel_in, bevel_out) = (job(FieldKind::BevelInside), job(FieldKind::BevelOutside));
         if bevel_in != bevel_out {
-            return Err(Unsupported(format!("bevel fields of `{}` out of step: inside {bevel_in:?}, outside {bevel_out:?}", layer.name)));
+            return Err(Unsupported::named("bevel fields of ", &layer.name, format!(" out of step: inside {bevel_in:?}, outside {bevel_out:?}")));
         }
         for (kind, out, reach) in jobs {
             let fields = match kind {

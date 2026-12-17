@@ -39,10 +39,10 @@ pub(super) fn start(
             Ok(Ok(comp)) => (BuildState::Ready(Box::new(comp)), Ok(())),
             Ok(Err(error)) => {
                 let deterministic = error.kind == photocraft_gpu::BuildFailureKind::DeterministicShaderCompilation;
-                (BuildState::Failed(photocraft_gpu::Unsupported(error.message.clone())), Err((error.message, deterministic)))
+                (BuildState::Failed(photocraft_gpu::Unsupported::new(error.message.clone())), Err((error.message, deterministic)))
             }
             Err(_) => (
-                BuildState::Failed(photocraft_gpu::Unsupported("building the GPU compositor panicked".into())),
+                BuildState::Failed(photocraft_gpu::Unsupported::new("building the GPU compositor panicked".into())),
                 Err(("building the GPU compositor panicked".into(), false)),
             ),
         };
@@ -58,7 +58,7 @@ pub(super) fn start(
 #[cfg(not(target_arch = "wasm32"))]
 fn record_spawn_failure(state: &mut BuildState, completion: &Completion, error: &std::io::Error) {
     let message = format!("failed to spawn GPU compositor build thread: {error}");
-    *state = BuildState::Failed(photocraft_gpu::Unsupported(message.clone()));
+    *state = BuildState::Failed(photocraft_gpu::Unsupported::new(message.clone()));
     *completion.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err((message, false)));
 }
 

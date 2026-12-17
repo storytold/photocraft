@@ -112,7 +112,7 @@ impl Compositor {
         flush: bool,
     ) -> Result<Stats, Unsupported> {
         if let Some(f) = self.fault() {
-            return Err(Unsupported(f.to_string()));
+            return Err(Unsupported::new(f.to_string()));
         }
         // CMYK layers convert through the document's own CMYK profile (uploads and plan colours).
         let space = photocraft_compose::cmyk_space(doc);
@@ -230,7 +230,7 @@ impl Compositor {
             self.run_cell(device, queue, encoder, doc.id, &plan, &runs, &paged, cell, &fr, &chunks, checkpoint, suffix, &mut stats, sink, &mut batch)?;
             // The device was lost in a submit inside the cell: issue no more work.
             if let Some(f) = self.fault() {
-                return Err(Unsupported(f.to_string()));
+                return Err(Unsupported::new(f.to_string()));
             }
             // Out of memory although every page this cell doesn't use was dropped: the work recorded
             // since the last submit can still hold those pages. Submit it, wait until the GPU is done
@@ -258,18 +258,18 @@ impl Compositor {
                 self.admit_freed = 0;
                 stats.flushes += 1;
                 if let Some(f) = self.fault() {
-                    return Err(Unsupported(f.to_string()));
+                    return Err(Unsupported::new(f.to_string()));
                 }
                 let mut batch = Some(&mut last_submit);
                 self.run_cell(device, queue, encoder, doc.id, &plan, &runs, &paged, cell, &fr, &chunks, checkpoint, suffix, &mut stats, sink, &mut batch)?;
                 if let Some(f) = self.fault() {
-                    return Err(Unsupported(f.to_string()));
+                    return Err(Unsupported::new(f.to_string()));
                 }
             }
             // A page didn't fit even after evicting: this refresh goes to the CPU, the next one
             // tries the GPU again (#6563).
             if let Some(e) = self.layer_alloc.take() {
-                return Err(Unsupported(e));
+                return Err(Unsupported::new(e));
             }
             let (evicted, bytes) = self.evict();
             stats.evicted += evicted;
@@ -283,7 +283,7 @@ impl Compositor {
                 stats.flushes += 1;
                 // The device was lost mid-refresh: issue no more work.
                 if let Some(f) = self.fault() {
-                    return Err(Unsupported(f.to_string()));
+                    return Err(Unsupported::new(f.to_string()));
                 }
             }
         }

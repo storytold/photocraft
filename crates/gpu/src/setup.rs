@@ -62,7 +62,7 @@ impl Compositor {
     pub fn try_new_with_format(device: &wgpu::Device, acc_format: wgpu::TextureFormat) -> Result<Self, Unsupported> {
         match first_error(device, || Self::build(device, acc_format)) {
             (comp, None) => Ok(comp),
-            (_, Some(e)) => Err(Unsupported(format!("couldn't create the compositor: {e}"))),
+            (_, Some(e)) => Err(Unsupported::new(format!("couldn't create the compositor: {e}"))),
         }
     }
 
@@ -75,7 +75,7 @@ impl Compositor {
     /// the calling thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn try_new_with_format_threads(device: &wgpu::Device, acc_format: wgpu::TextureFormat, threads: usize) -> Result<Self, Unsupported> {
-        Self::try_new_with_format_threads_classified(device, wgpu::Backend::Noop, acc_format, threads).map_err(|e| Unsupported(e.message))
+        Self::try_new_with_format_threads_classified(device, wgpu::Backend::Noop, acc_format, threads).map_err(|e| Unsupported::new(e.message))
     }
 
     /// [`Compositor::try_new_with_format_threads`] for a device whose `adapter_backend` is known:
@@ -88,7 +88,7 @@ impl Compositor {
         acc_format: wgpu::TextureFormat,
         threads: usize,
     ) -> Result<Self, Unsupported> {
-        Self::try_new_with_format_threads_classified(device, adapter_backend, acc_format, threads).map_err(|e| Unsupported(e.message))
+        Self::try_new_with_format_threads_classified(device, adapter_backend, acc_format, threads).map_err(|e| Unsupported::new(e.message))
     }
 
     /// [`Compositor::try_new_with_format_threads`] with an explicit failure classification for
@@ -408,7 +408,7 @@ impl Compositor {
         }
         let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
         if p.passes.iter().any(divides) {
-            return Err(Unsupported(
+            return Err(Unsupported::new(
                 "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),
             ));
         }
@@ -416,7 +416,7 @@ impl Compositor {
             pass.flags & plan::F_EIGHT_BIT != 0 && matches!(pass.mode, photocraft_color::BlendMode::DarkerColor | photocraft_color::BlendMode::LighterColor)
         };
         if p.passes.iter().any(level_compare) {
-            return Err(Unsupported("Darker Color or Lighter Color on an 8-bit document with half-float accumulation (composited on the CPU)".into()));
+            return Err(Unsupported::new("Darker Color or Lighter Color on an 8-bit document with half-float accumulation (composited on the CPU)".into()));
         }
         Ok(())
     }
@@ -446,13 +446,13 @@ impl Compositor {
     /// patterns in one texture.
     pub(crate) fn check_fx(&self, doc: &Document, p: &Plan<'_>) -> Result<(), Unsupported> {
         if !p.fx.is_empty() && !self.kit.pipelines.effect_maps() {
-            return Err(Unsupported(NO_EFFECT_MAPS.into()));
+            return Err(Unsupported::new(NO_EFFECT_MAPS.into()));
         }
         for f in &p.fx {
             if self.fx_paged(f.region) {
                 let side = i64::from(self.page) + 2 * i64::from(Self::fx_apron(doc, f));
                 if side > i64::from(self.device_max) {
-                    return Err(Unsupported(format!("effects of `{}` reach too far to build per page", f.layer.name)));
+                    return Err(Unsupported::named("effects of ", &f.layer.name, " reach too far to build per page"));
                 }
             }
             for e in f.layer.effects.items.iter().filter(|e| e.enabled()) {
@@ -464,11 +464,11 @@ impl Compositor {
                     _ => false,
                 };
                 if noisy {
-                    return Err(Unsupported(format!("effect noise on `{}` uses the CPU path", f.layer.name)));
+                    return Err(Unsupported::named("effect noise on ", &f.layer.name, " uses the CPU path"));
                 }
                 for s in fx::program_with(e, &doc.global_light, fx::StrokeShape::Other, &doc.patterns, (0.0, 0.0)).stages {
                     if s.lut.as_ref().is_some_and(|l| l.len() > 4096) {
-                        return Err(Unsupported(format!("effect blur on `{}` too wide for the GPU path", f.layer.name)));
+                        return Err(Unsupported::named("effect blur on ", &f.layer.name, " too wide for the GPU path"));
                     }
                     if let Some(pat) = &s.pattern {
                         self.check_pattern(pat)?;
@@ -488,10 +488,10 @@ impl Compositor {
     /// the CPU compositor.
     fn check_pattern(&self, pat: &photocraft_doc::Pattern) -> Result<(), Unsupported> {
         if pat.width > self.device_max || pat.height > self.device_max {
-            return Err(Unsupported(format!("pattern `{}` larger than the GPU texture limit", pat.name)));
+            return Err(Unsupported::named("pattern ", &pat.name, " larger than the GPU texture limit"));
         }
         if u64::from(pat.width) * u64::from(pat.height) * 16 > MAX_PATTERN_TEXTURE_BYTES {
-            return Err(Unsupported(format!("pattern `{}` too large for a GPU texture; the CPU path paints it", pat.name)));
+            return Err(Unsupported::named("pattern ", &pat.name, " too large for a GPU texture; the CPU path paints it"));
         }
         Ok(())
     }

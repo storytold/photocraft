@@ -38,8 +38,9 @@ pub enum CpuReason {
     DeviceLost(String),
     /// An uncaptured GPU error (the fault's text).
     GpuError(String),
-    /// What the wgpu compositor can't express (Advanced Blending, CMYK, effects…), its own text.
-    Unsupported(String),
+    /// What the wgpu compositor can't express (Advanced Blending, CMYK, effects…), its own text
+    /// and, apart from it, the layer or pattern name it quotes.
+    Unsupported(photocraft_gpu::Unsupported),
     /// An adjustment dialog previews through the CPU proxy (#7487).
     AdjustPreview(&'static str),
     /// A flipped or pixel-aspect-corrected view: the GPU canvas shader has neither.
@@ -74,6 +75,16 @@ impl CpuReason {
         }
     }
 
+    /// The reason as the copied report gives it: an `Unsupported` reason's layer or pattern name
+    /// (the user's, kept out of issues) as `` `…` ``, from its own field. Other reasons name
+    /// nothing the user wrote.
+    fn without_names(&self) -> String {
+        match self {
+            CpuReason::Unsupported(e) => e.without_name(),
+            r => r.to_string(),
+        }
+    }
+
     /// Reasons that apply to full refreshes only: a small GPU edit doesn't end them.
     fn full_refresh_only(&self) -> bool {
         matches!(self, CpuReason::OverBudget { .. } | CpuReason::CanvasTooLarge { .. })
@@ -92,7 +103,8 @@ impl fmt::Display for CpuReason {
             }
             CpuReason::CompositorBuilding => f.write_str(tl!("The GPU compositor is still being prepared")),
             CpuReason::CompositorBuild(e) => write!(f, "the GPU compositor couldn't be built: {e}"),
-            CpuReason::DeviceLost(e) | CpuReason::GpuError(e) | CpuReason::Unsupported(e) => f.write_str(e),
+            CpuReason::DeviceLost(e) | CpuReason::GpuError(e) => f.write_str(e),
+            CpuReason::Unsupported(e) => f.write_str(&e.0),
             CpuReason::AdjustPreview(why) => write!(f, "the adjustment preview uses the CPU proxy: {why}"),
             CpuReason::ViewTransform => f.write_str("a flipped or pixel-aspect-corrected view is drawn on the CPU"),
             CpuReason::SoftwareAdapter => f.write_str("the graphics adapter is a software renderer"),
@@ -366,9 +378,9 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
 /// The diagnostics report's render-path lines (Help › System Info, `gpu_status`): the active
 /// document's path, then the history, newest first. History entries name their document only
 /// with `names` (on screen); the copied report says `document {id}`, as it goes into issues, and
-/// leaves out the layer and pattern names a reason quotes (see [`without_quoted`]).
+/// leaves out the layer and pattern names a reason quotes ([`CpuReason::without_names`]).
 pub fn report_lines(app: &PhotocraftApp, names: bool) -> Vec<String> {
-    let detail = |r: &CpuReason| if names { r.to_string() } else { without_quoted(&r.to_string()) };
+    let detail = |r: &CpuReason| if names { r.to_string() } else { r.without_names() };
     let doc = app.session.active().map_or(0, |st| st.doc.id.0);
     let mut v = vec![match app.render_path.current(doc) {
         // A software adapter still runs the GPU canvas: the GPU path, drawn in software. Without
@@ -412,22 +424,6 @@ pub fn report_lines(app: &PhotocraftApp, names: bool) -> Vec<String> {
     v
 }
 
-/// `text` with each backtick-quoted span as `` `…` ``: a reason quotes the layer or pattern it
-/// names (`Advanced Blending on `{layer}``), and those names are the user's, kept out of issues.
-/// A backtick without its closing one is left as it is.
-fn without_quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once('`') {
-        let Some((_, tail)) = after.split_once('`') else { break };
-        out.push_str(before);
-        out.push_str("`…`");
-        rest = tail;
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,11 +445,15 @@ mod tests {
     }
 
     #[test]
-    fn without_quoted_hides_each_backtick_span() {
-        assert_eq!(without_quoted("Advanced Blending on `Jane` (composited on the CPU)"), "Advanced Blending on `…` (composited on the CPU)");
-        assert_eq!(without_quoted("`a` and `b c`, then `d"), "`…` and `…`, then `d");
-        assert_eq!(without_quoted("no quotes"), "no quotes");
-        assert_eq!(without_quoted("``"), "`…`");
+    fn copied_reason_leaves_out_the_name_field_whatever_it_holds() {
+        let name = "Jane`s retouch, v2 (final) `x` \\ \"q\" …";
+        let r = CpuReason::Unsupported(photocraft_gpu::Unsupported::named("Advanced Blending on ", name, " (composited on the CPU)"));
+        // On screen: the reason exactly as the compositor words it.
+        assert_eq!(r.to_string(), format!("Advanced Blending on `{name}` (composited on the CPU)"));
+        assert_eq!(r.without_names(), "Advanced Blending on `…` (composited on the CPU)");
+        // A reason without a name field is copied as it is.
+        let plain = CpuReason::Unsupported("native CMYK fill (composited on the CPU)".into());
+        assert_eq!(plain.without_names(), plain.to_string());
     }
 
     #[test]

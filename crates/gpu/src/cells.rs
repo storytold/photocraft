@@ -49,7 +49,7 @@ fn pattern_upload_bands(
         upload(top, rows, &bytes);
         Some(())
     })
-    .ok_or_else(|| Unsupported(format!("pattern `{}` could not be expanded within the upload scratch budget", pat.name)))
+    .ok_or_else(|| Unsupported::named("pattern ", &pat.name, " could not be expanded within the upload scratch budget"))
 }
 
 fn write_pattern_band(queue: &wgpu::Queue, texture: &wgpu::Texture, width: u32, top: u32, rows: u32, bytes: &[u8]) {

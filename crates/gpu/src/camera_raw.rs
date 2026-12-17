@@ -102,7 +102,7 @@ impl CameraRawDevelop {
     pub fn new(device: &wgpu::Device) -> Result<Self, Unsupported> {
         match crate::first_error(device, || Self::build(device)) {
             (dev, None) => Ok(dev),
-            (_, Some(e)) => Err(Unsupported(format!("couldn't build the RAW Develop pipeline: {e}"))),
+            (_, Some(e)) => Err(Unsupported::new(format!("couldn't build the RAW Develop pipeline: {e}"))),
         }
     }
 
@@ -333,7 +333,7 @@ impl CameraRawDevelop {
         // A pass never binds the texture it renders: those are dummies in its group.
         let main = group(&all);
         if let Some(f) = frame {
-            let missing = || Unsupported("a RAW Develop stage's textures are missing".into());
+            let missing = || Unsupported::new("a RAW Develop stage's textures are missing".into());
             if stages.dehaze.is_some() {
                 let [_, _, dehazed] = f.haze().ok_or_else(missing)?;
                 f.record(encoder, &self.tone, Segment::Haze);
@@ -380,7 +380,7 @@ impl CameraRawDevelop {
         stages: &PerPixel,
     ) -> Result<Vec<[f32; 4]>, Unsupported> {
         if let Some(f) = health.and_then(crate::DeviceHealth::fault) {
-            return Err(Unsupported(f.to_string()));
+            return Err(Unsupported::new(f.to_string()));
         }
         let (result, error) = crate::first_error(device, || self.develop_inner(device, queue, health, source, key, size, stages));
         match error {
@@ -390,7 +390,7 @@ impl CameraRawDevelop {
                 if let Some(f) = &mut self.tone_frame {
                     f.forget_cells();
                 }
-                Err(Unsupported(format!("GPU RAW Develop failed: {e}")))
+                Err(Unsupported::new(format!("GPU RAW Develop failed: {e}")))
             }
             None => result,
         }
@@ -414,7 +414,7 @@ impl CameraRawDevelop {
         let bytes = u64::from(row) * u64::from(h);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_camera_raw") });
         self.encode(device, queue, &mut encoder, source, key, size, stages)?;
-        let Some(target) = self.target.as_ref().map(|t| &t.texture) else { return Err(Unsupported("no RAW Develop target".into())) };
+        let Some(target) = self.target.as_ref().map(|t| &t.texture) else { return Err(Unsupported::new("no RAW Develop target".into())) };
         let buffer = match self.readback.take() {
             Some(b) if b.size() == bytes => b,
             _ => device.create_buffer(&wgpu::BufferDescriptor {
@@ -434,20 +434,22 @@ impl CameraRawDevelop {
         match health {
             Some(hl) => {
                 if !hl.wait(device, Some(index)) {
-                    return Err(Unsupported(hl.fault().map_or_else(|| "GPU device lost".into(), |f| f.to_string())));
+                    return Err(Unsupported::new(hl.fault().map_or_else(|| "GPU device lost".into(), |f| f.to_string())));
                 }
             }
             None => {
-                device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| Unsupported(format!("GPU wait failed: {e}")))?;
+                device
+                    .poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })
+                    .map_err(|e| Unsupported::new(format!("GPU wait failed: {e}")))?;
             }
         }
         let mut out = Vec::with_capacity(source.len());
         {
-            let data = buffer.slice(..).get_mapped_range().map_err(|e| Unsupported(format!("GPU readback failed: {e:?}")))?;
+            let data = buffer.slice(..).get_mapped_range().map_err(|e| Unsupported::new(format!("GPU readback failed: {e:?}")))?;
             let width = w as usize * BYTES_PER_PIXEL as usize;
             for y in 0..h as usize {
                 let start = y * row as usize;
-                let line = data.get(start..start + width).ok_or_else(|| Unsupported("short GPU readback".into()))?;
+                let line = data.get(start..start + width).ok_or_else(|| Unsupported::new("short GPU readback".into()))?;
                 out.extend(bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(line));
             }
         }
@@ -504,10 +506,10 @@ fn pass(encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, gro
 fn check_size(device: &wgpu::Device, source: &[[f32; 4]], [w, h]: [u32; 2]) -> Result<(), Unsupported> {
     let max = device.limits().max_texture_dimension_2d;
     if w == 0 || h == 0 || w > max || h > max {
-        return Err(Unsupported(format!("a {w}×{h} RAW Develop preview doesn't fit the GPU's {max} px textures")));
+        return Err(Unsupported::new(format!("a {w}×{h} RAW Develop preview doesn't fit the GPU's {max} px textures")));
     }
     if source.len() as u64 != u64::from(w) * u64::from(h) {
-        return Err(Unsupported(format!("{} RAW Develop preview pixels for {w}×{h}", source.len())));
+        return Err(Unsupported::new(format!("{} RAW Develop preview pixels for {w}×{h}", source.len())));
     }
     Ok(())
 }

@@ -58,7 +58,7 @@ pub struct Plan<'a> {
 /// Build the pass list for `doc`.
 pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
-        return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
+        return Err(Unsupported::new("Multichannel inks (printed on the CPU)".into()));
     }
     let mut p = Planner::new(DocCtx::of(doc));
     let root = p.clear();
@@ -84,7 +84,11 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     // Every slot becomes a chunk-sized texture before the first pass runs: a compact document
     // of deeply nested isolated groups must not ask for hundreds of them.
     if plan.slots > planner::MAX_PLAN_SLOTS {
-        return Err(Unsupported(format!("{} accumulator slots, more than the {} the GPU keeps (composited on the CPU)", plan.slots, planner::MAX_PLAN_SLOTS)));
+        return Err(Unsupported::new(format!(
+            "{} accumulator slots, more than the {} the GPU keeps (composited on the CPU)",
+            plan.slots,
+            planner::MAX_PLAN_SLOTS
+        )));
     }
     Ok(plan)
 }

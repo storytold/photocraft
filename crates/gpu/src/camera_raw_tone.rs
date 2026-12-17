@@ -757,14 +757,14 @@ impl Pyramid {
         let levels = levels(size);
         let n = levels.len();
         let Some(&[w1, h1]) = levels.get(1) else {
-            return Err(Unsupported(format!("a {}×{} frame is too small for the Shadows and Highlights pyramid", size[0], size[1])));
+            return Err(Unsupported::new(format!("a {}×{} frame is too small for the Shadows and Highlights pyramid", size[0], size[1])));
         };
         let max = device.limits().max_texture_dimension_2d;
         // The squarest atlas of the reference groups.
         let cols = (1..=GROUPS).min_by_key(|c| (c * w1).max(GROUPS.div_ceil(*c) * h1)).unwrap_or(GROUPS);
         let rows = GROUPS.div_ceil(cols);
         if cols * w1 > max || rows * h1 > max {
-            return Err(Unsupported(format!("Shadows and Highlights' {}×{} atlas doesn't fit the GPU's {max} px textures", cols * w1, rows * h1)));
+            return Err(Unsupported::new(format!("Shadows and Highlights' {}×{} atlas doesn't fit the GPU's {max} px textures", cols * w1, rows * h1)));
         }
         let (cells_size, _) = cells_of(size, RANGE_SIDE);
         let plane = |label: &str, s: [u32; 2]| Tex::target(device, label, s, PLANE);
@@ -954,7 +954,7 @@ impl ToneFrame {
         if let Some(d) = &stages.dehaze {
             let size = dim(d.size);
             if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
-                return Err(Unsupported(format!("Dehaze's {}×{} copy doesn't fit the GPU's {max} px textures", size[0], size[1])));
+                return Err(Unsupported::new(format!("Dehaze's {}×{} copy doesn't fit the GPU's {max} px textures", size[0], size[1])));
             }
             if self.haze.as_ref().is_none_or(|h| h.size != size) {
                 self.haze = Some(Haze::new(device, size, self.size));
@@ -970,7 +970,7 @@ impl ToneFrame {
             if let Some(c) = &stages.clarity {
                 let size = dim(c.sub_size);
                 if size[0] == 0 || size[1] == 0 || size[0] > max || size[1] > max {
-                    return Err(Unsupported(format!("Clarity's {}×{} copy doesn't fit the GPU's {max} px textures", size[0], size[1])));
+                    return Err(Unsupported::new(format!("Clarity's {}×{} copy doesn't fit the GPU's {max} px textures", size[0], size[1])));
                 }
                 if local.sub.as_ref().is_none_or(|(s, _)| *s != size) {
                     local.sub = Some((size, [0, 1, 2].map(|_| Tex::target(device, "pc_camera_raw_clarity", size, RGBA))));
@@ -1061,14 +1061,14 @@ impl ToneFrame {
     /// Uploads Dehaze's copy from `cells` unless the one there has the same `key` (`None` always
     /// uploads).
     pub(crate) fn upload_cells(&mut self, queue: &wgpu::Queue, key: Option<CellsKey>, cells: impl FnOnce() -> Vec<[f32; 3]>) -> Result<(), Unsupported> {
-        let Some(h) = self.haze.as_mut() else { return Err(Unsupported("no Dehaze textures".into())) };
+        let Some(h) = self.haze.as_mut() else { return Err(Unsupported::new("no Dehaze textures".into())) };
         if key.is_some() && h.cells_key == key {
             return Ok(());
         }
         let cells = cells();
         let [w, hh] = h.size;
         if cells.len() as u64 != u64::from(w) * u64::from(hh) {
-            return Err(Unsupported(format!("{} Dehaze cells for {w}×{hh}", cells.len())));
+            return Err(Unsupported::new(format!("{} Dehaze cells for {w}×{hh}", cells.len())));
         }
         let data: Vec<[f32; 4]> = cells.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
         queue.write_texture(

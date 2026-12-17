@@ -233,7 +233,7 @@ pub const SHAPE_MAP: usize = usize::MAX;
 /// such a layer is composited on the CPU.
 fn check_minified_pattern(scale: f32) -> Result<(), Unsupported> {
     if photocraft_compose::pattern::needs_prefilter(scale) {
-        return Err(Unsupported(format!("pattern drawn at {:.1} % (composited on the CPU)", f64::from(scale) * 100.0)));
+        return Err(Unsupported::new(format!("pattern drawn at {:.1} % (composited on the CPU)", f64::from(scale) * 100.0)));
     }
     Ok(())
 }
@@ -274,7 +274,7 @@ fn check_effect_gradients(items: &[&Effect]) -> Result<(), Unsupported> {
         if let Some(gradient) = gradient {
             // Shape Burst follows the stroke's distance field, which only the CPU compositor reads (#14999).
             if matches!(effect, Effect::Stroke(_)) && gradient.style == photocraft_doc::GradientStyle::ShapeBurst {
-                return Err(Unsupported("Shape Burst gradient stroke (composited on the CPU)".into()));
+                return Err(Unsupported::new("Shape Burst gradient stroke (composited on the CPU)".into()));
             }
             check_gradient_stops(&gradient.stops)?;
             check_gradient_stops(&gradient.opacity_stops)?;
@@ -649,10 +649,11 @@ impl<'a> Planner<'a> {
     /// for every layer (`dividing_shapeless_on_cpu`).
     fn check_dividing_shapeless(&self, layer: &Layer) -> Result<(), Unsupported> {
         if dividing_shapeless_on_cpu(layer, self.cx.depth) {
-            return Err(Unsupported(format!(
-                "Advanced Blending on `{}`: Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix in a 16/32-bit document (composited on the CPU)",
-                layer.name
-            )));
+            return Err(Unsupported::named(
+                "Advanced Blending on ",
+                &layer.name,
+                ": Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix in a 16/32-bit document (composited on the CPU)",
+            ));
         }
         Ok(())
     }
@@ -663,10 +664,10 @@ impl<'a> Planner<'a> {
     fn check_clipped(&self, layer: &Layer) -> Result<(), Unsupported> {
         self.check_dividing_shapeless(layer)?;
         if let Some(option) = clipped_on_cpu(layer) {
-            return Err(Unsupported(format!("Advanced Blending on `{}`: {option} (composited on the CPU)", layer.name)));
+            return Err(Unsupported::named("Advanced Blending on ", &layer.name, format!(": {option} (composited on the CPU)")));
         }
         if photocraft_compose::clipped_group_passes_through(layer, self.cx.mode) {
-            return Err(Unsupported(format!("clipped pass-through group `{}` with adjustment layers (composited on the CPU)", layer.name)));
+            return Err(Unsupported::named("clipped pass-through group ", &layer.name, " with adjustment layers (composited on the CPU)"));
         }
         Ok(())
     }
@@ -677,7 +678,7 @@ impl<'a> Planner<'a> {
     fn layer(&mut self, layer: &'a Layer, clipped: &'a [Layer], backdrop: Slot, ko: Option<Slot>) -> Result<Slot, Unsupported> {
         self.visits += 1;
         if self.visits > MAX_PLAN_VISITS {
-            return Err(Unsupported("too many nested layers to plan for the GPU (composited on the CPU)".into()));
+            return Err(Unsupported::new("too many nested layers to plan for the GPU (composited on the CPU)".into()));
         }
         if photocraft_compose::advanced::clips_individually(layer, clipped) {
             return self.clipped_individually(layer, clipped, backdrop, ko);
@@ -703,25 +704,28 @@ impl<'a> Planner<'a> {
         let single = single_content_pass(layer);
         let float = self.cx.depth == photocraft_color::SampleType::F32;
         if float && !single {
-            return Err(Unsupported(format!(
-                "Blend Clipped Layers as Group off on `{}`, a 32-bit base that takes several passes (composited on the CPU)",
-                layer.name
-            )));
+            return Err(Unsupported::named(
+                "Blend Clipped Layers as Group off on ",
+                &layer.name,
+                ", a 32-bit base that takes several passes (composited on the CPU)",
+            ));
         }
         if float
             && let LayerContent::Fill(f @ Fill::Gradient { .. }) = &layer.content
             && layer.fill_cache.as_ref().is_none_or(|c| c.fill != *f)
         {
-            return Err(Unsupported(format!(
-                "Blend Clipped Layers as Group off on `{}`, a 32-bit base with an uncached gradient (composited on the CPU)",
-                layer.name
-            )));
+            return Err(Unsupported::named(
+                "Blend Clipped Layers as Group off on ",
+                &layer.name,
+                ", a 32-bit base with an uncached gradient (composited on the CPU)",
+            ));
         }
         if float && self.mask_use(layer).is_some_and(|m| TexKind::for_surface(Role::Mask, m.surface.get().format()) == TexKind::R16F) {
-            return Err(Unsupported(format!(
-                "Blend Clipped Layers as Group off on `{}`, a 32-bit base with a 16-bit, vector or feathered mask (composited on the CPU)",
-                layer.name
-            )));
+            return Err(Unsupported::named(
+                "Blend Clipped Layers as Group off on ",
+                &layer.name,
+                ", a 32-bit base with a 16-bit, vector or feathered mask (composited on the CPU)",
+            ));
         }
         let floor = if clipped.iter().any(|c| c.visible && c.advanced.knockout == Knockout::Shallow) { Some(self.retain(backdrop)) } else { None };
         let mut b = self.layer(layer, &[], backdrop, ko)?;
@@ -1078,7 +1082,7 @@ impl<'a> Planner<'a> {
                 Ok(s)
             }
             // Adjustments are handled by the caller and never get here.
-            LayerContent::Adjustment(_) => Err(Unsupported("adjustment layer reached the content planner".into())),
+            LayerContent::Adjustment(_) => Err(Unsupported::new("adjustment layer reached the content planner".into())),
             LayerContent::Fill(f @ Fill::Pattern { name, scale, id, angle, link, phase }) if layer.fill_cache.as_ref().is_none_or(|c| c.fill != *f) => {
                 // compose::render_fill: the pattern tiled from the layer's frame (transparent
                 // when missing), then the layer's masks.
@@ -1134,7 +1138,7 @@ impl<'a> Planner<'a> {
     fn fill(&self, p: &mut Pass<'a>, f: &Fill, frame: photocraft_geom::Rect) -> Result<(), Unsupported> {
         // The RGB shader cannot interpolate or dither native ink channels.
         if self.cx.mode == photocraft_color::ColorMode::Cmyk && !matches!(f, Fill::Pattern { .. }) {
-            return Err(Unsupported("native CMYK fill (composited on the CPU)".into()));
+            return Err(Unsupported::new("native CMYK fill (composited on the CPU)".into()));
         }
         match f {
             Fill::Solid(c) => {
@@ -1160,7 +1164,7 @@ impl<'a> Planner<'a> {
                 p.params[3][0] = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
                 self.luts.set(self.luts.get() + 1);
                 if self.luts.get() > MAX_PLAN_LUTS {
-                    return Err(Unsupported("too many gradient fills to plan for the GPU (composited on the CPU)".into()));
+                    return Err(Unsupported::new("too many gradient fills to plan for the GPU (composited on the CPU)".into()));
                 }
                 let ramp = photocraft_compose::gradient_fill::Ramp::new(f);
                 let mut rows = vec![[0.0f32; 4096]; 4];
@@ -1222,7 +1226,7 @@ impl<'a> Planner<'a> {
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
         if !adjustment_on_gpu(adj, self.cx.mode) {
-            return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
+            return Err(Unsupported::new(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }
         // An 8/16-bit Grayscale Gradient Map keeps each stop colour's CIE L* (compose::adjust::
         // gray_from_srgb_lightness); the shader's LUT lookup returns the stop colour itself.
@@ -1230,7 +1234,7 @@ impl<'a> Planner<'a> {
             && self.cx.mode == photocraft_color::ColorMode::Grayscale
             && self.cx.depth != photocraft_color::SampleType::F32
         {
-            return Err(Unsupported("Gradient Map in an 8/16-bit Grayscale document (evaluated on the CPU)".into()));
+            return Err(Unsupported::new("Gradient Map in an 8/16-bit Grayscale document (evaluated on the CPU)".into()));
         }
         if let Adjustment::GradientMap { stops, .. } = adj {
             check_gradient_stops(stops)?;
@@ -1272,10 +1276,11 @@ impl<'a> Planner<'a> {
             return self.effects(layer, clipped, backdrop, atop);
         }
         if self.hiding_coverage_is_rounded(layer) {
-            return Err(Unsupported(format!(
-                "Vector Mask Hides Effects on `{}` in a 32-bit document, an unfeathered vector mask (composited on the CPU)",
-                layer.name
-            )));
+            return Err(Unsupported::named(
+                "Vector Mask Hides Effects on ",
+                &layer.name,
+                " in a 32-bit document, an unfeathered vector mask (composited on the CPU)",
+            ));
         }
         let before = self.retain(backdrop);
         let outer = self.unhid.replace(layer);
@@ -1346,7 +1351,7 @@ impl<'a> Planner<'a> {
         content = self.clip_onto(clipped, content)?;
         // Stroke Emboss shades the stroke's band, which only the CPU compositor builds (#8639).
         if layer.effects.items.iter().any(|e| matches!(e, Effect::BevelEmboss(b) if e.enabled() && b.style == photocraft_doc::BevelStyle::StrokeEmboss)) {
-            return Err(Unsupported(format!("Stroke Emboss on `{}` (composited on the CPU)", layer.name)));
+            return Err(Unsupported::named("Stroke Emboss on ", &layer.name, " (composited on the CPU)"));
         }
         let fx = self.fx.len();
         // Maps are built from the layer without the masks that hide its effects, and cache under

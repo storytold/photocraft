@@ -425,7 +425,7 @@ pub(super) fn check_gradient_stops<T>(stops: &[(f32, T)]) -> Result<(), Unsuppor
     positions.sort_by(f32::total_cmp);
     // A 4096-entry LUT cannot keep two stops that fall in the same entry apart (#3053).
     if positions.windows(2).any(|w| (w[1] - w[0]).abs() < 1.0 / 4095.0) {
-        return Err(Unsupported("coincident gradient stops (composited on the CPU)".into()));
+        return Err(Unsupported::new("coincident gradient stops (composited on the CPU)".into()));
     }
     Ok(())
 }
