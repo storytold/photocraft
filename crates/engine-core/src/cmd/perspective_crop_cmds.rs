@@ -343,6 +343,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     // The document's canvas BEFORE the crop, the one a layer's edge pixels repeat up to.
     let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
     warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
+    super::image_cmds::clear_psd_rects(&mut doc.layers);
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip, canvas)?;
     }

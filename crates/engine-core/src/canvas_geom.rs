@@ -77,6 +77,7 @@ fn retag_text(dpi: f32, t: &mut TextLayer) {
     if t.psd_raw.is_none() {
         return;
     }
+    photocraft_text::psd::restore_dynamic_text(t);
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let layout = eng.layout(t, dpi);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
@@ -426,13 +427,24 @@ pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
 }
 
 pub fn refresh(doc: &mut Document, what: Refresh) {
-    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
+    refresh_layers(doc, what, false);
+}
+
+pub(crate) fn refresh_before_mockups(doc: &mut Document) {
+    refresh_layers(doc, Refresh::All, true);
+}
+
+fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
+    fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh, defer_mockups: bool) {
         for l in layers {
             match &mut l.content {
-                LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
+                LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
                 LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
-                LayerContent::Smart(_) if what == Refresh::All => {
+                LayerContent::Smart(sm)
+                    if what == Refresh::All
+                        && !(defer_mockups && sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.params["__mockupSurface"] == true)) =>
+                {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
                 }
                 _ => {}
@@ -440,7 +452,7 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
         }
     }
     let snapshot = doc.clone();
-    rec(&snapshot, &mut doc.layers, what);
+    rec(&snapshot, &mut doc.layers, what, defer_mockups);
 }
 
 /// Image › Image Rotation by a right angle or a flip.
@@ -530,6 +542,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) -> crate::Result<()> {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
+    crate::image_cmds::clear_psd_rects(&mut doc.layers);
     let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
     if turn.swaps() {
         doc.size = photocraft_doc::Size::new(doc.size.height, doc.size.width);

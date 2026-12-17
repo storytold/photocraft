@@ -61,6 +61,8 @@ mod layers_eye_menu_tests;
 #[cfg(test)]
 mod layers_field_click_caret_tests;
 #[cfg(test)]
+mod layers_field_focus_release_tests;
+#[cfg(test)]
 mod layers_greyed_fields_focus_tests;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;
