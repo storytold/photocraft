@@ -304,6 +304,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "help.checkForUpdates" => app.updates_rt.available(),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
+        i if i.starts_with(super::SHOW_ALL_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
         "view.darkenInterface" | "view.lightenInterface" => true,
