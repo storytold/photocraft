@@ -1498,8 +1498,8 @@ mod quick_mode_refusal_tests;
 mod quick_transparent_tests;
 
 #[cfg(test)]
+mod quick_add_full_tests;
+#[cfg(test)]
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
-#[cfg(test)]
-mod quick_add_full_tests;

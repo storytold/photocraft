@@ -54,4 +54,3 @@ fn a_subtract_stroke_that_empties_the_selection_leaves_none() {
         assert_eq!(r["selected"], json!(false), "{depth} bit: {r}");
     }
 }
-
