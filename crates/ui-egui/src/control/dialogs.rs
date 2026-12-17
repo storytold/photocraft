@@ -293,6 +293,9 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
 /// parameter dialog's keys are the engine's).
 pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value: Value) -> Vec<(String, Value)> {
     let key = key_of(app, id);
+    if key.as_deref() == Some("edit.convertToProfile") && field == "profile" && value.as_str() == Some("working") {
+        return vec![(field.to_owned(), json!(crate::filter_dialog::convert_profile_working_id(app)))];
+    }
     let current = fields_of(app, id);
     for row in FIELD_KEYS {
         let hit = match row.which {

@@ -737,6 +737,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
+    crate::filter_dialog::convert_profile_preview_shortcut(app, ui.ctx());
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);

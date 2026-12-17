@@ -30,7 +30,11 @@ use crate::PhotocraftApp;
 
 mod artboard_from_layers_preset;
 mod color_settings_presets;
+#[path = "convert_profile_dialog.rs"]
+mod convert_profile_dialog;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
+pub(crate) use convert_profile_dialog::preview_shortcut as convert_profile_preview_shortcut;
+pub(crate) use convert_profile_dialog::working_id as convert_profile_working_id;
 pub(crate) mod rows;
 mod warp_text_styles;
 pub(crate) use color_settings_presets::{
@@ -410,6 +414,9 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    if command == CONVERT_PROFILE {
+        return convert_profile_dialog::params(app, spec);
+    }
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -422,10 +429,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
-            // This answer belongs to the confirmation, never a remembered form setting.
-            if command == CONVERT_PROFILE && p.key == "adjustmentLayers" {
-                return false;
-            }
             // These optional profile sources belong to scripting and the batch chooser. The
             // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
             if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
@@ -565,18 +568,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
-    if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
-        for param in &mut list {
-            if param.key == "dither" {
-                if let ParamKind::Bool { default, .. } = &mut param.kind {
-                    *default = true;
-                }
-                *param = param.clone().enabled_when(CONVERT_DITHER_ENABLED, true);
-            } else if param.key == "flatten" {
-                *param = param.clone().enabled_when(CONVERT_FLATTEN_ENABLED, true).disabled_value(false);
-            }
-        }
-    }
     list
 }
 
@@ -944,7 +935,11 @@ fn builder(
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
             if listed.0 != changes && key != "edit.assignProfile" {
                 listed.0 = changes;
-                rows::refresh_installed(&key, &mut listed.1);
+                if key == CONVERT_PROFILE {
+                    convert_profile_dialog::refresh_installed(&mut listed.1);
+                } else {
+                    rows::refresh_installed(&key, &mut listed.1);
+                }
             }
             listed.1.clone()
         };
@@ -957,7 +952,7 @@ fn builder(
             .layout(layout_of(&key))
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
-            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
+            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND && key != CONVERT_PROFILE)
             .alert_title(tl!("PhotoCraft"));
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
@@ -970,6 +965,10 @@ fn builder(
                 ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
                 ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
+        }
+        if key == CONVERT_PROFILE {
+            dialog = dialog
+                .extra_buttons(vec![("advanced".to_owned(), FooterButton::new(tl!("Advanced"), DialogRole::Other).enabled(false).stays_open(true).last())]);
         }
         if !cfg!(target_arch = "wasm32") && offers_profile_load(&key) {
             dialog = dialog.extra_buttons(vec![("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true))]);
@@ -1072,9 +1071,9 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+/// Preview box under them (#13815). Convert to Profile also puts the buttons to the right (#14257).
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND {
+    if matches!(command, super::fade_modes::COMMAND | CONVERT_PROFILE) {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -1130,6 +1129,11 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
     let mut fields = fields(app, command, &params);
+    if command == CONVERT_PROFILE
+        && let Some(profile) = convert_profile_dialog::remembered_working(app)
+    {
+        fields.set("profile", profile.to_owned());
+    }
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {

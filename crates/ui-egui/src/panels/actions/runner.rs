@@ -188,6 +188,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if let Some(object) = values.as_object_mut() {
         // Private keys belong to the dialog, not the recorded Action step.
         object.retain(|key, _| !key.starts_with("__"));
+        if id == "edit.convertToProfile" && object.get("profile").and_then(Value::as_str) == Some("working") {
+            object.insert("profile".into(), json!(crate::filter_dialog::convert_profile_working_id(app)));
+        }
     }
     match crate::adjust_dialog::open_with_params_checked(app, id, &values) {
         // Adjustment dialogs normalized their effective target already. Raw parameters here
