@@ -26,8 +26,9 @@ fn surface_fp(s: &Surface, pin: &mut dyn FnMut(&std::sync::Arc<photocraft_raster
     h.finish()
 }
 
-/// Order-independent identity of a layer's pixels, masks, effects, Advanced Blending and Blend If
-/// and (for groups) children.
+/// Identity of a layer's pixels, masks, effects, Advanced Blending and Blend If and (for groups)
+/// children. The effects list hashes in storage order: reordering same-kind instances changes
+/// their coverage sharing, so a reordered layer's maps rebuild once.
 /// Pixels are identified by their copy-on-write tile pointers. `pin` sees every tile hashed: a
 /// cache entry keeps a [`std::sync::Weak`] to each, which reserves the tile's address (so no
 /// other tile can reuse it and match the key) without keeping its pixels alive (#4530).
@@ -65,6 +66,8 @@ pub(crate) fn layer_identity(layer: &Layer, h: &mut std::collections::hash_map::
             }
         }
         LayerContent::Adjustment(a) => format!("{a:?}").hash(h),
+        // A filter layer's filter shapes the group's alpha beneath it, so the maps.
+        LayerContent::Filter(f) => format!("{f:?}").hash(h),
         LayerContent::Shape(shape) => {
             layer.surface().map_or(0, |s| surface_fp(s, pin)).hash(h);
             format!("{:?}{:?}{:?}{:?}", shape.path, shape.fill, shape.stroke, shape.live).hash(h);

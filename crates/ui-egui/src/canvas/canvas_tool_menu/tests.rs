@@ -313,8 +313,8 @@ const ROWS: &[Case] = &[
     row("hand with Space held", Tool::Hand, NO, Place::Image, Setup::Plain, Held::Space, Want::Menu("View")),
     row("brush with Cmd+Space held", Tool::Brush, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
     row("brush with Alt+Space held", Tool::Brush, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
-    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
-    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
+    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("View")),
+    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Menu("View")),
     row("brush: picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("eraser: picker", Tool::Eraser, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("brush outside the image opens the pasteboard menu", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Menu("Pasteboard")),
@@ -366,6 +366,7 @@ fn kind_name(kind: &MenuKind) -> &'static str {
         MenuKind::TypeLayer { .. } => "TypeLayer",
         MenuKind::Layers { .. } => "Layers",
         MenuKind::BrushMode { .. } => "BrushMode",
+        MenuKind::PerspectiveCrop => "PerspectiveCrop",
     }
 }
 
@@ -453,6 +454,8 @@ fn context_popup_table() {
                 assert_eq!(got, kind, "{}", row.name);
                 if got == "Tool" {
                     assert_eq!(tool, row.tool, "{}: the menu is the tool's", row.name);
+                } else if row.tool == Tool::Hand && matches!(row.held, Held::CmdSpace | Held::AltSpace) {
+                    assert_eq!(tool, Tool::Zoom, "{}: the menu is the held Zoom's", row.name);
                 }
             }
         }
@@ -473,7 +476,7 @@ fn context_popup_table() {
 
 /// Whether `id` is a row id the menu itself handles (`engine_call` maps it).
 fn menu_local(id: &str) -> bool {
-    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK].contains(&id)
+    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK, SHOW_ALTERNATES].contains(&id)
         || ["pasteboard.", "crop.", "canvasMenu.eyedropper.size.", "colorSampler.readout."].iter().any(|p| id.starts_with(p))
         || id.starts_with(SPELLING_REPLACE)
         || id == SPELLING_ADD
@@ -864,5 +867,7 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
 
+#[path = "../canvas_selection_menu_layer_greying_tests.rs"]
+mod canvas_selection_menu_layer_greying_tests;
 #[path = "../pasteboard_menu_screen_mode_tests.rs"]
 mod pasteboard_menu_screen_mode_tests;

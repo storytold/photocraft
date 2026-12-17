@@ -266,7 +266,7 @@ impl Markers {
     /// The markers' inputs for the active layer, or `None` when no markers show: no path text under a
     /// path tool, Target Path hidden, or a path with no usable range.
     fn of(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Self> {
-        if !app.ui.view.shows(app.ui.view.show.target_path) {
+        if !app.ui.view.shows(app.active_show().target_path) {
             return None;
         }
         let text = active_text(app)?;

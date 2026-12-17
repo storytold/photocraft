@@ -38,7 +38,7 @@ const ROWS: [(Tool, Option<FirstUse>); 16] = [
     (Tool::Brush, None),
     (Tool::BackgroundEraser, Some(FirstUse::Fresh)),
     (Tool::Healing, Some(FirstUse::Fresh)),
-    (Tool::HistoryBrush, Some(FirstUse::Current)),
+    (Tool::HistoryBrush, Some(FirstUse::Fresh)),
     (Tool::PatternStamp, Some(FirstUse::Current)),
     (Tool::Remove, Some(FirstUse::SizeOnly)),
     (Tool::Pencil, Some(FirstUse::Fresh)),

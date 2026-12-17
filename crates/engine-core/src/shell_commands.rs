@@ -24,10 +24,15 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("window.panel.minimize", "Minimize Panel", &[], None),
     ("window.panel.iconic", "Collapse to Icons", &[], None),
     ("window.panel.window", "Open Panel in Own Window", &[], None),
+    // The options bar's grip floats it and the band under the menu bar docks it; no menu row does either.
+    ("window.optionsBar.float", "Float Options Bar", &[], None),
+    ("window.optionsBar.dock", "Dock Options Bar", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
     ("file.saveAs", "Save As…", &["File"], Some("Cmd+Shift+S")),
+    // Not a reference-application item (#20217); no default key: Cmd+Alt+S is Save a Copy.
+    ("file.saveAll", "Save All", &["File"], None),
     ("file.exit", "Exit", &["File"], Some("Cmd+Q")),
     ("edit.freeTransform", "Free Transform", &["Edit"], Some("Cmd+T")),
     ("file.export.exportAs", "Export As…", &["File", "Export"], Some("Cmd+Alt+Shift+W")),

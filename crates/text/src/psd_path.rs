@@ -30,7 +30,7 @@ use crate::engine_data::Value as E;
 /// The `Txt2` frame kind (`/2 /0`) of type on a path.
 pub(crate) const PATH_FRAME: i64 = 2;
 /// The `Txt2` frame kind (`/2 /0`) of a text box.
-const BOX_FRAME: i64 = 1;
+pub(crate) const BOX_FRAME: i64 = 1;
 /// Most cubic segments read from a frame (a hostile file cannot make this large).
 const MAX_SEGMENTS: usize = 4096;
 /// How close (px) two points must be to count as the same: Photoshop writes a segment's start as
@@ -479,7 +479,8 @@ fn box_frame(x: f64, y: f64, w: f64, h: f64) -> E {
 /// Brings the frame list entry `entry` (`<< /0 frame >>`) of a type layer up to date with its
 /// `shape`: type on a path gets a path frame for its path (left byte for byte when it already
 /// holds that path, e.g. Photoshop's own after an unedited save), and a layer no longer on a path
-/// loses its path frame (else it would reopen on the path).
+/// loses its path frame (else it would reopen on the path). A box converted to point text also
+/// loses its old paragraph rectangle.
 pub(crate) fn update_frame(entry: &mut E, shape: &TextShape) {
     let frame = entry.get("0");
     let kind = frame.map_or(0, frame_kind);
@@ -515,6 +516,7 @@ pub(crate) fn update_frame(entry: &mut E, shape: &TextShape) {
             frame.set("2", data);
             *entry = E::Dict(vec![("0".into(), frame)]);
         }
+        TextShape::Point if kind == BOX_FRAME => *entry = point_frame(),
         // Leave unreadable path frames unchanged. They were not imported as detached paths.
         _ if kind != PATH_FRAME || frame.is_none_or(|f| read(f).is_err()) => {}
         TextShape::Box { x, y, width, height } => *entry = box_frame(f64::from(*x), f64::from(*y), f64::from(*width), f64::from(*height)),
