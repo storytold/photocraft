@@ -1083,61 +1083,20 @@ pub fn warp_mesh_gray(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), 
 }
 
 /// [`warp_mesh_gray`] with folds stacked as `fold` says: a layer's mask and its selection follow
-/// the layer's pixels, the part on top of a fold included.
+/// the layer's pixels, the part on top of a fold included. Returns the original mask if
+/// the warp cannot be completed. Use `warp_mesh_gray_checked` to report the failure.
 pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp) -> Surface {
-    gray_mesh(s, f, fold, interp, &Interrupt::NONE, MeshPolicy::Legacy).unwrap_or_else(|_| Surface::with_default(s.format(), &s.default_pixel()))
+    warp_mesh_gray_checked(s, f, fold, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| s.clone())
 }
 
 /// [`warp_mesh_gray_with`], reporting progress per destination tile to `ctl`; `None` once it is
-/// cancelled.
+/// cancelled or the warp is refused. Use `warp_mesh_gray_checked` to distinguish them.
 pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Option<Surface> {
-    let out = gray_mesh(s, f, fold, interp, ctl, MeshPolicy::Legacy).ok()?;
-    (!ctl.cancelled()).then_some(out)
-}
-
-/// Preserve the original mask behavior for callers using the legacy API.
-fn gray_mesh_legacy(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
-    let default = s.default_pixel().first().copied().unwrap_or(0.0);
-    let fmt = s.format();
-    let src = s.content_bounds();
-    let mut out = Surface::with_default(fmt, &[default]);
-    if src.is_empty() {
-        return out;
-    }
-    let with_alpha = PixelFormat::new(fmt.mode, fmt.sample, true);
-    let mut tmp = Surface::new(with_alpha);
-    let v = s.read_region(src);
-    tmp.write_region(src, &v.iter().flat_map(|g| [*g, 1.0]).collect::<Vec<f32>>());
-    let w = mesh(&tmp, src, f, fold, interp, ctl, MeshPolicy::Legacy).unwrap_or_else(|_| empty_warp(&tmp));
-    if ctl.cancelled() {
-        return out;
-    }
-    // Clear the old region and write the warped one separately, as `warp_gray` does: one dense
-    // `src ∪ warped` buffer grows with the square of how far a mesh moves the content (#995).
-    // `Surface` is tile-sparse, so a distant region costs only its own tiles.
-    out.write_region(src, &vec![default; src.width() as usize * src.height() as usize]);
-    let b = w.content_bounds();
-    if !b.is_empty() {
-        let px = w.read_region(b);
-        let flat: Vec<f32> = px.as_chunks::<2>().0.iter().map(|p| p[0] * p[1] + default * (1.0 - p[1])).collect();
-        out.write_region(b, &flat);
-    }
-    out.prune();
-    out
+    warp_mesh_gray_checked(s, f, fold, interp, ctl).ok().flatten()
 }
 
 /// Lift and flatten checked masks in tiles without dense bounding buffers.
-fn gray_mesh(
-    s: &Surface,
-    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
-    fold: Fold,
-    interp: Interp,
-    ctl: &Interrupt,
-    policy: MeshPolicy,
-) -> Result<Surface, AllocationError> {
-    if policy == MeshPolicy::Legacy {
-        return Ok(gray_mesh_legacy(s, f, fold, interp, ctl));
-    }
+fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Result<Surface, AllocationError> {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -1145,7 +1104,7 @@ fn gray_mesh(
     if src.is_empty() || ctl.cancelled() {
         return Ok(out);
     }
-    if policy == MeshPolicy::Checked && src.tile_count() > MAX_DST_TILES {
+    if src.tile_count() > MAX_DST_TILES {
         return Err(AllocationError::SizeOverflow);
     }
     // The temporary has an opaque alpha throughout the source box, including its holes.
@@ -1165,7 +1124,7 @@ fn gray_mesh(
         }
         tmp.try_write_region(r, &rgba)?;
     }
-    let w = mesh(&tmp, src, f, fold, interp, ctl, policy)?;
+    let w = mesh(&tmp, src, f, fold, interp, ctl, MeshPolicy::Checked)?;
     if ctl.cancelled() {
         return Ok(out);
     }
@@ -1197,7 +1156,7 @@ pub fn warp_mesh_gray_checked(
     if ctl.cancelled() {
         return Ok(None);
     }
-    let result = gray_mesh(s, f, fold, interp, ctl, MeshPolicy::Checked);
+    let result = gray_mesh(s, f, fold, interp, ctl);
     if ctl.cancelled() {
         return Ok(None);
     }
@@ -1213,7 +1172,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_triangle_and_mask_keep_empty_result_for_nonfinite_geometry() {
+    fn legacy_triangle_and_mask_handle_nonfinite_geometry() {
         let mut src = Surface::new(PixelFormat::RGBA8);
         src.write_region(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
         let verts = [([f64::NAN, 0.0], [0.0, 0.0]), ([1.0, 0.0], [1.0, 0.0]), ([0.0, 1.0], [0.0, 1.0])];
@@ -1223,7 +1182,8 @@ mod tests {
         let mut mask = Surface::with_default(fmt, &[1.0]);
         mask.write_region(Rect::new(0, 0, 1, 1), &[0.0]);
         let out = warp_mesh_gray(&mask, &|_, _| (f64::NAN, 0.0), Interp::Nearest);
-        assert_eq!(out.sample_channel(0, 0, 0), 1.0);
+        assert_eq!(out.sample_channel(0, 0, 0), 0.0);
+        assert!(warp_mesh_gray_ctl(&mask, &|_, _| (f64::NAN, 0.0), Fold::Rows, Interp::Nearest, &Interrupt::NONE).is_none());
     }
 
     #[test]
