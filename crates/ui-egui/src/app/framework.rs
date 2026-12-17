@@ -365,12 +365,19 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
     builder.build()
 }
 
+/// Overrides consulted when a shared tool letter needs a cycle key.
+#[derive(PartialEq)]
+struct SharedCycleOverrides {
+    primary: BTreeMap<String, String>,
+    alternate: BTreeMap<String, Vec<String>>,
+}
+
 /// Preferences that can change catalog rows. Shared tool letters consult all
 /// assignments, including overrides which remove a command's default key.
 #[derive(PartialEq)]
 struct CatalogLayout {
-    tools: std::collections::BTreeMap<String, String>,
-    shared: Option<(std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>)>,
+    tools: BTreeMap<String, String>,
+    shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
 }
@@ -380,7 +387,8 @@ impl CatalogLayout {
         let prefs = app.session.prefs();
         Self {
             tools: prefs.shortcuts.iter().filter(|(id, _)| crate::tool_shortcuts::tool(id).is_some()).map(|(id, key)| (id.clone(), key.clone())).collect(),
-            shared: (!crate::tool_shortcuts::shared_letters(app).is_empty()).then(|| (prefs.shortcuts.clone(), prefs.alternate_shortcuts.clone())),
+            shared: (!crate::tool_shortcuts::shared_letters(app).is_empty())
+                .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
             legacy_undo: prefs.legacy_undo_keys,
         }
