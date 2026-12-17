@@ -1438,7 +1438,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
-    // A preset picked after Load… replaces the loaded table: its colours are not sent with the preset.
+    // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
+    // the preset, in the preview or at OK (#24019).
     if command == "image.mode.colorTable"
         && let Value::Object(params) = crate::color_table_ui::command_params(fields, Value::Object(std::mem::take(&mut map)))
     {
@@ -1462,13 +1463,6 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
-    }
-    // A preset picked after Load… replaces the loaded table: its colours and transparent entry
-    // must not ride along and win over the preset, in the preview or at OK (#24019).
-    if command == "image.mode.colorTable"
-        && let Value::Object(m) = crate::dialogs::color_table_ui::command_params(fields, Value::Object(map.clone()))
-    {
-        map = m;
     }
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
