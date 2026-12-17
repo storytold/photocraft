@@ -488,6 +488,9 @@ fn a_crossing_blend_if_range_survives_the_dialog_unchanged() {
     let entry = style.blending.blend_if.iter().find(|e| e.channel == 0).expect("the Gray entry");
     assert_eq!(entry.this_layer, craft::imaging::layer_style::BlendIfRange([100, 200, 50, 150]), "the dialog model keeps the crossing range");
     ok(&mut app, dialog);
+    // The stored range is crossing already: a rejected apply would leave it too, so check OK went through.
+    assert!(app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).is_none(), "OK closes the dialog");
+    assert!(!app.ui.status_error, "OK applies without an error: {}", app.ui.status);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(id).unwrap().blend_if.get(0)[0], crossing, "OK without an edit keeps the stored range");
 }
