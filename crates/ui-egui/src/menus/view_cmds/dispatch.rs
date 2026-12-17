@@ -468,12 +468,55 @@ const OPENTYPE_ROW_TAGS: [&str; 13] = [
     photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
 ];
 
-/// Whether a Type › OpenType row is available for the run its checkmark reads (the selection start while editing,
-/// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
-/// run's script and language (#18314). A face that offers no feature any row sets for that language greys every
-/// row, so the submenu is greyed as a whole; Numerals › Default stays available otherwise. `None` leaves the row to
-/// the engine: other ids, Kana and Roman Italics, no type layer, a run with no language, a missing font, or while the
-/// font scan still runs.
+/// Odd while a Type › OpenType row left to the engine waits for the font engine a background job holds, even once the
+/// engine has been free again. The menu facts include it: it holds still however often the rows are read meanwhile, so
+/// the held menu is not built on every pass, and moves once the engine is free, so it is built again then (#18314).
+static OPENTYPE_DEFERRAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often a row was left to the engine, so a test can tell that a read of the rows was one of those.
+#[cfg(test)]
+static OPENTYPE_DEFERRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(super) fn opentype_deferred() -> u64 {
+    OPENTYPE_DEFERRED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`OPENTYPE_DEFERRAL`], for the menu facts. Ends a pending deferral once the font engine is free.
+pub(crate) fn opentype_deferral() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let deferral = OPENTYPE_DEFERRAL.load(Relaxed);
+    if deferral.is_multiple_of(2) || !photocraft_text::try_shared().is_some_and(|engine| !matches!(engine.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+    {
+        return deferral;
+    }
+    // A failed exchange means another reader ended it first.
+    let _ = OPENTYPE_DEFERRAL.compare_exchange(deferral, deferral.wrapping_add(1), Relaxed, Relaxed);
+    OPENTYPE_DEFERRAL.load(Relaxed)
+}
+
+/// Marks a row as left to the engine for a busy font engine.
+fn defer_opentype() {
+    use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(test)]
+    OPENTYPE_DEFERRED.fetch_add(1, Relaxed);
+    let deferral = OPENTYPE_DEFERRAL.load(Relaxed);
+    if deferral.is_multiple_of(2) {
+        // A failed exchange means another row marked it first.
+        let _ = OPENTYPE_DEFERRAL.compare_exchange(deferral, deferral.wrapping_add(1), Relaxed, Relaxed);
+    }
+}
+
+/// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
+/// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
+/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
+/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
+/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
+/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
+/// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
+/// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
+/// runs, or while a background job holds the font engine (the menu is built again once it is free, see
+/// [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -486,14 +529,31 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         Some(style) => NumeralsStyle::from_id(style).map(Some),
         None => opentype_tag(key).map(|_| None),
     }?;
-    let t = crate::type_tool::target_text(app)?;
-    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
-    let engine = photocraft_text::try_shared()?;
-    let offered = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.opentype_features_at(t, start)?;
-    // A run with no language keeps today's rows: the font-only result is not looked at here.
-    if !offered.by_language() {
+    let targets = crate::type_tool::formatting_targets(app);
+    // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
+    if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
         return None;
     }
+    let engine = photocraft_text::try_shared()?;
+    // Never wait for the engine on the UI thread: a job that lays out type holds it for seconds.
+    let mut held = match engine.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            defer_opentype();
+            return None;
+        }
+    };
+    let mut offered: Option<photocraft_text::opentype_features::AvailableFeatures> = None;
+    for (layer, range) in targets {
+        let found = held.fonts.opentype_features_over(layer, range)?;
+        match &mut offered {
+            Some(all) => all.merge(&found),
+            None => offered = Some(found),
+        }
+    }
+    drop(held);
+    let offered = offered?;
     let any_row = OPENTYPE_ROW_TAGS.iter().chain(&NUMERAL_FEATURE_TAGS).chain(&STYLISTIC_SET_TAGS).chain(&JAPANESE_FORM_TAGS).any(|tag| offered.contains(tag));
     let row = match (numerals, key) {
         (Some(style), _) => style.tags().iter().all(|tag| offered.contains(tag)),
