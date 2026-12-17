@@ -625,6 +625,24 @@ fn empty_document_roundtrips() {
     assert_eq!(load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap(), doc);
 }
 
+/// PSD import keeps a slice resource's group name even when every stored slice is an auto slice
+/// (those are regenerated, so the imported list is empty). A native save must keep that name:
+/// dropping it makes the preserved PSD resource look changed on a later PSD export, which then
+/// drops the resource instead of writing it back unchanged.
+#[test]
+fn slice_group_name_without_stored_slices_roundtrips() {
+    let mut doc = Document::new("site", photocraft_doc::Size::new(120, 90), ColorMode::Rgb, SampleType::U8);
+    doc.slices.group_name = "site".into();
+    assert!(doc.slices.list.is_empty());
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    assert_eq!(manifest["document"]["slices"]["groupName"], "site");
+    assert_eq!(manifest["document"]["slices"]["list"], serde_json::json!([]));
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+}
+
 #[test]
 fn exhausted_document_ids_and_maximal_text_runs_roundtrip() {
     let mut doc = Document::new("exhausted", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
