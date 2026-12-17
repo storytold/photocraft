@@ -7,8 +7,9 @@ use craft::keymap::{ForeignSet, ImportOptions, NoneDefined, Platform, Scope};
 use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
 use super::shortcuts::{
-    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, drop_invalid_tool_keys,
-    is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed, tool_key_stored,
+    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, MAX_ALTERNATES, alternate_keys, bindable, bindable_items, conflicts, default_alternates,
+    drop_invalid_tool_keys, is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
+    tool_key_stored,
 };
 use super::taskspaces::{TASKSPACE_KEYS, same_tool, taskspace_key, taskspace_name};
 use super::{MenuCustomization, PANEL_ITEM_PREFIX, Preferences, Result, Session, Value, json};
@@ -181,7 +182,7 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("applyToAll").and_then(Value::as_bool).unwrap_or(false) {
         let given: Vec<&str> = set.keys().chain(alts.keys()).map(String::as_str).collect();
         let removes = p.get("removeConflicts").and_then(Value::as_bool).unwrap_or(true);
-        let (moved, taken) = apply_to_all(&before, &mut next, &given, removes);
+        let (moved, taken) = apply_to_all(&before, &mut next, &given, removes).map_err(|e| bad(cmd, e))?;
         changed |= moved;
         changed_in_use = taken;
     }
@@ -429,8 +430,9 @@ fn keys_in_effect(prefs: &Preferences, id: &str, default: Option<&str>) -> (Opti
 /// workspace tool keeps its other keys and their places (a key added to a tool without a main key becomes its main
 /// key), and a workspace command the call gives keys itself (`given`) is left as the call set it. With `removes`, an
 /// added key is taken from the workspace's other commands. Returns whether anything changed, and the workspace commands
-/// that lost a key ("Taskspaces > Select and Mask > Black & White").
-fn apply_to_all(before: &Preferences, next: &mut Preferences, given: &[&str], removes: bool) -> (bool, Vec<String>) {
+/// that lost a key ("Taskspaces > Select and Mask > Black & White"). `Err` when a workspace tool would get more further
+/// keys than [`MAX_ALTERNATES`].
+fn apply_to_all(before: &Preferences, next: &mut Preferences, given: &[&str], removes: bool) -> std::result::Result<(bool, Vec<String>), String> {
     let mut changed = false;
     let mut taken = Vec::new();
     for &(id, label, default) in crate::shell_commands::TOOLS.iter().filter(|t| given.contains(&t.0)) {
@@ -455,6 +457,10 @@ fn apply_to_all(before: &Preferences, next: &mut Preferences, given: &[&str], re
                 }
             }
             next.shortcuts.insert(twin.id.to_owned(), main.unwrap_or_default());
+            // The same limit as a call that gives the keys itself; the call is refused whole, so nothing is stored.
+            if further.len() > MAX_ALTERNATES {
+                return Err(format!("`applyToAll` would give `{}` more than {MAX_ALTERNATES} further shortcuts", twin.id));
+            }
             next.alternate_shortcuts.insert(twin.id.to_owned(), further);
             changed = true;
             if !removes {
@@ -476,7 +482,7 @@ fn apply_to_all(before: &Preferences, next: &mut Preferences, given: &[&str], re
             }
         }
     }
-    (changed, taken)
+    Ok((changed, taken))
 }
 
 /// Edit › Menus colour ids, in the reference application's order (#14336): none, then the eleven

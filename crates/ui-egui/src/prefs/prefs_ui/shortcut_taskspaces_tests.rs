@@ -347,4 +347,18 @@ fn headless_apply_to_all_carries_only_the_change() {
     assert!(reply.get("changedInUse").is_none(), "nothing was taken: {reply}");
     assert_eq!(keys(&s, "selectMask.hand", "H"), (Some("K".to_owned()), vec!["G".to_owned()]));
     assert_eq!(keys(&s, "maskView.black_and_white", "K"), (Some("K".to_owned()), vec![]), "Black & White keeps K");
+
+    // The propagated list keeps the limit on further keys: seven plus G fits, eight plus G is refused and stores nothing.
+    let seven = ["A", "C", "D", "I", "N", "S", "U"];
+    let mut s = photocraft_engine::Session::new();
+    run(&mut s, json!({"set": {"selectMask.hand": "Q"}, "alternates": {"selectMask.hand": seven}, "removeConflicts": false}));
+    run(&mut s, json!({"set": {"tools.select.hand": "G"}, "applyToAll": true}));
+    assert_eq!(keys(&s, "selectMask.hand", "H").1.len(), 8, "seven further keys and G");
+    let mut s = photocraft_engine::Session::new();
+    let eight = ["A", "C", "D", "I", "N", "S", "U", "V"];
+    run(&mut s, json!({"set": {"selectMask.hand": "Q"}, "alternates": {"selectMask.hand": eight}, "removeConflicts": false}));
+    let refused = s.execute("edit.keyboardShortcuts", json!({"set": {"tools.select.hand": "G"}, "applyToAll": true}));
+    assert!(refused.is_err(), "a ninth further key is refused");
+    assert!(!s.prefs().shortcuts.contains_key("tools.select.hand"), "the refused call stored nothing");
+    assert_eq!(keys(&s, "selectMask.hand", "H").1.len(), 8);
 }
