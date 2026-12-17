@@ -2753,6 +2753,126 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "leaving after a redo");
 }
 
+/// Texels an ordinary Warp kept for a smart object's unlinked mask are not the source without its
+/// stored warp: once Undo takes the box back to untouched, Warp mode previews the unwarped source
+/// again, not the masked render that already has the warp in it.
+#[test]
+fn undo_after_an_ordinary_warp_on_a_masked_stored_warp_previews_the_unwarped_source() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 12, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.size();
+    let warped = texels(&app);
+    assert!(warped[1] > 24, "the box opens on the render with the warp: {warped:?}");
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    // Moved: an ordinary Warp over the render, with the unlinked mask applied to its texels.
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
+    assert!(open(&app).session.warp().is_none() && open(&app).untouched(), "back to the untouched box");
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert_eq!(texels(&app), [24, 24], "the source without the stored warp, not the render with it");
+}
+
+/// A stored warp's kept texels don't stand in for an ordinary Warp's: after editing the stored warp
+/// and leaving it, Warp on the moved box shows the box's texels with the unlinked mask applied, and
+/// leaving that brings the box's texels back, not the unwarped source.
+#[test]
+fn warp_on_a_moved_box_after_leaving_a_masked_stored_warp_shows_the_mask() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 32, 32, 8, 0.5, 0.5, 0.85], "rect": [8, 8, 32, 32]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+    let of_box = texels(&app);
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert_eq!(texels(&app).size, [24, 24], "the stored warp is edited from the unwarped source");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "back on the box's texels");
+    move_box(&mut app, 4.0, 0.0);
+    settle(&mut app);
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    let masked = texels(&app);
+    assert_eq!(masked.size, of_box.size, "an ordinary Warp over the box's texels");
+    assert!(masked.pixels.iter().zip(&of_box.pixels).any(|(m, b)| b.a() > 0 && m.a() == 0), "Warp's texels carry the mask");
+    leave_warp(&mut app);
+    settle(&mut app);
+    assert_eq!(texels(&app), of_box, "leaving shows the box's texels, not the unwarped source");
+}
+
+/// Warp switched off by the options bar's toggle or the box's menu (an edit through the session, not
+/// [`leave_warp`]) brings the box's texels back too: they leave the unlinked mask to the composite, and a
+/// second Warp shows the mask again.
+#[test]
+fn warp_switched_off_by_an_edit_brings_the_boxs_texels_back() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    let hidden = |app: &PhotocraftApp| {
+        let img = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
+        img.pixels.iter().any(|p| p.a() == 0)
+    };
+    assert!(!hidden(&app), "the box's texels leave the mask to the composite");
+    enter_warp(&mut app, &ctx);
+    settle(&mut app);
+    assert!(open(&app).session.warp().is_some(), "in Warp");
+    assert!(hidden(&app), "Warp's texels carry the mask");
+    for _ in 0..2 {
+        super::begin::apply_edit(&mut app, TransformEdit::LeaveWarp, 0.0);
+        assert!(open(&app).session.warp().is_none(), "Warp is off");
+        assert!(!hidden(&app), "the box's texels are back, without the mask");
+        enter_warp(&mut app, &ctx);
+        settle(&mut app);
+        assert!(open(&app).session.warp().is_some(), "in Warp again");
+        assert!(hidden(&app), "Warp shows the mask again");
+    }
+}
+
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
 /// silhouettes and the ones on the back are hidden.
 #[test]
