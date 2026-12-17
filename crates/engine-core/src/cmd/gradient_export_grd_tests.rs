@@ -486,20 +486,15 @@ fn moving_a_legacy_gradient_cannot_create_an_ambiguous_top_level_row() {
     legacy.subgroups = vec![Group::new("Metals", vec![plain("Shared", &[]), plain("Unique", &[])])];
     session.presets_mut().gradients = vec![Group::new("First", vec![plain("Shared", &[])]), Group::new("Second", vec![]), legacy];
     let before = session.presets().gradients.clone();
-    let result = session.execute(
-        "gradient.presets.edit",
-        json!({"action": "move", "preset": "Shared", "presetPath": ["Legacy", "Metals", "Shared"], "to": "Second"}),
-    );
+    let result =
+        session.execute("gradient.presets.edit", json!({"action": "move", "preset": "Shared", "presetPath": ["Legacy", "Metals", "Shared"], "to": "Second"}));
     assert!(result.is_err());
     assert_eq!(session.presets().gradients, before);
     let exported = session.execute(EXPORT_GRD, json!({"presets": [["Shared"]]})).unwrap();
     assert_eq!(exported["count"], 1);
     assert_eq!(decode(&exported).folders, [vec!["First"]]);
     session
-        .execute(
-            "gradient.presets.edit",
-            json!({"action": "move", "preset": "Unique", "presetPath": ["Legacy", "Metals", "Unique"], "to": "Fresh"}),
-        )
+        .execute("gradient.presets.edit", json!({"action": "move", "preset": "Unique", "presetPath": ["Legacy", "Metals", "Unique"], "to": "Fresh"}))
         .unwrap();
     assert!(session.presets().gradients.iter().any(|group| group.name == "Fresh" && group.items.first().is_some_and(|item| item.name == "Unique")));
 }
