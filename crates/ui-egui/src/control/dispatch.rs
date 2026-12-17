@@ -109,6 +109,10 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
                 if let Some(color) = color {
                     item["color"] = json!(color);
                 }
+                // The dash a row draws in place of its check (#18536): `checked` stays true, `mixed` tells it apart.
+                if row.kind == craft::menu::ItemKind::Mixed {
+                    item["mixed"] = json!(true);
+                }
                 item
             })
             .collect(),
@@ -199,6 +203,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             code: AutomationErrorCode::CommandDisabled,
             message: "Zoom Out is unavailable at the document's minimum zoom".into(),
         });
+    }
+    if id.starts_with("view.show.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
+        return err(format!("command `{id}` is not available right now"));
     }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
@@ -519,6 +526,7 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
@@ -551,6 +559,7 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            rotate_all_windows: bool_field(p, "rotateAllWindows")?,
             // Object Selection's Show all objects toggle (#18430).
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
@@ -629,6 +638,9 @@ impl ToolSet {
         }
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
+        }
+        if let Some(on) = self.rotate_all_windows {
+            app.ui.tool_options.rotate_all_windows = on;
         }
         if let Some(on) = self.object_show_all_objects {
             app.ui.tool_options.object_show_all_objects = on;
@@ -1440,6 +1452,13 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             Err(e) => err(e),
         });
     }
+    if req.method == "ui.key" && pastes_typed_text(app, ctx, &req.params) {
+        // No clipboard text could be read here: ask the window for it, as `shortcuts::clipboard_keys` does for a real
+        // ⌘V press while typing; it arrives as a Paste event next frame and goes in at the caret. Queued as a key, the
+        // press would reach the focused editor as a paste with no text, which pastes nothing (#18254).
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        return Some(ok(json!({"text": true, "pending": true})));
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1477,6 +1496,16 @@ fn is_paste_chord(params: &Value) -> bool {
     v && (command || (ctrl && !cfg!(target_os = "macos"))) && !shift && !alt && released
 }
 
+/// Whether `ui.key` `params` is a ⌘V (Ctrl+V off the Mac) press, without ⇧ or ⌥ and not held, while a text field or
+/// the type editor has the keys: the press a text field pastes the clipboard text on. Only with no injected input still
+/// queued, so the paste cannot overtake keys sent before it.
+fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -> bool {
+    let Ok(press) = craft::automation::synthetic::KeyPress::from_params(params) else { return false };
+    let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
+    let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
+    press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
+}
+
 /// What one `ui.pointer` event does.
 #[derive(Clone, Copy, PartialEq)]
 enum PointerKind {
@@ -1498,7 +1527,7 @@ struct PointerStep {
     y: f64,
     pressure: f32,
     tilt: [f32; 2],
-    rotation: f32,
+    rotation: Option<f32>,
     /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
     wait: f64,
 }
@@ -1658,9 +1687,8 @@ fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods
 
 /// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
 fn pen_sample(step: &PointerStep) -> PointerSample {
-    let mut sample = PointerSample::new(step.pressure);
+    let mut sample = PointerSample::new(step.pressure).with_rotation(step.rotation.map(f32::to_radians));
     sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
     sample
 }
 
@@ -1701,7 +1729,7 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
-    let rotation = degrees("rotation", (0.0, 360.0))?;
+    let rotation = num("rotation", Some((0.0, 360.0)))?.map(|value| value as f32);
     let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
@@ -1822,5 +1850,34 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),
+    }
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
+
+    #[test]
+    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
+        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
+            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
+            assert!(matches!(step.kind, PointerKind::Wait));
+            assert_eq!(step.wait, 0.25);
+            assert_eq!(pen_sample(&step).rotation_available, expected);
+        }
     }
 }

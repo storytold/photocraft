@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, Rect, pos2};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -84,28 +84,15 @@ fn shift_tab_hides_and_restores_the_transform_task_bar_without_editing() {
     assert_eq!(active.history.past_len(), history);
 }
 
+/// Window > Contextual Task Bar is the Free Transform bar's one way to hide (it has no More menu, #16756).
 #[test]
-fn restoring_the_dock_respects_both_explicit_ways_to_hide_the_task_bar() {
-    for hide_from_window_menu in [true, false] {
-        let mut h = open_transform();
-        if hide_from_window_menu {
-            invoke(&mut h, "window.panel.contextualTaskBar");
-        } else {
-            let [x0, y0, x1, y1] = super::shown_rect(h.state(), &h.ctx).unwrap();
-            let bar = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-            h.query_all_by_label("More options")
-                .find(|node| bar.contains(node.rect().center()))
-                .expect("the transform task bar has its own More options button")
-                .click();
-            h.run_steps(4);
-            h.get_by_label("Hide bar").click();
-            h.run_steps(4);
-        }
-        assert!(!h.state().ui.panels.context_task_bar);
-        shift_tab(&mut h);
-        assert!(!dock_shown(&h) && !task_bar_shown(&h));
-        shift_tab(&mut h);
-        assert!(dock_shown(&h) && !task_bar_shown(&h));
-        assert!(h.state().ui.transform.is_some());
-    }
+fn restoring_the_dock_respects_the_window_menu_hiding_the_task_bar() {
+    let mut h = open_transform();
+    invoke(&mut h, "window.panel.contextualTaskBar");
+    assert!(!h.state().ui.panels.context_task_bar);
+    shift_tab(&mut h);
+    assert!(!dock_shown(&h) && !task_bar_shown(&h));
+    shift_tab(&mut h);
+    assert!(dock_shown(&h) && !task_bar_shown(&h));
+    assert!(h.state().ui.transform.is_some());
 }

@@ -34,20 +34,23 @@ fn focus(h: &mut H, label: &str) {
     h.run_steps(1);
 }
 
-/// Types `text` into the field labelled `label`, then Tabs out of it.
+/// Types `text` into the field labelled `label`, then commits it with Enter (#19757).
 fn type_into(h: &mut H, label: &str, text: &str) {
     focus(h, label);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
-    h.key_press(egui::Key::Tab);
+    h.key_press(egui::Key::Enter);
     h.run_steps(3);
 }
 
-/// Presses `key` with `modifiers` in the field labelled `label`.
+/// Presses `key` with `modifiers` in the field labelled `label`, then Enter: the line changes when the field
+/// commits (#19757).
 fn step(h: &mut H, label: &str, modifiers: egui::Modifiers, key: egui::Key) {
     focus(h, label);
     h.key_press_modifiers(modifiers, key);
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
     h.run_steps(3);
 }
 

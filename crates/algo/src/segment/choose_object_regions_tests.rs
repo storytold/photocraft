@@ -3,7 +3,7 @@
 //! the whole canvas. Object Selection's own finder ([`object_at`]) is left as it is, so where
 //! these rules do not apply the two give the same region.
 //!
-//! The scene is our own, drawn in code after the shapes the issue lists: an 800 Ã— 600 light grey
+//! The scene is our own, drawn in code after the shapes the issue lists: an 800 × 600 light grey
 //! canvas with a dark blue disc holding a yellow square, an orange square with a red one over its
 //! lower right corner, and a strip of mono Gaussian noise along the bottom.
 
@@ -19,7 +19,7 @@ const BLUE: [f32; 3] = [0.12, 0.16, 0.47];
 const YELLOW: [f32; 3] = [0.94, 0.82, 0.12];
 const ORANGE: [f32; 3] = [1.0, 0.647, 0.0];
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
-/// The disc: centre and radius, inside the box 130..370 Ã— 180..420.
+/// The disc: centre and radius, inside the box 130..370 × 180..420.
 const DISC: (f32, f32, f32) = (250.0, 300.0, 120.0);
 /// Where the noise strip starts.
 const STRIP_TOP: usize = 480;

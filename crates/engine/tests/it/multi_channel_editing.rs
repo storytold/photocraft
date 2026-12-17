@@ -246,6 +246,16 @@ fn unsupported_geometric_edits_and_camera_raw_fail_before_modification() {
 }
 
 #[test]
+fn absolute_placement_is_refused_on_several_colour_channels() {
+    let mut s = setup("rgb", 8);
+    subset(&mut s);
+    let before = surface(&s);
+    assert!(!s.is_enabled("layer.setPosition"));
+    assert!(s.execute("layer.setPosition", json!({"x": 2, "y": 3})).is_err());
+    assert_eq!(surface(&s), before);
+}
+
+#[test]
 fn native_float_payloads_survive_unselected_component_restoration() {
     // Exercise the low-level helper directly with raw HDR, signed zero and NaN payloads.
     let fmt = photocraft_color::PixelFormat::RGBA32F;
