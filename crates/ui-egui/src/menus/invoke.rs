@@ -812,6 +812,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
                 return crate::path_components::paste(app);
             }
             read.map_err(EngineError::Other)?;
+            // Vector art copied in another app: the Paste dialog asks what to make of it (#11158).
+            if crate::paste_vector_ui::asks(app) {
+                return Ok(dialog_reply(crate::paste_vector_ui::open(app)));
+            }
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
             app.clip_read_for_paste = true;

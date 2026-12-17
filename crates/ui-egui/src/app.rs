@@ -193,6 +193,7 @@ impl PhotocraftApp {
             info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
+            os_clip_svg_unknown: false,
             clip_unmirrored: true,
             os_clip_export: None,
             os_clip_export_again: false,

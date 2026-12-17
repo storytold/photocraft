@@ -177,6 +177,7 @@ pub use dialogs::new_layer_ui;
 pub use dialogs::open_prompt;
 pub use dialogs::palette;
 pub use dialogs::paragraph_text_size;
+pub use dialogs::paste_vector_ui;
 pub(crate) use dialogs::pattern_fill_ui;
 pub use dialogs::preset_group_prompt;
 pub use dialogs::rasterize_prompt;
@@ -662,6 +663,10 @@ pub struct PhotocraftApp {
     os_clip_sig: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
+    /// The session copy didn't replace the OS clipboard when it was made, and Copy doesn't read it, so
+    /// whether SVG there is older or newer than that copy is unknown until Paste's first read:
+    /// Paste doesn't offer it over the copy.
+    os_clip_svg_unknown: bool,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,

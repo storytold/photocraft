@@ -917,3 +917,106 @@ fn a_background_export_reaches_the_os_clipboard_and_one_runs_at_a_time() {
     let (w, h, px) = os.lock().unwrap().clone().expect("the export reached the OS clipboard");
     assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
 }
+
+/// A conversion restarted for a copy queued behind another keeps the copy's SVG baseline: Copy
+/// never reads the OS clipboard (it is read only on an explicit paste), whether its mirror waits on
+/// a worker, restarts behind another copy or Export Clipboard is off, and the copy leaves the
+/// order unknown (review on #24323). The first Paste after such a copy remembers the SVG it finds as
+/// older than the copy and asks nothing; SVG that differs from it, copied after that, asks.
+#[test]
+fn a_restarted_export_keeps_the_copy_time_svg_baseline() {
+    let os: OsClip = Arc::default();
+    let svg: SvgClip = Arc::new(Mutex::new(Ok(Some(CLIP_SVG.as_bytes().to_vec()))));
+    let reads = Arc::<std::sync::atomic::AtomicUsize>::default();
+    let (a, s, n) = (os.clone(), svg.clone(), reads.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        clipboard_get_svg: Some(Box::new(move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            s.lock().unwrap().clone()
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.background_jobs = true;
+    // Copy A converts on a worker and copy B waits behind it.
+    app.export_os_clipboard();
+    app.export_os_clipboard();
+    assert!(app.os_clip_export_again, "copy B waits for copy A's conversion");
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.os_clip_export_again && start.elapsed() < std::time::Duration::from_secs(10) {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!app.os_clip_export_again, "A landed and B's conversion restarted");
+    app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
+    app.export_os_clipboard();
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0, "Copy doesn't read the OS clipboard");
+    // The SVG there when Paste first looks is taken as older than the copy.
+    assert!(!app.external_svg_on_clipboard(), "SVG of unknown age is not offered over the copy");
+    assert!(!app.external_svg_on_clipboard(), "and it stays older");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.replace("#e03020", "#2030e0").into_bytes()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after that read is offered");
+}
+
+/// Copy doesn't read the OS clipboard, so a failing SVG read there changes nothing at copy time. The SVG
+/// found at the first Paste after the copy may be older than it, so Paste keeps the copy, as it did before
+/// it asked (CodeRabbit on #24323).
+#[test]
+fn an_svg_read_failure_at_copy_time_keeps_the_copy() {
+    let svg: SvgClip = Arc::new(Mutex::new(Err("clipboard is busy".into())));
+    let mut app = app_with_svg_and_image(&svg, &Arc::new(Mutex::new(None)));
+    copy_blue(&mut app);
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    assert!(!app.external_svg_on_clipboard(), "SVG of unknown age is not offered over the copy");
+    // After the next copy the first read again takes the SVG as older, and SVG another app copies after that is offered.
+    copy_blue(&mut app);
+    assert!(!app.external_svg_on_clipboard(), "the SVG there at the first Paste is older than the copy");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.replace("#e03020", "#2030e0").into_bytes()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after that read is offered");
+}
+
+/// A read that finds no SVG after an unmirrored copy shows that any SVG copied later is newer
+/// than the copy: Paste offers it again (CodeRabbit on #24323).
+#[test]
+fn an_empty_svg_read_after_a_failed_one_offers_later_svg() {
+    let svg: SvgClip = Arc::new(Mutex::new(Err("clipboard is busy".into())));
+    let mut app = app_with_svg_and_image(&svg, &Arc::new(Mutex::new(None)));
+    copy_blue(&mut app);
+    *svg.lock().unwrap() = Ok(None);
+    assert!(!app.external_svg_on_clipboard(), "no SVG is there to offer");
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    assert!(app.external_svg_on_clipboard(), "SVG copied after the empty read is offered");
+}
+
+/// A copy whose inline mirror to the OS clipboard fails leaves the SVG there older than the copy:
+/// Paste keeps the copy rather than offering that SVG (CodeRabbit on #24323).
+#[test]
+fn a_failed_inline_mirror_keeps_the_copy_over_older_svg() {
+    let ok = Arc::new(Mutex::new(true));
+    let svg: SvgClip = Arc::new(Mutex::new(Ok(None)));
+    let (o, s) = (ok.clone(), svg.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |_: u32, _: u32, _: &[u8]| if *o.lock().unwrap() { Ok(()) } else { Err("busy".into()) })),
+        clipboard_get_svg: Some(Box::new(move || s.lock().unwrap().clone())),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.background_jobs = false;
+    copy_blue(&mut app);
+    assert!(!app.clip_unmirrored, "the first copy reached the OS clipboard");
+    // Another app copies vector art X; then a copy in PhotoCraft fails to reach the OS clipboard.
+    *svg.lock().unwrap() = Ok(Some(CLIP_SVG.as_bytes().to_vec()));
+    *ok.lock().unwrap() = false;
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.clip_unmirrored, "the second copy stayed off the OS clipboard");
+    assert!(!app.external_svg_on_clipboard(), "X is older than the copy and is not offered");
+}

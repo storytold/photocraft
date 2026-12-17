@@ -193,6 +193,9 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Paste dialog's answers waiting for their background smart object paste: remembered when it lands
+    /// (`paste_vector_ui::on_job_event`, #11158).
+    pub(crate) paste_choices: Vec<(JobId, craft::ui::patterns::form_dialogs::ParamResult)>,
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
@@ -759,6 +762,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::paste_vector_ui::on_job_event(app, ctx, &e);
     crate::liquify_ui::on_job_event(app, &e);
     if crate::prefs_ui::on_recovery_event(app, &e) {
         return;

@@ -626,10 +626,46 @@ fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String>
     Ok(Some(text.into_bytes()))
 }
 
-/// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
-/// bitmap arboard can't read on Linux is looked for in the clipboard's other image types
-/// ([`wayland_clipboard_image`]) before the read fails.
-fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
+/// The handle that reads the clipboard's SVG format, made at the first SVG read and kept beside the
+/// arboard handle of the same reads, so a paste doesn't set up a clipboard connection each time.
+type SvgReader = Option<craft::platform::clipboard::Clipboard>;
+
+/// The markup on the clipboard in its own SVG format (`image/svg+xml`; `public.svg-image` on
+/// macOS), read through `svg`. A vector app puts its art there; the text it puts beside it need not
+/// be the markup, as on Windows (#11158). Markup that isn't UTF-8 is `None`, like text that isn't
+/// SVG.
+fn clipboard_svg_flavour(svg: &mut SvgReader) -> Result<Option<String>, String> {
+    use craft::platform::clipboard::{Clipboard, SVG, SystemClipboard};
+    let reader = svg.get_or_insert_with(|| Clipboard::new(SystemClipboard::new()));
+    let read = reader.read(&[SVG]).map_err(|error| error.to_string())?;
+    Ok(read.and_then(|flavour| String::from_utf8(flavour.data).ok()))
+}
+
+/// The SVG source Paste As takes: the clipboard's SVG format when it holds markup, else its text
+/// (an SVG copied as text from an editor). A failed read of the SVG format falls back to the text,
+/// and so does SVG format markup over the size limit: the read's error or the size refusal is
+/// reported only when the text holds no SVG either, so a failed read never passes for an empty one.
+fn svg_clipboard_choice(flavour: Result<Option<String>, String>, text: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<Vec<u8>>, String> {
+    let native = flavour.and_then(svg_clipboard_source);
+    if let Ok(Some(svg)) = native {
+        return Ok(Some(svg));
+    }
+    // When the SVG format's read failed, the text read after it may fail only because of that (a
+    // read that timed out leaves the worker busy): the first error is the cause the user needs.
+    let text = match text() {
+        Ok(text) => text,
+        Err(error) => return Err(native.err().unwrap_or(error)),
+    };
+    match svg_clipboard_source(text)? {
+        Some(svg) => Ok(Some(svg)),
+        None => native,
+    }
+}
+
+/// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]), and the
+/// SVG format through `svg`. A bitmap arboard can't read on Linux is looked for in the clipboard's
+/// other image types ([`wayland_clipboard_image`]) before the read fails.
+fn clipboard_answer(cb: &mut arboard::Clipboard, svg: &mut SvgReader, request: Request) -> Answer {
     match request {
         Request::Files => Answer::Files(clipboard_read(cb.get().file_list())),
         Request::Image => {
@@ -660,6 +696,7 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             Answer::Image(read)
         }
         Request::Text => Answer::Text(clipboard_text(cb.get_text())),
+        Request::Svg => Answer::Text(clipboard_svg_flavour(svg)),
     }
 }
 
@@ -695,9 +732,9 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
         unopened.store(opened.is_err(), std::sync::atomic::Ordering::SeqCst);
         let reader = opened.map_err(|error| error.to_string())?;
         finish.set(clipboard_reads_finish());
-        Ok(reader)
+        Ok((reader, SvgReader::None))
     };
-    let read = |reader: &mut arboard::Clipboard, request| clipboard_answer(reader, request);
+    let read = |(reader, svg): &mut (arboard::Clipboard, SvgReader), request| clipboard_answer(reader, svg, request);
     let mut load = clipboard_reads::opened_on_worker(open, read, Answer::failed);
     move |request| match crate::crash_guard::guard("Paste", || Ok(load(request))) {
         Ok(answer) => answer,
@@ -706,7 +743,7 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
 }
 
 /// The OS clipboard's arboard handles, opened on first use. On Linux and the BSDs paste reads run
-/// on a worker with a handle of its own ([`clipboard_reads`]): a text or file-list read waits 2 s
+/// on a worker with a handle of its own ([`clipboard_reads`]): a text, file-list or SVG-format read waits 2 s
 /// at most for the app that copied, a bitmap read 10 s, and while one has no answer later reads
 /// fail at once, until a copy in PhotoCraft replaces the clipboard's contents (with at most
 /// [`clipboard_reads::MAX_RETIRED`] workers left unanswered). Elsewhere reads use
@@ -730,6 +767,9 @@ struct OsClipboard {
     /// Each worker gets its own flag, unset when it starts.
     #[cfg(all(unix, not(target_os = "macos")))]
     unopened: Arc<std::sync::atomic::AtomicBool>,
+    /// On Windows and macOS, the SVG format's reader ([`SvgReader`]); dropped before `cb`.
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    svg: SvgReader,
     /// Writes, and on Windows and macOS reads.
     cb: Option<arboard::Clipboard>,
 }
@@ -795,9 +835,15 @@ impl OsClipboard {
             answer
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
-        match self.writer() {
-            Ok(cb) => clipboard_answer(cb, request),
-            Err(error) => Answer::failed(request, error.to_string()),
+        {
+            let cb = match &mut self.cb {
+                Some(cb) => cb,
+                slot => match arboard::Clipboard::new() {
+                    Ok(cb) => slot.insert(cb),
+                    Err(error) => return Answer::failed(request, error.to_string()),
+                },
+            };
+            clipboard_answer(cb, &mut self.svg, request)
         }
     }
 }
@@ -1162,7 +1208,8 @@ pub fn native(
             let clip = clip.clone();
             guarded_clipboard_svg(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                svg_clipboard_source(os.read(Request::Text).text()?)
+                let flavour = os.read(Request::Svg).text();
+                svg_clipboard_choice(flavour, || os.read(Request::Text).text())
             })
         }),
         clipboard_get_text: Some({

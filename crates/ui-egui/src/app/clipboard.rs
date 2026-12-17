@@ -47,7 +47,7 @@ impl PhotocraftApp {
             }
         };
         let Some(source) = source else {
-            self.os_clip_svg = None;
+            self.saw_no_os_svg();
             // Bitmap equality cannot prove that an earlier external vector source is current.
             if self.clip_external && self.session.clipboard.as_ref().is_some_and(|clip| clip.svg.is_some()) {
                 photocraft_engine::path_edit_cmds::pixels_clipboard_clearing(&mut self.session);
@@ -77,6 +77,46 @@ impl PhotocraftApp {
         self.clip_unmirrored = false;
         self.drop_os_clipboard_export();
         Ok(true)
+    }
+
+    /// Whether the OS clipboard holds vector art another app copied (#11158): SVG read now, with no
+    /// newer copy made in PhotoCraft on the session clipboard. Edit › Paste then asks how to paste
+    /// it. Called after [`Self::import_os_clipboard`], which imports a bitmap that came with the SVG
+    /// but leaves an SVG-only clipboard (and an unchanged bitmap's newer SVG) unread, so the SVG is
+    /// read here rather than taken from what the bitmap import remembered. A failed read asks
+    /// nothing, and Paste takes the bitmap as before.
+    ///
+    /// A copy made in PhotoCraft is newer than the SVG last seen on the OS clipboard (`os_clip_svg`),
+    /// so any other SVG there was copied since, and that asks. A copy that reached the OS clipboard
+    /// replaced its SVG (`os_clip_svg` is then none), so SVG there now came later, even beside a
+    /// bitmap with the same pixels as ours. One that didn't (Export Clipboard off, or still
+    /// converting) can't tell the age of the SVG there, and Copy doesn't read the OS clipboard to
+    /// learn it: the first read here after such a copy remembers that SVG as older than the copy and
+    /// asks nothing, so Paste keeps the copy, as it did before it asked. Only SVG that differs from
+    /// the remembered one, copied after that read, asks; the bitmap import forgets it once the SVG
+    /// changed.
+    pub(crate) fn external_svg_on_clipboard(&mut self) -> bool {
+        let internal = self.session.clipboard.is_some() && !self.clip_external;
+        match self.os_svg_now() {
+            Some(Some(now)) if internal && self.os_clip_svg_unknown => {
+                self.os_clip_svg = Some(now);
+                self.os_clip_svg_unknown = false;
+                false
+            }
+            Some(Some(now)) => !internal || self.os_clip_svg.as_deref() != Some(&*now),
+            Some(None) => {
+                self.saw_no_os_svg();
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// A read found no SVG on the OS clipboard: any SVG there later was copied after every copy
+    /// made so far, so the order an unmirrored copy left unknown is known again.
+    fn saw_no_os_svg(&mut self) {
+        self.os_clip_svg = None;
+        self.os_clip_svg_unknown = false;
     }
 
     /// Refuses reading the clipboard while a Copy job is still replacing the session clip: the
@@ -113,6 +153,19 @@ impl PhotocraftApp {
     /// dropped it. With background jobs on (the desktop app) the conversion runs on a worker and
     /// [`Self::poll_os_clipboard_export`] hands the pixels to the OS clipboard when they are ready.
     pub(crate) fn export_os_clipboard(&mut self) {
+        self.start_os_clipboard_export();
+        // A copy that didn't replace the OS clipboard at once (Export Clipboard off, still
+        // converting, or a mirror that failed or had nothing to mirror) is newer than any SVG
+        // there, but nothing tells that SVG's age: the OS clipboard is not read for it at Copy
+        // (it is read only on an explicit paste). The next Paste that reads an SVG remembers it
+        // as the copy's baseline, so only SVG copied after that asks (#11158).
+        if self.clip_unmirrored {
+            self.os_clip_svg_unknown = true;
+        }
+    }
+
+    /// The conversion and mirroring of [`Self::export_os_clipboard`].
+    fn start_os_clipboard_export(&mut self) {
         self.clip_unmirrored = true;
         // Every copy goes to the OS clipboard while Export Clipboard is on, however large.
         // One conversion at a time: a newer copy waits for the running one, which is then
@@ -153,7 +206,7 @@ impl PhotocraftApp {
             Ok((w, h, bytes)) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
-                    self.export_os_clipboard();
+                    self.start_os_clipboard_export();
                 } else {
                     self.set_os_clipboard_image(w, h, &bytes);
                 }
@@ -162,7 +215,7 @@ impl PhotocraftApp {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
-                    self.export_os_clipboard();
+                    self.start_os_clipboard_export();
                 }
             }
         }
@@ -172,6 +225,7 @@ impl PhotocraftApp {
         let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
         if set(w, h, bytes).is_ok() {
             self.os_clip_svg = None;
+            self.os_clip_svg_unknown = false;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
@@ -225,10 +279,10 @@ impl PhotocraftApp {
                 self.os_clip_sig = None;
                 // Keep remembering an SVG only while it is still there (an SVG-only clipboard),
                 // so a later copy of the same bytes in another app is imported again.
-                if let Some(now) = self.os_svg_now()
-                    && now != self.os_clip_svg
-                {
-                    self.os_clip_svg = None;
+                match self.os_svg_now() {
+                    Some(None) => self.saw_no_os_svg(),
+                    Some(now) if now != self.os_clip_svg => self.os_clip_svg = None,
+                    _ => {}
                 }
                 return Ok(false);
             }

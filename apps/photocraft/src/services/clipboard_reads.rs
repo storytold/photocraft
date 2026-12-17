@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The longest a text or file-list read waits for the clipboard's owner to send its data.
+/// The longest a text, file-list or SVG-format read waits for the clipboard's owner to send its data.
 pub(super) const LOAD_WAIT: Duration = Duration::from_secs(2);
 /// The longest a bitmap read waits: the transfer and the decoding of the image both happen within
 /// the read.
@@ -28,6 +28,8 @@ pub(super) enum Request {
     Files,
     Image,
     Text,
+    /// The markup in the clipboard's SVG format, answered as [`Answer::Text`].
+    Svg,
 }
 
 /// What a [`Request`] read: `None` when the clipboard holds nothing in that format.
@@ -46,7 +48,7 @@ impl Answer {
         match request {
             Request::Files => Self::Files(Err(why)),
             Request::Image => Self::Image(Err(why)),
-            Request::Text => Self::Text(Err(why)),
+            Request::Text | Request::Svg => Self::Text(Err(why)),
         }
     }
 
@@ -73,11 +75,11 @@ impl Answer {
 }
 
 /// How long a read of `request` waits for the clipboard's owner: [`IMAGE_WAIT`] for a bitmap,
-/// [`LOAD_WAIT`] for text and file lists.
+/// [`LOAD_WAIT`] for text, file lists and the SVG format.
 pub(super) fn wait_for(request: Request) -> Duration {
     match request {
         Request::Image => IMAGE_WAIT,
-        Request::Files | Request::Text => LOAD_WAIT,
+        Request::Files | Request::Text | Request::Svg => LOAD_WAIT,
     }
 }
 

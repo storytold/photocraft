@@ -562,6 +562,31 @@ fn svg_clipboard_source_preserves_markup_and_bounds_its_size() {
     assert!(svg_clipboard_source(Some(oversized)).is_err());
 }
 
+/// A vector app's Copy on Windows: the SVG format holds the markup, the text does not (#11158).
+#[test]
+fn svg_clipboard_choice_prefers_the_svg_format_and_falls_back_to_text() {
+    let markup = || Ok(Some(HALF_RED.to_string()));
+    let words = || Ok(Some("Rectangle".to_string()));
+    assert_eq!(svg_clipboard_choice(markup(), words), Ok(Some(HALF_RED.as_bytes().to_vec())));
+    for flavour in [Ok(None), Err("busy".to_string()), Ok(Some("not markup".into()))] {
+        assert_eq!(svg_clipboard_choice(flavour.clone(), markup), Ok(Some(HALF_RED.as_bytes().to_vec())), "{flavour:?}");
+    }
+    for flavour in [Ok(None), Ok(Some("not markup".into()))] {
+        assert_eq!(svg_clipboard_choice(flavour, words), Ok(None));
+    }
+    // A failed read of the SVG format with no SVG in the text is not an empty clipboard: Copy
+    // must learn that the order of its copy and the SVG there is unknown (CodeRabbit on #24323).
+    assert_eq!(svg_clipboard_choice(Err("busy".into()), words), Err("busy".into()));
+    assert!(svg_clipboard_choice(Ok(None), || Err("busy".into())).is_err(), "a failed text read is still reported");
+    // The text read that follows a timed out SVG read finds the worker busy: the timeout is reported.
+    assert_eq!(svg_clipboard_choice(Err("timed out".into()), || Err("busy".into())), Err("timed out".into()));
+    // SVG format markup over the size limit doesn't veto SVG markup in the text.
+    let mut oversized = HALF_RED.to_string();
+    oversized.extend(std::iter::repeat_n(' ', (16 << 20) + 1));
+    assert_eq!(svg_clipboard_choice(Ok(Some(oversized.clone())), markup), Ok(Some(HALF_RED.as_bytes().to_vec())));
+    assert!(svg_clipboard_choice(Ok(Some(oversized)), words).is_err(), "with no SVG in the text the size refusal is reported");
+}
+
 #[test]
 fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     let panics = Rc::new(Cell::new(true));

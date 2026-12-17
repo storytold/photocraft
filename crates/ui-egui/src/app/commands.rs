@@ -308,11 +308,11 @@ impl PhotocraftApp {
                 match params.get("as") {
                     None => None,
                     Some(value) => match value.as_str() {
-                        Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
+                        Some(mode @ ("pixels" | "path" | "shape" | "smart")) => Some(mode),
                         _ => {
                             return Err(EngineError::Automation {
                                 code: AutomationErrorCode::InvalidParameters,
-                                message: "`as` must be pixels, path or shape".into(),
+                                message: "`as` must be pixels, path, shape or smart".into(),
                             });
                         }
                     },
