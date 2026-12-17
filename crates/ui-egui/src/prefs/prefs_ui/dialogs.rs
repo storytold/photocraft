@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::Rgba;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
@@ -102,7 +103,11 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             if id == crate::dialogs::auto_blend_ui::COMMAND {
                 return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
             }
-            dialog(crate::filter_dialog::open(app, id))
+            if id == "edit.defineBrushPreset" {
+                dialog(crate::filter_dialog::open_define_brush_preset(app))
+            } else {
+                dialog(crate::filter_dialog::open(app, id))
+            }
         }
         // Photoshop's Content-Aware Fill workspace (caf_ui); the engine command with params
         // still runs directly.
@@ -250,7 +255,13 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
-        Some(json!({"values": values, "page": self.state.selected}))
+        // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
+        // a control client reads and might write back.
+        if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.remove("intro");
+            notifications.remove("systemAlerts");
+        }
+        Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
@@ -261,8 +272,14 @@ impl StackDialog for PrefsDialog {
                 }
                 self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
             }
+            // A page picked over automation shows as a pick from the search suggestions does: the typed search
+            // stays and the list closes (#18242).
             "page" => {
-                self.state.selected = value.as_str().ok_or("`page` is not valid: not text")?.to_string();
+                self.state.pick_page(value.as_str().ok_or("`page` is not valid: not text")?);
+                Ok(())
+            }
+            "search" => {
+                value.as_str().ok_or("`search` is not valid: not text")?.clone_into(&mut self.state.search);
                 Ok(())
             }
             _ => Err(format!("the Preferences window has no field `{field}`")),
@@ -339,6 +356,11 @@ pub(crate) fn preference_pages() -> Vec<PageInfo> {
             _ => page.info(),
         })
         .collect();
+    // The reference application's page order puts Notifications between Workspace and Tools (#17388); the framework
+    // has no such standard page, so the app adds it to its list and the sort below places it.
+    if !pages.iter().any(|page| page.id == "notifications") {
+        pages.push(PageInfo::new("notifications", "Notifications"));
+    }
     pages.sort_by_key(|page| SECTIONS.iter().position(|(id, _)| *id == page.id).unwrap_or(SECTIONS.len()));
     pages
 }
@@ -427,7 +449,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
     {
-        doc.set_color(&key, color);
+        // The Guides, Grid & Slices colour rows draw themselves, so the window's own colour rule does not cover them: the
+        // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
+        let [r, g, b, _] = Rgba::from(color).0;
+        doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
@@ -519,6 +544,14 @@ fn custom_shape_params(app: &PhotocraftApp) -> Value {
         None => Value::Null,
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_page_tests.rs"]
+mod notifications_page_tests;
+
+#[cfg(test)]
+#[path = "quiet_mode_tests.rs"]
+mod quiet_mode_tests;
 
 #[cfg(test)]
 mod language_preview_tests {
