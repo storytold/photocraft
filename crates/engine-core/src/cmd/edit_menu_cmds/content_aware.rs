@@ -203,8 +203,12 @@ fn fill_edits(p: &Value, cmd: &str, budget: &mut usize) -> Result<Vec<FillEdit>>
 /// The same byte-grid coverage arithmetic as the document lasso. Quantize both inputs and the
 /// result so repeated byte coverage operations cannot leave a sub-byte residue.
 fn lasso_coverage(previous: f32, incoming: f32, op: SelOp) -> f32 {
-    let previous = (previous * 255.0).round() / 255.0;
     let incoming = (incoming * 255.0).round() / 255.0;
+    // A byte-grid miss must leave the original selection precision intact.
+    if incoming == 0.0 && matches!(op, SelOp::Add | SelOp::Subtract) {
+        return previous;
+    }
+    let previous = (previous * 255.0).round() / 255.0;
     let combined = match op {
         SelOp::New => incoming,
         SelOp::Add => previous.max(incoming),
@@ -263,10 +267,6 @@ fn lasso_incoming(points: &[[f64; 2]], canvas: Rect, er: Rect, size: (usize, usi
 /// Combines a soft lasso's coverage into the fill area's coverage and hole.
 fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: Vec<f32>) {
     for ((value, h), incoming) in cover.iter_mut().zip(hole.iter_mut()).zip(incoming) {
-        // An absent hit must leave the original selection precision intact.
-        if incoming == 0.0 && matches!(op, SelOp::Add | SelOp::Subtract) {
-            continue;
-        }
         *value = lasso_coverage(*value, incoming, op);
         *h = *value > 0.0;
     }
@@ -277,9 +277,6 @@ fn apply_soft_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, incoming: V
 fn apply_hard_lasso(cover: &mut [f32], hole: &mut [bool], op: SelOp, hits: Vec<bool>, soft: bool) {
     if soft {
         for ((value, h), hit) in cover.iter_mut().zip(hole.iter_mut()).zip(hits) {
-            if !hit && matches!(op, SelOp::Add | SelOp::Subtract) {
-                continue;
-            }
             *value = lasso_coverage(*value, f32::from(u8::from(hit)), op);
             *h = *value > 0.0;
         }

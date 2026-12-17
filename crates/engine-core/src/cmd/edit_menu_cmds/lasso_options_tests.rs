@@ -76,7 +76,8 @@ fn off_canvas_edits_obey_each_operation() {
         assert_eq!(result.hole.iter().filter(|&&h| h).count(), original.hole.iter().filter(|&&h| h).count());
     }
     for op in ["new", "intersect"] {
-        assert!(plan(json!([edit(op)])).is_err(), "{op} clears the selection");
+        let error = plan(json!([edit(op)])).err().expect("the selection is cleared");
+        assert!(error.to_string().contains("the fill area is empty"), "{op}: {error}");
     }
 }
 
@@ -115,4 +116,22 @@ fn untouched_float_selection_keeps_precision_beside_soft_and_hard_hits() {
     assert_eq!(paired.rect, original.rect, "paired hits leave the original bounds");
     assert_eq!(paired.cover, original.cover, "paired hits cancel on the byte grid");
     assert_eq!(at(&paired, 10, 15).0, precise);
+}
+
+#[test]
+fn sub_byte_hits_preserve_original_coverage_for_add_and_subtract() {
+    use super::{SelOp, lasso_coverage};
+
+    let previous = 0.314159_f32;
+    let incoming = 0.001_f32;
+    assert!(incoming > 0.0 && (incoming * 255.0).round() == 0.0);
+    for op in [SelOp::Add, SelOp::Subtract] {
+        assert_eq!(lasso_coverage(previous, incoming, op), previous);
+    }
+    for op in [SelOp::New, SelOp::Intersect] {
+        assert_eq!(lasso_coverage(previous, incoming, op), 0.0);
+    }
+    let hit = 0.25;
+    let added = lasso_coverage(0.0, hit, SelOp::Add);
+    assert_eq!(lasso_coverage(added, hit, SelOp::Subtract), 0.0);
 }
