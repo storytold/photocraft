@@ -849,6 +849,29 @@ fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn failed_requested_source_cannot_report_actual_pixels_or_exact_size() {
+    let doc = std::sync::Arc::new(Document::with_background(
+        "detail", photocraft_doc::Size::new(48, 32), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE,
+    ));
+    let profile = photocraft_engine::color_cmds::document_profile(&doc);
+    let fields = json!({"format": "webp", "quality": 80, "lossless": false}).as_object().unwrap().clone();
+    let preview = |fields: &Map<String, Value>| {
+        preview_for_request(doc.clone(), fields, |source| {
+            let proxy = preview_proxy(source, fields, &profile)?;
+            preview_from_proxy(source, &proxy, fields, encode_preview_native)
+        })
+        .unwrap()
+    };
+    assert!(preview(&fields).output_pixels);
+    assert!(exact_requested_preview(doc.clone(), &fields, &profile, 1024).is_some());
+    let mut invalid = fields.clone();
+    invalid.insert("__area".into(), json!([0, 0, 100, 100]));
+    assert!(!preview(&invalid).output_pixels, "the whole-document fallback is a proxy");
+    assert!(exact_requested_preview(doc, &invalid, &profile, 1024).is_none(), "no exact size for the wrong source");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn full_webp_preview_is_available_only_within_the_texture_limit() {
     let doc =
         Document::with_background("detail", photocraft_doc::Size::new(600, 420), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);

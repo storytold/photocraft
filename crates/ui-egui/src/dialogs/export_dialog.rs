@@ -963,6 +963,23 @@ fn decoded_webp_preview(encoded: &[u8], width: u32, height: u32, estimate: Optio
     Ok(PreviewPixels { estimate, width: rgba.width() as usize, height: rgba.height() as usize, rgba: rgba.into_data(), output_pixels })
 }
 
+/// A failed layer or artboard preparation may still show the whole-document proxy.
+/// It cannot describe the requested output at actual pixels.
+fn preview_for_request(
+    doc: Arc<Document>,
+    fields: &Map<String, Value>,
+    preview: impl FnOnce(&Document) -> Result<PreviewPixels, String>,
+) -> Result<PreviewPixels, String> {
+    match source_document_from(doc.clone(), fields) {
+        Ok(source) => preview(&source),
+        Err(_) => {
+            let mut pixels = preview(&doc)?;
+            pixels.output_pixels = false;
+            Ok(pixels)
+        }
+    }
+}
+
 fn preview_sync(app: &PhotocraftApp, doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<PreviewPixels, String> {
     let proxy = preview_proxy(doc, f, source_profile)?;
     preview_from_proxy(doc, &proxy, f, |proxy, path, settings| {
@@ -1011,9 +1028,10 @@ fn poll_or_start_preview(
     let fields = fields.clone();
     let started = std::thread::Builder::new().name("export-preview".into()).spawn(move || {
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
-            let proxy = preview_proxy(&source, &fields, &source_profile)?;
-            preview_from_proxy(&source, &proxy, &fields, encode_preview_native)
+            preview_for_request(doc, &fields, |source| {
+                let proxy = preview_proxy(source, &fields, &source_profile)?;
+                preview_from_proxy(source, &proxy, &fields, encode_preview_native)
+            })
         }))
         .unwrap_or_else(|_| Err("preview worker panicked".into()));
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepared);
@@ -1072,6 +1090,12 @@ fn exact_preview(doc: &Document, f: &Map<String, Value>, source_profile: &Profil
     Some(ExactPreview { bytes, output })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn exact_requested_preview(doc: Arc<Document>, fields: &Map<String, Value>, profile: &Profile, texture_side: u32) -> Option<ExactPreview> {
+    let source = source_document_from(doc, fields).ok()?;
+    exact_preview(&source, fields, profile, texture_side)
+}
+
 // A closed dialog can leave an encode running. Admit only one full encode at a time,
 // including across dialog lifetimes, to bound peak memory.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1126,8 +1150,7 @@ fn poll_or_start_exact_preview(
     let started = std::thread::Builder::new().name("export-estimate".into()).spawn(move || {
         let permit = permit;
         let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
-            exact_preview(&source, &fields, &source_profile, texture_side)
+            exact_requested_preview(doc, &fields, &source_profile, texture_side)
         }))
         .unwrap_or(None);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
@@ -1349,8 +1372,7 @@ fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Expor
 
 /// The preview of `work` made on this thread, for a document small enough not to stall the frame.
 fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels, String> {
-    let source = source_document_from(work.doc.clone(), &work.settings).unwrap_or_else(|_| work.doc.clone());
-    preview_sync(app, &source, &work.settings, &work.profile)
+    preview_for_request(work.doc.clone(), &work.settings, |source| preview_sync(app, source, &work.settings, &work.profile))
 }
 
 /// The dialog's answer for `work`: the picture as a texture the dialog's state names (kept in
