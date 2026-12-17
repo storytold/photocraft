@@ -631,9 +631,6 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx).map_err(EngineError::Other);
     }
-    if id == "layer.convertToMockup" && params.as_object().is_none_or(|o| o.is_empty()) {
-        return app.run_typed(id, json!({"mode": "fabric"}));
-    }
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return frame_convert_dialog(app, id);
     }

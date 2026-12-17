@@ -257,15 +257,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
             }
         }
     }
-    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
-
-    let rendered = if let Some(plane) = projected {
-        // A flat plane has straight projected lines. Its weave and mortar
-        // still affect lighting below, so they do not warp the contour.
-        Some(plane)
-    } else if mockup && f.params["__mockupMode"] == "architecture" {
-        Some(cur.clone())
-    } else if f.command == "image.adjustments.equalize" {
+    let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
@@ -276,10 +268,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         Some(out) => out,
         None => cur.clone(),
     };
-    if mockup
-        && f.params["__mockupMode"] != "architecture"
-        && let Some(doc) = doc
-    {
+    if mockup && let Some(doc) = doc {
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }

@@ -539,12 +539,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .unwrap_or(0);
         let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
         let dependent = mockups.iter().any(|id| !moving.contains(id));
-        let plane_projection = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
-            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                f.visible && f.params["__mockupMode"] == "architecture" && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
-            ))
-        });
-        let bounds = if dependent || plane_projection { None } else { bounds };
+        let bounds = if dependent { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
@@ -554,12 +549,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         // the outline too (#16770).
         // Layers on different boards (or some on a board, some loose) are cut by different
         // edges, which one picture can't follow: those drags keep the outline too.
-        let calibrated_fabric = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+        let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
             matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                f.visible && f.params["__mockupMode"] == "fabric" && f.params["__mockupDepthSource"] == "fabric"
+                f.visible && f.params["__mockupSurface"] == true
             ))
         });
-        let clip = if calibrated_fabric { None } else { snapshot_clip(&doc, &ids, canvas) };
+        let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
             Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
                 bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))

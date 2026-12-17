@@ -28,10 +28,9 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
         })
         .unwrap();
     s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
-    assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture", "wallGuides": [[0, 0, 32, 0], [8, 0, 40, 0]]})).is_err());
-    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
     let mockup = LayerId(converted["layer"].as_u64().unwrap());
-    assert_eq!(converted["depthSource"], "fabric");
+    assert_eq!(converted["depthSource"], "image");
     let doc = &s.active().unwrap().doc;
     let settings = &super::filters::smart(doc, mockup).unwrap().smart_filters[0].params;
     for (key, value) in [
@@ -95,7 +94,7 @@ fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
         let mut sm = SmartObject::new(SmartSource::Linked { path: "unread.png".into() }, Affine::IDENTITY, Some(Surface::new(doc.pixel_format())));
         sm.smart_filters.push(SmartFilter {
             command: "filter.distort.displace".into(),
-            params: json!({"__mockupSurface": true, "__mockupBaseLayer": base.0, "__mockupWall": {"x": -20.0, "y": 10.0, "base": [0.25, -1.0, 15.0]}}),
+            params: json!({"__mockupSurface": true, "__mockupBaseLayer": base.0, "horizontal": 8, "vertical": 12}),
             blend: BlendMode::Normal,
             opacity: 1.0,
             visible: true,
@@ -114,10 +113,6 @@ fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
     crate::image_cmds::translate_doc(&mut doc, "test", 16, 8).unwrap();
     let sm = super::filters::smart(&doc, first_id).expect("first mockup is a smart object");
     let p = &sm.smart_filters[0].params;
-    let wall = &p["__mockupWall"];
-    assert_eq!(wall["x"], -4.0);
-    assert_eq!(wall["y"], 18.0);
-    assert_eq!(wall["base"][2], 19.0);
     assert_eq!(mockup::sampling_frame(p, doc.bounds()), Rect::new(16, 8, 80, 56));
 
     let canvas = doc.bounds();
@@ -125,11 +120,8 @@ fn mockup_move_refreshes_reordered_dependencies_and_translates_calibration() {
     mockup::scale_calibration(first, canvas, 2.0, 3.0);
     let p = &super::filters::smart(&doc, first_id).unwrap().smart_filters[0].params;
     assert_eq!(mockup::sampling_frame(p, canvas), Rect::new(32, 24, 160, 168));
-    assert_eq!(p["__mockupWall"]["x"], -8.0);
-    assert_eq!(p["__mockupWall"]["y"], 54.0);
-    let line = &p["__mockupWall"]["base"];
-    let length = line[0].as_f64().unwrap().hypot(line[1].as_f64().unwrap());
-    assert!((length - 1.0).abs() < 1e-12);
+    assert_eq!(p["horizontal"], 16.0);
+    assert_eq!(p["vertical"], 36.0);
 
     super::filters::smart_mut(&mut doc, first_id).unwrap().smart_filters[0].params["__mockupBaseLayer"] = json!(second_id.0);
     assert!(crate::layer_multi_cmds::validate_mockup_dependencies(&doc, first_id).is_err());

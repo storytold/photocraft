@@ -1,10 +1,6 @@
 use super::{BlendMode, ColorMode, EngineError, LayerContent, LayerId, Rect, Result, Session, SmartFilter, Value, json, other};
 use photocraft_algo::Image;
 
-#[cfg(windows)]
-mod depth;
-mod perspective;
-
 const DISPLACE: &str = "filter.distort.displace";
 const MAX_SURFACE_PIXELS: u64 = 8_000_000;
 
@@ -63,14 +59,7 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     layers(s).map(|_| ())
 }
 
-pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let mode = p["mode"].as_str().unwrap_or("auto");
-    if !matches!(mode, "auto" | "architecture" | "fabric") {
-        return Err(other("Choose Architecture or Fabric."));
-    }
-
-    let wall = perspective::calibrate(p)?;
-    let estimate_depth = mode != "fabric" && s.authorize.is_none();
+pub(super) fn convert(s: &mut Session) -> Result<Value> {
     let (base, depth, art) = layers(s).map_err(other)?;
     super::placing::refuse_open_contents(s, &[art])?;
     let id = s.edit("Convert to Mockup", |doc, active| {
@@ -80,22 +69,17 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         if pixels.rect != area || !pixels.px.iter().any(|p| p[3] > 0.0) {
             return Err(other("The base layer has no visible pixels on the canvas."));
         }
-        let (map, depth_source, mut plane_depth) = if let Some(depth) = depth {
+        let (map, depth_source) = if let Some(depth) = depth {
             let mut layer = doc.layer(depth).ok_or(EngineError::NoLayer(depth))?.clone();
             layer.visible = true;
             let height = photocraft_compose::render_layer_in(doc, &layer, area);
             if height.rect != area || !height.px.iter().any(|p| p[3] > 0.0) {
                 return Err(other("The depth map has no pixels on the canvas."));
             }
-            (fold_map(&height, true, false), "layer", Value::Null)
-        } else if mode == "fabric" {
-            (fold_map(&pixels, false, true), "fabric", Value::Null)
+            (fold_map(&height, true), "layer")
         } else {
-            automatic_map(&pixels, estimate_depth)?
+            (fold_map(&pixels, false), "image")
         };
-        if plane_depth.is_object() {
-            plane_depth["guides"] = perspective::guide_image(&pixels);
-        }
         // Displace samples in canvas coordinates, so moving the artwork keeps the folds fixed.
         let scale = (area.width().min(area.height()) as f32 * 0.045 / 1.28).clamp(12.0, 120.0);
         let artwork = doc.layer(art).ok_or(EngineError::NoLayer(art))?;
@@ -104,31 +88,14 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let bounds = sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(area).intersect(&area);
         let seed = if bounds.is_empty() { area } else { bounds };
         let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2));
-        if plane_depth.is_object() {
-            let center = [f64::from(seed.x0) + f64::from(seed.width()) * 0.5, f64::from(seed.y0) + f64::from(seed.height()) * 0.5];
-            plane_depth["referenceDepth"] = json!(perspective::sample_depth(&plane_depth, area, center));
-        }
-        let wall = if wall.is_object() { wall } else { perspective::estimate_scene(&plane_depth, area) };
-        let mode = if mode == "auto" { if wall.is_object() { "architecture" } else { "fabric" } } else { mode };
-        let fabric = mode == "fabric";
-        if !fabric && !wall.is_object() && !plane_depth.is_object() {
-            return Err(other("Could not calibrate the surface for Architecture. Supply wall guides or use Fabric."));
-        }
         let settings = json!({
             "horizontal": scale, "vertical": scale, "__mockupSurface": true,
-            "__mockupBaseLayer": base.0, "__mockupMode": mode,
-            "__mockupDepth": if fabric { 80 } else { 100 },
-            "__mockupPerspective": if fabric { 0 } else { 100 },
-            "__mockupLighting": if fabric { 0 } else { 75 },
-            "__mockupTexture": if fabric { 50 } else { 65 },
-            "__mockupAccent": if fabric { 50 } else { 0 },
-            "__mockupSegmentation": 0,
-            "__mockupNormals": if fabric { 50 } else { 0 }, "__mockupColorMask": 0,
-            "__mockupColorTolerance": if fabric { 50 } else { 25 },
+            "__mockupBaseLayer": base.0, "__mockupFrame": frame_json(area),
+            "__mockupDepth": 80, "__mockupLighting": 0, "__mockupTexture": 50,
+            "__mockupAccent": 50, "__mockupNormals": 50, "__mockupSegmentation": 0,
+            "__mockupColorMask": 0, "__mockupColorTolerance": 50,
             "__mockupDepthLayer": depth.map(|id| id.0),
-            "__mockupWall": wall, "__mockupFrame": frame_json(area),
-            "__mockupWallReferenceX": f64::from(seed.x0) + f64::from(seed.width()) * 0.5,
-            "__mockupMaskColor": color, "__mockupSegmentMap": segment, "__mockupDepthSource": depth_source, "__mockupPlaneDepth": plane_depth
+            "__mockupMaskColor": color, "__mockupSegmentMap": segment, "__mockupDepthSource": depth_source
         });
         let params = photocraft_io::smart_map::displace_embed_map(&settings, &map).ok_or_else(|| other("Could not embed the mockup displacement map."))?;
         let id = layer.id;
@@ -149,17 +116,8 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "depthSource": source}))
 }
 
-fn automatic_map(base: &photocraft_compose::Buffer, _estimate_depth: bool) -> Result<(Image, &'static str, Value)> {
-    #[cfg(windows)]
-    if _estimate_depth && let Some((w, h, heights)) = depth::estimate(base)? {
-        let depth: Vec<_> = heights.iter().map(|v| (v * 255.0).round() as u8).collect();
-        return Ok((project_surface(w, h, &heights), "estimated", json!({"w": w, "h": h, "depth": depth})));
-    }
-    Ok((fold_map(base, false, false), "luminance", Value::Null))
-}
-
 /// Resample the supplied height map or the luminance fallback onto a small grid.
-fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool, calibrate_fabric: bool) -> Image {
+fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
     let width = base.rect.width() as usize;
     let height = base.rect.height() as usize;
     let step = width.max(height).div_ceil(192);
@@ -179,13 +137,13 @@ fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool, calibrate_f
         let height = if weight > 0.001 { (*value / weight).clamp(0.0, 1.0) } else { 0.5 };
         *value = if explicit_depth { height } else { height.sqrt() };
     }
-    if calibrate_fabric { fabric_surface(w, h, &height_field) } else { project_surface(w, h, &height_field) }
+    if explicit_depth { project_surface(w, h, &height_field) } else { fold_surface(w, h, &height_field) }
 }
 
 /// Estimate fold relief at two scales and attenuate patches without a consistent
 /// orientation. Removing the broad illumination component keeps a light gradient
 /// from bending the artwork across the whole photograph.
-fn fabric_surface(w: usize, h: usize, luma: &[f32]) -> Image {
+fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
     let blur = |values: &[f32], sigma| photocraft_algo::matting::gaussian_blur(values, w, h, sigma);
     let medium = blur(luma, 6.0);
     let broad = blur(&medium, 15.0);
@@ -261,16 +219,15 @@ pub(super) fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &
     let seed = if bounds.is_empty() { canvas } else { bounds };
     let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2));
     params["__mockupSegmentMap"] = json!(segment);
-    params["__mockupPerspective"] = json!(0);
     if params["__mockupDepthLayer"].is_number() {
         return Ok(params);
     }
-    let map = fold_map(&pixels, false, true);
-    params["__mockupDepthSource"] = json!("fabric");
+    let map = fold_map(&pixels, false);
+    params["__mockupDepthSource"] = json!("image");
     photocraft_io::smart_map::displace_embed_map(&params, &map).ok_or_else(|| other("Could not embed the mockup displacement map."))
 }
 
-/// A stored Fabric map belongs to its source layer, not to the artwork.
+/// Keep the mockup map aligned with its source layer.
 pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document) -> Result<()> {
     let canvas = doc.bounds();
     if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
@@ -281,8 +238,7 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
         let LayerContent::Smart(sm) = &layer.content else { continue };
         for (index, filter) in sm.smart_filters.iter().enumerate() {
             let params = &filter.params;
-            let fabric = params["__mockupMode"] == "fabric";
-            if params["__mockupSurface"] != true || !fabric {
+            if params["__mockupSurface"] != true {
                 continue;
             }
             let Some(base_id) = params["__mockupBaseLayer"].as_u64().map(LayerId) else { continue };
@@ -351,9 +307,7 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         return Err(other("Mockup settings must be an object."));
     }
     let adjustable = [
-        "__mockupMode",
         "__mockupDepth",
-        "__mockupPerspective",
         "__mockupLighting",
         "__mockupTexture",
         "__mockupAccent",
@@ -367,9 +321,6 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         request.as_object().is_some_and(|params| params.keys().any(|key| key.starts_with("__mockup") && (!mockup || !adjustable.contains(&key.as_str()))));
     if reserved || (mockup && replace) {
         return Err(other("Mockup inputs and calibration can only be set by Convert to Mockup."));
-    }
-    if mockup && request["__mockupMode"] == "architecture" && !current["__mockupWall"].is_object() && !current["__mockupPlaneDepth"].is_object() {
-        return Err(other("This mockup has no Architecture calibration."));
     }
     Ok(())
 }
@@ -401,23 +352,6 @@ pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32
         let p = &mut f.params;
         let rect = sampling_frame(p, canvas);
         p["__mockupFrame"] = frame_json(rect.translate(dx, dy));
-        let shift = |v: &mut Value, delta| {
-            if let Some(n) = v.as_f64() {
-                *v = json!(n + f64::from(delta));
-            }
-        };
-        shift(&mut p["__mockupWallReferenceX"], dx);
-        if p["__mockupWall"].is_object() {
-            let wall = &mut p["__mockupWall"];
-            shift(&mut wall["x"], dx);
-            shift(&mut wall["y"], dy);
-            if let Some(base) = wall["base"].as_array_mut()
-                && let [a, b, c] = base.as_mut_slice()
-                && let (Some(a), Some(b), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
-            {
-                *c = json!(intercept - a * f64::from(dx) - b * f64::from(dy));
-            }
-        }
     }
 }
 
@@ -435,29 +369,7 @@ pub(crate) fn scale_calibration(layer: &mut super::Layer, canvas: Rect, sx: f64,
         };
         scale_number(&mut p["horizontal"], sx);
         scale_number(&mut p["vertical"], sy);
-        scale_number(&mut p["__mockupWallReferenceX"], sx);
-        if p["__mockupWall"].is_object() {
-            let wall = &mut p["__mockupWall"];
-            scale_number(&mut wall["x"], sx);
-            scale_number(&mut wall["y"], sy);
-            if let Some(base) = wall["base"].as_array_mut()
-                && let [a, b, c] = base.as_mut_slice()
-                && let (Some(x), Some(y), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
-            {
-                let (x, y) = (x / sx, y / sy);
-                let length = x.hypot(y);
-                if length > 0.0 {
-                    *a = json!(x / length);
-                    *b = json!(y / length);
-                    *c = json!(intercept / length);
-                }
-            }
-        }
     }
-}
-
-pub(super) fn project_onto_plane(art: &super::Surface, canvas: Rect, params: &Value) -> Result<Option<super::Surface>> {
-    perspective::warp(art, canvas, params)
 }
 
 fn luminance(p: &[f32; 4]) -> f32 {

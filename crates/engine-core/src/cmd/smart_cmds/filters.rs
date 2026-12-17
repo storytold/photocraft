@@ -117,19 +117,13 @@ pub(crate) fn add_smart_filter_in(
 /// started with `Session::start`, so the window keeps drawing (with progress, cancellable) while
 /// a long filter stack recomputes.
 pub(super) fn edit_filters(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<()>) -> Result<Value> {
-    edit_filters_excluding(s, p, label, None, |sm| {
+    edit_filters_excluding(s, p, label, |sm| {
         f(sm)?;
         Ok(None)
     })
 }
 
-fn edit_filters_excluding(
-    s: &mut Session,
-    p: &Value,
-    label: &str,
-    calibrate: Option<usize>,
-    f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>,
-) -> Result<Value> {
+fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>) -> Result<Value> {
     let id = layer_param(s, p)?;
     let current = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let mut edited = current.clone();
@@ -143,10 +137,6 @@ fn edit_filters_excluding(
         move |doc, _, ctx| {
             *smart_mut(doc, id)? = edited;
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
-            if let Some(index) = calibrate {
-                let params = super::mockup::calibrate_image(doc, id, &smart(doc, id)?.smart_filters[index].params)?;
-                smart_mut(doc, id)?.smart_filters[index].params = params;
-            }
             refresh_filter_edit(doc, id, ctx)
         },
         move |()| json!({"layer": id.0}),
@@ -248,11 +238,10 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params, calibrate) = {
+    let (displace, edited_params) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
-        let index = filter_index(CMD, p, sm)?;
-        let f = sm.smart_filters.get(index).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
+        let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;
         }
@@ -265,10 +254,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
-        let entering_fabric = new["__mockupMode"] == "fabric"
-            && (f.params["__mockupMode"] != "fabric" || (f.params["__mockupDepthLayer"].is_null() && f.params["__mockupDepthSource"] != "fabric"));
-        let calibrate = f.command == DISPLACE && f.params["__mockupSurface"] == true && entering_fabric;
-        (f.command == DISPLACE, edited_params, calibrate.then_some(index))
+        (f.command == DISPLACE, edited_params)
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -285,7 +271,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    edit_filters_excluding(s, p, "Edit Smart Filter", calibrate, |sm| {
+    edit_filters(s, p, "Edit Smart Filter", |sm| {
         let i = filter_index(CMD, p, sm)?;
         let f = &mut sm.smart_filters[i];
         if crate::commands::find(&f.command).is_none() {
@@ -324,7 +310,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(gate) = authorize {
             gate(&f.command, &f.params)?;
         }
-        Ok(None)
+        Ok(())
     })
 }
 
@@ -349,7 +335,7 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
-    edit_filters_excluding(s, p, "Delete Smart Filter", None, |sm| {
+    edit_filters_excluding(s, p, "Delete Smart Filter", |sm| {
         let i = filter_index("layer.smartFilter.delete", p, sm)?;
         sm.smart_filters.remove(i);
         if sm.smart_filters.is_empty() {

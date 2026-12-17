@@ -492,14 +492,7 @@ pub fn specs() -> Vec<CommandSpec> {
             not_smart,
             convert
         ),
-        spec!(
-            "layer.convertToMockup",
-            "Convert to Mockup",
-            &["Layer"],
-            r#"{"mode":"auto|architecture|fabric","wallGuides":json,"wallBase":json}"#,
-            mockup::enabled,
-            mockup::convert
-        ),
+        spec!("layer.convertToMockup", "Convert to Mockup", &["Layer"], "{}", mockup::enabled, |s, _| mockup::convert(s)),
         spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart_unlocked, |s, p| {
             lock_all(s, &via_copy_target(s, p)?)?;
             via_copy(s, p)
