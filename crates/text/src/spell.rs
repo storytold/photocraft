@@ -10,6 +10,7 @@
 //! are skipped. Decomposed accents (`cafe\u{301}` for `café`, as macOS text often arrives) are
 //! composed before lookup, so they check exactly like the precomposed spelling.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -249,11 +250,11 @@ impl Dictionary {
             if word.is_empty() {
                 continue;
             }
-            let word: String = word.nfc().collect();
-            let lower = word.to_lowercase();
-            let literal = (&*word != lower.as_str()).then(|| Box::from(&*word));
+            let word = normalize(word);
+            let lower = lower_nfc(&word);
+            let literal = (&*word != &*lower).then(|| Box::from(&*word));
             let form = WordForm { literal, rank };
-            match by_lower.entry(Arc::from(lower)) {
+            match by_lower.entry(Arc::from(&*lower)) {
                 Entry::Vacant(entry) => {
                     entry.insert(WordForms { first: form, additional: Vec::new() });
                 }
@@ -295,19 +296,19 @@ impl Dictionary {
         if w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic) {
             return true;
         }
-        let lower: String = w.to_lowercase().nfc().collect();
+        let lower = lower_nfc(w);
         // User words arrive lowercased but in whatever normalisation form they were typed
         // or pasted in — composed, decomposed, or mixed. The set is the caller's, so it
         // cannot be normalised once at construction; compare canonically instead. The scan
         // runs only for a non-ASCII word that missed the direct lookup, over a user
         // dictionary that is normally a handful of words.
-        if user.contains(&lower) || (!lower.is_ascii() && user.iter().any(|u| u.to_lowercase().nfc().eq(lower.chars()))) {
+        if user.contains(&*lower) || (!lower.is_ascii() && user.iter().any(|u| u.to_lowercase().nfc().eq(lower.chars()))) {
             return true;
         }
-        let Some(forms) = self.by_lower.get(lower.as_str()) else {
+        let Some(forms) = self.by_lower.get(&*lower) else {
             return false;
         };
-        if forms.iter().any(|form| form.spelling(&lower) == w) {
+        if forms.iter().any(|form| form.spelling(&lower) == &*w) {
             return true;
         }
         let all_caps = w.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
@@ -315,7 +316,7 @@ impl Dictionary {
         forms.iter().map(|form| form.spelling(&lower)).any(|f| {
             let f_lower = f.chars().all(|c| !c.is_uppercase());
             // "the" → "The"/"THE"; "Paris" → "PARIS"; "NASA" stays as listed (exact match above).
-            all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == w)
+            all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == &*w)
         })
     }
 
@@ -331,8 +332,8 @@ impl Dictionary {
             .filter(|w| !w.is_empty())
             .map(|w| (w, "'s"))
             .or_else(|| normalized.strip_suffix("'S").filter(|w| !w.is_empty()).map(|w| (w, "'S")))
-            .unwrap_or((&normalized, ""));
-        let lower = w.to_lowercase();
+            .unwrap_or((&*normalized, ""));
+        let lower = lower_nfc(w);
         let lc: Vec<char> = lower.chars().collect();
         let n = lc.len();
         let max_d = if n <= 4 { 1 } else { 2 };
@@ -383,7 +384,7 @@ impl Dictionary {
                     form.to_owned()
                 };
                 s.push_str(suffix);
-                if !out.contains(&s) && s != normalized {
+                if !out.contains(&s) && s.as_str() != &*normalized {
                     out.push(s);
                 }
             }
@@ -407,8 +408,26 @@ impl Dictionary {
 
 /// Typographic apostrophes → `'`, and decomposed accents composed (NFC), so `cafe\u{301}`
 /// looks up the same entry as `café` instead of missing it (or matching the unaccented word).
-fn normalize(w: &str) -> String {
-    w.nfc().collect::<String>().replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+/// ASCII is already NFC with straight apostrophes, so it borrows without allocating. The
+/// apostrophe variants are starters, not combining marks, so folding them before NFC
+/// cannot change composition.
+fn normalize(w: &str) -> Cow<'_, str> {
+    if w.is_ascii() {
+        return Cow::Borrowed(w);
+    }
+    Cow::Owned(w.chars().map(|c| if matches!(c, '\u{2019}' | '\u{2018}' | '\u{02BC}') { '\'' } else { c }).nfc().collect())
+}
+
+/// Lowercase key form: lowercase first, then NFC. Lowercasing can itself produce a
+/// composable sequence (`Ϊ\u{301}` → `ϊ\u{301}` → `ΐ`; `İ` → `i\u{307}`), so composing
+/// only before lowercasing leaves dictionary keys and lookups in different forms.
+/// ASCII already-lowercase borrows; `str::to_lowercase` keeps final-sigma handling.
+fn lower_nfc(w: &str) -> Cow<'_, str> {
+    if w.is_ascii() {
+        if w.bytes().any(|b| b.is_ascii_uppercase()) { Cow::Owned(w.to_ascii_lowercase()) } else { Cow::Borrowed(w) }
+    } else {
+        Cow::Owned(w.to_lowercase().nfc().collect())
+    }
 }
 
 fn capitalize(w: &str) -> String {
@@ -654,6 +673,27 @@ mod tests {
         assert!(v.check("tie\u{302}\u{301}ng", &none()));
         assert_eq!(words("tie\u{302}\u{301}ng"), vec![(0, "tie\u{302}\u{301}ng".len())]);
         assert_eq!(words("\u{301}cafe"), vec![(2, 6)]);
+    }
+
+    #[test]
+    fn lowercase_then_nfc_keys_match_lookups() {
+        // Lowercasing Ϊ+acute yields ϊ+acute, which only NFC after lowercasing composes
+        // to ΐ. Dictionary construction, check and suggest must all use that order.
+        assert_eq!(lower_nfc("Ϊ\u{301}"), "ΐ");
+        assert_eq!(lower_nfc("İ"), "i\u{307}");
+        assert_eq!(lower_nfc("ΟΣ"), "ος"); // final sigma preserved
+        let d = Dictionary::from_list("Ϊ\u{301}\nİstanbul\n");
+        assert!(d.check("Ϊ\u{301}", &none()));
+        assert!(d.check("İstanbul", &none()) && d.check("İSTANBUL", &none()));
+        assert!(!d.check("istanbul", &none())); // proper noun, and İ is not plain i
+        // ASCII needs no normalisation or lowercasing allocation.
+        let ascii = "cafe";
+        assert!(matches!(normalize(ascii), Cow::Borrowed(p) if std::ptr::eq(p, ascii)));
+        assert!(matches!(lower_nfc(ascii), Cow::Borrowed(p) if std::ptr::eq(p, ascii)));
+        assert_eq!(lower_nfc("Cafe"), "cafe");
+        // Byte ranges still span the original decomposed token.
+        let text = "a cafe\u{301}z b";
+        assert_eq!(words(text), vec![(0, 1), (2, 9), (10, 11)]);
     }
 
     #[test]
