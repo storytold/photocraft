@@ -121,3 +121,16 @@ fn unknown_missing_and_other_tools_presets_are_refused() {
     assert!(s.execute("tool.presets.convert", json!({})).is_err(), "the preset is required");
     assert_eq!(brush_preset_names(&s), before, "a refused call adds no brush preset");
 }
+
+#[test]
+fn converting_a_duplicate_uses_the_requested_occurrence() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Ink", "tool": "brush", "options": {"brush": {"size": 20.0}}})).unwrap();
+    let mut duplicate = s.presets().tool_presets.iter().find(|p| p.name == "Ink").unwrap().clone();
+    duplicate.options["brush"]["size"] = json!(80.0);
+    s.presets_mut().tool_presets.push(duplicate);
+    s.execute("tool.presets.convert", json!({"preset": "Ink", "occurrence": 1})).unwrap();
+    assert_eq!(last_brush_preset(&s).brush.size, 80.0);
+    convert(&mut s, "Ink").unwrap();
+    assert_eq!(last_brush_preset(&s).brush.size, 20.0);
+}

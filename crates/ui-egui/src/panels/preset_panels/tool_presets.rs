@@ -15,6 +15,40 @@ const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
+// Keep ordinary names as browser keys. Escape the reserved prefix and encode later occurrences.
+pub(crate) fn row_key(name: &str, occurrence: usize) -> String {
+    if occurrence == 0 && !name.starts_with("tool-row:") { name.to_owned() } else { format!("tool-row:{}", json!([name, occurrence])) }
+}
+
+pub(crate) fn row_parts(key: &str) -> (String, Option<usize>) {
+    if let Some(encoded) = key.strip_prefix("tool-row:")
+        && let Ok((name, occurrence)) = serde_json::from_str::<(String, usize)>(encoded)
+    {
+        return (name, Some(occurrence));
+    }
+    (key.to_owned(), None)
+}
+
+pub(crate) fn row_params(key: &str) -> Value {
+    let (name, occurrence) = row_parts(key);
+    let mut params = json!({"preset": name});
+    if let Some(occurrence) = occurrence {
+        params["occurrence"] = json!(occurrence);
+    }
+    params
+}
+
+pub(crate) fn row_matches(presets: &[photocraft_engine::presets::tools::ToolPreset], key: &str, snapshot: &Value) -> bool {
+    let (name, occurrence) = row_parts(key);
+    photocraft_engine::presets::tools::preset_index(presets, &name, occurrence.unwrap_or(0)).and_then(|i| serde_json::to_value(&presets[i]).ok()).as_ref()
+        == Some(snapshot)
+}
+
+pub(crate) fn row_index(app: &PhotocraftApp, key: &str) -> Option<usize> {
+    let (name, occurrence) = row_parts(key);
+    photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, &name, occurrence.unwrap_or(0))
+}
+
 /// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
 /// A clicked preset already names the tool it switches to, so it stays selected.
 pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
@@ -24,7 +58,7 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
         .presets_ui
         .selected
         .get("toolPresets")
-        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
+        .and_then(|name| row_index(app, name).map(|i| &app.session.presets().tool_presets[i]))
         .and_then(|preset| Tool::from_name(&preset.tool))
         .is_some_and(|tool| tool != current);
     if other_tool {
@@ -37,12 +71,17 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
 pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
     let only = super::current_tool_only(app);
     let current = app.ui.tool;
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
     app.session
         .presets()
         .tool_presets
         .iter()
-        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
-        .map(|preset| (preset.name.clone(), preset.tool.clone()))
+        .filter_map(|preset| {
+            let count = counts.entry(&preset.name).or_default();
+            let key = row_key(&preset.name, *count);
+            *count += 1;
+            (!only || Tool::from_name(&preset.tool) == Some(current)).then(|| (key, preset.tool.clone()))
+        })
         .collect()
 }
 
@@ -50,7 +89,7 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
 /// the presets it lists and its size in points the last time it was shown (#19786; `null` before that). A row is
 /// applied with `ui.click` on its accessible name.
 pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
-    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": name, "tool": tool})).collect();
+    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": row_parts(&name).0, "tool": tool})).collect();
     let size = app.ui.tool_preset_picker_size.map(|size| json!({"width": size.x, "height": size.y}));
     json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets, "size": size})
 }
@@ -64,13 +103,16 @@ pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
 
 /// Apply a tool preset through the same command as the control channel.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
-    run(app, "tool.presets.select", json!({"preset": name}));
+    run(app, "tool.presets.select", row_params(name));
 }
 
 /// Run the registered command against the destination tool's brush. Commit the tool switch and
 /// remember the outgoing brush only after the engine accepts the preset.
 pub(crate) fn run_selection(app: &mut PhotocraftApp, params: Value) -> photocraft_engine::Result<Value> {
-    let preset = params["preset"].as_str().and_then(|name| app.session.presets().tool_presets.iter().find(|preset| preset.name == name));
+    let preset = params["preset"].as_str().and_then(|name| {
+        let occurrence = params["occurrence"].as_u64().unwrap_or(0) as usize;
+        photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, name, occurrence).map(|i| &app.session.presets().tool_presets[i])
+    });
     let tool = preset.and_then(|preset| Tool::from_name(&preset.tool));
     let brush_has_no_owner =
         tool.is_some_and(|tool| !crate::paint_mouse::has_brush_picker(tool)) && preset.is_some_and(|preset| preset.options["brush"].is_object());
@@ -211,6 +253,31 @@ mod tool_presets_select_command_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_duplicate_row_snapshot_is_rejected_after_reordering() {
+        let mut rows = vec![
+            photocraft_engine::presets::tools::ToolPreset { name: "Ink".into(), tool: "brush".into(), options: serde_json::json!({"brush": {"size": 20}}) },
+            photocraft_engine::presets::tools::ToolPreset { name: "Ink".into(), tool: "brush".into(), options: serde_json::json!({"brush": {"size": 80}}) },
+        ];
+        let key = super::row_key("Ink", 1);
+        let snapshot = serde_json::to_value(&rows[1]).unwrap();
+        assert!(super::row_matches(&rows, &key, &snapshot));
+        rows.swap(0, 1);
+        assert!(!super::row_matches(&rows, &key, &snapshot));
+    }
+
+    #[test]
+    fn tool_row_keys_distinguish_duplicates_and_reserved_names() {
+        let first = super::row_key("Print", 0);
+        let second = super::row_key("Print", 1);
+        let reserved = super::row_key(&second, 0);
+        assert_ne!(first, second);
+        assert_ne!(second, reserved);
+        assert_eq!(super::row_parts(&second), ("Print".into(), Some(1)));
+        assert_eq!(super::row_parts(&reserved), (second, Some(0)));
+        assert_eq!(super::row_params(&first), serde_json::json!({"preset": "Print"}));
+    }
+
     use super::*;
 
     fn app() -> Box<PhotocraftApp> {

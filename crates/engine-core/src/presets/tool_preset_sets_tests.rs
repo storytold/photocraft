@@ -84,7 +84,7 @@ fn with_sort_by_tool_on_a_set_comes_in_sorted() {
     for (set, params) in [
         ("defaults", json!({"mode": "append"})),
         ("printSize", json!({"set": "printSize", "mode": "append"})),
-        ("printSize", json!({"set": "printSize", "mode": "replace"})),
+        ("type", json!({"set": "type", "mode": "replace"})),
     ] {
         let mut s = session_with_mine();
         s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
