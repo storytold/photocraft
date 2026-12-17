@@ -17,6 +17,8 @@ use wasm_bindgen::JsCast as _;
 use crate::preset_bridge::{ActionRecovery, SaveWarning};
 use crate::web_keys::{FindBindings, active_find_bindings};
 
+mod type_clipboard;
+
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
 
@@ -108,6 +110,9 @@ pub fn start() {
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
                     let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
+                    let clipboard = type_clipboard::Browser::listen();
+                    let pasted = clipboard.pasted.clone();
+                    services.type_clipboard = Some(Box::new(clipboard));
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
@@ -132,6 +137,7 @@ pub fn start() {
                     let unsaved = Arc::new(AtomicBool::new(false));
                     guard_unload(unsaved.clone());
                     Ok(Box::new(WebShell {
+                        pasted,
                         app,
                         inbox,
                         place_inbox,
@@ -429,6 +435,7 @@ async fn fetch_bytes(url: &str, integrity: Option<&str>) -> Result<Vec<u8>, Stri
 /// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously,
 /// so the app's own drop path can't handle them) and feed them through the inboxes.
 struct WebShell {
+    pasted: std::rc::Rc<std::cell::RefCell<crate::paste_queue::PasteQueue>>,
     app: Box<PhotocraftApp>,
     /// Dropped files to open as documents.
     inbox: Inbox,
@@ -526,6 +533,7 @@ impl WebShell {
 
 impl eframe::App for WebShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
