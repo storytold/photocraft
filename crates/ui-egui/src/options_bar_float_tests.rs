@@ -53,6 +53,10 @@ fn body(h: &Harness<'static, Box<PhotocraftApp>>) -> Rect {
 /// Presses the grip, drags it past the slop and on to `to`, and releases there.
 fn drag_grip(h: &mut Harness<'static, Box<PhotocraftApp>>, to: Pos2) {
     let from = grip(h).expect("the grip shows").center();
+    drag_from(h, from, to);
+}
+
+fn drag_from(h: &mut Harness<'static, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
     let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     h.event(Event::PointerMoved(from));
     h.run_steps(1);
@@ -218,7 +222,8 @@ fn floating_options_keep_their_fixed_width_and_a_reachable_grip() {
     let visible_grip = grip(&h).expect("the grip remains reachable at the window edge");
     assert!(visible_grip.intersect(h.ctx.content_rect()).is_positive(), "the grip intersects the window");
     let before = place(&h).at;
-    drag_grip(&mut h, Pos2::new(200.0, 80.0));
+    let from = visible_grip.intersect(h.ctx.content_rect()).center();
+    drag_from(&mut h, from, Pos2::new(200.0, 80.0));
     assert!(place(&h).floating, "the bar remains floating");
     assert_ne!(place(&h).at, before, "the grip moved the partially visible bar");
     run(&mut h, "window.optionsBar.float", json!({"x": 200, "y": 150})).unwrap();
