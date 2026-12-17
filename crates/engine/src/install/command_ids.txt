@@ -865,6 +865,7 @@ edit.puppetWarp
 layer.smartObjects.puppetWarp
 edit.perspectiveWarp
 layer.smartObjects.perspectiveWarp
+layer.generative.selectVariation
 image.analysis.setMeasurementScale
 image.analysis.selectDataPoints
 image.analysis.recordMeasurements
