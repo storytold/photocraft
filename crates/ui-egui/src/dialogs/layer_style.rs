@@ -4,8 +4,8 @@
 //!
 //! The effect parameters keep the command grammar (`layer.layerStyle.replace`): a parameter the
 //! dialog's field tables do not name, and the `fx` snapshot of each loaded effect, travel in the
-//! draft as `StyleValue::Other` so everything the dialog doesn't model (gradient strokes, imported
-//! contours, PSD data) survives an apply.
+//! draft as `StyleValue::Other` so everything the dialog doesn't model (imported contours, PSD data)
+//! survives an apply.
 
 use photocraft_engine::presets::PresetsExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,8 +40,11 @@ use photocraft_engine::presets::styles::StylePreset;
 use serde_json::{Map, Value, json};
 
 use crate::panels::preset_browser::{Folder, StyleLibrary};
+use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
+#[cfg(test)]
+mod bevel_range_alert_tests;
 #[cfg(test)]
 mod bevel_reset_angle_tests;
 #[cfg(test)]
@@ -60,7 +63,13 @@ mod gradient_method_tests;
 #[cfg(test)]
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
+mod gradient_overlay_group_tests;
+#[cfg(test)]
 mod gradient_overlay_last_values_tests;
+#[cfg(test)]
+mod inner_shadow_local_angle_tests;
+#[cfg(test)]
+mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
@@ -72,11 +81,16 @@ mod pattern_overlay_picker_tests;
 #[cfg(test)]
 mod picker_canvas_sample_tests;
 #[cfg(test)]
+mod preview_swatch_size_tests;
+#[cfg(test)]
 mod satin_canvas_drag_tests;
 #[cfg(test)]
 mod satin_ranges_tests;
 #[cfg(test)]
 mod saved_pattern_preview_tests;
+mod stroke_fill;
+#[cfg(test)]
+mod stroke_fill_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -109,6 +123,9 @@ fn defaults(kind: &str) -> Value {
         drop_from_to(&mut p);
         // Dither starts off, as in the reference application (#14901).
         p["dither"] = json!(false);
+    } else if kind == "stroke" {
+        // The Gradient and Pattern Fill Types' rows (#16766).
+        stroke_fill::defaults(&mut p);
     }
     p
 }
@@ -127,6 +144,10 @@ fn with_defaults(kind: &str, params: &Value) -> Value {
         for (k, v) in pv {
             o.insert(k.clone(), v.clone());
         }
+    }
+    if kind == "stroke" {
+        // A stroke default saved before Fill Type existed keeps its gradient (#16766).
+        stroke_fill::legacy_fill_type(&mut p, params);
     }
     p
 }
@@ -147,8 +168,8 @@ fn hex(c: &photocraft_doc::Color) -> String {
 }
 
 /// Current values of an existing effect, in the command's parameter units —
-/// only the keys this dialog models. Everything else (gradient strokes, multi-stop
-/// gradients, imported contours) is left out so the apply overlay can't clobber it.
+/// only the keys this dialog models. Everything else (such as imported contour curves)
+/// is left out so the apply overlay can't clobber it.
 /// `light` is the document's global light angle: an effect that uses it shows that angle.
 fn values_of(e: &Effect, light: f32) -> Value {
     let mut v = defaults(kind_of(e));
@@ -191,9 +212,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
             set(&mut v, "range", json!((g.range * 100.0).round()));
-            if matches!(e, Effect::OuterGlow(_)) {
-                set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
-            }
+            set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
             set(&mut v, "contour", photocraft_engine::layer_style::contour_param(&g.contour));
             set(&mut v, "antiAlias", json!(g.anti_alias));
             set(&mut v, "noise", json!((g.noise * 100.0).round()));
@@ -215,13 +234,8 @@ fn values_of(e: &Effect, light: f32) -> Value {
                 }),
             );
             set(&mut v, "overprint", json!(s.overprint));
-            if let FxPaint::Color(c) = &s.paint {
-                set(&mut v, "color", json!(hex(c)));
-            } else {
-                // A gradient/pattern stroke: the dialog's colour field doesn't model
-                // the paint, so the key is left out and the snapshot carries it.
-                drop_keys(&mut v, &["color"]);
-            }
+            // The Fill Type and its rows (#16766); an unchanged value is not sent back (`stroke_fill::entry`).
+            stroke_fill::paint_values(&mut v, s);
         }
         Effect::ColorOverlay { common, color } => {
             set(&mut v, "blend", json!(common.blend.label()));
@@ -365,6 +379,8 @@ fn style_params(kind: EffectKind, values: &Value, fx: Option<&Value>) -> StylePa
             Some(FieldKind::Color) => v.as_str().and_then(color_picker_ui::parse_hex).map(|rgb| StyleValue::Color(Srgba::from_rgb_array(rgb))),
             Some(FieldKind::Contour { .. }) => contour::from_param(v).map(StyleValue::Contour),
             Some(FieldKind::Gradient) => gradient_field::stops_from_json(values).map(StyleValue::Gradient),
+            // A gradient stroke's stops (#16766): the Stroke page's Gradient row is the host's, not the base spec's.
+            _ if kind == EffectKind::Stroke && key == gradient_field::KEY => gradient_field::stops_from_json(values).map(StyleValue::Gradient),
             _ if key == "offset" => point(v).map(StyleValue::Point),
             _ => None,
         };
@@ -530,18 +546,8 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let layer_id = st.active_layer?;
     let layer = st.doc.layer(layer_id)?.clone();
     let (light, mode, doc) = (st.doc.global_light.angle, st.doc.mode, st.doc.id);
-    let mut user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    if let Some(last) = app.session.presets().last_satin.as_ref() {
-        user.insert("satin".into(), last.clone());
-    }
     let keys = blend_keys();
-    let mut specs = specs(&keys, &user, light);
-    start_from_last_committed(app, &mut specs, light);
-    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
-        && let Some(values) = run_value::<Option<Value>>(app.ctx(), &OUTER_GLOW_SESSION)
-    {
-        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
-    }
+    let mut specs = dialog_specs(app, light);
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
     let loaded = loaded_instances(&draft.style);
     match select {
@@ -563,6 +569,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
             }
         }
     }
+    // The Stroke page shows the rows of the shown stroke's Fill Type (#16766); `stroke_fill::refresh` follows it.
+    let fill = stroke_fill::shown(&draft).unwrap_or(stroke_fill::COLOR);
+    stroke_fill::configure_all(&mut specs, fill);
     app.opened_on_satin = matches!(draft.page, LayerStylePage::Effect(id) if draft.style.effect(id).is_some_and(|effect| effect.kind == EffectKind::Satin));
     let channels = channel_names(mode).into_iter().map(String::from).collect();
     let ctx = app.ctx().clone();
@@ -579,9 +588,27 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .preview_thumb(preview_thumb(app))
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
+    stroke_fill::opened(&ctx, id, fill);
     app.layer_style_target = Some((id, doc, layer_id));
     app.layer_style_loaded = loaded;
     Some(id)
+}
+
+/// The effect pages the dialog opens with at the document's `light` angle: [`specs`], the last committed values of
+/// the kinds that start from them ([`start_from_last_committed`]) and this session's Outer Glow (#14945).
+fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
+    let mut user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if let Some(last) = app.session.presets().last_satin.as_ref() {
+        user.insert("satin".into(), last.clone());
+    }
+    let mut specs = specs(&blend_keys(), &user, light);
+    start_from_last_committed(app, &mut specs, light);
+    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
+        && let Some(values) = run_value::<Option<Value>>(app.ctx(), &OUTER_GLOW_SESSION)
+    {
+        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
+    }
+    specs
 }
 
 /// Double-click on an effect row of the Layers panel: open Layer Style for that row's layer. A
@@ -599,6 +626,26 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
     let (id, doc, layer) = app.layer_style_target?;
     app.framework.dialogs.get_by_id::<HostedLayerStyle>(id)?;
     (app.session.active()?.doc.id == doc).then_some(layer)
+}
+
+/// The option-bar hint while the active Layer Style page takes over canvas drags.
+pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
+    let tool = app.ui.tool;
+    if app.ui.transform.is_some() || !matches!(tool, Tool::Hand | Tool::Move) {
+        return None;
+    }
+    let (id, doc, layer) = app.layer_style_target?;
+    let dialogs = &app.framework.dialogs;
+    if app.session.active()?.doc.id != doc || dialogs.stack().top() != Some(id) {
+        return None;
+    }
+    match dialogs.get_by_id::<HostedLayerStyle>(id)?.draft().selected_kind()? {
+        EffectKind::GradientOverlay if tool == Tool::Hand && gradient_layer_bounds(&app.session, layer).is_some() => {
+            Some(tl!("Click and drag to reposition the gradient."))
+        }
+        EffectKind::DropShadow => Some(tl!("Click and drag to reposition the effect.")),
+        _ => None,
+    }
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
@@ -654,7 +701,11 @@ fn edited_in_dialog(e: &EffectInstance, light: f32, loaded: &[(EffectId, String)
         return true;
     }
     let Some(loaded) = fx_of(&e.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok()) else { return true };
-    loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&e.params)
+    // The own angle kept while Use Global Light is on is the dialog's: the applied effect does not store it, so a
+    // reset that writes it is no edit (#15895 review).
+    let mut params = e.params.clone();
+    params.0.remove(LOCAL_ANGLE);
+    loaded.enabled() != e.on || style_params_json(&effect_params(e.kind, &loaded, light)) != style_params_json(&params)
 }
 
 /// After an OK: keeps the values of the committed style's last enabled instance of each [`STARTS_FROM_LAST`] kind that
@@ -738,8 +789,8 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                 // #14893: the Drop Shadow's Distance goes up to 30000 px, as the command's range does.
                 *max = DROP_SHADOW_MAX_DISTANCE;
             }
-            if kind == EffectKind::OuterGlow {
-                // #14949: Jitter closes the Quality group, below Range, 0..100 %.
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // #14949, #14925: Jitter closes the Quality group, below Range, 0..100 %.
                 let jitter = EffectField {
                     key: "jitter".into(),
                     label: tl!("Jitter").to_string().into(),
@@ -902,10 +953,15 @@ fn pattern_row(id: &str, name: &str, depth: usize, inputs: &PatternPresets) -> P
     }
 }
 
-/// The Gradients panel's presets resolved with the tool colours, for the Gradient field's select.
+/// The Gradient field's select: the Gradient Overlay's factory gradient first, under the name the reference
+/// application shows for it, "Gray, White" (#16710), then the Gradients panel's presets resolved with the tool colours.
+/// The page names the stops by the first preset they equal, so a new overlay reads "Gray, White" until its gradient
+/// is edited; the Gradients panel's library does not hold that gradient, unless the user has named one "Gray, White",
+/// which then stands in for it.
 fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    app.session
+    let library: Vec<(String, GradientStops)> = app
+        .session
         .presets()
         .gradients
         .iter()
@@ -914,7 +970,12 @@ fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
             let (stops, opacity) = p.fill_stops(fg, bg);
             (stops.len() >= 2).then(|| (p.name.clone(), gradient_field::stops_of_doc(&stops, &opacity)))
         })
-        .collect()
+        .collect();
+    // The page resolves a pick by name, first match: a library gradient the user named like the factory one keeps its
+    // own entry, so picking it applies its stops, not the factory ones.
+    let factory_name = tl!("Gray, White").to_string();
+    let factory = gradient_field::stops_from_json(&defaults("gradientOverlay")).filter(|_| library.iter().all(|(name, _)| *name != factory_name));
+    factory.map(|stops| (factory_name, stops)).into_iter().chain(library).collect()
 }
 
 /// What the Styles page's presets are built from: each style group's name and its styles' names, and the library the
@@ -977,6 +1038,9 @@ fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &Layer
 // ------------------------------------------------------------------ applying
 
 fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light_angle: Option<f64>) -> Value {
+    if kind == "stroke" {
+        return stroke_fill::entry(fx, params);
+    }
     match fx {
         Some(fx) => {
             if kind == "bevelEmboss"
@@ -1010,7 +1074,7 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     edits.remove("angle");
                 }
             }
-            if kind == "outerGlow"
+            if matches!(kind, "outerGlow" | "innerGlow")
                 && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
                 && let Some(edits) = params.as_object_mut()
             {
@@ -1074,22 +1138,29 @@ fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
     Some(layer.effects.reference.unwrap_or(fallback))
 }
 
-/// `style` with the phase of each loaded Pattern Overlay whose Link with Layer the dialog changed
-/// moved into the other space (#14963): a linked phase is relative to `anchor`, an unlinked one is in
-/// canvas space, so the flag alone would make the pattern jump by the anchor.
+/// `style` with the phase of each loaded Pattern Overlay, and of each loaded pattern Stroke still of the Pattern Fill
+/// Type (#16766), whose Link with Layer the dialog changed moved into the other space (#14963): a linked phase is
+/// relative to `anchor`, an unlinked one is in canvas space, so the flag alone would make the pattern jump by the anchor.
 fn relinked(style: &LayerStyle, anchor: (f64, f64)) -> LayerStyle {
     let mut style = style.clone();
-    for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::PatternOverlay) {
+    for e in style.effects.iter_mut().filter(|e| matches!(e.kind, EffectKind::PatternOverlay | EffectKind::Stroke)) {
         relink_params(&mut e.params, anchor);
     }
     style
 }
 
-/// [`relinked`] for one Pattern Overlay's `params`.
+/// [`relinked`] for one Pattern Overlay's or Stroke's `params`. The page has no phase rows for a stroke: its phase
+/// comes from the loaded snapshot.
 fn relink_params(params: &mut StyleParams, anchor: (f64, f64)) {
-    let Some(Effect::PatternOverlay { link: opened, .. }) = fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) else { return };
+    let (opened, phase) = match fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) {
+        Some(Effect::PatternOverlay { link, phase, .. }) => (link, phase),
+        Some(Effect::Stroke(st)) if matches!(st.paint, FxPaint::Pattern { .. }) && stroke_fill::fill_type(params) == stroke_fill::PATTERN => {
+            (st.fill.link, st.fill.phase)
+        }
+        _ => return,
+    };
     let Some(link) = params.bool("link").filter(|link| *link != opened) else { return };
-    let (px, py) = (params.number("phaseX").unwrap_or(0.0), params.number("phaseY").unwrap_or(0.0));
+    let (px, py) = (params.number("phaseX").unwrap_or(f64::from(phase.0)), params.number("phaseY").unwrap_or(f64::from(phase.1)));
     let (x, y) = if link { (px - anchor.0, py - anchor.1) } else { (px + anchor.0, py + anchor.1) };
     if x.is_finite() && y.is_finite() {
         params.0.insert("phaseX".into(), StyleValue::Number(x));
@@ -1203,10 +1274,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             LayerStyleAsk::MakeDefault(kind, mut params) => {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
                 // Same Link with Layer conversion as the preview and OK, so the default keeps the previewed position.
-                if kind == EffectKind::PatternOverlay
+                // A loaded pattern stroke's phase lives only in its snapshot, so it is added as Save New Style adds it,
+                // after the same conversion (#16766).
+                if matches!(kind, EffectKind::PatternOverlay | EffectKind::Stroke)
                     && let Some(anchor) = app.session.active().and_then(|s| pattern_anchor(&s.doc, layer))
                 {
                     relink_params(&mut params, anchor);
+                }
+                if kind == EffectKind::Stroke {
+                    with_stroke_phase(&mut params);
                 }
                 let values = style_params_json(&params);
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
@@ -1214,6 +1290,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
+                        if kind == EffectKind::Stroke {
+                            // The loaded snapshot still has the link the stroke was opened with: a stroke added from
+                            // these defaults would convert the phase, already converted above, a second time.
+                            params.0.remove("fx");
+                        }
+                        stroke_fill::made_default(app.ctx(), id, kind, &params);
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }
@@ -1229,6 +1311,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     color_picker::answered(app, id);
     contour::answered(app, id);
+    stroke_fill::refresh(app, id);
 }
 
 /// OK: replaces the layer's effects with the style's, as one history step.
@@ -1284,10 +1367,13 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
     // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
-    let style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
+    let mut style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
         Some(anchor) => relinked(&style, anchor),
         None => style,
     };
+    for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::Stroke) {
+        with_stroke_phase(&mut e.params);
+    }
     let entries: Vec<Value> =
         style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
     let b = &style.blending;
@@ -1297,20 +1383,45 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
 }
 
-/// Re-anchors a loaded Pattern Overlay's snapshot after Reset to Default supplies phase
-/// coordinates: the explicit default phase is already in the reset's `link` space, so [`relinked`]
-/// must not shift it by the layer anchor while still keeping any unsupplied axis and subsequent
-/// Link toggles in place.
+/// A loaded pattern stroke still of the Pattern Fill Type with its phase as `phaseX`/`phaseY` where `params` lack it:
+/// only the snapshot holds it (the page has no phase rows), and a style preset is built from the params alone, so a
+/// saved style keeps the pattern where OK puts it (#16766).
+fn with_stroke_phase(params: &mut StyleParams) {
+    let Some(Effect::Stroke(st)) = fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) else { return };
+    if !matches!(st.paint, FxPaint::Pattern { .. }) || stroke_fill::fill_type(params) != stroke_fill::PATTERN {
+        return;
+    }
+    for (key, phase) in [("phaseX", st.fill.phase.0), ("phaseY", st.fill.phase.1)] {
+        if params.number(key).is_none() {
+            params.0.insert(key.into(), StyleValue::Number(f64::from(phase)));
+        }
+    }
+}
+
+/// Re-anchors a loaded Pattern Overlay's snapshot, or a loaded pattern Stroke's still of the Pattern Fill Type
+/// (#16766), after Reset to Default supplies phase coordinates: the explicit default phase is already in the reset's
+/// `link` space, so [`relinked`] must not shift it by the layer anchor while still keeping any unsupplied axis and
+/// subsequent Link toggles in place. A stroke has no phase rows: its unsupplied axis comes from the snapshot.
 fn reanchor_pattern_snapshot(draft: &mut LayerStyleDraft, instance: EffectId, has_phase_x: bool, has_phase_y: bool, anchor: Option<(f64, f64)>) {
     let Some((mut fx, current_link, px, py)) = draft.style.effect(instance).and_then(|e| {
         let fx: Effect = fx_of(&e.params).and_then(|fx| serde_json::from_value(fx).ok())?;
-        let Effect::PatternOverlay { link: opened, .. } = fx else { return None };
+        let (opened, kept) = match &fx {
+            Effect::PatternOverlay { link, .. } => (*link, (0.0, 0.0)),
+            Effect::Stroke(st) if matches!(st.paint, FxPaint::Pattern { .. }) && stroke_fill::fill_type(&e.params) == stroke_fill::PATTERN => {
+                (st.fill.link, (f64::from(st.fill.phase.0), f64::from(st.fill.phase.1)))
+            }
+            _ => return None,
+        };
         let current_link = e.params.bool("link").unwrap_or(opened);
-        Some((fx, current_link, e.params.number("phaseX").unwrap_or(0.0), e.params.number("phaseY").unwrap_or(0.0)))
+        Some((fx, current_link, e.params.number("phaseX").unwrap_or(kept.0), e.params.number("phaseY").unwrap_or(kept.1)))
     }) else {
         return;
     };
-    let Effect::PatternOverlay { link: opened, .. } = &mut fx else { return };
+    let opened = match &mut fx {
+        Effect::PatternOverlay { link, .. } => link,
+        Effect::Stroke(st) => &mut st.fill.link,
+        _ => return,
+    };
     if *opened != current_link {
         if let Some(anchor) = anchor {
             if !has_phase_x {
@@ -1333,16 +1444,26 @@ fn reanchor_pattern_snapshot(draft: &mut LayerStyleDraft, instance: EffectId, ha
     }
 }
 
+/// The parameter that keeps an effect's own angle apart from the shared light while Use Global Light is on; the draft
+/// shows it as the Angle once the check is turned off (craft-libs' `LayerStyleDraft::set_param`, #15895).
+const LOCAL_ANGLE: &str = "localAngle";
+
 /// Writes the user's default (or the factory defaults before the first Make Default) into the instance.
 /// An effect lit by the shared light takes the dialog's light angle, not the default's own `angle`
 /// (120 for the factory): the same seeding [`fresh_params`] and the draft's `add_instance` apply to a
 /// new instance, so Reset to Default leaves a globally lit effect at the shared angle (#14843).
+///
+/// Use Global Light is written first, so no other value is written under the instance's old check: an `angle` written
+/// to an instance still lit would move the shared light, and turning the check on after it would keep that angle as
+/// the instance's own. A lit effect then gets its default own angle (`localAngle`): the stored default's, else the
+/// page's factory one (90 for the Inner Shadow, as the reference application measures), else the shared angle a new
+/// instance keeps. The shared light does not move (#15895).
 fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectId) {
-    let Some((kind, light)) = app
+    let Some((kind, light, lit_now)) = app
         .framework
         .dialogs
         .get_by_id::<HostedLayerStyle>(dialog)
-        .and_then(|d| d.draft().style.effect(instance).map(|e| (e.kind, f64::from(d.draft().style.global_light))))
+        .and_then(|d| d.draft().style.effect(instance).map(|e| (e.kind, f64::from(d.draft().style.global_light), e.params.bool("useGlobalLight"))))
     else {
         return;
     };
@@ -1351,13 +1472,15 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
+    } else if kind == EffectKind::Stroke {
+        // A stroke default saved before Fill Type existed is a gradient, as a new stroke from it is (#16766).
+        let saved = values.clone();
+        stroke_fill::legacy_fill_type(&mut values, &saved);
+        // A gradient row the default leaves out goes back to the page's factory value, as a new stroke from the
+        // same default gets it, instead of keeping the loaded gradient's.
+        stroke_fill::reset_gradient_rows(&mut values, &defaults(kind.key()));
     }
     drop_from_to(&mut values);
-    if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true)
-        && let Some(o) = values.as_object_mut()
-    {
-        o.insert("angle".into(), json!(light));
-    }
     let mut params = style_params(kind, &values, None);
     let starts_from_last = STARTS_FROM_LAST.contains(&kind);
     if starts_from_last {
@@ -1373,13 +1496,25 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         params.0.insert("smoothness".into(), StyleValue::Number(f64::from(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS)));
     }
     let (has_phase_x, has_phase_y) = (params.number("phaseX").is_some(), params.number("phaseY").is_some());
-    let anchor = (kind == EffectKind::PatternOverlay && has_phase_x != has_phase_y)
+    // A loaded pattern stroke's phase lives in its snapshot as a Pattern Overlay's does (#16766).
+    let patterned = matches!(kind, EffectKind::PatternOverlay | EffectKind::Stroke);
+    let anchor = (patterned && has_phase_x != has_phase_y)
         .then_some(app.layer_style_target)
         .flatten()
         .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
         .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
+    // The check the effect has after the reset: the stored default's, else the factory one merged above, else the
+    // instance's own. Decided once every value is merged, so a partial default's `angle` never reaches a lit effect.
+    let lit = params.bool("useGlobalLight").or(lit_now) == Some(true);
+    if lit {
+        params.0.insert("angle".into(), StyleValue::Number(light));
+    }
+    let local_angle = lit.then(|| params.number(LOCAL_ANGLE).or_else(|| EffectSpec::photoshop(kind).defaults.number(LOCAL_ANGLE)).unwrap_or(light));
     if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
         let keys: Vec<String> = params.0.keys().cloned().collect();
+        if let Some(on) = params.0.remove("useGlobalLight") {
+            d.draft_mut().set_param(instance, "useGlobalLight", on);
+        }
         for (key, value) in params.0 {
             d.draft_mut().set_param(instance, &key, value);
         }
@@ -1388,7 +1523,10 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         if starts_from_last && let Some(e) = d.draft_mut().style.effect_mut(instance) {
             e.params.0.retain(|key, _| key == "fx" || keys.contains(key));
         }
-        if kind == EffectKind::PatternOverlay && (has_phase_x || has_phase_y) {
+        if let Some(angle) = local_angle {
+            d.draft_mut().set_param(instance, LOCAL_ANGLE, StyleValue::Number(angle));
+        }
+        if patterned && (has_phase_x || has_phase_y) {
             reanchor_pattern_snapshot(d.draft_mut(), instance, has_phase_x, has_phase_y, anchor);
         }
     }
@@ -1530,6 +1668,10 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
+#[cfg(test)]
+mod drop_shadow_hint_tests;
+#[cfg(test)]
+mod gradient_overlay_hint_tests;
 #[cfg(test)]
 mod ok_history_tests;
 #[cfg(test)]

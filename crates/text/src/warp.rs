@@ -194,6 +194,16 @@ impl Warp {
         }
     }
 
+    /// The text-space point a Warp Text style draws at (`x`, `y`), or the nearest one its box reaches: where a
+    /// click on warped glyphs lands in the laid-out lines. `None` for type on a path, whose place along the path
+    /// is [`Warp::path_text_x`], and for a point that is not finite.
+    pub fn unapply(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        match &self.0 {
+            Kind::Style(s) if x.is_finite() && y.is_finite() => Some(s.unapply(x, y)),
+            _ => None,
+        }
+    }
+
     /// How to place a glyph whose horizontal centre is at text-space `cx`.
     pub fn place_glyph(&self, cx: f64) -> Placement {
         match &self.0 {

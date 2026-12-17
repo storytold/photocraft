@@ -2,6 +2,9 @@ use super::*;
 use crate::actions_cmds::ActionsExt;
 use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsFile};
 
+#[path = "contact_sheet_defaults_tests.rs"]
+mod contact_sheet_defaults_tests;
+
 /// An `ActionList` holding `actions` in order.
 fn list_of(actions: Vec<Action>) -> ActionList {
     ActionList::from_file(ActionsFile::new(actions, Vec::new()))
@@ -158,7 +161,8 @@ fn droplets_are_written_and_run() {
     assert!(dp.ends_with("Rotate.pcdroplet"));
     let v: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
     assert_eq!(v["photocraftDroplet"], 1);
-    #[cfg(unix)]
+    // The Linux launcher is a desktop entry (droplet_linux_launcher_tests).
+    #[cfg(target_os = "macos")]
     {
         let shim = r["shim"].as_str().unwrap();
         let text = std::fs::read_to_string(shim).unwrap();
@@ -271,7 +275,8 @@ fn droplets_keep_the_recorded_save_that_marks_the_result() {
     assert!((px[0] - 235.0 / 255.0).abs() < 1e-3, "img0's gray 20 inverted: {px:?}");
 }
 
-#[cfg(unix)]
+/// The Linux desktop entry's case is in droplet_linux_launcher_tests.
+#[cfg(target_os = "macos")]
 #[test]
 fn droplet_shim_passes_shell_metacharacters_as_a_literal_path() {
     use std::os::unix::fs::PermissionsExt;
@@ -605,7 +610,7 @@ fn contact_sheet_places_thumbnails_with_captions() {
     for depth in [8, 16] {
         let mut s = crate::session();
         let r = s
-            .execute("file.automate.contactSheetII", json!({"input": dir, "units": "pixels", "width": 400, "height": 300, "resolution": 72, "columns": 2, "rows": 2, "depth": depth, "fontSize": 10, "rotateForBestFit": true}))
+            .execute("file.automate.contactSheetII", json!({"input": dir, "units": "pixels", "width": 400, "height": 300, "resolution": 72, "columns": 2, "rows": 2, "depth": depth, "fontSize": 10, "rotateForBestFit": true, "flatten": false}))
             .unwrap();
         assert_eq!(r["pages"], 2, "5 images on 2×2 sheets");
         assert_eq!(r["images"], 5);

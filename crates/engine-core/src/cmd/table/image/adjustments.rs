@@ -144,6 +144,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
@@ -251,6 +252,25 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         });
     }
+    // RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, kept with the layer. It has no
+    // Image › Adjustments twin; the destructive form is `filter.cameraRaw`.
+    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
+    v.push(CommandSpec {
+        id: "layer.newAdjustmentLayer.rawDevelop",
+        label: "RAW Develop…",
+        // In no menu until the RAW Develop window can edit the layer.
+        menu: &[],
+        shortcut: None,
+        params: with_new_layer_options(RAW_DEVELOP),
+        enabled: crate::lens_cmds::raw_mode,
+        run: |s, p| {
+            let adj = crate::adjust_params::from_command_params("rawDevelop", p, None, doc_mode(s))?;
+            let warnings = crate::adjust_params::warnings("rawDevelop", p);
+            let result = new_adjustment(s, adj, p, "layer.newAdjustmentLayer.rawDevelop")?;
+            Ok(crate::adjust_params::with_warnings(result, warnings))
+        },
+        journal: true,
+    });
     v
 }
 
