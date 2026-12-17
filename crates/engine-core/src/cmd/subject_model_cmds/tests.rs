@@ -185,9 +185,15 @@ fn without_a_model_the_built_in_method_is_used_and_a_model_cannot_be_asked_for()
 }
 
 #[test]
+fn a_null_method_is_the_default() {
+    let mut s = session(Some(LeftHalf::new(ready())));
+    assert_eq!(s.execute("layer.removeBackground", json!({"method": null})).unwrap()["method"], "model");
+}
+
+#[test]
 fn a_method_that_does_not_exist_is_refused() {
     let mut s = session(None);
-    for method in [json!("fast"), json!("")] {
+    for method in [json!("fast"), json!(""), json!(1), json!(true), json!(["model"]), json!({"method": "model"})] {
         assert!(matches!(s.execute("select.subject", json!({"method": method})), Err(EngineError::BadParams { .. })));
         assert!(matches!(s.execute("layer.removeBackground", json!({"method": method})), Err(EngineError::BadParams { .. })));
     }
@@ -314,4 +320,58 @@ fn batch_plays_the_commands_with_the_apps_model() {
 fn a_model_already_there_is_not_downloaded_again() {
     let mut s = session(Some(LeftHalf::new(ready())));
     assert!(s.execute(super::INSTALL_CMD, json!({"acceptTerms": true})).is_err());
+}
+
+/// A model whose download waits until `release` is set (or it is cancelled).
+struct SlowDownload {
+    release: std::sync::atomic::AtomicBool,
+}
+
+impl SubjectModel for SlowDownload {
+    fn status(&self) -> ModelStatus {
+        offer()
+    }
+
+    fn matte(&self, _: &SubjectImage, _: &dyn Fn() -> bool) -> Result<Vec<u8>, ModelError> {
+        Err(ModelError::Failed("not downloaded".into()))
+    }
+
+    fn install(&self, _: &dyn Fn(f32, &str), cancelled: &dyn Fn() -> bool) -> Result<(), ModelError> {
+        while !self.release.load(Ordering::SeqCst) {
+            if cancelled() {
+                return Err(ModelError::Cancelled);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_second_download_cannot_start_while_one_runs() {
+    let model = Arc::new(SlowDownload { release: std::sync::atomic::AtomicBool::new(false) });
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.set_subject_model(Some(model.clone() as crate::subject_model::SharedSubjectModel));
+    let crate::jobs::Started::Job(first) = s.start(super::INSTALL_CMD, json!({"acceptTerms": true})).unwrap() else {
+        panic!("the download is a background job");
+    };
+    // Another document is free of the first download's lock: only the running download refuses it.
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let second = s.execute(super::INSTALL_CMD, json!({"acceptTerms": true}));
+    assert!(matches!(&second, Err(EngineError::Disabled(_, message)) if message.contains("downloading")), "{second:?}");
+    model.release.store(true, Ordering::SeqCst);
+    s.wait_job(first).unwrap();
+    assert!(super::enabled(&s).is_ok(), "offered again once the download ended");
+}
+
+#[test]
+fn auto_keeps_the_built_in_method_for_a_picture_too_large_for_the_model() {
+    let s = session(Some(LeftHalf::new(ready())));
+    let huge = photocraft_geom::Rect::new(0, 0, 30_000, 30_000);
+    assert!(super::pick(&s, "select.subject", &json!({}), huge).unwrap().is_none());
+    // Asked for by name, the model is still used, and its read says why it can't.
+    assert!(super::pick(&s, "select.subject", &json!({"method": "model"}), huge).unwrap().is_some());
+    let small = photocraft_geom::Rect::new(0, 0, 64, 48);
+    assert!(super::pick(&s, "select.subject", &json!({}), small).unwrap().is_some());
 }

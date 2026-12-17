@@ -201,3 +201,69 @@ fn an_explicit_method_is_not_asked() {
     let _ = app.run("select.subject", json!({"method": "classic"})).unwrap();
     assert!(offer(&app).is_none());
 }
+
+#[test]
+fn while_the_model_downloads_it_is_not_offered_again() {
+    let mut app = make_app(Some(Arc::default()));
+    let asked_on = target(&app).unwrap();
+    app.jobs.subject_model_pending = Some(Pending { command: "layer.removeBackground".into(), params: json!({}), target: asked_on, job: 999 });
+    let result = app.run("select.subject", json!({})).unwrap();
+    assert!(offer(&app).is_none(), "no second offer, so no second download: {result}");
+    assert_eq!(app.jobs.subject_model_pending.as_ref().map(|p| p.job), Some(999), "the waiting command stays");
+}
+
+#[test]
+fn reset_all_warning_dialogs_brings_the_offer_back_with_its_box_ticked() {
+    let mut app = make_app(Some(Arc::default()));
+    alerts::remember_skip(&mut app, PREF);
+    let _ = app.run("select.subject", json!({})).unwrap();
+    assert!(offer(&app).is_none(), "a kept box silences the offer");
+    assert!(photocraft_engine::prefs::WARNING_DIALOG_KEYS.contains(&PREF));
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    let _ = app.run("select.subject", json!({})).unwrap();
+    assert!(offer(&app).is_some(), "the reset shows it again");
+    let ctx = egui::Context::default();
+    alerts::feed_restored_warning(&mut app, &ctx);
+    assert_eq!(app.framework.dialogs.get::<StandardPrompt>().unwrap().json_fields().unwrap()["skip"], json!(true), "the box starts ticked");
+}
+
+/// A ready model that sees no subject anywhere.
+struct SeesNothing;
+
+impl SubjectModel for SeesNothing {
+    fn status(&self) -> ModelStatus {
+        ModelStatus::Ready { model: "Stand-in".into() }
+    }
+    fn matte(&self, image: &SubjectImage, _: &dyn Fn() -> bool) -> Result<Vec<u8>, ModelError> {
+        Ok(vec![0; (image.width * image.height) as usize])
+    }
+    fn install(&self, _: &dyn Fn(f32, &str), _: &dyn Fn() -> bool) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_model_select_subject_that_finds_nothing_says_so() {
+    // A fresh app each time: a second search of the same pixels is answered from the cache.
+    for (hint, expected) in [(Some("Try a rectangle"), "Try a rectangle"), (None, "No subject found — try Object Selection or the Lasso")] {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width":16,"height":16})).unwrap();
+        let model: photocraft_engine::subject_model::SharedSubjectModel = Arc::new(SeesNothing);
+        let mut app = PhotocraftApp::new(s, crate::Services { subject_model: Some(model), ..Default::default() });
+        app.background_jobs = true;
+        let ctx = app.ctx().clone();
+        app.ui.status.clear();
+        let started = app.run("select.subject", json!({})).unwrap();
+        let job = started["job"].as_u64().expect("on the model Select Subject is a job");
+        app.jobs.subject_empty = hint.map(|hint| (photocraft_engine::jobs::JobId(job), hint.to_owned()));
+        for _ in 0..2000 {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            if app.session.active_job().is_none() && !app.ui.status.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.ui.status, expected);
+        assert!(!app.ui.status_error);
+    }
+}

@@ -49,11 +49,13 @@ fn changed() -> String {
 }
 
 /// Opens the offer before Remove Background or Select Subject when the model can be downloaded
-/// and the person has not been asked to stop seeing it. `None` lets the command run as asked.
+/// and the person has not been asked to stop seeing it. `None` lets the command run as asked:
+/// while the model downloads, that is the built-in method (one download at a time).
 pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<Result<Value, String>> {
     if app.automation_input
         || !matches!(command, "layer.removeBackground" | "select.subject")
         || params.get("method").is_some()
+        || app.jobs.subject_model_pending.is_some()
         || alerts::dismissed(app, PREF)
         || !crate::menus::is_enabled(app, command)
     {

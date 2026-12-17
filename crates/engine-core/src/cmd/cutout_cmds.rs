@@ -109,7 +109,6 @@ fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<b
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let model = crate::subject_model_cmds::pick(s, CMD, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     check(doc, layer).map_err(EngineError::Other)?;
@@ -117,6 +116,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
     let canvas = doc.bounds();
     let area = subject_area(layer, canvas, sample_all);
+    let model = crate::subject_model_cmds::pick(s, CMD, p, area)?;
     let method = if model.is_some() { "model" } else { "classic" };
     let view_before = crate::channel_cmds::view_before_step(s);
     crate::jobs::edit_job_then(
@@ -130,7 +130,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 // Cancel reaches the min cuts inside Select Subject, so Esc doesn't wait for them.
                 None => ctx
-                    .stage(0.1, 0.6, "Finding subject", |ctl| with_doc_sampler(doc, Some(id), sample_all, |smp, doc| find_subject(doc, id, smp, area, canvas, ctl)))
+                    .stage(0.1, 0.6, "Finding subject", |ctl| {
+                        with_doc_sampler(doc, Some(id), sample_all, |smp, doc| find_subject(doc, id, smp, area, canvas, ctl))
+                    })
                     .map_err(|_| EngineError::Cancelled)?,
             };
             let (region, exact) = found.ok_or_else(|| EngineError::Other("no subject found".into()))?;

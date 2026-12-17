@@ -21,19 +21,31 @@ const STRIP_ROWS: i32 = 256;
 /// Largest picture handed to the model, in pixels (its bytes are held three times over).
 const MAX_PIXELS: u64 = 400_000_000;
 
-/// The model `p` asks for: `"method": "auto"` (the default) takes it when it is ready, `"model"`
-/// fails if it is not, and `"classic"` is always the built-in method.
-pub(crate) fn pick(s: &Session, cmd: &str, p: &Value) -> Result<Option<SharedSubjectModel>> {
-    Ok(pick_named(s, cmd, p)?.map(|(model, _)| model))
+/// Whether the model can read `area`: it holds the picture in memory, the built-in method does not.
+fn fits(area: Rect) -> bool {
+    let pixels = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    pixels > 0 && pixels <= MAX_PIXELS
+}
+
+/// The model `p` asks for to search `area`: `"method": "auto"` (the default) takes it when it is
+/// ready and the area fits it, `"model"` fails if it is not, and `"classic"` is always the built-in
+/// method.
+pub(crate) fn pick(s: &Session, cmd: &str, p: &Value, area: Rect) -> Result<Option<SharedSubjectModel>> {
+    Ok(pick_named(s, cmd, p, area)?.map(|(model, _)| model))
 }
 
 /// [`pick`] with the model's name, which tells one model's answers from another's.
-pub(crate) fn pick_named(s: &Session, cmd: &str, p: &Value) -> Result<Option<(SharedSubjectModel, String)>> {
-    let method = p.get("method").and_then(Value::as_str).unwrap_or("auto");
+pub(crate) fn pick_named(s: &Session, cmd: &str, p: &Value, area: Rect) -> Result<Option<(SharedSubjectModel, String)>> {
+    let method = match p.get("method") {
+        None | Some(Value::Null) => "auto",
+        Some(Value::String(method)) => method.as_str(),
+        Some(other) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("method must be a string, not {other}") }),
+    };
     if !matches!(method, "auto" | "model" | "classic") {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("method must be auto, model or classic, not \"{method}\"") });
     }
-    if method == "classic" {
+    // A picture too large for the model keeps the built-in method, which has no such limit.
+    if method == "classic" || (method == "auto" && !fits(area)) {
         return Ok(None);
     }
     let Some(model) = s.subject_model() else {
@@ -57,7 +69,7 @@ fn byte(value: f32) -> u8 {
 fn read(sampler: &dyn Sampler, area: Rect, ctx: &JobCtx) -> Result<SubjectImage> {
     let (width, height) = (area.width(), area.height());
     let pixels = u64::from(width).saturating_mul(u64::from(height));
-    if pixels == 0 || pixels > MAX_PIXELS {
+    if !fits(area) {
         return Err(EngineError::Other(format!("the subject model can't read a picture of {width} × {height} pixels")));
     }
     let mut rgb = Vec::with_capacity(pixels as usize * 3);
@@ -122,8 +134,12 @@ fn job_error(e: ModelError) -> EngineError {
     }
 }
 
-/// Whether the download can start: only while the model is offered. The error says why not.
+/// Whether the download can start: only while the model is offered and no download runs. The
+/// error says why not.
 fn enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.job_running(INSTALL_CMD) {
+        return Err("the subject model is downloading".into());
+    }
     match s.subject_model().map(|m| m.status()) {
         Some(ModelStatus::Offer(_)) => Ok(()),
         Some(ModelStatus::Ready { model }) => Err(format!("{model} is already set up")),

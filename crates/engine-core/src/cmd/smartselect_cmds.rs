@@ -1101,8 +1101,10 @@ impl SubjectCache {
 fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
     // The selected layer's pixels; the composite only when no pixel layer is selected.
     let all_layers = b(p, "sampleAllLayers", false);
-    let (model, by_model) = crate::subject_model_cmds::pick_named(s, "select.subject", p)?.unzip();
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    // What the model reads: the active layer's subject area, else the canvas.
+    let area = d.active_layer.and_then(|id| d.doc.layer(id)).map_or(d.doc.bounds(), |l| crate::cutout_cmds::subject_area(l, d.doc.bounds(), all_layers));
+    let (model, by_model) = crate::subject_model_cmds::pick_named(s, "select.subject", p, area)?.unzip();
     // What `with_doc_sampler` samples: the active layer's pixels, else the composite.
     let target = d.active_layer.filter(|id| !all_layers && d.doc.layer(*id).and_then(Layer::surface).is_some());
     let c = s.slot_or_default::<SubjectCache>();
@@ -1119,7 +1121,6 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
             "Select Subject",
             true,
             move |ctx| {
-                let area = layer.and_then(|id| doc.layer(id)).map_or(doc.bounds(), |l| crate::cutout_cmds::subject_area(l, doc.bounds(), all_layers));
                 let found = crate::subject_model_cmds::find_in(&model, &doc, layer, all_layers, area, ctx)?;
                 Ok((doc, found.map(std::sync::Arc::new)))
             },
