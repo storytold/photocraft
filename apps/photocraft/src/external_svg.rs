@@ -585,9 +585,9 @@ mod native {
                 return Err("The edited SVG must contain between 1 byte and 16 MiB".into());
             }
             #[cfg(all(test, unix))]
-            if let Some((entered, resume)) = self.read_barrier.lock().unwrap().take() {
-                entered.send(()).expect("test observes the read");
-                resume.recv_timeout(Duration::from_secs(10)).expect("test releases the read");
+            if let Some((entered, resume)) = self.read_barrier.lock().unwrap_or_else(|_| panic!("test read barrier poisoned")).take() {
+                assert!(entered.send(()).is_ok(), "test observes the read");
+                assert!(resume.recv_timeout(Duration::from_secs(10)).is_ok(), "test releases the read");
             }
             if bytes.len() != size || &self.stamp()? != expected {
                 return Err(SAVE_IN_PROGRESS.into());
