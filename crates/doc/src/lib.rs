@@ -741,6 +741,17 @@ pub struct SmartFilter {
     pub visible: bool,
 }
 
+/// A filter layer (#11408): a filter, as a `filter.*` command id and its parameters (data, not
+/// code), applied non-destructively to the composite of everything beneath it in its stack (its
+/// group's layers below it, or the document's), like an adjustment layer. The layer's own
+/// opacity, blend mode and masks mix the result back in; the layers beneath keep their pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct FilterLayer {
+    pub command: String,
+    #[plain_data(assume = "JSON value: plain data")]
+    pub params: serde_json::Value,
+}
+
 /// Pixels rendered by another application (Photoshop) for a fill layer.
 ///
 /// Used by the compositor instead of rendering [`Fill`] itself, but only while
@@ -763,6 +774,7 @@ pub enum LayerContent {
     Text(TextLayer),
     Shape(ShapeLayer),
     Smart(SmartObject),
+    Filter(FilterLayer),
 }
 
 impl LayerContent {
@@ -775,6 +787,7 @@ impl LayerContent {
             LayerContent::Text(_) => "Type",
             LayerContent::Shape(_) => "Shape",
             LayerContent::Smart(_) => "Smart Object",
+            LayerContent::Filter(_) => "Filter",
         }
     }
 

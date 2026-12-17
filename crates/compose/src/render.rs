@@ -147,7 +147,9 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
         return Ok(buf);
     }
     cx.set_fx_clip(rect);
-    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p)));
+    // A filter layer at the top level reads the root layers beneath it past each tile, so it
+    // recomposites them; resuming from a cached composite would leave the cached ones out.
+    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
     let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
@@ -229,11 +231,12 @@ pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
 }
 
 /// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`],
-/// [`psblend::EIGHT_BIT`]),
+/// [`psblend::EIGHT_BIT`]) and no filter layer input being composited on it
+/// ([`super::filter_layer::from_top`]),
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
 pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
-    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
+    super::filter_layer::from_top(|| psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f))))
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
