@@ -81,7 +81,10 @@ class Selector(unittest.TestCase):
                                           linux_skip=['photocraft-algo', 'photocraft-io'])['without_heif'])
         self.assertTrue(legs.select_legs(['crates/geom/src/lib.rs'],
                                          linux_skip=['photocraft-algo'])['without_heif'])
-        self.assertTrue(legs.select_legs(['crates/io/src/lib.rs'], linux_skip=[])['without_heif'])
+        # Only the skip list decides: with photocraft-io off it, the leg runs whichever file changed.
+        for changed in (['crates/io/src/lib.rs'], ['README.md'], []):
+            with self.subTest(changed=changed):
+                self.assertTrue(legs.select_legs(changed, linux_skip=[])['without_heif'])
 
 
 class Entry(unittest.TestCase):
@@ -173,6 +176,34 @@ class Entry(unittest.TestCase):
             self.assertEqual(outputs, EVERY_LEG)
             self.assertIn('boom: cargo metadata failed', err.getvalue())
             self.assertIn('::warning::ci-windows-gpu-tests.py failed', out)
+
+    def run_selected(self, changed, windows_gpu, linux_skip, windows_skip):
+        helper = {'': windows_gpu, '--skip-linux': linux_skip, '--skip-neutral': windows_skip}
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(legs, 'resolve_diff_base', return_value=('BASE', changed)), \
+             mock.patch.object(legs, '_gpu_cli', side_effect=lambda flag, base: helper[flag]):
+            return run_main(['', 'BASE', 'pull_request', 'false'],
+                            github_output=Path(tmp) / 'github_output')
+
+    def test_an_unrelated_pull_request_skips_web_windows_and_without_heif(self):
+        rc, out, outputs = self.run_selected(['README.md'], 'false', 'photocraft-io photocraft-geom',
+                                             'photocraft-geom')
+        self.assertEqual(rc, 0)
+        self.assertEqual(outputs, {'web': 'false', 'windows': 'false', 'windows_gpu': 'false',
+                                   'windows_skip': 'photocraft-geom',
+                                   'linux_skip': 'photocraft-io photocraft-geom',
+                                   'without_heif': 'false'})
+        self.assertIn('::notice::test (without heif) is skipped', out)
+        self.assertIn('::notice::photocraft-gpu', out)
+
+    def test_a_crate_source_pull_request_runs_web_and_without_heif(self):
+        rc, out, outputs = self.run_selected(['crates/io/src/lib.rs'], 'true', '', '')
+        self.assertEqual(rc, 0)
+        self.assertEqual(outputs['web'], 'true')
+        self.assertEqual(outputs['windows'], 'false')
+        # The workflow compares this against the lower-case string 'false'.
+        self.assertEqual(outputs['without_heif'], 'true')
+        self.assertNotIn('::notice::', out)
 
     def test_wrong_argument_count_prints_usage(self):
         err = io.StringIO()
