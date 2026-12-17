@@ -415,3 +415,7 @@ mod long_name_row_tests;
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_remove_wait_paint_tests.rs"]
+mod remove_wait_paint_tests;
