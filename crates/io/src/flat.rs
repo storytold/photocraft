@@ -119,6 +119,15 @@ pub(crate) fn import_flat_with_options(
     import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
 }
 
+/// Whether `name` carries a Targa extension (`.tga`, `.icb`, `.vda` or `.vst`), resolved
+/// through the codec registry's extension table; a bare `.tga` names no file.
+fn named_targa(name: &str) -> bool {
+    name.rsplit(['/', '\\'])
+        .next()
+        .and_then(|base| base.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| !stem.is_empty() && codecs::from_extension(ext) == Some(Format::Tga))
+}
+
 fn import_flat_impl_with_options(
     name: &str,
     bytes: &[u8],
@@ -126,8 +135,13 @@ fn import_flat_impl_with_options(
     ctl: &Interrupt,
     stream_min: Option<u64>,
 ) -> Result<ImportResult, IoError> {
-    // Detected once; every step below branches on it.
-    let format = codecs::detect(bytes);
+    // Detected once; every step below branches on it. A Targa has no signature, and the
+    // sniffer only accepts the header shapes it can tell from other data: a colour-mapped
+    // file with 16-bit indices (or a colour map a true-colour image does not use) and no
+    // TGA 2.0 footer is not recognised, although the decoder reads it. The name is the
+    // other evidence a Targa offers, so a file named as one is decoded as one when the
+    // bytes match nothing; a recognised signature still wins over the name.
+    let format = codecs::detect(bytes).or_else(|| named_targa(name).then_some(Format::Tga));
     if format == Some(Format::Tiff) {
         // The banded decoder checks the cancellation between groups; a decode error is reported
         // as itself, not as the cancel that follows it.
