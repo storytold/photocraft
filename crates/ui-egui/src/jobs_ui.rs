@@ -470,14 +470,30 @@ pub(crate) fn start_automation_save(
     start_save_typed(app, path, location, settings, false, true, move |doc, path, settings, ctl| save(doc, path, settings, ctl))
 }
 
+/// The file a save to `path` writes, for [`save_running_to`]: an automation save's `location`, since its request
+/// path is relative to the write root and the same text names another file in the working directory; otherwise
+/// `path`, which the ambient writer resolves against the working directory. `None`: an automation save whose
+/// location is unknown.
+fn file_written(path: &str, location: Option<&str>, automation: bool) -> Option<String> {
+    if automation {
+        return location.map(str::to_owned);
+    }
+    Some(if std::path::Path::new(path).has_root() { path.to_owned() } else { crate::file_open::absolute(path) })
+}
+
 /// Why a write to `path` (an automation save's file also by its `location`) must wait: a running save writes
-/// the same file. One writer per file, so an older snapshot can't land after a newer one; a background save's
-/// file goes by its request path and by its location, which a document it saved records (#21863). Inline
-/// writes ask too, as a recorded File › Save does while a background save runs.
-pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>) -> Option<String> {
-    let names = |s: &SaveJob| [Some(s.path.as_str()), s.location.as_deref()].into_iter().flatten().any(|n| n == path || location == Some(n));
+/// the same file. One writer per file, so an older snapshot can't land after a newer one; saves are compared by
+/// the file they write, which a document an automation save recorded names by its location (#21863). Without a
+/// location, the request paths are compared. Inline writes ask too, as a recorded File › Save does while a
+/// background save runs.
+pub(crate) fn save_running_to(app: &PhotocraftApp, path: &str, location: Option<&str>, automation: bool) -> Option<String> {
+    let file = file_written(path, location, automation);
+    let same = |s: &SaveJob| match (&file, file_written(&s.path, s.location.as_deref(), s.automation)) {
+        (Some(file), Some(running)) => *file == running,
+        _ => s.path == path,
+    };
     let name = crate::file_open::display_name(path);
-    app.jobs.saves.iter().any(names).then(|| crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]))
+    app.jobs.saves.iter().any(same).then(|| crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]))
 }
 
 fn start_save_typed(
@@ -501,7 +517,7 @@ fn start_save_typed(
     }
     crate::app::ensure_memory_to_save(&st.doc, &path).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
     let name = crate::file_open::display_name(&path);
-    if let Some(message) = save_running_to(app, &path, location.as_deref()) {
+    if let Some(message) = save_running_to(app, &path, location.as_deref(), automation) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The file keeps the Layer Mask Display Options the document shows, also inherited ones.

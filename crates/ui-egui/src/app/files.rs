@@ -612,7 +612,7 @@ impl PhotocraftApp {
             // `start_save` checks the memory itself: other callers reach it directly.
             return jobs_ui::start_save(self, path, None, settings.clone(), copy, save, false);
         }
-        if let Some(message) = jobs_ui::save_running_to(self, &path, None) {
+        if let Some(message) = jobs_ui::save_running_to(self, &path, None, false) {
             return Err(message);
         }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
@@ -894,7 +894,7 @@ impl PhotocraftApp {
                 None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
             };
         }
-        if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref()) {
+        if let Some(message) = jobs_ui::save_running_to(self, &target, location.as_deref(), true) {
             return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
         }
         let state = self.session.active().ok_or_else(no_document)?;
@@ -1164,7 +1164,10 @@ mod tests {
                 }) as crate::AutomationSaveFn
             }),
             save_file: Some(hold(release.clone())),
-            automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+            // As `AuthorizedWorkspace::write_location`: a path below the root keeps its spelling.
+            automation_write_location: Some(Box::new(|path: &str| {
+                Some(if path.starts_with("/write-root/") { path.to_owned() } else { format!("/write-root/{path}") })
+            })),
             ..Default::default()
         };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -1190,6 +1193,9 @@ mod tests {
         app.background_jobs = false;
         assert!(app.replay_save("file.save", &json!({})).is_err(), "a played File › Save waits");
         assert_eq!(writes.load(Ordering::Relaxed), 0, "nothing is written under the running save");
+        // The same request path in the working directory is another file: that write goes ahead.
+        app.write_document("t.psd".into(), &ExportSettings::default(), true).expect("a working-directory t.psd isn't the running save's file");
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
         app.background_jobs = true;
 
         release.store(true, Ordering::Release);
