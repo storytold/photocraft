@@ -1,6 +1,6 @@
 use super::{CustomShape, Deserialize, Document, EngineError, LayerContent, LayerId, Path, Result, Serialize, Session, Value, bad, json, str_or};
 use crate::preset_store::PresetStoreExt;
-use photocraft_doc::vector::PathOp;
+use photocraft_doc::vector::{PathOp, Subpath};
 
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
@@ -175,24 +175,28 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     {
         return None;
     }
-    // Every flattened point on one line (or one point): nothing is enclosed. Not the signed area, which cancels for a
-    // self-crossing outline like a bow tie that does cover pixels (CodeRabbit on #16238).
-    let lines = photocraft_vector::flatten_path(path, 0.05);
-    let mut pts: Vec<(f64, f64)> = lines.iter().flat_map(|l| l.pts.iter().copied()).collect();
-    // A curve flattened to one piece keeps only its end points, so the handles that shape each segment count too: a path
-    // whose anchors are on a line but whose handles bulge encloses area (CodeRabbit on #16238).
-    for sp in &path.subpaths {
-        let n = sp.knots.len();
-        let segments = if sp.closed { n } else { n.saturating_sub(1) };
-        for i in 0..segments {
-            let (from, to) = (&sp.knots[i], &sp.knots[(i + 1) % n]);
-            pts.extend([(from.out_ctrl.x, from.out_ctrl.y), (to.in_ctrl.x, to.in_ctrl.y)]);
-        }
-    }
-    let Some(&p0) = pts.first() else { return Some(ShapeRefusal::Empty) };
-    if pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+    if path.subpaths.iter().flat_map(|sp| &sp.knots).any(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().any(|p| !p.x.is_finite() || !p.y.is_finite())) {
         return Some(ShapeRefusal::Empty);
     }
+    // Each subpath is judged on its own: two separate straight lines enclose nothing, though their points together are
+    // not on one line (#23968).
+    let lines = photocraft_vector::flatten_path(path, 0.05);
+    path.subpaths.iter().zip(&lines).all(|(sp, line)| encloses_nothing(sp, &line.pts)).then_some(ShapeRefusal::Empty)
+}
+
+/// Whether a subpath, flattened to `flat`, has every point on one line (or one point): nothing is enclosed. Not the
+/// signed area, which cancels for a self-crossing outline like a bow tie that does cover pixels (CodeRabbit on #16238).
+fn encloses_nothing(sp: &Subpath, flat: &[(f64, f64)]) -> bool {
+    let mut pts = flat.to_vec();
+    // A curve flattened to one piece keeps only its end points, so the handles that shape each segment count too: a path
+    // whose anchors are on a line but whose handles bulge encloses area (CodeRabbit on #16238).
+    let n = sp.knots.len();
+    let segments = if sp.closed { n } else { n.saturating_sub(1) };
+    for i in 0..segments {
+        let (from, to) = (&sp.knots[i], &sp.knots[(i + 1) % n]);
+        pts.extend([(from.out_ctrl.x, from.out_ctrl.y), (to.in_ctrl.x, to.in_ctrl.y)]);
+    }
+    let Some(&p0) = pts.first() else { return true };
     let far = pts.iter().copied().max_by(|a, b| ((a.0 - p0.0).hypot(a.1 - p0.1)).total_cmp(&((b.0 - p0.0).hypot(b.1 - p0.1)))).unwrap_or(p0);
     let len = (far.0 - p0.0).hypot(far.1 - p0.1);
     let off_line =
@@ -200,7 +204,7 @@ fn refusal(path: &Path) -> Option<ShapeRefusal> {
     // Collinear to floating-point noise only: a few dozen units in the last place of the largest coordinate, which
     // grows with the coordinates, not with the length of the line: a thin rectangle has area and is stored, however narrow and however long.
     let magnitude = pts.iter().fold(0.0_f64, |m, p| m.max(p.0.abs()).max(p.1.abs()));
-    (off_line <= 64.0 * f64::EPSILON * (1.0 + magnitude)).then_some(ShapeRefusal::Empty)
+    off_line <= 64.0 * f64::EPSILON * (1.0 + magnitude)
 }
 
 /// What Define Custom Shape would refuse for the path it would store on the active document (the menu checks this
