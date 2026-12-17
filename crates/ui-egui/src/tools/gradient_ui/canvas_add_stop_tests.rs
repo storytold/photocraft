@@ -103,6 +103,19 @@ fn a_click_on_the_line_itself_adds_nothing_and_records_nothing() {
 }
 
 #[test]
+fn a_click_beside_the_start_adds_nothing() {
+    let (mut app, _) = reference_document();
+    let (before, count) = (get(&mut app), states(&app));
+    // Measured: 18 px below and 5 px right of the start (100, 300).
+    click(&mut app, [105.0, 318.0]);
+    assert_eq!(get(&mut app), before, "the gradient is as it was");
+    assert_eq!(states(&app), count, "no History state");
+    // Further along the band the click still adds a stop.
+    click(&mut app, [150.0, 318.0]);
+    assert_eq!(stops(&mut app).len(), 3, "a stop was added further along");
+}
+
+#[test]
 fn the_add_band_shows_its_own_cursor() {
     let (mut app, _) = reference_document();
     let cursor = |app: &mut PhotocraftApp, at: [f64; 2]| {
