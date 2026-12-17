@@ -799,7 +799,15 @@ fn size_drag_is_live_and_one_history_step_per_drag() {
     let mut last = 20.0;
     for d in 0..2 {
         let name = field_name(&h, egui::accesskit::Role::SpinButton, "Font size");
-        let field = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect().center();
+        // Only an options bar field's label or icon scrubs; a drag on its body selects text (#16814, measured, later
+        // than this test): the drag starts on the size icon, left of the field's text.
+        let body = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, &name).rect();
+        let text = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).find(|r| body.contains(r.center())).unwrap_or(body);
+        let field = if text.left() - body.left() > 10.0 {
+            egui::pos2((body.left() + text.left()) / 2.0, body.center().y)
+        } else {
+            egui::pos2(body.left() - 8.0, body.center().y)
+        };
         h.hover_at(field);
         h.run_steps(1);
         press(&mut h, field, true);
@@ -1736,9 +1744,9 @@ mod multi_layer_formatting {
         let mut h = controls(app, false);
         h.get_by_role_and_label(Role::ComboBox, "Font family").click();
         h.run();
-        h.event(egui::Event::Text("JetBrains".into()));
-        h.run();
-        h.key_press(egui::Key::ArrowDown);
+        // The whole family name typed and Enter: the family alone. A face row picked from the search would set
+        // its style too (#17345).
+        h.event(egui::Event::Text("JetBrains Mono".into()));
         h.run();
         h.key_press(egui::Key::Enter);
         h.run();
@@ -2087,6 +2095,96 @@ fn move_tool_double_click_on_type_edits_it() {
     assert!(h.state().ui.text_edit.is_none());
 }
 
+/// Where the renderer draws text-space point (`x`, `y`) of warped layer `id`: bent by its warp, then placed by its
+/// transform, in document units.
+fn drawn(app: &mut PhotocraftApp, id: LayerId, x: f32, y: f32) -> Point {
+    let (l, aff, _) = layout(app, id).unwrap();
+    let t = text_layer(&app.session.active().unwrap().doc, id).unwrap();
+    let warp = photocraft_text::render::layout_deform(&l, t).expect("the layer is warped");
+    let (wx, wy) = warp.apply(f64::from(x), f64::from(y));
+    aff.apply(Point::new(wx, wy))
+}
+
+/// #9701: type bent by Warp Text (an arc, as circular text is made) is edited where it is drawn. A Move-tool
+/// double-click on a glyph the arc moves off its unbent place puts the caret on that glyph, not on the one whose
+/// unbent place is under the pointer, and the glyph's selection is drawn around the glyph shown.
+#[test]
+fn move_tool_double_click_on_arc_warped_type_edits_the_glyph_drawn_there() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    // Each glyph's drawn point, and the caret the unbent lines would put there: the glyphs the arc moves furthest.
+    let (l, aff, text) = layout(h.state_mut(), id).unwrap();
+    let inverse = aff.inverse().unwrap();
+    let mut moved = Vec::new();
+    for k in 0..text.chars().count() {
+        let b = text.char_indices().nth(k).unwrap().0;
+        let c = l.clusters.iter().find(|c| c.range.start == b).unwrap().clone();
+        let (baseline, ascent) = (l.lines[c.line].baseline, l.lines[c.line].ascent);
+        let at = drawn(h.state_mut(), id, c.x + c.advance * 0.2, baseline - ascent * 0.35);
+        let centre = drawn(h.state_mut(), id, c.x + c.advance * 0.5, baseline - ascent * 0.5);
+        let unbent = inverse.apply(at);
+        let read = photocraft_text::hit_char(&l, &text, unbent.x as f32, unbent.y as f32).0;
+        if read != k {
+            moved.push((read.abs_diff(k), k, at, centre));
+        }
+    }
+    assert!(!moved.is_empty(), "the arc moves some glyph off its unbent place");
+    moved.sort_by_key(|m| std::cmp::Reverse(m.0));
+    for &(_, k, at, centre) in moved.iter().take(2) {
+        let p = canvas_at(h.state(), at.x, at.y);
+        double_click(&mut h, p);
+        assert_eq!(h.state().ui.tool, crate::state::Tool::Type, "glyph {k}: the Type tool takes over");
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0));
+        assert_eq!(selection(&h), (k, k), "the caret sits on the double-clicked glyph {k}");
+        let quads = super::host::LayerHost::new(h.state_mut(), id).selection_quads(k..k + 1);
+        let around = |q: &[craft::behavior::kurbo::Point; 4]| {
+            let (x0, x1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            let (y0, y1) = q.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            centre.x >= x0 && centre.x <= x1 && centre.y >= y0 && centre.y <= y1
+        };
+        assert!(quads.iter().any(around), "glyph {k}: its selection is drawn around it at ({}, {}): {quads:?}", centre.x, centre.y);
+        commit_edit(h.state_mut());
+        h.state_mut().ui.tool = crate::state::Tool::Move;
+        // Past egui's double-click delay, so the next press starts a new double-click.
+        h.run_steps(30);
+    }
+}
+
+/// #9701: with warped type open for editing, a press on any glyph is the editor's, also where the warp draws it
+/// outside the unbent text box and its move reach: the edit stays open and the caret goes to that glyph.
+#[test]
+fn clicks_on_arc_warped_glyphs_move_the_caret_while_the_edit_is_open() {
+    let mut app = new_app();
+    let id = LayerId(app.run("type.create", json!({"text": "ABCDEFGHIJKL", "size": 100, "x": 200, "y": 450})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.warpText", json!({"style": "arc", "bend": 100})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    let mut h = fast_harness(app);
+    let (l, _, text) = layout(h.state_mut(), id).unwrap();
+    let points: Vec<Point> = text
+        .char_indices()
+        .map(|(b, _)| {
+            let c = l.clusters.iter().find(|c| c.range.start == b).unwrap();
+            let ln = &l.lines[c.line];
+            drawn(h.state_mut(), id, c.x + c.advance * 0.2, ln.baseline - ln.ascent * 0.35)
+        })
+        .collect();
+    let p = canvas_at(h.state(), points[5].x, points[5].y);
+    double_click(&mut h, p);
+    assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "the double-click opens the edit");
+    for (k, at) in points.iter().enumerate() {
+        // Past egui's double-click delay, so each press is a single click.
+        h.run_steps(30);
+        let p = canvas_at(h.state(), at.x, at.y);
+        click(&mut h, p);
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "glyph {k}: the edit stays open");
+        assert_eq!(selection(&h), (k, k), "the caret sits on the clicked glyph {k}");
+    }
+}
+
 fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
     app.session.active().unwrap().doc.selection.as_ref().map(|m| m.content_bounds())
 }
@@ -2120,7 +2218,7 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers, "no layer is left behind");
     assert_eq!(st.history.entries().len(), steps + 1);
-    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"));
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Type Mask Tool"), "#12071");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(selection_bounds(&app), None, "one undo restores the selection");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
@@ -2129,6 +2227,24 @@ fn type_mask_commits_the_glyphs_as_the_selection_in_one_step() {
     type_with(&mut app, Tool::VerticalTypeMask, "HELLO");
     let v = selection_bounds(&app).unwrap();
     assert!(v.height() > 2 * v.width(), "{v:?}");
+}
+
+/// #12071: while a Type Mask is being typed, History lists no "New Type Layer" for its hidden
+/// working layer; the session's one state is already the mask's.
+#[test]
+fn a_type_mask_being_typed_lists_no_new_type_layer() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use crate::state::Tool;
+    for tool in [Tool::HorizontalTypeMask, Tool::VerticalTypeMask] {
+        let mut app = new_app();
+        app.ui.tool = tool;
+        tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
+        type_text(&mut app, "Mask");
+        assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
+        let entries = app.session.active().unwrap().history.entries();
+        assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
+    }
 }
 
 /// #1055: Cancel throws a Type Mask session away: the selection and the layers stay as they were.

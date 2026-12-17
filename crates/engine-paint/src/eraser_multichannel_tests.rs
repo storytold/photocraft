@@ -95,6 +95,9 @@ fn one_targeted_channel_changes_alone() {
 #[test]
 fn a_brush_stroke_is_still_refused_and_changes_nothing() {
     let mut s = session(8);
+    // Since #19850 the conversion targets every ink, where a Brush stroke paints each plate; the
+    // refusal this checks is the composite target's, so target it as before that change.
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let before = tones(&s, 20, 20);
     let err = s.execute("paint.stroke", erase(json!({"erase": false}))).unwrap_err();
     assert!(err.to_string().contains("Multichannel"), "{err}");
@@ -153,6 +156,9 @@ fn color_dynamics_does_not_tint_the_erased_inks() {
 #[test]
 fn a_filled_brush_region_is_refused_like_any_brush_stroke() {
     let mut s = session(8);
+    // Since #19850 the conversion targets every ink, where a Brush stroke paints each plate; the
+    // refusal this checks is the composite target's, so target it as before that change.
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let (before, steps) = (tones(&s, 20, 20), s.active().unwrap().history.past_len());
     let fill = json!({"points": [[5, 5], [35, 5], [20, 35]], "fill": true, "erase": false, "opacity": 1.0, "hardness": 1.0});
     let err = s.execute("paint.stroke", fill).unwrap_err();
