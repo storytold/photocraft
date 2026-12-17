@@ -311,6 +311,34 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     assert_eq!(rgba.len(), 32 * 32 * 4);
 }
 
+/// A stroke whose pattern only the document holds still shows in the swatch beside the other
+/// effects: the swatch's scratch session has the library's patterns, not the document's.
+#[test]
+fn the_swatch_shows_a_style_with_a_document_only_pattern_stroke() {
+    let mut s = session();
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let builtin = library.items.first().unwrap().clone();
+    let mine = photocraft_doc::Pattern { id: "mine-id".into(), name: "Mine".into(), ..builtin };
+    s.edit("Pattern fixture", |doc, _| {
+        doc.patterns.push(mine.clone());
+        Ok(())
+    })
+    .unwrap();
+    let mut stroke = photocraft_engine::layer_style::effect_from_params("stroke", &json!({})).unwrap();
+    let Effect::Stroke(st) = &mut stroke else { panic!("not a stroke") };
+    st.paint = FxPaint::Pattern { name: "Mine".into(), id: "mine-id".into(), scale: 1.0 };
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let mut entries: Vec<Value> =
+        layer_effects(&s).iter().map(|e| json!({"kind": photocraft_engine::layer_style::kind_of(e), "params": {}, "fx": e})).collect();
+    entries.push(json!({"kind": "stroke", "params": {}, "fx": stroke}));
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": entries})).unwrap();
+    assert!(layer_effects(&s).iter().any(|e| matches!(e, Effect::Stroke(_))));
+    let preset = pending_style(&library, &drafted(&s)).expect("the swatch builds");
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::DropShadow(_))), "{:?}", preset.effects);
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::Stroke(_))), "{:?}", preset.effects);
+}
+
 #[test]
 fn baked_gradient_overlay_keeps_endpoint_colours_on_reopen() {
     let mut s = session();
@@ -1005,4 +1033,33 @@ fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect
     assert_eq!(states(h.state()), [false, false, false, true]);
     fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
     assert_eq!(states(h.state()), [true; 4]);
+}
+
+/// The picker lists the framework's contour presets and the engine has its own table of the same names: a preset
+/// crosses the command parameter by name in both directions, whatever either table's points.
+#[test]
+fn every_contour_preset_survives_both_directions() {
+    use super::contour::{from_param, to_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let param = to_param(&preset);
+        assert_eq!(param, json!(preset.name), "{} is sent by name", preset.name);
+        assert_eq!(from_param(&param).as_ref(), Some(&preset), "{} comes back as the picker's preset", preset.name);
+    }
+}
+
+#[test]
+fn the_engines_built_in_contour_is_the_picker_preset_of_that_name() {
+    use super::contour::from_param;
+    use photocraft_engine::layer_style::{builtin_contour, contour_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let Some(built_in) = builtin_contour(&preset.name) else { panic!("{} is not an engine built-in", preset.name) };
+        assert_eq!(from_param(&contour_param(&built_in)).as_ref(), Some(&preset), "{} from the engine's curve", preset.name);
+    }
+}
+
+#[test]
+fn an_edited_contour_preset_is_sent_as_its_curve() {
+    let mut edited = craft::imaging::layer_style::Contour::preset("Ring").unwrap();
+    edited.points[1].output += 0.01;
+    assert!(super::contour::to_param(&edited).is_object());
 }

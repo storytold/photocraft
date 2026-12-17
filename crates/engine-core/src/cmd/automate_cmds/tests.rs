@@ -161,7 +161,8 @@ fn droplets_are_written_and_run() {
     assert!(dp.ends_with("Rotate.pcdroplet"));
     let v: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
     assert_eq!(v["photocraftDroplet"], 1);
-    #[cfg(unix)]
+    // The Linux launcher is a desktop entry (droplet_linux_launcher_tests).
+    #[cfg(target_os = "macos")]
     {
         let shim = r["shim"].as_str().unwrap();
         let text = std::fs::read_to_string(shim).unwrap();
@@ -274,7 +275,8 @@ fn droplets_keep_the_recorded_save_that_marks_the_result() {
     assert!((px[0] - 235.0 / 255.0).abs() < 1e-3, "img0's gray 20 inverted: {px:?}");
 }
 
-#[cfg(unix)]
+/// The Linux desktop entry's case is in droplet_linux_launcher_tests.
+#[cfg(target_os = "macos")]
 #[test]
 fn droplet_shim_passes_shell_metacharacters_as_a_literal_path() {
     use std::os::unix::fs::PermissionsExt;

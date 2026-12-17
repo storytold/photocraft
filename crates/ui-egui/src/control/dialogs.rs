@@ -259,6 +259,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
@@ -368,9 +369,13 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
 pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Option<Reply> {
     let p = &req.params;
     use crate::dialogs::find_replace_ui as find;
+    use crate::dialogs::match_font_ui as match_font;
     if req.method == "ui.dialog.open" {
         if p.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case(find::CONTROL_ID)) {
             return Some(Reply::from_result(find::open(app)));
+        }
+        if p.get("kind").and_then(Value::as_str).is_some_and(|kind| kind.eq_ignore_ascii_case(match_font::CONTROL_ID)) {
+            return Some(Reply::from_result(match_font::open(app)));
         }
         return Some(open(app, ctx, p));
     }
@@ -383,6 +388,22 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             "ui.dialog.confirm" => Reply::from_result(find::command(app, p.get("action").and_then(Value::as_str).unwrap_or("done"))),
             "ui.dialog.cancel" => Reply::from_result(find::close(app)),
             _ => err("unknown Find and Replace dialog method"),
+        });
+    }
+    // Match Font draws outside the host: `box`, `script`, `font` (a result) and `favorite` (its star) are set;
+    // confirm `search` runs the search and waits for it, confirm `ok` (the default) is OK.
+    if p.get("dialog").and_then(Value::as_str) == Some(match_font::CONTROL_ID) {
+        return Some(match req.method.as_str() {
+            "ui.dialog.set" => match p.get("field").and_then(Value::as_str) {
+                Some(field) => Reply::from_result(match_font::set_field(app, field, p.get("value").cloned().unwrap_or(Value::Null))),
+                None => err("need `dialog` and `field`"),
+            },
+            "ui.dialog.confirm" => Reply::from_result(match_font::command(app, p.get("action").and_then(Value::as_str).unwrap_or("ok"))),
+            "ui.dialog.cancel" => {
+                match_font::cancel(app);
+                ok(Value::Null)
+            }
+            _ => err("unknown Match Font dialog method"),
         });
     }
     if !matches!(req.method.as_str(), "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.dialog.apply") {
