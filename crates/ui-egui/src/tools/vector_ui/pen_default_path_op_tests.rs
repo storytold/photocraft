@@ -426,3 +426,19 @@ fn a_shape_tool_keeps_its_own_operations_setting() {
     app.ui.tool = Tool::Pen;
     assert_eq!(pen_path_op(&app.ui.tool_options), Some("exclude"), "the Pen's Path-mode value is untouched");
 }
+
+/// A Pen preset saved before Path mode had its own value stores only `pen_path_op`: choosing it
+/// still sets the Path-mode operation over an earlier pick (#23962). A newer preset keeps its own.
+#[test]
+fn an_older_pen_preset_still_sets_the_path_mode_operation() {
+    use crate::panels::preset_panels::tool_presets::select;
+    let mut app = app();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "pen", "options": {"toolOptions": {"pen_path_op": "combine"}}})).unwrap();
+    app.run("tool.presets.new", json!({"name": "New", "tool": "pen", "options": {"toolOptions": {"pen_path_op": "combine", "pen_path_mode_op": "intersect"}}}))
+        .unwrap();
+    app.ui.tool_options.pen_path_mode_op = Some("subtract".into());
+    select(&mut app, "Old");
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"), "the old preset's operation applies in Path mode");
+    select(&mut app, "New");
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some("intersect"), "a newer preset's Path-mode value wins");
+}

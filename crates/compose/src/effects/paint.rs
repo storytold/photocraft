@@ -857,7 +857,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
             // values are unmeasured). The distances here are 0.5 px short of centre to centre.
             let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
-            let solid = g.size * g.spread;
+            // The solid part is whole pixels, as `spread_split` rounds it for Softer: an unrounded
+            // 6.4 px (Size 16, Spread 40 %) left the falloff brighter than Photoshop's across the band (#24009).
+            let solid = (g.size * g.spread).round();
             let soft = (g.size + 1.0 - solid).max(1e-3);
             let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
             let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };

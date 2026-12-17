@@ -68,7 +68,9 @@ impl B {
             }
             GlowTechnique::Precise => {
                 let d = self.field(if inner { FieldKind::Inside } else { FieldKind::Outside }, g.size);
-                let solid = g.size * g.spread;
+                // #24009: the solid part is whole pixels, as `spread_split` rounds it for Softer
+                // and as the CPU's `glow_map` now does; the GPU must match it.
+                let solid = (g.size * g.spread).round();
                 let soft = (g.size + 1.0 - solid).max(1e-3);
                 let alpha_distance_scale = fx::precise_outer_glow_alpha_distance_scale(g, inner);
                 if alpha_distance_scale > 0.0 {
