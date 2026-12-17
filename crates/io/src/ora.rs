@@ -640,6 +640,10 @@ impl Writer<'_> {
                 LayerContent::Adjustment(_) => {
                     self.warnings.layer(&layer.name, "adjustment layers cannot be saved to OpenRaster and were left out (the merged image keeps their look)");
                 }
+                // Rendered alone it would be an empty layer: it has no pixels, only a filter.
+                LayerContent::Filter(_) => {
+                    self.warnings.layer(&layer.name, "filter layers cannot be saved to OpenRaster and were left out (the merged image keeps their look)");
+                }
                 _ => {
                     let props = self.common(layer);
                     self.content_warnings(layer);

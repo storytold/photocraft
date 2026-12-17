@@ -65,7 +65,8 @@ pub struct DocState {
     /// The history state the latest [`crate::Session::edit`] started from (the current one when it
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
-    /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
+    /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
+    /// turned on, which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
     /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
@@ -134,6 +135,15 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
+    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
+    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
+    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
+    /// The provisional "Layer N" name each such layer was given, kept after the first commit has
+    /// named it: Undo can bring the name back (the commit's rename can be a state of its own), and
+    /// a layer that reads it again follows its text at the next edit like an automatic name
+    /// (#12047). Kept for the session only.
+    pub(crate) provisional_given: std::collections::HashMap<LayerId, String>,
     /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
@@ -142,10 +152,6 @@ pub struct DocState {
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
     pub(crate) layer_from_background: Option<LayerId>,
-    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
-    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
-    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
-    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -289,9 +295,10 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            provisional_names: Default::default(),
+            provisional_given: Default::default(),
             former_background: None,
             layer_from_background: None,
-            provisional_names: Default::default(),
             pixel_revision: 0,
         }
     }

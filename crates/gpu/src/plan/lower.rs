@@ -34,6 +34,13 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
 }
 
+/// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
+/// the same tile coordinates as `effects::paint_pattern` (#14961).
+pub(super) fn overlay_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::overlay(anchor, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
+}
+
 /// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
 /// Shapes Layer off on a non-adjustment layer in one of those modes (`F_SHAPELESS`).
 pub(super) fn shapeless_blend(layer: &Layer) -> bool {
@@ -392,8 +399,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
-        // Identity on the CPU too (not evaluated there).
-        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
+        // Identity on the CPU too (not evaluated there). RAW Develop is never planned: the planner
+        // leaves it to the CPU (`Planner::adjust`).
+        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } | Adjustment::RawDevelop { .. } => (0, p, None),
     }
 }
 

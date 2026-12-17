@@ -15,7 +15,30 @@ pub(crate) fn blend_options(groups: bool, current: BlendMode) -> Vec<(BlendMode,
     std::iter::once(BlendMode::PassThrough).filter(|_| groups).chain(BlendMode::LAYER_MODES).chain(own).map(|m| (m, m.label())).collect()
 }
 
+/// In Quick Mask the active layer's row takes the Quick Mask overlay colour at the overlay's opacity over its
+/// selection fill, also with a layer mask on that layer (#17796). Several selected layers were not measured: their rows
+/// keep the plain selection fill, as out of Quick Mask.
+pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<craft::ui::style::DataColor> {
+    let mask = st.doc.quick_mask.as_ref()?;
+    if st.selected_layers().len() > 1 {
+        return None;
+    }
+    let [r, g, b, _] = mask.color.to_rgba8();
+    let alpha = (mask.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
+}
+
+/// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
+/// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
+/// the two fields.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let keys = |set: &mut craft::ui::runtime::env::Overrides| {
+        set.values.set(craft::ui::text::NumberKeys::Bar);
+    };
+    with_env(ui, keys, |ui| layers_body(app, ui));
+}
+
+fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
@@ -62,7 +85,24 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    let hold = transform_hold(app);
+    // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
+    let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
+    let mut panel = LayersPanel::new(tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::bound(&mut filter))
+        // An on filter that lists no row says so, as Selected with nothing selected does (#10882).
+        .no_matches_message(tl!("No layers match the filter."))
+        .document(st.doc.id)
+        .hover_tint(tint)
+        .blend_controls_enabled(!hold.blend)
+        .fill_enabled(!hold.fill)
+        .filter_controls_enabled(!hold.filter)
+        .lock_buttons_enabled(!hold.locks);
+    if let Some(tint) = quick_mask_row_tint(st) {
+        panel = panel.selected_tint(tint);
+    }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -82,7 +122,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
-    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
@@ -109,6 +150,11 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if filter != before {
         app.ui.layer_filter = filter;
+        // Picking or leaving Selected takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, &before) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
     // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
     if out.requests_taken {
@@ -120,6 +166,52 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// What a layer Free Transform holds in the Layers panel's header; the rows and the footer stay live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct TransformHold {
+    /// Blend mode, Opacity and Fill (and with them the whole header's look of a held live shape).
+    pub blend: bool,
+    /// Fill alone.
+    pub fill: bool,
+    /// The filter bar: the Kind filter and its on/off switch.
+    pub filter: bool,
+    /// The Lock caption and its buttons.
+    pub locks: bool,
+}
+
+/// What the open layer Free Transform holds in the header. A live shape's box holds the whole header from the moment
+/// it opens (#17889). Once the box has been changed, a pixel, type or linked smart object layer's box holds the filter
+/// bar and the lock row, and a linked smart object's its Fill as well; blend mode and Opacity stay editable (#20038).
+/// An unchanged box holds nothing there, and the other kinds (embedded smart objects among them) keep the header.
+/// The preview identifies its document: another active document must not inherit the held header.
+/// Selection outlines, masks/channels and path transforms keep their existing panel behavior.
+pub(super) fn transform_hold(app: &PhotocraftApp) -> TransformHold {
+    use photocraft_doc::{LayerContent, SmartSource};
+    let (Some(transform), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else {
+        return TransformHold::default();
+    };
+    let layer_box =
+        preview.session == transform.id && preview.doc.id == st.doc.id && !transform.selection && transform.target.is_none() && transform.path.is_none();
+    let Some(layer) = st.doc.layer(photocraft_doc::LayerId(transform.layer)).filter(|_| layer_box) else {
+        return TransformHold::default();
+    };
+    // A box over several layers holds the whole header when any of them is a live shape, not only the primary one.
+    let live_shape =
+        |id: &u64| st.doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if shape.live.is_some()));
+    if transform.layers.iter().any(live_shape) {
+        return TransformHold { blend: true, fill: true, filter: true, locks: true };
+    }
+    // Content-Aware Scale's box is not Free Transform's: it keeps the header as before.
+    let changed = || transform.content_aware.is_none() && !transform.untouched();
+    let row = TransformHold { filter: true, locks: true, ..TransformHold::default() };
+    match &layer.content {
+        LayerContent::Shape(shape) if shape.live.is_some() => TransformHold { blend: true, fill: true, filter: true, locks: true },
+        LayerContent::Raster(_) | LayerContent::Text(_) if changed() => row,
+        LayerContent::Smart(smart) if matches!(smart.source, SmartSource::Linked { .. }) && changed() => TransformHold { fill: true, ..row },
+        _ => TransformHold::default(),
+    }
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
@@ -301,5 +393,25 @@ fn disabled_footer(ui: &mut egui::Ui) {
 mod no_document_tests;
 
 #[cfg(test)]
+#[path = "layers_quick_mask_tint_tests.rs"]
+mod quick_mask_tint_tests;
+
+#[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_shape_transform_greyed_tests.rs"]
+mod shape_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_transform_greyed_after_change_tests.rs"]
+mod transform_greyed_after_change_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_name_middle_ellipsis_tests.rs"]
+mod name_middle_ellipsis_tests;

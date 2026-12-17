@@ -456,6 +456,7 @@ fn interior_effects() -> Vec<(&'static str, Vec<Effect>)> {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     });
     let Effect::DropShadow(mut drop) = Effect::default_drop_shadow() else { unreachable!() };
     drop.distance = 4.0;
@@ -992,6 +993,7 @@ fn shapeless_effects_match_the_cpu() {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let cases: Vec<(&str, Vec<Effect>)> = vec![
@@ -1265,6 +1267,7 @@ fn individually_clipped_hdr_gradient_uses_exact_coverage_at_the_middle_stop() {
     let mut d = doc(SampleType::F32, true);
     d.layers.push(underlay(&d, 2));
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::WHITE), (1.0, Color::WHITE)],
         opacity_stops: vec![(0.0, 0.0), (0.5, 1.0), (1.0, 1.0)],
         angle: 0.0,
@@ -1431,6 +1434,7 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     vec![

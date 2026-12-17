@@ -87,8 +87,9 @@ pub use shape::bake_path;
 pub(crate) use shape::combine_selection_refusal;
 pub use shape::with_shape;
 use shape::{
-    can_paste_shape_fill, can_paste_shape_stroke, combine_shapes, copy_shape_fill, copy_shape_stroke, has_shape_fill, has_shape_stroke, merge_components,
-    paste_shape_fill, paste_shape_stroke, path_to_shape, selection_to_shape, shape_create, shape_edit, shape_info, shape_rasterize,
+    can_paste_shape_fill, can_paste_shape_stroke, combine_shapes, copy_shape_fill, copy_shape_stroke, has_path_shape, has_shape_fill, has_shape_stroke,
+    merge_components, paste_shape_fill, paste_shape_stroke, path_to_shape, round_corners, selection_to_shape, shape_create, shape_edit, shape_info,
+    shape_rasterize,
 };
 pub use shape::{line_frame_scale, line_frame_size, preview_shape_stroke, refresh_shape, shape_path, transform_shape, translate_vectors};
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
@@ -102,7 +103,7 @@ pub fn leak(s: String) -> &'static str {
 
 pub fn specs() -> Vec<CommandSpec> {
     let stroke = r##""stroke":{"width":px,"color":"#rrggbb"|fill,"opacity":0..100,"align":"inside|center|outside","cap":"butt|round|square","join":"miter|round|bevel","miterLimit":n,"dashes":[multiples of width],"dashOffset":n}|null"##;
-    let fill = r##""fill":"#rrggbb"|[r,g,b,a]|{"gradient":{"stops":[[t,"#hex"|[r,g,b,a]|stored Color]],"angle":deg,"scale":%,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"opacityStops":[[t,0..1]]?,"midpoints":[0..1]?,"offset":[x,y]?,"dither":bool?,"align":bool?}}|{"pattern":name}|null (no fill)"##;
+    let fill = r##""fill":"#rrggbb"|[r,g,b,a]|{"gradient":{"stops":[[t,"#hex"|[r,g,b,a]|stored Color]],"angle":deg,"scale":%,"aspectRatio":1..20?,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"opacityStops":[[t,0..1]]?,"midpoints":[0..1]?,"offset":[x,y]?,"dither":bool?,"align":bool?}}|{"pattern":name}|null (no fill)"##;
     vec![
         spec!(
             "shape.create",
@@ -391,6 +392,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             merge_components
         ),
+        // Layer › Round Corners… (#9820): not in the reference application, which rounds only live shapes.
+        spec!(
+            "shape.roundCorners",
+            "Round Corners…",
+            ["Layer"],
+            r##"{"radius":1..10000 px (required),"layer":id? (default: every selected shape layer drawn as a path)} → {layers:[id],corners:n} (every corner anchor becomes an arc tangent to both of its segments, each capped at half of the shorter segment, with this radius on straight and curved segments alike unless capped; smooth anchors and the ends of open subpaths stay; every live shape is refused, a live rectangle, polygon, star or triangle keeps its own corner radius in Properties)"##,
+            has_path_shape,
+            round_corners
+        ),
         spec!(
             "select.convertToShape",
             "Convert to Shape",
@@ -440,3 +450,6 @@ mod combine_shapes_history_names_tests;
 
 #[cfg(test)]
 mod polygon_history_names_tests;
+
+#[cfg(test)]
+mod round_corners_tests;
