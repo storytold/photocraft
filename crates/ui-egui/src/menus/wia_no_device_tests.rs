@@ -10,10 +10,7 @@ use craft::ui::dialog::StackDialog;
 #[cfg(target_os = "windows")]
 use egui::{Key, accesskit::Role, vec2};
 #[cfg(target_os = "windows")]
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 use crate::PhotocraftApp;
 use crate::menus::invoke;
