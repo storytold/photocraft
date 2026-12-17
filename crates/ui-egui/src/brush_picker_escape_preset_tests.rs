@@ -84,3 +84,43 @@ fn enter_keeps_a_clicked_preset() {
     assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"), "and keeps the preset");
     assert_eq!(brush(&h).1, 1.0);
 }
+
+#[test]
+fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
+    let mut h = harness();
+    // The picker opened on a preset saved with Include Color (red); the foreground was changed to blue after picking it.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    {
+        let app = h.state_mut();
+        app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.0, 1.0]})).unwrap();
+        app.run("brush.presets.save", json!({"name": "Red Round", "color": true})).unwrap();
+        app.run("tools.setBrush", json!({"preset": "Red Round"})).unwrap();
+        app.run("tools.setColors", json!({"foreground": blue})).unwrap();
+        app.sync_views();
+    }
+    let c = h.state().last_canvas_rect.center();
+    crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
+    h.run_steps(3);
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Red Round"), "the preset is back");
+    assert_eq!(h.state().session.tools.foreground, blue, "without bringing its colour over the foreground");
+}
+
+#[test]
+fn escape_after_a_pick_puts_back_a_zero_opacity() {
+    let mut h = harness();
+    // 0 % opacity, as the HUD drag can leave it (#17618).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"opacity": 0.0}, "allowZeroOpacity": true})).unwrap();
+    assert_eq!(h.state().session.tools.brush.opacity, 0.0);
+    h.get_by_label_contains("Hard Round").click();
+    h.run_steps(3);
+    assert!(h.state().session.tools.brush.opacity > 0.0, "the preset brings its opacity");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.brush.opacity, 0.0, "Escape puts back 0 %, not the 1 % floor of typed values");
+}
