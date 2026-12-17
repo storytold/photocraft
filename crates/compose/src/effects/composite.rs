@@ -1,7 +1,8 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
 use super::paint::{
-    dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient_overlay, paint_pattern, rgb, shadow_map, shape_burst_t,
+    dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_gradient_overlay, paint_pattern, rgb, shadow_map,
+    shape_burst_t,
 };
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
@@ -665,9 +666,24 @@ impl<'a> EffectPass<'a> {
         }
     }
 
-    /// A gradient stroke aligned with the layer spans the stroke's own extent.
+    /// A gradient stroke aligned with the layer spans the stroke's own extent; one with Align with
+    /// Layer off spans the layer's effects frame ([`FxMaps::stroke_frame`]).
     fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Rect {
         self.maps.stroke_frame(st).unwrap_or(self.sb)
+    }
+
+    /// A stroke's paint over its coverage `m`, as [`paint_fx`] paints it, with the stroke's own fill
+    /// settings (#16766): a gradient's Dither (as Gradient Overlay's, #14901), a pattern's Link with Layer
+    /// and phase (as Pattern Overlay's).
+    fn paint_stroke_fill(&self, dst: &mut Buffer, m: &Map, st: &photocraft_doc::StrokeFx, blend: BlendMode, opacity: f32) {
+        match &st.paint {
+            FxPaint::Gradient(g) => paint_gradient(dst, m, g, st.fill.dither.then_some(self.quantum), self.stroke_frame(st), blend, opacity),
+            FxPaint::Pattern { name, id, scale } => {
+                let place = Placement::anchored(self.anchor, st.fill.link, st.fill.phase, *scale, 0.0);
+                paint_pattern(dst, m, self.patterns, name, id, place, self.big, blend, opacity);
+            }
+            FxPaint::Color(_) => paint_fx(dst, m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+        }
     }
 
     /// Strokes. Inside parts are painted over the layer (bottom instance first); outside parts
@@ -720,8 +736,8 @@ impl<'a> EffectPass<'a> {
             }
             let burst = burst_gradient(st).map(|g| (g, burst_inside(st, &fields.din)));
             let paint_stroke = |dst: &mut Buffer, blend: BlendMode| match &burst {
-                Some((g, t)) => paint_burst(dst, &m, g, t, blend, opacity),
-                None => paint_fx(dst, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+                Some((g, t)) => paint_burst(dst, &m, g, t, st.fill.dither.then_some(self.quantum), blend, opacity),
+                None => self.paint_stroke_fill(dst, &m, st, blend, opacity),
             };
             if st.common.blend == BlendMode::Normal {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
@@ -793,8 +809,8 @@ impl<'a> EffectPass<'a> {
             // The share already carries the Dissolve choice, so the paint itself composites as Normal.
             let paint_blend = if st.common.blend == BlendMode::Dissolve { BlendMode::Normal } else { st.common.blend };
             match &burst {
-                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, paint_blend, 1.0),
-                None => paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns),
+                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, st.fill.dither.then_some(self.quantum), paint_blend, 1.0),
+                None => self.paint_stroke_fill(&mut blended, &ones, st, paint_blend, 1.0),
             }
             for ((a, b), s) in acc.px.iter_mut().zip(&blended.px).zip(&share) {
                 if *s > 0.0 {
@@ -1045,6 +1061,7 @@ mod outside_stroke_allocation_tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }));
         let mut shape = Map::new(4, 4, 0.0);
         for (index, value) in shape.v.iter_mut().enumerate() {
@@ -1086,6 +1103,7 @@ mod outside_stroke_allocation_tests {
             position: StrokePosition::Outside,
             paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
             overprint: false,
+            fill: Default::default(),
         }));
         let mut shape = Map::new(4, 4, 0.0);
         for (index, value) in shape.v.iter_mut().enumerate() {
