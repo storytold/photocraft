@@ -315,6 +315,18 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
+/// An area to six significant digits, and to no fewer than `round4`'s four decimals: `area × factor²`
+/// drops its float noise (0.00027200000000000005 is 0.000272), a tiny calibrated area keeps its
+/// digits rather than rounding to zero (#16552), and a large one loses nothing (#24854).
+fn round_area(v: f64) -> f64 {
+    if !v.is_finite() || v == 0.0 {
+        return v;
+    }
+    // Decimals for six significant digits; at most 400, past the smallest subnormal's 324.
+    let decimals = (5.0 - v.abs().log10().floor()).clamp(4.0, 400.0) as usize;
+    format!("{v:.decimals$}").parse().unwrap_or(v)
+}
+
 // ------------------------------------------------------------------ scale
 
 fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1397,7 +1409,7 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
     if let Some(count) = count {
         m.insert("count".into(), json!(count));
     }
-    m.insert("area".into(), json!(f.area * factor * factor));
+    m.insert("area".into(), json!(round_area(f.area * factor * factor)));
     m.insert("perimeter".into(), json!(round4(f.perimeter * factor)));
     m.insert("circularity".into(), json!(round4(f.circularity())));
     m.insert("height".into(), json!(round4(f64::from(f.bounds.height()) * factor)));
@@ -1897,6 +1909,8 @@ mod analysis_straighten_selection_tests;
 #[cfg(test)]
 mod data_points_empty_set_tests;
 
+#[cfg(test)]
+mod area_rounding_tests;
 #[cfg(test)]
 mod data_points_one_list_tests;
 #[cfg(test)]
