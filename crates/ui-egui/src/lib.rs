@@ -327,8 +327,9 @@ pub use tools::vector_ui;
 /// The Info panel's cached sample: pixel x, y, document revision, Eyedropper Sample Size and the view zoom's bits.
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
-/// The Type tool's cached layout: document, revision, shared font generation and layer.
-type TypeLayoutKey = (u64, u64, u64, u64);
+/// The Type tool's layout cache: the (document, revision, shared font generation) it holds and every type layer's
+/// layout by layer id.
+pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
 pub struct PhotocraftApp {
     pub session: Session,
@@ -714,8 +715,11 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
-    /// Type tool layout cache: ((doc, revision, shared font generation, layer), layout).
-    pub(crate) type_layout: Option<(TypeLayoutKey, std::sync::Arc<photocraft_text::TextLayout>)>,
+    /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
+    /// generation), layer id -> layout). The hit test
+    /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
+    /// again every frame (#5400).
+    pub(crate) type_layout: Option<TypeLayouts>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,

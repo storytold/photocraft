@@ -743,6 +743,10 @@ impl PhotocraftApp {
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
+        // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).
+        if self.type_layout.as_ref().is_some_and(|((doc, ..), _)| !ids.iter().any(|id| id.0 == *doc)) {
+            self.type_layout = None;
+        }
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
