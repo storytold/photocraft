@@ -1,6 +1,7 @@
 use super::filters::{smart, smart_mut};
 use super::source::{
-    SourceImage, cache_get, cache_key, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
+    RasterConversion, SourceImage, buffer_to_surface, cache_get, cache_key, cache_put, convert_svg_source, in_profile, raster_profile, source_bytes,
+    source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Size, SmartFilter, SmartObject,
@@ -12,7 +13,7 @@ use std::sync::{Mutex, Weak};
 /// Layer › Smart Objects › Stack Mode: the source's layers (or, when it holds a single group, the
 /// group's layers) combined per pixel with `mode`. Cached like [`super::source_image`], keyed by mode.
 pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode) -> Result<SourceImage> {
-    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None)
+    stack_image_classified(file_name, bytes, fmt, stack_depth(fmt), mode, None, None)
 }
 
 /// The statistics a document of pixel format `fmt` is stacked with.
@@ -29,6 +30,7 @@ fn stack_image_classified(
     depth: photocraft_algo::stack::Depth,
     mode: photocraft_doc::StackMode,
     svg: Option<bool>,
+    destination: Option<&craft_cms::Profile>,
 ) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
     let svg = svg.unwrap_or_else(|| photocraft_io::svg::is_svg(bytes));
@@ -44,6 +46,9 @@ fn stack_image_classified(
     let path: &[u8] = if svg { b"svg" } else { b"import" };
     key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat())
         .as_bytes();
+    if let Some(profile) = destination {
+        key = in_profile(key, profile);
+    }
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
@@ -62,6 +67,9 @@ fn stack_image_classified(
             return Err(EngineError::Other("the SVG has too many shapes for Stack Mode at this size".into()));
         }
     }
+    // CMYK layers are rendered to sRGB for the stack statistics. Respect the embedded
+    // separation here and convert the combined RGB values directly to the destination.
+    let cmyk = destination.is_some() && doc.mode == photocraft_color::ColorMode::Cmyk;
     let frames: Vec<Vec<[f32; 4]>> = layers
         .iter()
         .filter(|l| l.visible)
@@ -69,7 +77,7 @@ fn stack_image_classified(
             let mut one = l.clone();
             one.blend = BlendMode::Normal;
             one.clipped = false;
-            photocraft_compose::render_layer(&one, bounds).into_px()
+            if cmyk { photocraft_compose::render_layer_in(&doc, &one, bounds).into_px() } else { photocraft_compose::render_layer(&one, bounds).into_px() }
         })
         .collect();
     if frames.is_empty() {
@@ -89,7 +97,21 @@ fn stack_image_classified(
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
     let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
-    let img = SourceImage { surface: Arc::new(source_surface_from_buffer(&doc, &buf, fmt)?), bounds };
+    let surface = match destination {
+        Some(profile) => {
+            let conversion = if cmyk {
+                RasterConversion::from_profile(PixelFormat::RGBA32F, craft_cms::Builtin::Srgb.profile(), fmt, profile)?
+            } else {
+                RasterConversion::new(&doc, fmt, profile)?
+            };
+            match conversion {
+                Some(conversion) => conversion.stack(&buf),
+                None => buffer_to_surface(&buf, fmt),
+            }
+        }
+        None => source_surface_from_buffer(&doc, &buf, fmt)?,
+    };
+    let img = SourceImage { surface: Arc::new(surface), bounds };
     cache_put(key, img.clone());
     Ok(img)
 }
@@ -298,9 +320,9 @@ pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) 
 fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
     let fmt = doc.pixel_format();
     match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true))?, doc),
-        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false)),
-        None => super::source::source_image_classified(name, bytes, fmt, false),
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, stack_depth(fmt), mode, Some(true), None)?, doc),
+        Some(mode) => stack_image_classified(name, bytes, fmt, stack_depth(fmt), mode, Some(false), Some(&raster_profile(doc))),
+        None => super::source::source_image_classified(name, bytes, fmt, false, &raster_profile(doc)),
     }
 }
 
@@ -471,8 +493,10 @@ pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
         None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
-        Some(mode) => stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes))).ok()?.bounds,
-        None => super::source::source_image_classified(&name, &bytes, fmt, false).ok()?.bounds,
+        Some(mode) => {
+            stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes)), Some(&raster_profile(doc))).ok()?.bounds
+        }
+        None => super::source::source_image_classified(&name, &bytes, fmt, false, &raster_profile(doc)).ok()?.bounds,
     };
     Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
@@ -661,9 +685,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     h.update(&stack_cache::placed_key(bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
     h.update(&[u8::from(is_svg)]);
-    if is_svg {
-        h.update(&crate::color_cmds::document_profile(doc).to_bytes());
-    }
+    let profile = if is_svg { crate::color_cmds::document_profile(doc) } else { raster_profile(doc) };
+    h.update(&profile.to_bytes());
     let placed_key: StageKey = *h.finalize().as_bytes();
     let placed = || -> Result<Stage> {
         if let Some(stage) = stack_cache::get(&placed_key) {

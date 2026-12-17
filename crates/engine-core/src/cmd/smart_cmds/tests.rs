@@ -2,6 +2,7 @@ use super::*;
 
 mod edge_coverage;
 mod filter_mask_paint;
+mod raster_profile;
 mod replace_fit;
 mod selection;
 mod source_flatten;
@@ -1018,6 +1019,61 @@ fn filters_follow_transforms() {
     assert_eq!(active_smart(&s).smart_filters.len(), 1);
     s.execute("edit.transform", json!({"layer": id, "matrix": [0.5, 0, 0, 0.5, 0, 0]})).unwrap();
     assert!(max_diff(&flat(&s), &blurred) < 1e-6, "filter re-applied to the re-rendered source");
+}
+
+#[test]
+fn resized_contents_preserve_inset_warp() {
+    use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
+
+    let bounds = [2.0, 1.0, 9.0, 6.0];
+    for warp in [Warp::preset(WarpStyle::Arc, 20.0, bounds), Warp::custom(BezierMesh::identity(bounds, 1, 1), bounds)] {
+        let mut s = session(8);
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 12, 8), &[0.0, 0.4, 0.8, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let id = LayerId(convert(&mut s));
+        s.edit("inset warp", |doc, _| {
+            smart_mut(doc, id)?.warp = Some(warp.clone());
+            Ok(())
+        })
+        .unwrap();
+        let placed = |s: &Session| crate::warp_cmds::smart_warp_doc_space(s.documents()[0].doc.layer(id).unwrap()).unwrap();
+        let before = placed(&s);
+        s.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap();
+        s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        assert_eq!(placed(&s).bounds, before.bounds);
+    }
+}
+
+#[test]
+fn resized_contents_keep_each_parent_frame() {
+    let mut s = session(8);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(7, 5, 19, 13), &[0.0, 0.4, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let original = convert(&mut s);
+    let copy = s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("edit.transform", json!({"layer": copy, "matrix": [0, 1, -1, 0, 48, 8]})).unwrap();
+    let frames = |s: &Session| {
+        let doc = &s.documents()[0].doc;
+        [original, copy].map(|id| smart(doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds())
+    };
+    let before = frames(&s);
+    s.execute("layer.smartObjects.editContents", json!({"layer": original})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    let resized = s.active().unwrap().doc.size;
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(frames(&s), before);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.execute("file.close", json!({})).unwrap();
+    assert_eq!(frames(&s), before, "saving again must not compound the fit");
+    s.execute("layer.smartObjects.editContents", json!({"layer": copy})).unwrap();
+    assert_eq!(s.active().unwrap().doc.size, resized);
 }
 
 #[test]
