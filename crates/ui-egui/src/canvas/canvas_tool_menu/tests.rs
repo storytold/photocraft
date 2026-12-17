@@ -581,13 +581,14 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     // Away from the misspelling (past the end of the line): no spelling rows.
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty());
-    // Over "Teh": its suggestions head the menu, then Add to Dictionary.
+    // Over "Teh": its suggestions head the menu, then Ignore All and Add to Dictionary.
     assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     let rows = spelling_rows(&menu);
     assert!(rows.iter().any(|(l, _)| l == "The"), "{rows:?}");
     assert_eq!(rows.last().map(|(_, id)| id.as_str()), Some(SPELLING_ADD));
-    assert!(rows.len() <= MAX_SUGGESTIONS + 1, "at most {MAX_SUGGESTIONS} suggestions and Add to Dictionary: {rows:?}");
+    assert_eq!(rows.iter().rev().nth(1).map(|(_, id)| id.as_str()), Some(SPELLING_IGNORE_ALL));
+    assert!(rows.len() <= MAX_SUGGESTIONS + 2, "at most {MAX_SUGGESTIONS} suggestions, Ignore All and Add to Dictionary: {rows:?}");
     assert!(available(&app, &menu, &rows[0].1));
     let pick = rows.iter().find(|(l, _)| l == "The").unwrap().1.clone();
     choose(&mut app, &ctx, &pick);
@@ -600,6 +601,26 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqx"));
     choose(&mut app, &ctx, SPELLING_ADD);
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
+}
+
+/// #8204: Ignore All stops offering a word for the rest of the run, in every type layer, without
+/// touching the user dictionary or the text.
+#[test]
+fn ignore_all_drops_the_spelling_rows_of_a_word_for_the_run() {
+    let mut app = app();
+    app.ui.tool = Tool::Type;
+    let id = app.run("type.create", json!({"text": "Zqxv cat", "size": 12, "x": 4, "y": 20})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqxv"), "{:?}", menu.kind);
+    assert!(available(&app, &menu, SPELLING_IGNORE_ALL));
+    choose(&mut app, &ctx, SPELLING_IGNORE_ALL);
+    assert_eq!(text_of(&app, id).unwrap().text, "Zqxv cat", "Ignore All leaves the text");
+    assert!(app.session.prefs().user_dictionary.is_empty(), "and the user dictionary");
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty(), "the ignored word has no spelling rows");
 }
 
 #[test]
