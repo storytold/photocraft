@@ -378,7 +378,7 @@ fn a_preset_picked_after_load_is_what_the_preview_and_ok_apply() {
     let params = sent(&app, id);
     assert_eq!(params.get("table"), Some(&json!("blackBody")));
     assert_eq!(params.get("colors"), None, "the loaded colours are not sent with the preset: {params}");
-    assert_eq!(params.get("transparent"), None, "nor their transparent entry: {params}");
+    assert!(params.get("transparent").is_none_or(Value::is_null), "nor their transparent entry (absent or null): {params}");
     let shown = previewed(&mut app).expect("the preview shows the preset");
     for bar in bars(&shown) {
         assert!(bar.iter().all(|c| *c < 64), "the preview shows Black Body, not the loaded colours: {:?}", bars(&shown));

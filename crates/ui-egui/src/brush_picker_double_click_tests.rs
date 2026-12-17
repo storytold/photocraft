@@ -59,7 +59,7 @@ fn a_double_click_applies_the_preset_and_closes_the_picker() {
 #[test]
 fn a_single_click_applies_the_preset_and_keeps_the_picker_open() {
     let mut h = harness();
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(4);
     assert_eq!(preset(&h).as_deref(), Some("Hard Round"));
     assert!(h.state().ui.brush_picker.is_some(), "the picker stays open");

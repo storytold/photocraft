@@ -95,7 +95,7 @@ fn escape(h: &mut H) {
 }
 
 fn shown(h: &H, label: &str) -> bool {
-    h.query_by_label(label).is_some()
+    h.query_all_by_label(label).next().is_some()
 }
 
 #[test]

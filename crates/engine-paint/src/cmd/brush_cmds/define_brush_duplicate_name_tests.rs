@@ -39,7 +39,8 @@ fn check_duplicate_names(command: &str) {
             assert_eq!(added.name, name);
             assert!(!added.builtin && added.group.is_empty() && added.folder.is_empty(), "append at the root");
             assert_ne!(added.brush.tip, old_tip);
-            assert_eq!(&*s.tools.brush, &added.brush, "the new tip becomes current immediately");
+            // The current brush keeps its Smoothing and locked sections (picked_over); the tip is the new one.
+            assert_eq!(s.tools.brush.tip, added.brush.tip, "the new tip becomes current immediately");
             assert_eq!(s.tools.current_preset.as_deref(), Some(name));
             assert!(s.tools.presets_rev > revision, "the store is notified of the added preset");
             assert!(matches!(&*added.brush.tip, TipShape::Sampled(tip) if tip.width == 4 && tip.height == 2));

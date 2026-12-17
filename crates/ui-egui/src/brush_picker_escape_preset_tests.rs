@@ -49,7 +49,7 @@ fn escape_puts_back_a_clicked_preset_and_its_brush() {
     let mut h = harness();
     let steps = h.state().session.active().unwrap().history.past_len();
     assert_eq!(brush(&h).2.as_deref(), Some("Soft Round"));
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     assert_eq!(brush(&h).2.as_deref(), Some("Hard Round"), "the click picks the preset");
     assert_eq!(brush(&h).1, 1.0, "and brings its hardness");
@@ -76,7 +76,7 @@ fn escape_without_a_pick_keeps_the_brush_the_picker_opened_with() {
 #[test]
 fn enter_keeps_a_clicked_preset() {
     let mut h = harness();
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
@@ -103,7 +103,7 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     let c = h.state().last_canvas_rect.center();
     crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
     h.run_steps(3);
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -117,7 +117,7 @@ fn escape_after_a_pick_puts_back_a_zero_opacity() {
     // 0 % opacity, as the HUD drag can leave it (#17618).
     h.state_mut().run("tools.setBrush", json!({"brush": {"opacity": 0.0}, "allowZeroOpacity": true})).unwrap();
     assert_eq!(h.state().session.tools.brush.opacity, 0.0);
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     assert!(h.state().session.tools.brush.opacity > 0.0, "the preset brings its opacity");
     h.key_press(egui::Key::Escape);
@@ -156,7 +156,7 @@ fn escape_after_a_pick_puts_back_the_same_one_of_two_presets_sharing_a_name() {
         // The second "Dup", as Define Brush Preset marks the entry it appends.
         app.session.tools.current_preset_occurrence = 1;
     });
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -173,7 +173,7 @@ fn escape_after_a_pick_puts_back_a_square_tip_that_was_off() {
         app.run("tools.setBrush", json!({"brush": {"square": false}})).unwrap();
     });
     assert!(!h.state().session.tools.brush.square);
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -196,7 +196,7 @@ fn escape_after_a_pick_puts_back_the_dual_tip_size_with_the_size() {
         app.run("tools.setBrush", json!({"brush": {"size": 20, "dualBrush": {"size": 5}}})).unwrap();
     });
     let opened = h.state().session.tools.brush.dual_brush.size;
-    h.get_by_label_contains("Hard Round").click();
+    h.get_by_label("Hard Round, 30 px").click();
     h.run_steps(3);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);

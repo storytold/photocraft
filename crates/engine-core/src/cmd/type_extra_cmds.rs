@@ -1629,7 +1629,7 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
         // A shown size at the field's floor, on a layer scaled up, converts below it: keep the floor (#12053).
         let size = if as_shown { (size / t.shown_scale()).max(crate::type_cmds::TYPE_SIZE_MIN_PT as f32) } else { size };
-        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&f64::from(size))) {
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT as f32..=crate::type_cmds::TYPE_SIZE_MAX_PT as f32).contains(&size)) {
             return Err(bad(format!(
                 "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
                 crate::type_cmds::TYPE_SIZE_MIN_PT,

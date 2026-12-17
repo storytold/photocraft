@@ -1766,9 +1766,11 @@ fn photoshop_era_block_without_a_kern_mode_keeps_optical_in_a_numbered_object() 
     let parsed = crate::psd::parse_txt2(&out).unwrap();
     assert!(parsed.path(&["1", "1"]).is_some(), "the numbered object carries the mode:\n{}", String::from_utf8_lossy(&out));
     assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Optical));
-    // A layer set to Off reopens as Off from EngineData, so it needs no numbered object.
+    // A layer set to Off keeps the numbered object too: the older objects still say Optical (#23727).
     let t = styled("AVA", CharStyle { kerning: Kerning::Off, ..Default::default() });
-    assert!(crate::psd::build_txt2(&[(0, &t)], Some(&prev)) == prev, "Off reopens the same without one");
+    let out = crate::psd::build_txt2(&[(0, &t)], Some(&prev));
+    assert!(crate::psd::parse_txt2(&out).unwrap().path(&["1", "1"]).is_some(), "Off is carried by the numbered object");
+    assert!(reopened_kerning(&t, &out).iter().all(|k| *k == Kerning::Off));
     // So does a Txt2-only OpenType setting: import reads none from the older objects.
     let ss01 = photocraft_doc::text::FontFeature { tag: "ss01".into(), value: 1 };
     let t = styled("AVA", CharStyle { features: vec![ss01], ..Default::default() });
