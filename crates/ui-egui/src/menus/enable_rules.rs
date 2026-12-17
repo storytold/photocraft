@@ -241,12 +241,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
-/// layers selected the reference greys them, including layers inside a group (#18501, #20025).
-/// A group among the selected layers keeps the engine's own rule.
+/// layers selected the reference greys them, including layers inside a group (#18501, #20025), a
+/// group plus a layer, and a layer with a linked partner.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
 fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
+    ONE_LAYER_DISTORTS.contains(&id) && photocraft_engine::distort_cmds::several_layers_selected(doc, selected)
 }
 
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
