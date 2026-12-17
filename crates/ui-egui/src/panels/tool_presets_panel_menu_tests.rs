@@ -405,7 +405,7 @@ fn convert_one_menu_uses_the_selected_duplicate_row() -> Result<(), String> {
         ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 20.0}}) },
         ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
     ];
-    crate::panels::preset_panels::tool_presets::select_row(&mut app, r#"tool-row:["Ink",1]"#);
+    crate::panels::preset_panels::tool_presets::pick(&mut app, r#"tool-row:["Ink",1]"#);
     fire(&mut app, ToolPresetsCommand::ConvertOne);
     assert_eq!(app.session.tools.presets.last().unwrap().brush.size, 80.0);
     Ok(())
@@ -446,6 +446,7 @@ fn delayed_duplicate_actions_check_the_ordered_library() -> Result<(), String> {
     for rename in [false, true] {
         for change in [false, true] {
             let mut app = app(Services::default())?;
+            app.ui.tool = Tool::Crop;
             app.session.presets_mut().tool_presets = vec![preset.clone(); 3];
             app.session.presets_mut().tool_presets_sorted = false;
             select(&mut app, &key);
