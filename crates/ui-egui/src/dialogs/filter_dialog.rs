@@ -1839,6 +1839,9 @@ pub(super) fn finish(
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    // A recorded Batch step's editor shares the interactive form's memory key but does not remember the Output
+    // Folder, so its OK must leave the folder of the last interactive run as it was.
+    let held_batch_output = (cmd == BATCH_COMMAND && token.is_some()).then(|| saved_batch_output(ctx));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -1899,6 +1902,9 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         result.remember(ctx);
+        if let Some(before) = held_batch_output {
+            restore_batch_output(ctx, before);
+        }
         if cmd == super::fade_modes::COMMAND {
             remember_fade_opacity(ctx, &result.fields);
         }
@@ -1910,6 +1916,29 @@ pub(super) fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+const BATCH_COMMAND: &str = "file.automate.batch";
+
+/// The Output Folder the interactive Batch form remembered, if any.
+fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
+}
+
+/// Puts the remembered Output Folder `before` back over what confirming a recorded Batch editor saved.
+fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    let Some(mut fields) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    match before {
+        Some(output) => fields.set("output", output),
+        None => {
+            fields.remove("output");
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(fields));
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
