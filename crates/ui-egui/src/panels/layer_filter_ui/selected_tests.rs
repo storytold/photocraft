@@ -59,7 +59,7 @@ fn control(h: &mut H, method: &str, params: Value) -> Value {
 
 /// Pick `label` in the panel's filter type select with the pointer.
 fn pick_type(h: &mut H, label: &str) {
-    let select = h.get_by_role_and_label(Role::ComboBox, "Filter type").rect().center();
+    let select = h.get_by_role_and_label(Role::ComboBox, "Kind filter type").rect().center();
     click(h, select, Modifiers::NONE);
     let entry = h
         .query_all_by_label(label)
