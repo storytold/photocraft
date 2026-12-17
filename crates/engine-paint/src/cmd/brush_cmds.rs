@@ -1717,6 +1717,15 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
+    // Resolve parked rows before a built-in becomes a user preset.
+    let parked: Vec<_> = s.tools.tool_preset_entries.iter().filter_map(|remembered| {
+        let entry = remembered.entry.as_ref()?;
+        let name = &s.tools.tool_presets.iter().find(|(tool, _)| tool == &remembered.tool)?.1;
+        let index = s.tools.presets.iter().enumerate()
+            .filter(|(_, p)| p.name.eq_ignore_ascii_case(name) && (!p.builtin).then_some(&p.group) == entry.group.as_ref())
+            .nth(entry.occurrence)?.0;
+        Some((remembered.tool.clone(), index))
+    }).collect();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
         .filter(|x| x.name.eq_ignore_ascii_case(&name))
@@ -1725,6 +1734,17 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     pr.brush = brush;
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
+    // The update stays in place even if it replaces the tip bitmap.
+    for (tool, index) in parked {
+        let preset = &s.tools.presets[index];
+        let group = (!preset.builtin).then(|| preset.group.clone());
+        let occurrence = s.tools.presets[..index].iter().filter(|p|
+            p.name.eq_ignore_ascii_case(&preset.name) && (!p.builtin).then_some(&p.group) == group.as_ref()
+        ).count();
+        if let Some(remembered) = s.tools.tool_preset_entries.iter_mut().find(|entry| entry.tool == tool) {
+            remembered.entry = Some(photocraft_engine_core::PresetEntryIdentity { group, occurrence });
+        }
+    }
     s.brush_presets_changed();
     if s.tools.remembered_preset_entry() != previous_entry {
         s.tools.brush_changed();
@@ -2935,3 +2955,6 @@ mod preset_tool_options_tests {
 #[cfg(test)]
 #[path = "../eraser_bitmap_fallback_tests.rs"]
 mod eraser_bitmap_fallback_tests;
+
+#[cfg(test)]
+mod parked_preset_update_tests;
