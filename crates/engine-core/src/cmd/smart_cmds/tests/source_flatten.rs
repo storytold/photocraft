@@ -60,18 +60,33 @@ fn an_8_bit_source_in_a_32_bit_document_matches() {
     same("8 into 32", &doc, PixelFormat { mode: ColorMode::Rgb, sample: SampleType::F32, alpha: true });
 }
 
-/// The banded compositor composites CMYK in inks and Lab in L, a and b, and lands up to 16 and 1
-/// steps (8-bit) off the RGBA buffer on visible pixels, so these sources keep the buffer path.
-#[test]
-fn a_cmyk_source_matches() {
-    let doc = source(ColorMode::Cmyk, SampleType::U8);
-    same("cmyk", &doc, doc.pixel_format());
+/// A CMYK (Lab) source going into the same mode composites natively, in inks (L, a, b), as
+/// Photoshop does: through the RGBA buffer its inks came back through the plain RGB → CMYK
+/// formula and lost black (Lab moved up to a step). A one-layer source keeps its pixels exactly.
+fn keeps_its_pixels(label: &str, doc: &Document) {
+    let out = flattened_source(doc, doc.pixel_format()).unwrap();
+    let LayerContent::Raster(layer) = &doc.layers[0].content else { panic!() };
+    let r = Rect::new(4, 3, 50, 40);
+    let (got, want) = (out.read_region(r), layer.read_region(r));
+    let n = doc.pixel_format().channels();
+    for (g, w) in got.chunks_exact(n).zip(want.chunks_exact(n)) {
+        if w[n - 1] < 1.0 {
+            continue; // half-covered pixels: straight colour over transparency
+        }
+        for c in 0..n {
+            assert!((g[c] - w[c]).abs() <= 1e-6, "{label}: {g:?} vs {w:?}");
+        }
+    }
 }
 
 #[test]
-fn a_lab_source_matches() {
-    let doc = source(ColorMode::Lab, SampleType::U8);
-    same("lab", &doc, doc.pixel_format());
+fn a_cmyk_source_keeps_its_inks() {
+    keeps_its_pixels("cmyk", &source(ColorMode::Cmyk, SampleType::U8));
+}
+
+#[test]
+fn a_lab_source_keeps_its_values() {
+    keeps_its_pixels("lab", &source(ColorMode::Lab, SampleType::U8));
 }
 
 #[test]

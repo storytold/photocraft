@@ -300,10 +300,12 @@ fn a_cooperative_place_equals_the_inline_place() {
     use photocraft_codecs::{ChannelLayout as L, SampleType as T};
     let dir = tmp("cooperative");
     let sources = [
-        ("rgb8.png", noise_png(320, 300, L::Rgb, T::U8, false)),
+        // Keep the long axis and the fit direction for each encoding. The RGBA16 case
+        // still crosses tile edges in both axes; the other images cross on their long axis.
+        ("rgb8.png", noise_png(320, 65, L::Rgb, T::U8, false)),
         ("rgba16.png", noise_png(310, 301, L::Rgba, T::U16, false)),
-        ("gray8-interlaced.png", noise_png(300, 305, L::Gray, T::U8, true)),
-        ("graya8.png", noise_png(301, 300, L::GrayA, T::U8, false)),
+        ("gray8-interlaced.png", noise_png(67, 305, L::Gray, T::U8, true)),
+        ("graya8.png", noise_png(301, 69, L::GrayA, T::U8, false)),
     ];
     for (file, bytes) in &sources {
         let path = join(&dir, file);

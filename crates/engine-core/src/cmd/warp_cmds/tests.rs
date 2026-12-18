@@ -11,13 +11,15 @@ fn a_warp_box_holding_the_whole_layer_gives_what_compositing_over_the_cleared_la
         let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
         // What the warp built before the shortcut: the warp composited over the cleared layer.
         let map = |x: f64, y: f64| w.map(x, y);
-        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, Interp::Bicubic, &Interrupt::NONE).unwrap();
+        // With the kernel the layer's format gives the warp (#17577).
+        let interp = photocraft_algo::warp::warp_interp(Interp::Bicubic, surf.format());
+        let warped = warp_mesh_surface_with(&surf, rect, &map, Fold::IN_PLACE, interp, &Interrupt::NONE).unwrap();
         let mut want = surf.clone();
         crate::pixels::try_clear_surface(&mut want, rect, None).unwrap();
         crate::transform_cmds::composite_over(&mut want, &warped);
         want.prune();
         let mut got = l.clone();
-        warp_layer(None, Locks::default(), &mut got, &w, rect, Interp::Bicubic, None, &Interrupt::NONE).unwrap();
+        warp_layer(None, Locks::default(), &mut got, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &Interrupt::NONE).unwrap();
         let got = got.surface().unwrap();
         let b = want.content_bounds();
         assert_eq!(got.content_bounds(), b, "depth {depth}");
@@ -69,6 +71,28 @@ fn warp_style_on_type_is_warp_text() {
     assert_eq!(st.history.past_len(), n + 1);
     let mesh = BezierMesh::identity([0.0, 0.0, 10.0, 10.0], 1, 1).map_points(|p| [p[0] * 2.0, p[1]]);
     assert!(s.execute("edit.transform.warp", json!({"warp": Warp::custom(mesh, [0.0, 0.0, 10.0, 10.0])})).is_err());
+}
+
+/// A style at Bend, H and V 0 takes a stored Warp Text off (#12499): over type the bar offers no
+/// None, so this is how the warp is removed. On unwarped type it changes nothing.
+#[test]
+fn an_unbent_style_on_type_removes_its_warp_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 60, "text": "Hi"})).unwrap();
+    let warp = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        let LayerContent::Text(t) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("type") };
+        t.warp.clone()
+    };
+    let r = s.execute("edit.transform.warp", json!({"style": "arc", "bend": 0})).unwrap();
+    assert_eq!(r["changed"], false, "unwarped type stays as it is");
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 30})).unwrap();
+    assert!(warp(&s).is_some());
+    let n = s.active().unwrap().history.past_len();
+    s.execute("edit.transform.warp", json!({"style": "flag", "bend": 0})).unwrap();
+    assert!(warp(&s).is_none(), "the Warp Text is off");
+    assert_eq!(s.active().unwrap().history.past_len(), n + 1, "in one step");
 }
 
 /// The seven values of a cylinder over the session's painted box (x 10..60, y 10..40).
@@ -389,6 +413,80 @@ fn crosswise_split_of_an_identity_custom_warp_is_four_by_four() {
 }
 
 #[test]
+fn split_warp_rejects_a_misspelled_point_before_editing_the_stored_warp() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    let err = s.execute("edit.transform.splitWarpCrosswise", json!({"att": [15, 20]})).unwrap_err();
+    assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains("unknown parameter `att`")), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let args = json!({"style": "custom", "grid": [1, 1], "rect": [0, 0, 90, 60], "at": [30, 20]});
+    let reply = s.execute("edit.transform.splitWarpHorizontally", args).unwrap();
+    let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+    assert!(cut.mesh.unwrap().is_valid());
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
+#[test]
+fn stored_split_refuses_inline_only_options_without_changing_the_warp_or_history() {
+    const CMD: &str = "edit.transform.splitWarpCrosswise";
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let st = s.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let doc = st.doc.clone();
+    let past = st.history.past_len();
+    let original = smart_warp_doc_space(doc.layer(id).unwrap()).unwrap();
+    let [x0, y0, x1, y1] = original.bounds;
+    let at = [x0 + (x1 - x0) * 0.25, y0 + (y1 - y0) * 0.4];
+
+    for (key, value) in [
+        ("rect", json!(original.bounds)),
+        ("grid", json!([2, 2])),
+        ("bend", json!(50)),
+        ("hDistort", json!(10)),
+        ("vDistort", json!(10)),
+        ("vertical", json!(false)),
+        ("values", json!([0, 0, 0, 0, 0, 0, 0])),
+        ("_pickedAnchor", json!(4)),
+    ] {
+        let mut args = json!({"at": at});
+        args[key] = value;
+        let err = s.execute(CMD, args).unwrap_err();
+        assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains(&format!("`{key}` requires an inline warp"))), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc), "{key} changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{key} added a History step");
+    }
+
+    for args in [
+        json!({"warp": original}),
+        json!({"mesh": BezierMesh::identity(original.bounds, 1, 1), "rect": original.bounds}),
+        json!({"style": "custom", "grid": [2, 2], "rect": original.bounds, "at": at}),
+    ] {
+        let reply = s.execute(CMD, args).unwrap();
+        assert!(reply.get("layer").is_none(), "an inline split returns its warp without editing a layer");
+        let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+        assert!(cut.mesh.unwrap().is_valid());
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), past);
+    }
+
+    let reply = s.execute(CMD, json!({"at": at})).unwrap();
+    assert_eq!(reply["layer"], json!(id.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    let layer = s.active().unwrap().doc.layer(id).unwrap();
+    let LayerContent::Smart(smart) = &layer.content else { panic!("expected the same Smart Object") };
+    assert_eq!(json!(smart.warp), reply["warp"]);
+}
+
+#[test]
 fn extreme_rect_is_bad_params_not_a_giant_warp() {
     let mut s = session(8);
     for cmd in ["edit.transform.warp", "layer.smartObjects.warp"] {
@@ -497,6 +595,6 @@ fn a_cancelled_warp_stops_in_a_selected_linked_mask() {
     let rect = Rect::new(10, 10, 20, 20);
     let w = Warp::preset(WarpStyle::Flag, 35.0, rect_f(rect));
     let ctl = Interrupt::cancel_only(&|| true);
-    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, Interp::Bicubic, None, &ctl);
+    let r = warp_layer(Some(&sel), Locks::default(), &mut l, &w, rect, (Interp::Bicubic, Outline::Antialiased), None, &ctl);
     assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
 }

@@ -14,6 +14,29 @@ fn effects(s: &Session) -> Vec<Effect> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().effects.items.clone()
 }
 
+#[test]
+fn pattern_overlay_rejects_an_unknown_scale_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let target = s.execute("layer.new.layer", json!({"name": "Pattern Target"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let cmd = "layer.layerStyle.patternOverlay";
+    s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scale": 125, "enabled": false})).unwrap();
+    let st = s.active().unwrap();
+    let overlay = &st.doc.layer(photocraft_doc::LayerId(target)).unwrap().effects.items[0];
+    assert!(matches!(overlay, Effect::PatternOverlay { scale, common, .. } if *scale == 1.25 && !common.enabled));
+    assert!(effects(&s).is_empty(), "the active layer is not the target");
+    let before = st.doc.clone();
+    let history = st.history.past_len();
+
+    let error = s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scsale": 200})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the layer style stays unchanged");
+    assert_eq!(st.history.past_len(), history);
+}
+
 /// #8639: Stroke Emboss bevels the outline of the layer with its Stroke effect, shading only
 /// the stroke, not the layer; without a stroke it shows nothing, as in Photoshop.
 #[test]
@@ -58,6 +81,24 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     let worst = a.iter().zip(&b).flat_map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
     // Equal but for float rounding: an effect sends the layer through the effects compositor.
     assert!(worst < 1e-6, "{worst}");
+}
+
+#[test]
+fn bevel_emboss_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let target = active.active_layer.unwrap().0;
+    let before = active.doc.clone();
+    let command = "layer.layerStyle.bevelEmboss";
+    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
+    let list = effects(&s);
+    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
+    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
+    assert!(!bevel.enabled && !bevel.use_global_light);
 }
 
 #[test]
@@ -224,14 +265,50 @@ fn clear_one_effect_by_index() {
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
+    // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
     s.execute("layer.layerStyle.clear", json!({"layer": layer, "effect": 0})).unwrap();
-    assert!(matches!(effects(&s)[..], [Effect::ColorOverlay { .. }]));
+    assert!(matches!(effects(&s)[..], [Effect::DropShadow(_)]));
     for bad in [json!({"effect": 5}), json!({"effect": -1}), json!({"effect": "x"}), json!({"effect": 0, "layer": u64::MAX})] {
         assert!(s.execute("layer.layerStyle.clear", bad).is_err());
     }
     assert_eq!(effects(&s).len(), 1, "bad params change nothing");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s).len(), 2);
+}
+
+#[test]
+fn color_overlay_rejects_unknown_keys_before_edit_and_keeps_targeted_add() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let state = s.active().unwrap();
+    let (doc, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer.unwrap());
+
+    let err = s.execute("layer.layerStyle.colorOverlay", json!({"layer": target.0, "opactiy": 25, "add": true})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `opactiy`"), "{err}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), history);
+
+    let params = json!({
+        "layer": target.0,
+        "color": [0.0, 1.0, 0.0],
+        "opacity": 25,
+        "blend": "Multiply",
+        "enabled": false,
+        "add": true,
+    });
+    let r = s.execute("layer.layerStyle.colorOverlay", params).unwrap();
+    assert_eq!(r["layer"], json!(target.0));
+    let after = &s.active().unwrap().doc;
+    let [first, Effect::ColorOverlay { common, color }] = after.layer(target).unwrap().effects.items.as_slice() else {
+        panic!("expected the original and added Color Overlay");
+    };
+    assert_eq!(first, &doc.layer(target).unwrap().effects.items[0]);
+    assert_eq!((common.enabled, common.opacity, common.blend), (false, 0.25, BlendMode::Multiply));
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert!(after.layer(active).unwrap().effects.items.is_empty());
 }
 
 #[test]
@@ -273,6 +350,7 @@ fn replace_builds_edits_and_preserves_instances() {
         position: StrokePosition::Outside,
         paint: FxPaint::Gradient(Gradient { stops: vec![(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::WHITE)], ..Gradient::default() }),
         overprint: false,
+        fill: Default::default(),
     });
     let r = s
         .execute(
@@ -310,6 +388,7 @@ fn replace_rejects_bad_entries_gracefully() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::BLACK),
         overprint: false,
+        fill: Default::default(),
     });
     for p in [
         json!({}),
@@ -423,11 +502,14 @@ fn gradient_overlay_takes_explicit_stops() {
         let e = s.execute("layer.layerStyle.gradientOverlay", bad.clone()).unwrap_err();
         assert!(matches!(e, EngineError::BadParams { .. }), "{bad}: {e}");
     }
-    let Effect::GradientOverlay { gradient, .. } = &effects(&s)[0] else { panic!() };
+    // The gradient overlay sits below the stroke in the canonical list, so it is the last row.
+    let items = effects(&s);
+    let Some(Effect::GradientOverlay { gradient, .. }) = items.last() else { panic!() };
     assert_eq!(gradient.stops.len(), 3, "a refused edit keeps the gradient");
     // Positions outside 0..1 are clamped.
     s.execute("layer.layerStyle.gradientOverlay", json!({"stops": [[-1, "#000000"], [2, "#ffffff"]]})).unwrap();
-    let Effect::GradientOverlay { gradient, .. } = &effects(&s)[0] else { panic!() };
+    let items = effects(&s);
+    let Some(Effect::GradientOverlay { gradient, .. }) = items.last() else { panic!() };
     assert_eq!(gradient.stops.iter().map(|s| s.0).collect::<Vec<_>>(), vec![0.0, 1.0]);
 }
 
@@ -449,6 +531,25 @@ fn gradient_overlay_method_matches_photoshop() {
     s.execute("layer.layerStyle.gradientOverlay", json!({"from": "#000000", "to": "#ffffff", "add": true})).unwrap();
     let plain = effects(&s).iter().filter(|e| matches!(e, Effect::GradientOverlay { gradient, .. } if gradient.stops.len() == 2)).count();
     assert_eq!(plain, 1, "the added overlay keeps its two stops");
+}
+
+#[test]
+fn drop_shadow_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let layer = active.active_layer.unwrap();
+    let before = active.doc.clone();
+    let history = active.history.past_len();
+    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `distnace`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.history.past_len(), history);
+
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
+    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
+    assert_eq!(shadow.distance, 14.0);
+    assert!(!shadow.common.enabled);
 }
 
 #[test]
@@ -568,4 +669,184 @@ fn unchanged_dense_imported_stops_roundtrip_without_edit_limit_regression() {
     let mut edited = stops;
     edited[1] = json!([0.01, "#ffffff"]);
     assert!(s.execute("layer.layerStyle.replace", json!({"effects":[{"kind":"gradientOverlay","fx":fx,"params":{"stops":edited}}]})).is_err());
+}
+
+/// A gradient stroke takes `shapeburst`, still takes the other styles, and an unknown style
+/// is refused instead of drawing Linear (#14999).
+#[test]
+fn stroke_gradient_style_takes_shape_burst_and_refuses_unknown_names() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "shapeburst"})).unwrap();
+    let style = |s: &Session| match &effects(s)[0] {
+        Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(g), .. }) => g.style,
+        other => panic!("not a gradient stroke: {other:?}"),
+    };
+    assert_eq!(style(&s), GradientStyle::ShapeBurst);
+    s.execute("layer.layerStyle.stroke", json!({"size": 8, "from": "#000000", "to": "#ffffff", "style": "Diamond"})).unwrap();
+    assert_eq!(style(&s), GradientStyle::Diamond);
+    let before = effects(&s);
+    let err = s.execute("layer.layerStyle.stroke", json!({"size": 3, "from": "#000000", "to": "#ffffff", "style": "shape-burst"})).unwrap_err();
+    assert!(err.to_string().contains("style"), "{err}");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+    // The gradient overlay keeps reading an unknown name as Linear.
+    s.execute("layer.layerStyle.gradientOverlay", json!({"style": "shapeburst"})).unwrap();
+}
+
+/// #16766: Fill Type Pattern on a new stroke takes the first library pattern when none is named, with its Scale and
+/// Link with Layer; the pattern goes into the document, and the stroke paints its band.
+#[test]
+fn stroke_fill_type_pattern_takes_a_library_pattern_and_renders() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 90, "background": "#ffffff"})).unwrap();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [30, 25, 60, 40], "fill": "#3f6fd8"})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "fillType": "pattern", "patternScale": 50, "link": false})).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Pattern { id, scale, .. } = &st.paint else { panic!("not a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the pattern is resolved");
+    assert_eq!(*scale, 0.5);
+    assert!(!st.fill.link, "Link with Layer");
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+    // The stroke covers rows 15..25 above the shape: it is painted there, over the white backdrop.
+    let px = photocraft_compose::render(doc, doc.bounds()).into_px();
+    assert_ne!(px[20 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "the pattern stroke paints its band");
+    assert_eq!(px[5 * 120 + 60], [1.0, 1.0, 1.0, 1.0], "nothing beyond the stroke");
+
+    // A named pattern, and one that does not exist is refused without a change.
+    s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "Checkerboard"})).unwrap();
+    let before = effects(&s);
+    assert!(matches!(&before[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if !id.is_empty()));
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": "No Such Pattern"})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "texture"})).is_err(), "an unknown Fill Type is refused");
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
+/// #16766: a gradient stroke takes Shape Burst, Align with Layer, Dither and a Method; the Method keeps the editable
+/// stops apart from the baked ones, as a Gradient Overlay's does.
+#[test]
+fn stroke_fill_type_gradient_takes_align_dither_and_method() {
+    let mut s = session();
+    let params =
+        json!({"fillType": "gradient", "from": "#ff0000", "to": "#0000ff", "style": "shapeburst", "align": false, "dither": true, "method": "perceptual"});
+    s.execute("layer.layerStyle.stroke", params).unwrap();
+    let Effect::Stroke(st) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(g) = &st.paint else { panic!("not a gradient stroke: {:?}", st.paint) };
+    assert_eq!(g.style, GradientStyle::ShapeBurst);
+    assert!(!g.align, "Align with Layer");
+    assert!(st.fill.dither, "Dither");
+    let source = st.fill.interpolation.as_ref().expect("the Method is recorded");
+    assert_eq!(source.method, "perceptual");
+    assert_eq!(source.stops.iter().map(|s| s.1).collect::<Vec<_>>(), vec![Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+    assert!(g.stops.len() > 2, "the method bakes the curve the compositors draw");
+
+    // An edit of the geometry alone, as the dialog sends it, keeps the baked curve and the record.
+    let snapshot = serde_json::to_value(&effects(&s)[0]).unwrap();
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot, "params": {"fillType": "gradient", "reverse": true}}]}))
+        .unwrap();
+    let Effect::Stroke(edited) = &effects(&s)[0] else { panic!("no stroke") };
+    let FxPaint::Gradient(after) = &edited.paint else { panic!("not a gradient stroke: {:?}", edited.paint) };
+    assert!(after.reverse);
+    assert_eq!((&after.stops, after.style, &edited.fill), (&g.stops, g.style, &st.fill));
+}
+/// A stroke's `pattern` is read only with the Pattern Fill Type, and only as a string: without the Fill Type it does
+/// not resolve the stroke's pattern again, and a number is refused instead of taking the default pattern (#24408
+/// review).
+#[test]
+fn stroke_pattern_param_needs_the_fill_type_and_a_string() {
+    let mut s = session();
+    let missing = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: "Gone".into(), id: "gone".into(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    let replace = |s: &mut Session, params: Value| {
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&missing), "params": params}]}))
+    };
+    replace(&mut s, json!({"pattern": "Other"})).unwrap();
+    assert!(matches!(&effects(&s)[0], Effect::Stroke(StrokeFx { paint: FxPaint::Pattern { id, .. }, .. }) if id == "gone"));
+    let before = effects(&s);
+    assert!(replace(&mut s, json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert!(s.execute("layer.layerStyle.stroke", json!({"fillType": "pattern", "pattern": 3})).is_err());
+    assert_eq!(effects(&s), before, "a refused command changes nothing");
+}
+
+/// The stored order is Photoshop's canonical list order: each kind's rank is its place in
+/// `CANONICAL_KINDS` (the dialog's list), so the two tables cannot drift apart.
+#[test]
+fn canonical_ranks_match_the_kind_list() {
+    for (i, kind) in photocraft_doc::CANONICAL_KINDS.iter().enumerate() {
+        let fx = effect_from_params(kind, &Value::Null).unwrap_or_else(|| panic!("no default for {kind}"));
+        assert_eq!(fx.canonical_rank(), i, "{kind} sits at place {i}");
+    }
+}
+
+/// Effects are stored in Photoshop's canonical list order — drop shadow last — whatever order
+/// they were added in, so the Layers panel's rows and the Layer Style dialog always agree.
+#[test]
+fn effects_are_stored_in_canonical_order_not_add_order() {
+    let mut s = session();
+    // Added shadow-first, overlay-last: the reverse of Photoshop's list.
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000"})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 2})).unwrap();
+    assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Color Overlay", "Drop Shadow"]);
+
+    // Several instances of one kind keep their add order within the kind (strokes share coverage
+    // in that order, as in Photoshop).
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "add": true})).unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 4, "add": true})).unwrap();
+    let sizes: Vec<f32> = effects(&s)
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Stroke(st) => Some(st.size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [2.0, 3.0, 4.0]);
+
+    // A `replace` payload in any order is stored canonically too — opening the dialog and
+    // pressing OK puts an older file's list back in order.
+    s.execute(
+        "layer.layerStyle.replace",
+        json!({"effects": [
+            {"kind": "dropShadow", "params": {}},
+            {"kind": "satin", "params": {}},
+            {"kind": "stroke", "params": {"size": 2}},
+        ]}),
+    )
+    .unwrap();
+    assert_eq!(effects(&s).iter().map(Effect::label).collect::<Vec<_>>(), ["Stroke", "Satin", "Drop Shadow"]);
+}
+
+/// An imported pattern stroke that names no pattern, committed with an unrelated edit while no usable pattern is
+/// available: the edit applies and the stroke stays as it was, instead of the whole replace being refused; a stroke
+/// switched to Pattern still needs one (#24408 review).
+#[test]
+fn replace_keeps_an_unresolved_pattern_stroke_it_was_not_asked_to_change() {
+    let mut s = session();
+    s.patterns.items.clear();
+    let unresolved = Effect::Stroke(StrokeFx {
+        common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Pattern { name: String::new(), id: String::new(), scale: 1.0 },
+        overprint: false,
+        fill: Default::default(),
+    });
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&unresolved), "params": {"fillType": "pattern", "size": 5}}]}))
+        .unwrap();
+    let fx = effects(&s);
+    let [Effect::Stroke(st)] = fx.as_slice() else { panic!("one stroke: {fx:?}") };
+    let st = st.clone();
+    assert_eq!(st.size, 5.0, "the edit applies");
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
+
+    let colored = Effect::Stroke(StrokeFx { paint: FxPaint::Color(Color::BLACK), ..st });
+    assert!(
+        s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": "stroke", "fx": snapshot(&colored), "params": {"fillType": "pattern"}}]})).is_err(),
+        "a stroke switched to Pattern with no pattern to take is still refused"
+    );
 }

@@ -1,8 +1,9 @@
 //! The Background Eraser with one colour channel of an RGB document targeted (#12488): the
 //! reference application refuses with an alert, erases nothing and adds no History state, with
-//! Lock transparent pixels off and on. The composite erases as before; the partial sets that
-//! weren't measured (two of three channels, CMYK inks and Lab components) keep erasing those
-//! channels. 32-bit documents are left to #11912, where the reference refuses the tool outright.
+//! Lock transparent pixels off and on. The composite erases as before; two of the three channels
+//! refuse too, and are covered in `background_eraser_two_channel_target_tests.rs` (#18096). The
+//! partial sets that weren't measured (CMYK inks and Lab components) keep erasing those channels.
+//! 32-bit documents are left to #11912, where the reference refuses the tool outright.
 
 use super::transparency_lock_tests::{session, target};
 use super::*;
@@ -82,7 +83,8 @@ fn a_click_on_the_background_layer_is_refused_too() {
 
 #[test]
 fn the_composite_erases_as_before() {
-    for depth in [8, 16, 32] {
+    // A 32-bit document refuses the tool outright (#11912).
+    for depth in [8, 16] {
         let mut s = session(depth);
         s.execute("channel.target", json!({"channel": "red"})).unwrap();
         s.execute("channel.target", json!({"channel": "composite"})).unwrap();
@@ -94,9 +96,7 @@ fn the_composite_erases_as_before() {
 }
 
 #[test]
-fn partial_sets_that_were_not_measured_keep_erasing() {
-    let mut s = session(8);
-    assert_erases(&mut s, stroke(&DRAG, json!({"target": {"colors": [1, 2]}})), "RGB green and blue");
+fn partial_sets_in_cmyk_and_lab_keep_erasing() {
     for (mode, components) in [("cmyk", 4), ("lab", 3)] {
         for k in 0..components {
             let mut s = crate::session();

@@ -4,14 +4,95 @@
 //! and the fx badge have no node of their own: craft-layers' testing helpers read their rects
 //! from the row's node.
 
-use craft::layers::ui::tree::{LayerPart, LayerTree};
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::{LayerPart, LayerRowKey, LayerTree};
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
+use photocraft_engine::Session;
+use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::state::Tool;
+
+/// The real window in a kittest harness.
+pub(crate) type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The real window at 1440 x 900 on `s`, with the Color, Properties, History and Navigator panels
+/// collapsed so the Layers panel has room for its rows.
+pub(crate) fn harness(s: Session) -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    let ctx = h.ctx.clone();
+    let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
+    crate::control::handle(h.state_mut(), &ctx, &r);
+    h.run_steps(8);
+    h
+}
+
+/// The real window on a 64 x 64 document with a Background and a layer at 70 % opacity and fill,
+/// that layer active, and the Move tool, for the Layers panel's Opacity and Fill fields.
+pub(crate) fn opacity_fill_harness() -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.setProps", json!({"opacity": 0.7, "fill": 0.7})).unwrap();
+        app.ui.tool = Tool::Move;
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+/// A right-click at `at`: hover, press, release over separate passes, then the menu's passes.
+pub(crate) fn right_click(h: &mut H, at: Pos2) {
+    h.event(Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+/// The centre of the open menu's item (plain or check box) labelled `label`.
+pub(crate) fn menu_item(h: &H, label: &str) -> Option<Pos2> {
+    [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .find(|node| node.accesskit_node().label().as_deref() == Some(label))
+        .map(|node| node.rect().center())
+}
+
+/// A new layer named `name` with a 20 x 12 rectangle at (4, 4) filled, left active; its id.
+pub(crate) fn painted_layer(app: &mut PhotocraftApp, name: &str) -> LayerId {
+    app.run("layer.new.layer", json!({"name": name})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 4, "width": 20, "height": 12})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+/// The right-click menu of the row of layer `id` as (value, enabled); a separator is `None`.
+pub(crate) fn row_menu_values(app: &PhotocraftApp, id: LayerId) -> Vec<Option<(String, bool)>> {
+    let st = app.session.active().unwrap();
+    let tree = crate::panels::layers_tree::PhotoLayers::new(app, st, &Default::default(), false, None);
+    crate::panels::layers_tree::row_menu(app, &tree, &MenuTarget::new(Some(LayerRowKey::Layer(id))))
+        .iter()
+        .map(|e| if e.is_separator() { None } else { e.value().map(|v| (v.clone(), e.is_enabled())) })
+        .collect()
+}
+
+/// The position of the entry that runs `id` in a [`row_menu_values`] menu.
+pub(crate) fn menu_position(menu: &[Option<(String, bool)>], id: &str) -> usize {
+    menu.iter().position(|e| e.as_ref().is_some_and(|(v, _)| v == id)).unwrap_or_else(|| panic!("missing {id} in {menu:?}"))
+}
 
 /// The rect of the row of the layer, effect or Smart Filter named `name`.
 pub(crate) fn row<S>(h: &Harness<'_, S>, name: &str) -> Rect {

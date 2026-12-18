@@ -207,6 +207,32 @@ pub fn sample_color_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, 
     average(&buf.px, averaging_model(doc), doc.depth)
 }
 
+/// The [`average`] colour of what `which` samples over `rect`, each pixel weighted by `weight(x, y)`
+/// (0..1) as well as by its alpha: the Outline Fill's Average source (#13506), so an anti-aliased
+/// edge or a partly selected pixel counts for less. `active` is the layer Current Layer means.
+/// `None` when no pixel under a weight has any alpha. The test is made before [`average`] rounds
+/// the mean alpha to the document's depth, so one opaque pixel in a large outline still counts.
+pub fn average_over(doc: &Document, active: Option<LayerId>, which: SampleLayers, rect: Rect, weight: impl Fn(i32, i32) -> f32) -> Option<[f32; 4]> {
+    let rect = rect.intersect(&doc.bounds());
+    if rect.is_empty() {
+        return None;
+    }
+    let src = sampled_document(doc, active, which)?;
+    let buf = photocraft_compose::render(&src, rect);
+    let w = rect.width() as usize;
+    let px: Vec<[f32; 4]> = buf
+        .px
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let (x, y) = (rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32);
+            [p[0], p[1], p[2], p[3] * weight(x, y).clamp(0.0, 1.0)]
+        })
+        .collect();
+    let counts = |p: &[f32; 4]| p[3].is_finite() && p[3] > 0.0 && p[..3].iter().all(|v| v.is_finite());
+    px.iter().any(counts).then(|| average(&px, averaging_model(doc), doc.depth))
+}
+
 /// The colour model the averages are taken in: the document's, except CMYK. CMYK documents are
 /// composited in RGB (see `photocraft_compose`), and the profile's RGB → CMYK → RGB round trip
 /// is not exact (deep shadows move by several levels), so averaging in CMYK would make a 3×3
@@ -255,6 +281,41 @@ pub fn sample_cmyk_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, s
     })?
     .ok()?;
     (coverage > 0.0).then(|| sum.map(|s| quantize((s / coverage) as f32, doc.depth)))
+}
+
+/// The sampled Lab document's stored L (0..100), a and b (-128..127), before display conversion
+/// (#19720): the Color Picker keeps a canvas click in a Lab document as these values, so the
+/// colour is not rounded through 8-bit RGB first. The same layers and box as the Eyedropper;
+/// coverage weights the mean, and integer documents round it to their channel precision.
+///
+/// `None` for other documents and for stacks the Lab compositor can't work out on stored values
+/// (they keep the RGB pick).
+pub fn sample_lab_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, size: u32, zoom: Option<f64>, which: SampleLayers) -> Option<[f32; 3]> {
+    if doc.mode != ColorMode::Lab {
+        return None;
+    }
+    let rect = sample_rect_at(x, y, size, zoom, doc.bounds())?;
+    let src = sampled_document(doc, active, which)?;
+    let flat = photocraft_compose::native_lab::flatten_lab(&src, rect, PixelFormat::new(ColorMode::Lab, SampleType::F32, true), false)?;
+    let px = flat.read_region(rect);
+    let mut sum = [0.0f64; 3];
+    let mut coverage = 0.0f64;
+    for p in px.as_chunks::<4>().0 {
+        let a = p[3];
+        if !a.is_finite() || a <= 0.0 || p[..3].iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let weight = f64::from(a.clamp(0.0, 1.0));
+        for (s, v) in sum.iter_mut().zip(&p[..3]) {
+            *s += f64::from(*v) * weight;
+        }
+        coverage += weight;
+    }
+    if coverage <= 0.0 {
+        return None;
+    }
+    let [l, a, b] = sum.map(|s| quantize((s / coverage) as f32, doc.depth));
+    Some([l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0])
 }
 
 #[cfg(test)]

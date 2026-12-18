@@ -17,7 +17,7 @@ fn document() -> Session {
 }
 
 fn star_path(x: f64) -> photocraft_doc::vector::Path {
-    photocraft_vector::shapes::live_path(&LiveShape::Polygon { rect: [x, 20.0, 100.0, 100.0], sides: 5, star_ratio: 0.5, corner_radius: 0.0 })
+    photocraft_vector::shapes::live_path(&LiveShape::Polygon { rect: [x, 20.0, 100.0, 100.0], sides: 5, star_ratio: 0.5, corner_radius: 0.0, fills_box: false })
 }
 
 #[test]

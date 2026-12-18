@@ -74,8 +74,8 @@ fn original_format_real_editor_save_watcher_and_psd_roundtrip() {
     assert!(photo.active().unwrap().doc == before, "preparation must not change the embedded original");
     let file = owned.file.clone();
     let root = owned.root.clone();
-    let mut watcher = native::start_native_test(owned, initial.clone(), editor.to_path_buf(), source.clone()).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    let (mut watcher, first_read) = native::start_native_test(owned, initial.clone(), editor.to_path_buf(), source.clone()).unwrap();
+    first_read.recv_timeout(Duration::from_secs(10)).expect("the watcher handles the initial native working copy");
     assert!(watcher.poll_vector().is_none(), "opening must not accept the regenerated private AI working copy");
     // A small visible edit, ordinary Save to the already-open file, no conversion to SVG.
     run_commands(

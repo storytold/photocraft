@@ -286,7 +286,7 @@ fn dialog(ctx: &egui::Context, pending: &Pending, running: bool) -> HostedParamD
         let title = tr(if svg { "Edit SVG Smart Object" } else { "Edit Vector Smart Object" });
         let dialog = ParamDialog::new(KEY, Label::from(title), params(svg)).values(Bind::bound(fields));
         if running {
-            dialog.extra_buttons(vec![(STOP_SYNC.to_owned(), FooterButton::new(tr("Stop syncing this Smart Object"), DialogRole::Other))])
+            dialog.extra_buttons(vec![(STOP_SYNC.to_owned(), FooterButton::new(tr("Stop syncing this Smart Object"), DialogRole::Other).stays_open(true))])
         } else {
             dialog
         }
