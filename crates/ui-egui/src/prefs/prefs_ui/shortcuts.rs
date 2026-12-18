@@ -49,7 +49,7 @@ const KYS_FORMAT: &str = "kys";
 
 /// The Shortcuts For category of the commands in the application's own menus.
 pub(crate) const MENU_AREA: &str = "shortcutsFor.applicationMenus";
-/// The Shortcuts For category of the commands that show and hide the panels.
+/// The Shortcuts For category of commands in panel flyout menus.
 pub(crate) const PANEL_AREA: &str = "shortcutsFor.panelMenus";
 /// The Shortcuts For category of the toolbar tools.
 pub(crate) const TOOL_AREA: &str = "shortcutsFor.tools";
@@ -60,11 +60,6 @@ pub(crate) const TASKSPACES_AREA: &str = "shortcutsFor.taskspaces";
 fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
-
-/// The commands of the panels' own flyout menus: PhotoCraft has no rows for them yet (#25169 brings the flyout
-/// rows), so that category is empty. The panel toggles and the commands that open a workspace stay under
-/// Application Menus, in the menu that lists them.
-const PANEL_ROWS: [&str; 0] = [];
 
 /// Whether the catalog placed this command in a panel flyout.
 fn is_panel(b: &craft::keymap::CommandDef) -> bool {
@@ -509,6 +504,14 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
     // same workspace's keys (#25170).
     rows.extend(keymap_defs::taskspace_defs());
+    // Panel rows come from several catalogs. Group them by panel title while retaining the order within
+    // each panel and the original order of all other commands.
+    if hide_unsaved_converts {
+        rows.sort_by_cached_key(|row| {
+            let panel = (category_of(row) == PANEL_AREA).then(|| row.paths.first().and_then(|path| path.first()).cloned()).flatten();
+            (panel.is_some(), panel)
+        });
+    }
     Keymap::new(rows, keymap_defs::taskspace_scopes(Scopes::new()), platform)
         .with_reserved(reserved::system(platform))
         .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
