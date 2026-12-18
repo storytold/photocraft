@@ -893,6 +893,11 @@ fn creating_selection(tools: &CanvasTools, tool: Tool, mods: Mods) -> bool {
     }
 }
 
+/// Whether an open popup or modal keeps the canvas behind it from scrolling on hover, as in the tool host.
+fn overlay_blocks_hover(ctx: &egui::Context) -> bool {
+    !craft::ui::runtime::overlay::open_popups(ctx).is_empty() || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::AnyModal)
+}
+
 /// Runs the tool host for the canvas `host` on the canvas's tool input `out`, in the canvas's body after its controls
 /// (`shown` is what they reported) and before its picture, and applies what it reports: the view a tool or the
 /// autoscroll moved (in the response's `view`), the Scroll All Windows follow, and each family's drain, which feeds
@@ -957,7 +962,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         (response, selected.autoscrolls_on_hover())
     });
     // #23923: the scroll bars take the hover, so over them the host scrolls nothing; the tool's outline still wants it.
-    if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() {
+    // An open popup or modal stops it, as it stops the host's own hover scroll.
+    if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() && !overlay_blocks_hover(&ctx) {
         let (pos, down, focused, dt) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.any_down(), input.focused, input.stable_dt));
         if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused) {
             let band = Env::of(ui).tokens.tokens().size.hit.edge;
