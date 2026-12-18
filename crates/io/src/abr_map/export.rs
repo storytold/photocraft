@@ -55,12 +55,20 @@ pub struct AbrWriter {
 
 impl AbrWriter {
     /// Adds `preset` in the file's folder `folder` (outermost first; empty = top level). Its
-    /// stored bitmaps must be loaded: a preview in place of a tip is refused, not written.
+    /// stored bitmaps must be loaded: a preview in place of a tip is refused, not written. A
+    /// preset that is refused leaves the writer as it was, so other presets can still be added.
     pub fn add(&mut self, preset: &BrushPreset, folder: Vec<String>) -> Result<(), String> {
         if self.presets.len() >= abr::MAX_BRUSHES {
             return Err(format!("an .abr file holds at most {} brushes", abr::MAX_BRUSHES));
         }
-        let descriptor = self.preset(preset).map_err(|e| format!("\"{}\": {e}", preset.name))?;
+        let mark = (self.samples.len(), self.patterns.len(), self.decoded);
+        let descriptor = match self.preset(preset) {
+            Ok(descriptor) => descriptor,
+            Err(e) => {
+                self.roll_back(mark);
+                return Err(format!("\"{}\": {e}", preset.name));
+            }
+        };
         for what in unsupported(preset) {
             self.dropped.entry(what).or_default().push(preset.name.clone());
         }
@@ -70,6 +78,17 @@ impl AbrWriter {
         self.presets.push(descriptor);
         self.folders.push(folder);
         Ok(())
+    }
+
+    /// Removes the bitmaps added since `mark`, and their bytes from the budget.
+    fn roll_back(&mut self, (samples, patterns, decoded): (usize, usize, usize)) {
+        for sample in self.samples.drain(samples..) {
+            self.sample_ids.remove(&sample.id);
+        }
+        for pattern in self.patterns.drain(patterns..) {
+            self.pattern_names.remove(&pattern.id);
+        }
+        self.decoded = decoded;
     }
 
     /// The finished file.
@@ -227,12 +246,13 @@ impl AbrWriter {
         }
         let (depth, data) = encode(tile);
         let id = tile_id(tile, &data);
-        if self.sample_ids.insert(id.clone()) {
+        if !self.sample_ids.contains(&id) {
             // A reader skips the tips past its limit, and the brushes that use them.
             if self.samples.len() >= abr::MAX_BRUSHES {
                 return Err(format!("an .abr file holds at most {} brush tips: export fewer brushes at a time", abr::MAX_BRUSHES));
             }
             self.charge(data.len())?;
+            self.sample_ids.insert(id.clone());
             self.samples.push(AbrSample { id: id.clone(), width: tile.width, height: tile.height, depth, data });
         }
         Ok(Descriptor::new("sampledBrush").with("Nm  ", text("Sampled Tip")).with("sampledData", text(&id)))
@@ -240,10 +260,11 @@ impl AbrWriter {
 
     /// Counts `bytes` more of decoded bitmaps; a file past the cap would not open again.
     fn charge(&mut self, bytes: usize) -> Result<(), String> {
-        self.decoded = self.decoded.saturating_add(bytes);
-        if self.decoded > abr::MAX_TOTAL_BYTES {
+        let decoded = self.decoded.saturating_add(bytes);
+        if decoded > abr::MAX_TOTAL_BYTES {
             return Err("the brush tips and textures are too large for one file: export fewer brushes at a time".into());
         }
+        self.decoded = decoded;
         Ok(())
     }
 

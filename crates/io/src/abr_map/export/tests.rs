@@ -290,6 +290,24 @@ fn more_tips_than_a_reader_keeps_are_refused() {
     assert!(e.contains("\"One more\"") && e.contains("brush tips"), "{e}");
 }
 
+/// A preset refused partway leaves nothing behind: its first tip is not kept, a tip it never stored
+/// is not taken as stored, and its bytes don't count against the presets added after it.
+#[test]
+fn a_refused_preset_leaves_the_writer_as_it_was() {
+    let (small, big) = (tile(4, 4, 1), tile(64, 64, 2));
+    let tip = |t: &GrayTile| TipShape::Sampled(t.clone());
+    let both = BrushSettings { tip: tip(&small).into(), dual_brush: DualBrush { enabled: true, tip: tip(&big), ..Default::default() }, ..Default::default() };
+    // Room for the small tip, not for both.
+    let mut w = AbrWriter { decoded: abr::MAX_TOTAL_BYTES - 100, ..Default::default() };
+    assert!(w.add(&preset("Both", both), Vec::new()).is_err());
+    assert!(w.add(&preset("Big", BrushSettings { tip: tip(&big).into(), ..Default::default() }), Vec::new()).is_err());
+    w.add(&preset("Small", BrushSettings { tip: tip(&small).into(), ..Default::default() }), Vec::new()).unwrap();
+    let out = w.finish().unwrap();
+    let back = read_abr(&out.bytes, "g").unwrap();
+    assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+    assert_eq!(back.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Small"]);
+}
+
 /// A stored tip whose bitmap isn't loaded holds only a small preview, which must never be written as
 /// the brush's tip.
 #[test]
