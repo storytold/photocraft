@@ -605,6 +605,47 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+pub(crate) const LEVELS_ID: &str = "image.adjustments.levels";
+
+pub(crate) fn levels_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, LEVELS_ID, Value::Null);
+    levels_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Check the addressed layer, which can differ from the active one. Masks and channels
+/// have their own pixels and keep their usual preconditions.
+pub(crate) fn levels_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => return None,
+        Target::Alpha(_) | Target::QuickMask => return Some(has_adjustable(s)),
+        Target::Pixels if matches!(crate::color_channels::target(s, p), Ok(Some(_))) => return Some(has_adjustable(s)),
+        Target::Pixels => {}
+    }
+    let d = s.active()?;
+    let layer = crate::commands::layer_param(s, p).ok();
+    if layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+        return Some(Err("The command \"Levels\" is not currently available.".into()));
+    }
+    Some(adjustable_layer_ok(s, layer))
+}
+
+/// Test for empty pixels only when applying Levels, before recording a history state.
+pub(crate) fn levels_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, doc.bounds())?
+    {
+        return Err(EngineError::Other("Could not complete the Levels command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
@@ -1405,3 +1446,7 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+#[path = "levels_refusals_tests.rs"]
+mod levels_refusals_tests;

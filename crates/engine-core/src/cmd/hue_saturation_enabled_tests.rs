@@ -166,11 +166,11 @@ fn locked_pixels_stay_refused() {
 
 #[test]
 fn the_other_adjustments_keep_todays_behaviour() {
-    // This item changes Hue/Saturation only: Levels still runs on a hidden layer, and Brightness/
-    // Contrast in Grayscale (its refusal of a hidden layer is #14359's).
+    // Levels also refuses a hidden pixel layer (#25749). Curves keeps its own checks.
     let mut s = doc();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
-    assert!(s.is_enabled("image.adjustments.levels"));
+    assert!(!s.is_enabled("image.adjustments.levels"));
+    assert!(s.is_enabled("image.adjustments.curves"));
     let mut s = doc();
     s.execute("image.mode.grayscale", json!({})).unwrap();
     assert!(s.is_enabled("image.adjustments.brightnessContrast"));
