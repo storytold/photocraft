@@ -72,6 +72,9 @@ struct EffectState<'a> {
     l: Slot,
     clip: Rect,
     sb: Rect,
+    /// The frame a gradient stroke with Align with Layer off spans: the layer's effects frame as
+    /// the CPU lays it out (`photocraft_compose::effects_frame`, the canvas for a reveal-all group).
+    unaligned: Rect,
     /// The Gradient Overlay box (`photocraft_compose::gradient_overlay_frame_in`).
     gb: Rect,
     anchor: (f64, f64),
@@ -98,10 +101,6 @@ pub const F_OUTLINE: u32 = 131072;
 /// Shape layer (outside strokes never show inside it, but for the part of an edge pixel the
 /// outline's estimated coverage leaves).
 pub const F_VECTOR: u32 = 64;
-
-/// Outside stroke on an unfilled shape: fill beneath its edge pixels, their coverage estimated
-/// (`effects::estimates_edge`).
-pub const F_ESTIMATE_EDGE: u32 = 33_554_432;
 
 /// Merge onto an opaque clipping base, keeping its alpha.
 pub const F_ATOP: u32 = 128;
@@ -219,7 +218,7 @@ pub const INIT_VSTROKE: i32 = 4;
 /// A's colour with alpha `opacity` × A's alpha relative to B's.
 pub const INIT_RELATIVE: i32 = 5;
 
-/// Outside-stroke coverage seed: (0, A's alpha).
+/// Outside-stroke coverage seed: (0, A's alpha, estimated edge coverage or 1).
 pub const INIT_COVER: i32 = 6;
 
 /// A with its alpha joined with the effect shape (the map).
@@ -1202,18 +1201,21 @@ impl<'a> Planner<'a> {
         if has_effects(layer) {
             return self.effects_hiding(layer, &[], base, true);
         }
-        let (content, opacity) = if photocraft_compose::split_layer_fill(layer)
+        let (content, opacity, fill) = if photocraft_compose::split_layer_fill(layer)
             && let Some(content) = self.stroked_shape(layer, &[], None)?
         {
-            (content, layer.opacity)
+            // Its content already has Fill merged in.
+            (content, layer.opacity, 1.0)
         } else {
-            (self.content(layer)?, opacity)
+            let (opacity, fill) = adjustment_fill(layer, opacity);
+            (self.content(layer)?, opacity, fill)
         };
         let mut p = Pass::new(Kernel::Atop, 0);
         p.a = Some(base);
         p.b = Some(content);
         p.mode = layer.blend;
-        p.opacity = opacity;
+        // Fill stays inside the special eight's blend, as for a layer that isn't clipped (#15696).
+        (p.opacity, p.fill) = (opacity, fill);
         p.flags = gamma_flag(layer);
         p.extra[3] = photocraft_compose::text_gamma(layer);
         Ok(self.emit(p))
@@ -1221,6 +1223,10 @@ impl<'a> Planner<'a> {
 
     /// adjust::apply_with on a slot (consumes it).
     fn adjust(&mut self, adj: &Adjustment, src: Slot) -> Result<Slot, Unsupported> {
+        // The RAW Develop pipeline has no kernel here (#1755).
+        if matches!(adj, Adjustment::RawDevelop { .. }) {
+            return Err(Unsupported("RAW Develop adjustment (evaluated on the CPU)".into()));
+        }
         if !adjustment_on_gpu(adj, self.cx.mode) {
             return Err(Unsupported(format!("{} on CMYK/Lab channels (evaluated on the CPU)", adj.label())));
         }
@@ -1421,6 +1427,7 @@ impl<'a> Planner<'a> {
             l: lay_src,
             clip,
             sb,
+            unaligned: photocraft_compose::effects_frame(layer, canvas),
             gb,
             anchor,
             outline,
@@ -1656,13 +1663,21 @@ impl<'a> Planner<'a> {
         work.l = l;
     }
 
+    /// The frame stroke `st` is painted in: an aligned gradient's own extent, an unaligned one's
+    /// effects frame, as the CPU compositor lays them out.
+    fn stroke_frame(&self, work: &EffectState<'a>, st: &photocraft_doc::StrokeFx) -> Rect {
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
+            return work.unaligned;
+        }
+        self.fx.get(work.fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(work.sb)
+    }
+
     fn effect_inside_strokes(&mut self, work: &mut EffectState<'a>) {
         let rev = work.rev.clone();
         let fx = work.fx;
         let content = work.content;
         let mut l = work.l;
         let clip = work.clip;
-        let sb = work.sb;
         let anchor = work.anchor;
         let map = |item: usize, map: usize| MapRef { fx, item, map };
         // Inside stroke parts are painted over the layer (bottom instance first).
@@ -1670,8 +1685,8 @@ impl<'a> Planner<'a> {
             if let Effect::Stroke(st) = e {
                 let (in_w, _) = stroke_widths(st);
                 if in_w > 0.0 {
-                    let paint = self.fx_paint(&st.paint, anchor);
-                    let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
+                    let paint = self.stroke_paint(st, anchor);
+                    let frame = self.stroke_frame(work, st);
                     l = self.paint(
                         l,
                         content,
@@ -1753,21 +1768,21 @@ impl<'a> Planner<'a> {
             .filter(|(_, st)| stroke_widths(st).1 > 0.0)
             .collect();
         if !outs.is_empty() {
-            // The layer's alpha rides along the coverage: `effects::outline_share`, the stroke's
-            // share beneath a partly covering layer (fill < 100 %) and under the edge pixels of
-            // a shape's estimated outline. The stroke pass reads it unconditionally, so a shape
-            // layer whose only effect is an outside stroke now pays this one init pass too.
+            // Seed the layer alpha and any edge estimate once for all outside strokes.
+            // The shape map includes neighbours across chunks and the apron of a paged effect.
+            let mut seed = Pass::new(Kernel::FxInit, 0);
+            seed.a = Some(self.retain(l));
+            seed.adjust_kind = INIT_COVER;
+            seed.clip = Some(clip);
+            if estimate_edge {
+                seed.map = Some(map(SHAPE_MAP, 0));
+            }
             let mut acc: Option<Slot> = None;
-            let ll = self.retain(l);
-            let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
+            let mut cover = Some(self.emit(seed));
             for (n, &(i, st)) in outs.iter().enumerate() {
-                let paint = self.fx_paint(&st.paint, anchor);
-                let flags = F_STROKE_OUT
-                    | if vector_shape { F_VECTOR } else { 0 }
-                    | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
-                    | if outline { F_OUTLINE } else { 0 }
-                    | if n == 0 { F_FIRST } else { 0 };
-                let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
+                let paint = self.stroke_paint(st, anchor);
+                let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
+                let frame = self.stroke_frame(work, st);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);
                 if matches!(paint, Paint::None) {
@@ -1912,6 +1927,19 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// A stroke's paint: [`Self::fx_paint`] with the stroke's own fill settings (#16766), a gradient's Dither and a
+    /// pattern's Link with Layer and phase, as `effects` paints them.
+    fn stroke_paint(&self, st: &'a photocraft_doc::StrokeFx, anchor: (f64, f64)) -> Paint<'a> {
+        match &st.paint {
+            FxPaint::Gradient(g) => Paint::Gradient(g, st.fill.dither),
+            FxPaint::Pattern { name, id, scale } => match photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) {
+                Some(pat) => Paint::Pattern(pat, placement(anchor, st.fill.link, st.fill.phase, *scale, 0.0)),
+                None => Paint::None,
+            },
+            p => self.fx_paint(p, anchor),
+        }
+    }
+
     /// A glow's paint; `jitter` is the glow's measured Jitter (`effects::measured_glow_jitter`) and
     /// `inner` makes the gradient colour the whole shape.
     fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
@@ -2029,7 +2057,8 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// Adjustment Fill belongs inside the special blend modes; other modes use it as coverage.
+/// Fill of an adjustment or a clipped layer belongs inside the special blend modes; other modes
+/// use it as coverage.
 fn adjustment_fill(layer: &Layer, opacity: f32) -> (f32, f32) {
     if layer.fill_opacity < 1.0 && photocraft_compose::psblend::fill_is_special(layer.blend) { (layer.opacity, layer.fill_opacity) } else { (opacity, 1.0) }
 }

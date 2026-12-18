@@ -297,9 +297,10 @@ pub fn search_radius(width: u32, height: u32) -> f32 {
     (width.min(height) / 8).min(limit) as f32
 }
 
-// A warm, weak red can be nearer than the pupil. Keep saturated reds and orange in the pupil mask.
+// A warm, weak red can be nearer than the pupil. A dim pupil can have a small absolute
+// gap too, but red at least twice as strong as green still belongs in the pupil mask.
 fn skin_tone(p: [f32; 4]) -> bool {
-    p[1] > p[2] && p[0] - p[1] <= 0.25
+    p[1] > p[2] && p[0] - p[1] <= 0.25 && p[1] > 0.5 * p[0]
 }
 
 /// On plain skin the reference gently removes chroma around the click, regardless of the sliders.

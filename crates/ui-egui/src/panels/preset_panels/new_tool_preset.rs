@@ -1,8 +1,9 @@
 //! The Tool Presets panel's New button (#17816): a name dialog instead of an immediate preset.
 //!
 //! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <size> <n>` for the brush tools; `n` is
-//! the first free number), and, for the tools that stroke with a brush, Include Color, ticked. OK runs `tool.presets.new`
-//! with that name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
+//! the first free number), and, for the tools that stroke with a brush, Include Color, initially ticked. The Brush
+//! dialog remembers the last successfully saved choice for this app session. OK runs `tool.presets.new` with the
+//! chosen name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
 //! New Brush dialog, No goes on to this one, Cancel stops. A ticked "Don't show again" is kept on No and from then on
 //! the question is skipped as if answered No.
 //!
@@ -20,6 +21,16 @@ use super::{run, tool_presets};
 use crate::PhotocraftApp;
 use crate::dialogs::{alerts, params};
 use crate::state::Tool;
+
+// Temporary egui data belongs to the app context and is never serialized.
+// A fixed salt under the null id: the same key on every call, so the stored value is found again.
+fn include_color_id() -> egui::Id {
+    egui::Id::NULL.with("new_tool_preset.include_color")
+}
+
+fn include_color(app: &PhotocraftApp) -> bool {
+    app.ctx().data(|data| data.get_temp::<bool>(include_color_id())).unwrap_or(true)
+}
 
 /// The key of the dialog.
 pub const KEY: &str = "toolPresets.new";
@@ -146,13 +157,14 @@ pub(crate) fn open(app: &mut PhotocraftApp, tool: Tool) -> Result<DialogId, Stri
     let suggested = default_name(app, tool);
     let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     let with_color = brush_tool(tool);
+    let initial_color = tool != Tool::Brush || include_color(app);
     Ok(params::open_param_unsaved(app, KEY, DialogFields::new(), json!({"tool": tool.id()}), move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.clone() };
         let why = problem(&names, &typed);
         let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME)];
         if with_color {
-            rows.push(Param::new("includeColor", tl!("Include Color"), ParamKind::bool(true)));
+            rows.push(Param::new("includeColor", tl!("Include Color"), ParamKind::bool(initial_color)));
         }
         let mut dialog = ParamDialog::command(KEY, tl!("New Tool Preset"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
@@ -201,11 +213,19 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
     let mut p = tool_presets::new_params(app, tool);
     p["name"] = json!(name(f));
-    if brush_tool(tool) {
-        p["includeColor"] = Value::Bool(f.bool("includeColor").unwrap_or(false));
+    let color = brush_tool(tool).then(|| f.bool("includeColor").unwrap_or(false));
+    if let Some(color) = color {
+        p["includeColor"] = Value::Bool(color);
     }
     if let Some(reply) = run(app, "tool.presets.new", p) {
+        if let Some(color) = color.filter(|_| tool == Tool::Brush) {
+            app.ctx().data_mut(|data| data.insert_temp(include_color_id(), color));
+        }
         let added = reply.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         app.ui.presets_ui.selected.insert(super::super::preset_browser::TOOL_PRESETS.id.into(), added);
     }
 }
+
+#[cfg(test)]
+#[path = "new_tool_preset_include_color_tests.rs"]
+mod include_color_tests;

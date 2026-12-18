@@ -386,6 +386,18 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+/// Round Corners' radius has no default in the command (it is required), but its dialog opens at 10 px, not at the
+/// range's 1 px minimum where the first preview shows almost no rounding (#9820).
+#[test]
+fn round_corners_dialog_opens_at_ten_pixels() {
+    const CMD: &str = "shape.roundCorners";
+    let mut app = new_app();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    let radius = rows.iter().find(|row| row.key == "radius").expect("a radius row");
+    assert!(matches!(radius.kind, ParamKind::Range { default, .. } if default == 10.0), "the radius row opens at 10 px: {:?}", radius.kind);
+}
+
 #[test]
 fn convert_to_shape_dialog_only_offers_tolerance() {
     const CMD: &str = "select.convertToShape";

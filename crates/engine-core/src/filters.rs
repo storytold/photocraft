@@ -87,6 +87,17 @@ pub(crate) const LENS_BLUR_CHANNEL_ON_SMART: &str = "Lens Blur can't read an alp
 /// (Photoshop dialog units). Stored smart filters and previews retain their tolerant decoding;
 /// new command invocations pass through `validate_params` before any document changes.
 pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
+    plain_params(id, p).or_else(|| crate::filters_ext::params_for(id, p))
+}
+
+/// Whether `id` is one of the plain filters of [`specs`], whose precondition is
+/// [`has_filterable_layer`].
+pub(crate) fn is_plain_filter(id: &str) -> bool {
+    plain_params(id, &Value::Null).is_some()
+}
+
+/// [`params_for`] for the plain filters of [`specs`].
+fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
     if let Some((_, fp)) = preset(id) {
         return Some(fp);
     }
@@ -179,7 +190,7 @@ pub fn params_for(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.distort.polarCoordinates" => FilterParams::PolarCoordinates {
             mode: if s(p, "mode", "rectangularToPolar") == "polarToRectangular" { PolarMode::PolarToRectangular } else { PolarMode::RectangularToPolar },
         },
-        _ => return crate::filters_ext::params_for(id, p),
+        _ => return None,
     })
 }
 
@@ -283,6 +294,13 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    pixel_layer_filterable(s)
+}
+
+/// [`has_filterable_layer`] for a filter on the active layer's pixels, whatever the Channels panel
+/// targets: a call that names the layer's pixels while the panel targets a channel is judged on
+/// the layer (`channel_cmds::mask_target_enabled`, #17243).
+pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), String> {
     if let Some(why) = crate::ink_background_refusal(s) {
         return Err(why.into());
     }
@@ -290,16 +308,19 @@ pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), Strin
     let id = d.active_layer.ok_or("no active layer")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
     match &l.content {
+        // A filter would change only the variation showing, and picking another one would lose
+        // it: a generative layer is rasterized first, as for painting (#17243).
+        LayerContent::Raster(_) if l.generative.is_some() => Err(crate::generative_cmds::PAINT_REFUSAL.into()),
         LayerContent::Raster(_) => Ok(()),
         LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
         other => Err(format!("filters need a pixel layer (active layer is {} {} layer)", other.article(), other.kind_name())),
     }
 }
 
-/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type or fill layer the filter can't
-/// run on is rasterized first (its `layer.rasterize.*` command), then filtered, as the reference
-/// application's Rasterize answer does. Both are their own history steps and journal entries, so a
-/// recorded action replays them as two steps. A filter refused right after the rasterize step
+/// A filter's `"rasterize"` param (#8490): with `true`, a shape, type, fill or generative layer
+/// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
+/// as the reference application's Rasterize answer does. Both are their own history steps and
+/// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
 /// before anything is rasterized.
@@ -386,10 +407,13 @@ fn runs_on_layer(s: &mut Session, id: &str, params: &Value, layer: photocraft_do
     ok
 }
 
-/// The command that rasterizes the layer a filter call targets, when it is a shape, type or fill layer.
+/// The command that rasterizes the layer a filter call targets, when it is a shape, type, fill or
+/// generative layer.
 fn rasterize_command(s: &Session, params: &Value) -> Option<(&'static str, photocraft_doc::LayerId)> {
     let layer = crate::commands::layer_param(s, params).ok()?;
-    let command = match &s.active()?.doc.layer(layer)?.content {
+    let l = s.active()?.doc.layer(layer)?;
+    let command = match &l.content {
+        LayerContent::Raster(_) if l.generative.is_some() => "layer.rasterize.layer",
         LayerContent::Shape(_) => "layer.rasterize.shape",
         LayerContent::Text(_) => "layer.rasterize.type",
         LayerContent::Fill(_) => "layer.rasterize.fillContent",
@@ -424,6 +448,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
+    // names and whatever the Channels panel targets: the precondition judges the active layer, and
+    // the filter would change only the variation showing, which picking another one would lose.
+    // Its mask, an alpha channel or the Quick Mask are filtered as on any layer.
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
+    {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();

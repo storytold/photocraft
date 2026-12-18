@@ -169,6 +169,7 @@ impl PhotocraftApp {
             run_depth: 0,
             paused_playbacks: Default::default(),
             type_layout: None,
+            recorded_type_edit: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,
@@ -245,6 +246,7 @@ impl PhotocraftApp {
             updates_rt: Default::default(),
             discard: None,
             close_request_active: None,
+            save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -261,6 +263,7 @@ impl PhotocraftApp {
             tip_cell: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
+            guide_dragging: false,
             doc_queries: Default::default(),
             workspaces: Default::default(),
             // Off until `prefs_ui::load` sets the saved interval.

@@ -438,7 +438,7 @@ fn convert_to_smart_object_refuses_to_nest_a_smart_object_with_open_contents() {
     assert!(err.contains(SMART_CONTENTS_OPEN), "{err}");
     assert!(s.active().unwrap().doc.layer(inner).is_some(), "the smart object stays where it was");
     assert_eq!(s.active().unwrap().history.entries().len(), steps, "no history step");
-    assert!(commit_child(&mut s, child).unwrap(), "the open contents still save into it");
+    assert!(commit_child(&mut s, child).unwrap().is_some(), "the open contents still save into it");
 }
 
 #[test]

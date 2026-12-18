@@ -5,6 +5,7 @@ use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
@@ -50,6 +51,9 @@ mod toolbar_rich_tooltips_tests;
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
+#[path = "toolbar_short_window_tests.rs"]
+mod toolbar_short_window_tests;
+#[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
 
@@ -78,7 +82,7 @@ pub(crate) const TOOL_SECTIONS: &[&[&[Tool]]] = &[
         &[Tool::CloneStamp, Tool::PatternStamp],
         &[Tool::HistoryBrush, Tool::ArtHistoryBrush],
         &[Tool::Eraser, Tool::BackgroundEraser, Tool::MagicEraser],
-        &[Tool::Gradient, Tool::PaintBucket],
+        &[Tool::Gradient, Tool::PaintBucket, Tool::OutlineFill],
         &[Tool::Blur, Tool::Sharpen, Tool::Smudge],
         &[Tool::AdjustmentBrush],
         &[Tool::Dodge, Tool::Burn, Tool::Sponge],
@@ -440,25 +444,62 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
     thread_local! {
         static LAST: std::cell::RefCell<Option<(MeasureKey, f32)>> = const { std::cell::RefCell::new(None) };
     }
-    let slots = app.toolbar_slots.get(&app.session.prefs);
-    let opens = FLYOUTS_OPEN;
-    let env = craft::ui::runtime::env::Env::of(ui);
-    let room = ui.available_size();
-    let key = MeasureKey {
-        width: width.to_bits(),
-        room: [room.x.to_bits(), room.y.to_bits()],
-        slots: std::sync::Arc::clone(&slots),
-        opens,
-        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
-        rtl: env.direction.is_rtl(),
-        tokens: std::sync::Arc::clone(&env.tokens),
-    };
+    let key = measure_key(app, ui, width);
     if let Some(height) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, height)| *height)) {
         return height;
     }
     let height = measure_now(app, ui, width);
     LAST.with(|last| *last.borrow_mut() = Some((key, height)));
     height
+}
+
+/// What the rail's height laid out `width` wide in `ui` depends on ([`MeasureKey`]).
+fn measure_key(app: &PhotocraftApp, ui: &egui::Ui, width: f32) -> MeasureKey {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let room = ui.available_size();
+    MeasureKey {
+        width: width.to_bits(),
+        room: [room.x.to_bits(), room.y.to_bits()],
+        slots: app.toolbar_slots.get(&app.session.prefs),
+        opens: FLYOUTS_OPEN,
+        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
+        rtl: env.direction.is_rtl(),
+        tokens: std::sync::Arc::clone(&env.tokens),
+    }
+}
+
+/// What [`fit_steps`] depends on: what the rail's height depends on, measured in the toolbar's group, and the column's
+/// own steps.
+type FitKey = (MeasureKey, u16);
+
+/// The tool columns the docked toolbar shows in a group `room` tall, when its column's own width is `steps` columns
+/// (#13426): `None` while the rail with its footer fits `room` at that width, else the fewest more columns at which
+/// it fits, or every column when none does. `None` also when the column already has every column, where there is
+/// nothing more to add. The column keeps its own steps in the workspace, so the toolbar goes back to the width the
+/// user chose once the window is tall enough again.
+///
+/// The answer is kept with what it depends on (the room, the steps and what the rail's height depends on) and found
+/// again only when one of them changes: finding it measures the rail at each width it tries.
+pub(crate) fn fit_steps(app: &mut PhotocraftApp, ui: &egui::Ui, room: f32, steps: u16) -> Option<u16> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(FitKey, Option<u16>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let key = (measure_key(app, ui, room), steps);
+    if let Some(fit) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, fit)| *fit)) {
+        return fit;
+    }
+    let grid = DockGrid::rail(cells(app)).resolved(&DockSizes::of(ui.ctx()));
+    let fit = if grid.valid() {
+        let steps = grid.clamp(steps);
+        let mut height = |width: f32| measure_now(app, ui, width);
+        // The slack the dock allows a stepped column's content: the rounding of laid-out sizes.
+        let fits = height(grid.width(steps)) <= room + 0.5;
+        if fits { None } else { Some(grid.steps_above_for_height(steps, room, height)).filter(|to| *to > steps) }
+    } else {
+        None
+    };
+    LAST.with(|last| *last.borrow_mut() = Some((key, fit)));
+    fit
 }
 
 /// [`measure`] without the kept height: a measuring run of the rail.
