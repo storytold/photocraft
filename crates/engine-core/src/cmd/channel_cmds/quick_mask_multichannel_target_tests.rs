@@ -69,7 +69,7 @@ fn retargeting_the_composite_in_quick_mask_keeps_quick_mask_active_and_restores_
     s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
     let saved_ink = view(&s).target;
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("channel.target.composite", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     assert!(s.active().unwrap().doc.quick_mask.is_some());
     assert_eq!(view(&s).target, ChannelTarget::Composite);
     assert!(!view(&s).all_inks, "Quick Mask targeting never promotes to all inks");
@@ -80,9 +80,11 @@ fn retargeting_the_composite_in_quick_mask_keeps_quick_mask_active_and_restores_
 #[test]
 fn composite_shortcut_restores_composite_without_a_composite_row() {
     let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
     s.execute("channel.target.composite", json!({})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
-    assert!(!view(&s).all_inks);
+    let view = view(&s);
+    assert!(view.all_inks);
+    assert_eq!(view.alpha_visible, [true; 3]);
 }
 
 #[test]
