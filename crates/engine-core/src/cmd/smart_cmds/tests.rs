@@ -403,6 +403,129 @@ fn pattern_fill_converts_to_editable_smart_object_without_losing_its_pattern() {
 }
 
 #[test]
+fn off_canvas_patterns_keep_their_frame_and_smart_pixels() {
+    for stroke in [false, true] {
+        let mut s = session(8);
+        s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Fill(paint) = st.doc.layer(st.active_layer.unwrap()).unwrap().content.clone() else { panic!("pattern") };
+        s.execute(
+            "shape.create",
+            json!({"kind":"rect", "rect":[10,8,40,24], "fill":"#e53532",
+            "stroke":{"width":4,"align":"inside","color":"#e53532"}}),
+        )
+        .unwrap();
+        s.edit("pattern shape", |doc, active| {
+            let id = active.unwrap();
+            let LayerContent::Shape(mut sh) = doc.layer(id).unwrap().content.clone() else { panic!("shape") };
+            if stroke {
+                sh.fill = None;
+                sh.stroke.as_mut().unwrap().paint = paint.clone();
+            } else {
+                sh.fill = Some(paint.clone());
+                sh.stroke = None;
+            }
+            sh.cache = Some(photocraft_compose::shape_paint::render_shape(doc, &sh, doc.pixel_format(), doc.bounds()));
+            doc.layer_mut(id).unwrap().content = LayerContent::Shape(sh);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.translate", json!({"dx":-20,"dy":0})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let frame = crate::transform_cmds::whole_layer_bounds(&st.doc, layer);
+        assert_eq!(frame, Rect::new(-10, 8, 30, 32), "stroke={stroke}");
+        convert(&mut s);
+        let sm = active_smart(&s);
+        assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), frame, "stroke={stroke}");
+    }
+}
+
+#[test]
+fn off_canvas_shapes_survive_conversion_and_move_back() {
+    let shape = json!({"kind": "rect", "rect": [10, 8, 40, 24], "fill": "#e53532"});
+    let outline = json!({
+        "kind": "rect", "rect": [10, 8, 40, 24], "fill": [0.0, 0.0, 0.0, 0.0],
+        "stroke": {"width": 4, "align": "outside", "color": "#e53532"},
+    });
+    let ellipse = json!({"kind": "ellipse", "rect": [10, 8, 40, 24], "fill": "#e53532"});
+    for (params, dx, dy, group, fill) in [
+        (shape.clone(), 30, 0, false, 1.0),
+        (shape.clone(), -30, 0, false, 1.0),
+        (shape.clone(), 0, 30, false, 1.0),
+        (shape, 70, 0, false, 1.0),
+        (outline.clone(), -30, 0, false, 1.0),
+        (outline, -30, 0, false, 0.5),
+        (ellipse, 30, 0, true, 1.0),
+    ] {
+        let mut s = session(8);
+        s.execute("shape.create", params).unwrap();
+        s.execute("layer.setProps", json!({"fill": fill})).unwrap();
+        if group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        // Convert the same layer fully inside the canvas as the pixel reference.
+        convert(&mut s);
+        let expected = flat(&s);
+        assert!(s.undo());
+        s.execute("layer.translate", json!({"dx": dx, "dy": dy})).unwrap();
+        convert(&mut s);
+        let embedded = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Shape(_))));
+        let cache = embedded.cache.as_ref().unwrap();
+        let bounds = cache.content_bounds();
+        assert_eq!(inner.size, bounds.size(), "the embedded canvas covers the rendered extent");
+        let rebuilt = photocraft_compose::render(&inner, inner.bounds());
+        let placed = photocraft_compose::surface_to_buffer(cache, bounds);
+        assert!(max_diff(&rebuilt.px, &placed.px) <= 1.0 / 255.0, "embedded contents render at the same extent");
+        s.execute("layer.translate", json!({"dx": -dx, "dy": -dy})).unwrap();
+        assert_eq!(max_diff(&flat(&s), &expected), 0.0, "shape at ({dx}, {dy}), grouped: {group}");
+    }
+}
+
+#[test]
+fn hidden_fill_or_group_does_not_expand_the_smart_object_render() {
+    for hide_group in [false, true] {
+        let mut s = session(8);
+        paint(&mut s);
+        let painted = s.active().unwrap().active_layer.unwrap();
+        let expected = flat(&s);
+        // Including this mask in the render would exceed the dense allocation limit.
+        let path = json!({"subpaths": [{"closed": true, "knots": [[24000, 24000], [24010, 24000], [24010, 24010], [24000, 24010]]}]});
+        s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+        if hide_group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let hidden = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+        crate::layer_multi_cmds::set_selection(&mut s, vec![painted, hidden], Some(hidden), None).unwrap();
+        convert(&mut s);
+        assert_eq!(max_diff(&flat(&s), &expected), 0.0);
+        let embedded = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        assert!(!inner.layer(hidden).unwrap().visible);
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Fill(_)) && layer.vector_mask.is_some()));
+    }
+}
+
+#[test]
+fn off_canvas_solid_fill_vector_mask_survives_conversion() {
+    let mut s = session(8);
+    let path = json!({"subpaths": [{"closed": true, "knots": [[10, 8], [50, 8], [50, 32], [10, 32]]}]});
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+    convert(&mut s);
+    let expected = flat(&s);
+    assert!(s.undo());
+    s.execute("layer.translate", json!({"dx": 30, "dy": 0})).unwrap();
+    convert(&mut s);
+    s.execute("layer.translate", json!({"dx": -30, "dy": 0})).unwrap();
+    assert_eq!(max_diff(&flat(&s), &expected), 0.0);
+}
+
+#[test]
 fn empty_layer_cannot_be_converted() {
     let mut s = session(8);
     assert!(s.execute("layer.smartObjects.convertToSmartObject", json!({})).is_err());

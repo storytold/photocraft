@@ -215,13 +215,76 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
     }
 }
 
-fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
+fn subtree_bounds(l: &Layer, canvas: Rect, has_fx: &mut bool) -> Rect {
+    // Keep hidden content in the embedded document without allocating a render for it.
+    if !l.visible {
+        return Rect::EMPTY;
+    }
+    *has_fx |= l.effects.enabled && !l.effects.items.is_empty();
     match &l.content {
-        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        // A filter layer filters the whole canvas beneath it, as an adjustment does.
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
+        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas, has_fx)).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Fill(_) => photocraft_compose::bounded_fill_mask_area(l).map_or(canvas, |bounds| canvas.union(&bounds)),
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
     }
+}
+
+/// Extend only the conversion copy of a shape's cache. Keep the document's gradient frame
+/// and its existing pixels, including imported renders, on the original canvas.
+fn extend_shape_cache(sh: &mut photocraft_doc::ShapeLayer, doc: &Document) -> Result<()> {
+    let (canvas, format) = (doc.bounds(), doc.pixel_format());
+    let Some(reach) = photocraft_compose::shape_render_reach(sh).filter(|reach| !canvas.contains_rect(reach)) else { return Ok(()) };
+    if sh.has_soft_mask() {
+        crate::allocation::check_dense(reach, 16, "rendering a shape for Smart Object conversion")?;
+    }
+    let compiled = photocraft_compose::shape_paint::compile(doc, sh, reach);
+    let Some(bounds) = compiled.bounds().filter(|bounds| !canvas.contains_rect(bounds)) else { return Ok(()) };
+    crate::allocation::check_dense(bounds, 32, "rendering a shape for Smart Object conversion")?;
+    let format = sh.cache.as_ref().map_or(format, Surface::format);
+    let Some(cache) = &mut sh.cache else {
+        sh.cache = Some(compiled.render(format, bounds));
+        return Ok(());
+    };
+    let inside = bounds.intersect(&canvas);
+    let outside = if inside.is_empty() {
+        [bounds, Rect::EMPTY, Rect::EMPTY, Rect::EMPTY]
+    } else {
+        [
+            Rect::new(bounds.x0, bounds.y0, bounds.x1, inside.y0),
+            Rect::new(bounds.x0, inside.y1, bounds.x1, bounds.y1),
+            Rect::new(bounds.x0, inside.y0, inside.x0, inside.y1),
+            Rect::new(inside.x1, inside.y0, bounds.x1, inside.y1),
+        ]
+    };
+    for strip in outside.into_iter().filter(|strip| !strip.is_empty()) {
+        let pixels = compiled.render(format, strip);
+        for (coord, tile) in pixels.tiles() {
+            let tile_rect = coord.rect();
+            if strip.contains_rect(&tile_rect) {
+                cache.put_tiles([(*coord, tile.clone())]);
+            } else {
+                let patch = tile_rect.intersect(&strip);
+                cache.try_write_region(patch, &pixels.try_read_region(patch)?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extend_conversion_shapes(layer: &mut Layer, doc: &Document) -> Result<()> {
+    if !layer.visible {
+        return Ok(());
+    }
+    match &mut layer.content {
+        LayerContent::Shape(sh) => extend_shape_cache(sh, doc)?,
+        LayerContent::Group(group) => {
+            for child in &mut group.children {
+                extend_conversion_shapes(child, doc)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
@@ -285,7 +348,7 @@ fn smart_contents_layer(l: &Layer, background: bool, fold_presentation: bool) ->
 /// fill opacity as [`layer_to_smart`]. Layer opacity, visibility and clipping stay outside
 /// the embedded contents and do not make a convertible layer empty.
 pub fn layer_has_smart_content(doc: &Document, l: &Layer) -> Result<bool> {
-    let (_, region, buf) = render_smart_contents(doc, &l.name, vec![smart_contents_layer(l, doc.is_background(l.id), false)]);
+    let (_, region, buf) = render_smart_contents(doc, &l.name, vec![smart_contents_layer(l, doc.is_background(l.id), false)])?;
     // The compositor refuses an oversized render with an empty-rect buffer. Keep the
     // conversion's error in that case rather than treating an unrendered layer as empty.
     if buf.rect != region {
@@ -311,7 +374,7 @@ fn single_layer_to_smart(doc: &Document, l: &Layer, fold_presentation: bool, bui
     Ok(out)
 }
 
-fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Document, Rect, photocraft_compose::Buffer) {
+fn render_smart_contents(doc: &Document, name: &str, mut layers: Vec<Layer>) -> Result<(Document, Rect, photocraft_compose::Buffer)> {
     let canvas = doc.bounds();
     let mut sub = Document::new(format!("{name}.pcraft"), doc.size, doc.mode, doc.depth);
     sub.resolution_dpi = doc.resolution_dpi;
@@ -324,12 +387,16 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
         // Nested PSD placed layers find their embedded files here.
         sub.metadata.psd_global_blocks = doc.metadata.psd_global_blocks.clone();
     }
-    let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
-    let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let cmyk = photocraft_compose::cmyk_space(doc);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, doc)))?;
+    let mut has_fx = false;
+    let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
+    let region = bounds.inflate(if has_fx { 256 } else { 0 });
+    crate::allocation::check_dense(region, 16, "converting to a Smart Object")?;
     sub.layers = layers.into();
 
     let buf = photocraft_compose::render(&sub, region);
-    (sub, region, buf)
+    Ok((sub, region, buf))
 }
 
 /// Builds a smart-object layer named `name` whose nested document holds `layers` (bottom to top)
@@ -337,7 +404,7 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
 /// nested document is cropped to the rendered bounds and the cache is the exact composite (the
 /// same as the layers inside a pass-through group). The smart layer is visible, opaque and Normal.
 pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result<Layer> {
-    let (mut sub, region, buf) = render_smart_contents(doc, name, layers);
+    let (mut sub, region, buf) = render_smart_contents(doc, name, layers)?;
     let mut b = alpha_bounds(&buf, region);
     if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
         // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
