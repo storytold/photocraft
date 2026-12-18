@@ -169,3 +169,42 @@ fn import_csh_documents_path_and_data() {
     assert!(schema.has_key("data"), "{}", spec.params);
     assert!(schema.has_key("group"), "{}", spec.params);
 }
+
+/// A sized array (`int[4]`, `str[2]`, …) is exactly that many values of that type, whatever the
+/// length and element type are — not just Custom's `int[25]` kernel, and not any array at all.
+#[test]
+fn sized_arrays_require_exactly_the_documented_length() {
+    let p = parse(r#"{"ints":int[4],"empty":int[0],"opt":int[4]?}"#);
+    let ok = |k: &str, v: serde_json::Value| p.param(k).unwrap().accepts(&v);
+    assert!(ok("ints", json!([1, -2, 3, 4])));
+    // Whole-number floats are integers, as they are for a scalar `int`.
+    assert!(ok("ints", json!([1.0, -2.0, 3.0, 4.0])));
+    for v in [json!([]), json!([1, 2, 3]), json!([1, 2, 3, 4, 5]), json!(1), json!("1234"), json!({"0": 1}), json!(null)] {
+        assert!(!ok("ints", v.clone()), "{v}");
+    }
+    // The length is the documented one, zero included.
+    assert!(ok("empty", json!([])) && !ok("empty", json!([0])) && !ok("empty", json!(null)) && !ok("empty", json!(0)));
+    // `?` still lets the whole value be omitted (`null`), without loosening the array itself.
+    assert!(ok("opt", json!(null)) && ok("opt", json!([1, 2, 3, 4])));
+    assert!(!ok("opt", json!([])) && !ok("opt", json!([1, 2, 3])) && !ok("opt", json!("1234")));
+    assert_eq!(p.param("ints").unwrap().expected(), "int[4]");
+}
+
+#[test]
+fn sized_arrays_check_every_element_against_the_documented_type() {
+    let p = parse(r#"{"ints":int[3],"words":str[2],"flags":bool[3],"nums":number[2],"seeds":u32[2]}"#);
+    let ok = |k: &str, v: serde_json::Value| p.param(k).unwrap().accepts(&v);
+    assert!(ok("ints", json!([0, -1, 2])));
+    // A bad element anywhere rejects the array: fractional, text, boolean, null, nested.
+    for v in [json!([0.5, 1, 2]), json!([0, 1.5, 2]), json!([0, 1, "2"]), json!([0, 1, true]), json!([0, 1, null]), json!([0, 1, [2]]), json!([0, 1, {"x": 2}])]
+    {
+        assert!(!ok("ints", v.clone()), "{v}");
+    }
+    assert!(ok("words", json!(["a", ""])) && !ok("words", json!(["a", 1])) && !ok("words", json!(["a", null])) && !ok("words", json!([1, 2])));
+    assert!(ok("flags", json!([true, false, true])) && !ok("flags", json!([true, 0, true])) && !ok("flags", json!([true, "false", true])));
+    assert!(ok("nums", json!([1, -0.5])) && !ok("nums", json!([1, "2"])) && !ok("nums", json!([1, null])) && !ok("nums", json!([1, true])));
+    assert!(ok("seeds", json!([0, u32::MAX])));
+    for v in [json!([-1, 0]), json!([0, 0.5]), json!([0, "1"]), json!([0, u64::from(u32::MAX) + 1])] {
+        assert!(!ok("seeds", v.clone()), "{v}");
+    }
+}
