@@ -68,6 +68,15 @@ pub struct DocState {
     /// The history state the latest [`crate::Session::edit`] started from (the current one when it
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
+    /// Cumulative per-axis resample scale applied to this document's canvas since it opened
+    /// (`[1.0, 1.0]` until Image Size or a resampling Crop runs). Used by Edit Contents saves so
+    /// resampling keeps the parent frame while Canvas Size, Crop and Trim keep pixel scale.
+    pub(crate) resample_scale: [f64; 2],
+    /// History-state-keyed resample scale, restored on Undo, Redo, rollback and History jumps.
+    pub(crate) state_resample_scale: Vec<(u64, [f64; 2])>,
+    /// Resample scale recorded at each Edit Contents commit, keyed by the saved bytes hash so
+    /// repeated saves and parent Undo stay consistent.
+    pub(crate) saved_resample_scales: Vec<(u64, [f64; 2])>,
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on, which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
@@ -249,7 +258,7 @@ impl DocState {
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
-        let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
+        let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target, resample_scale: [1.0, 1.0] };
         // A document whose active symmetry path came with it mirrors across it from the start (#17376).
         let symmetry = symmetry_cmds::active_in(&doc);
         Self {
@@ -272,6 +281,9 @@ impl DocState {
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
             edit_from: None,
+            resample_scale: [1.0, 1.0],
+            state_resample_scale: Vec::new(),
+            saved_resample_scales: Vec::new(),
             isolated_layers: Vec::new(),
             symmetry,
             last_symmetry: None,
@@ -327,6 +339,46 @@ impl DocState {
     pub fn doc_mut(&mut self) -> &mut Arc<Document> {
         self.selected_cache.0.take();
         &mut self.inputs.doc
+    }
+
+    /// Updates [`Self::resample_scale`] through a canvas geometry map: pure translations, flips and
+    /// rotations preserve pixel density (swapping axes on a 90° turn), while resampling scales it.
+    pub(crate) fn apply_canvas_scale(&mut self, a: &photocraft_geom::Affine) {
+        let [sx, sy] = self.resample_scale;
+        let nx = (a.m[0] * sx).hypot(a.m[2] * sy);
+        let ny = (a.m[1] * sx).hypot(a.m[3] * sy);
+        if nx.is_finite() && ny.is_finite() && nx > 0.0 && ny > 0.0 {
+            self.resample_scale = [nx, ny];
+        }
+    }
+
+    /// Records `before` on state `from` and the current [`Self::resample_scale`] on the current
+    /// history state, pruning states no longer kept by history.
+    pub(crate) fn record_resample_scale(&mut self, from: Option<u64>, before: [f64; 2]) {
+        let after = self.resample_scale;
+        if self.state_resample_scale.is_empty() && before == [1.0, 1.0] && after == [1.0, 1.0] {
+            return;
+        }
+        let held: std::collections::HashSet<u64> = self.history.kept_ids().collect();
+        self.state_resample_scale.retain(|(id, _)| held.contains(id));
+        let to = self.history.row_id(self.history.past_len());
+        for (id, scale) in [(from, before), (to, after)] {
+            let Some(id) = id else { continue };
+            match self.state_resample_scale.iter_mut().find(|(kept, _)| *kept == id) {
+                Some(entry) => entry.1 = scale,
+                None => self.state_resample_scale.push((id, scale)),
+            }
+        }
+    }
+
+    /// Restores [`Self::resample_scale`] for the current history state after Undo, Redo, rollback
+    /// or a History panel jump.
+    pub(crate) fn restore_resample_scale(&mut self) {
+        if self.state_resample_scale.is_empty() {
+            return;
+        }
+        let Some(current) = self.history.row_id(self.history.past_len()) else { return };
+        self.resample_scale = self.state_resample_scale.iter().find(|(id, _)| *id == current).map_or([1.0, 1.0], |(_, scale)| *scale);
     }
     /// The active layer, if any.
     pub fn active_layer(&self) -> Option<LayerId> {

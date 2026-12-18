@@ -188,6 +188,7 @@ pub struct Checkpoint {
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    resample_scale: [f64; 2],
 }
 
 impl Checkpoint {
@@ -212,6 +213,7 @@ impl Checkpoint {
             samplers: st.color_samplers.clone(),
             symmetry: st.symmetry.clone(),
             last_symmetry: st.last_symmetry.clone(),
+            resample_scale: st.resample_scale,
         })
     }
 
@@ -229,6 +231,7 @@ impl Checkpoint {
         st.color_samplers = self.samplers;
         st.symmetry = self.symmetry;
         st.last_symmetry = self.last_symmetry;
+        st.resample_scale = self.resample_scale;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
@@ -259,7 +262,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
-    let Checkpoint { before, history, prior, symmetry, .. } = checkpoint;
+    let Checkpoint { before, history, prior, symmetry, resample_scale, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
     let from = st.history.row_id(st.history.past_len());
@@ -272,6 +275,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     st.coalesce = None;
     // The inner steps' states are gone: the one step keeps the symmetry they left.
     crate::symmetry_cmds::state_made(st, from, symmetry);
+    st.record_resample_scale(from, resample_scale);
     Ok(v)
 }
 

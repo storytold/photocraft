@@ -1202,6 +1202,126 @@ fn resized_contents_keep_each_parent_frame() {
     assert_eq!(s.active().unwrap().doc.size, resized);
 }
 
+fn sized_session(width: u32, height: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": width, "height": height, "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s
+}
+
+#[test]
+fn canvas_size_in_edit_contents_keeps_pixel_scale_and_centres() {
+    let mut s = sized_session(200, 160);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(70, 50, 98, 85), &[0.0, 0.4, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let original = convert(&mut s);
+    let copy = s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("edit.transform", json!({"layer": copy, "matrix": [0, 1, -1, 0, 180, 10]})).unwrap();
+    let frames = |s: &Session| {
+        let doc = &s.documents()[0].doc;
+        [original, copy].map(|id| smart(doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds())
+    };
+    let before = frames(&s);
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": original})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 128, "height": 95})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(frames(&s), before, "Canvas Size must keep pixel scale and centre the art");
+    let tr = smart(&s.documents()[0].doc, LayerId(original)).unwrap().transform;
+    assert_eq!(tr, Affine::translate(20.0, 20.0), "128x95 canvas should be centred on the old 28x35 frame at (70, 50)");
+
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(frames(&s), before, "saving again must not compound the placement");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(original)).unwrap().transform, tr);
+}
+
+#[test]
+fn crop_and_trim_in_edit_contents_keep_pixel_scale_and_centre() {
+    // Plain Crop (non-resampling) keeps pixel scale and centres the cropped canvas on the old frame.
+    let mut s = sized_session(120, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 35, 80, 65), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.crop", json!({"x": 10, "y": 5, "width": 20, "height": 16})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), Rect::new(50, 42, 70, 58));
+    assert_eq!(sm.transform, Affine::translate(50.0, 42.0));
+
+    // Trim keeps pixel scale and centres the trimmed canvas on the old frame.
+    let mut s = sized_session(120, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 35, 80, 65), &[0.2, 0.7, 0.3, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.edit("shrink painted core", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(0, 0, 40, 30), &[0.0, 0.0, 0.0, 0.0]);
+        surf.fill_rect(Rect::new(10, 9, 30, 21), &[0.2, 0.7, 0.3, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), Rect::new(50, 44, 70, 56));
+    assert_eq!(sm.transform, Affine::translate(50.0, 44.0));
+}
+
+#[test]
+fn resample_and_canvas_change_with_undo_in_edit_contents() {
+    let mut s = sized_session(160, 120);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(70, 52, 90, 68), &[0.1, 0.5, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let bounds = |s: &Session| smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+    let before = bounds(&s);
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    // An undone resample must not leak into a later Canvas Size save.
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 60, "height": 36})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "undone resample must not scale a later Canvas Size");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, Affine::translate(50.0, 42.0));
+
+    // A real resample after Canvas Size fits the widened frame, and undoing it restores the frame.
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "Image Size after Canvas Size must preserve the art bounds");
+    let tr_200 = smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform;
+    assert_eq!(tr_200, Affine { m: [0.5, 0.0, 0.0, 0.5, 50.0, 42.0] });
+
+    // Undoing the parent update and saving the resampled child again must still fit the parent frame.
+    let child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "resaving after parent Undo must still fit the frame");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, tr_200);
+
+    // Undoing the resample in the child and saving again restores 1:1 scale on the 60x36 canvas.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "undoing resample in child and resaving must restore pixel scale");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, Affine::translate(50.0, 42.0));
+}
+
 #[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);

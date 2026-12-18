@@ -576,15 +576,65 @@ fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::
     Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
 }
 
+/// Session-local hash of committed smart object bytes so [`commit_child`] can look up the child's
+/// resample scale at the parent's current source (handling repeated saves and parent Undo).
+fn bytes_hash(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    h.write(bytes);
+    h.finish()
+}
+
+/// Converts opened child pixel units into the parent instance's current source frame units.
+/// For a PSD placed layer whose stored size differs from its decoded pixel size, this carries the
+/// stored-to-pixel ratio before `detach_psd`; every other source is already in pixel units.
+fn child_unit_scale(sm: &SmartObject, opened_size: photocraft_geom::Size) -> [f64; 2] {
+    let Some([x0, y0, x1, y1]) = placed_frame(sm) else {
+        return [1.0, 1.0];
+    };
+    let (bw, bh) = (f64::from(opened_size.width), f64::from(opened_size.height));
+    if bw <= 0.0 || bh <= 0.0 {
+        return [1.0, 1.0];
+    }
+    let (ux, uy) = ((x1 - x0) / bw, (y1 - y0) / bh);
+    if ux.is_finite() && uy.is_finite() && ux > 0.0 && uy > 0.0 { [ux, uy] } else { [1.0, 1.0] }
+}
+
+/// The map from the saved Edit Contents canvas `new` onto the instance's previous frame `old`.
+/// `resample` is the child's relative resample scale since that instance's source was opened or
+/// last committed (`[1, 1]` for Canvas Size, non-resampling Crop, Trim, flips and turns; `[sx, sy]`
+/// for Image Size or a resampling Crop). Resampling keeps the previous frame's physical size,
+/// whereas a canvas-only change keeps the artwork's pixel scale and centres the changed canvas on
+/// the previous frame.
+fn child_fit_map(old: [f64; 4], new: [f64; 4], unit_scale: [f64; 2], resample: [f64; 2]) -> Option<Affine> {
+    let [x0, y0, x1, y1] = old;
+    let [u0, v0, u1, v1] = new;
+    let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
+    let [ux, uy] = unit_scale;
+    let [rx, ry] = resample;
+    if [ow, oh, nw, nh, ux, uy, rx, ry].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let (kx, ky) = (ux / rx, uy / ry);
+    if [kx, ky].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let (ex, ey) = ((ow - kx * nw) / 2.0, (oh - ky * nh) / 2.0);
+    Some(Affine { m: [kx, 0.0, 0.0, ky, x0 + ex - kx * u0, y0 + ey - ky * v0] })
+}
+
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
 /// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
 /// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
+    let child_scale = st.resample_scale;
+    let saved_scales = st.saved_resample_scales.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
+    let saved_hash = bytes_hash(&bytes);
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
@@ -597,9 +647,16 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
-            let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
+            let cur = smart(doc, id)?;
+            let old = parent_frame(doc, cur, link.opened_size);
+            let unit_scale = child_unit_scale(cur, link.opened_size);
+            let base_scale = match &cur.source {
+                SmartSource::Embedded { bytes, .. } => saved_scales.iter().find(|(h, _)| *h == bytes_hash(bytes)).map_or([1.0, 1.0], |(_, sc)| *sc),
+                SmartSource::Linked { .. } => [1.0, 1.0],
+            };
+            let resample = [child_scale[0] / base_scale[0], child_scale[1] / base_scale[1]];
             let sm = smart_mut(doc, id)?;
-            if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
+            if let Some(m) = old.and_then(|frame| child_fit_map(frame, new, unit_scale, resample))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
@@ -622,6 +679,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let warnings = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
+        match st.saved_resample_scales.iter_mut().find(|(h, _)| *h == saved_hash) {
+            Some(entry) => entry.1 = child_scale,
+            None => st.saved_resample_scales.push((saved_hash, child_scale)),
+        }
     }
     Ok(Some(warnings))
 }

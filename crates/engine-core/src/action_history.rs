@@ -19,6 +19,7 @@ struct BeforeDocument {
     clean: bool,
     /// The painting symmetry in force before the action, which Undo of its one state brings back.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    resample_scale: [f64; 2],
 }
 
 impl BeforeDocument {
@@ -33,6 +34,7 @@ impl BeforeDocument {
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
             symmetry: st.symmetry.clone(),
+            resample_scale: st.resample_scale,
         }
     }
 }
@@ -182,11 +184,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             // exact pixels. Snapshots already retain source pixels without adding an Undo row.
             let id = st.next_snapshot;
             st.next_snapshot = id.saturating_add(1);
+            let resample_scale = st.resample_scale;
             st.snapshots_mut().push(crate::history_cmds::Snapshot {
                 id,
                 name: format!("{}: {}", group.name, source.label),
                 doc: source.doc,
                 layers: source.layers,
+                resample_scale,
             });
             if restore_on_clear_undo {
                 history.set_cleared_brush_snapshot(id);
@@ -200,6 +204,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // started from the one before them, and the states the history kept their own.
         let from = before.saved.history.row_id(before.saved.history.past_len());
         crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
+        st.record_resample_scale(from, before.resample_scale);
     }
 }
 
