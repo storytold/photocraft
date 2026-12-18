@@ -422,7 +422,12 @@ impl PhotocraftApp {
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
                 Ok(_) => opened += 1,
-                Err(e) => self.open_failed(abs, &e),
+                // At the background job limit the file waits its turn instead of failing: queued
+                // batch opens start as running jobs end (#23908).
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                }
+                Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
         }
         crate::jobs_ui::end_batch(self);
@@ -462,6 +467,28 @@ impl PhotocraftApp {
     /// Report one failed open in an OK alert, naming its source file once. Pass the source path
     /// when available so its exact prefix can be removed from filesystem read errors too.
     pub fn open_failed(&mut self, source: &str, err: &str) {
+        self.open_failed_in_batch(source, err, None);
+    }
+
+    /// [`Self::open_failed`] for one member of a set opened together: its message joins the set's
+    /// grouped alert instead of its own modal, shown when the set finishes (#23908). The status
+    /// line still names the latest failure at once.
+    pub(crate) fn open_failed_in_batch(&mut self, source: &str, err: &str, order: Option<crate::jobs_ui::OpenOrder>) {
+        let msg = self.open_failure_message(source, err);
+        log::warn!("{msg}");
+        self.ui.status = msg.clone();
+        self.ui.status_error = true;
+        if let Some(order) = order
+            && crate::jobs_ui::note_batch_failure(self, order, msg.clone())
+        {
+            return;
+        }
+        self.show_open_failure_alerts(vec![msg]);
+    }
+
+    /// The one alert line a failed open reports, naming its source file once (its exact prefix
+    /// removed from filesystem read errors too).
+    fn open_failure_message(&self, source: &str, err: &str) -> String {
         let name = display_name(source);
         let source_prefix = format!("{source}: ");
         let name_prefix = format!("{name}: ");
@@ -473,18 +500,49 @@ impl PhotocraftApp {
             .or_else(|| err.strip_prefix(&source_prefix))
             .or_else(|| err.strip_prefix(&name_prefix))
             .unwrap_or(err);
-        let msg = if unrecognized_open_reason(reason) {
+        if unrecognized_open_reason(reason) {
             crate::i18n::fmt(tl!("Could not open \"{name}\" because PhotoCraft does not recognize this type of file."), &[("name", &name)])
         } else {
             let template = "Couldn't open {name}: {error}";
             crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
-        };
-        log::warn!("{msg}");
-        self.ui.status = msg.clone();
-        self.ui.status_error = true;
-        let id = crate::jobs_ui::open_failure_id(self);
-        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", msg)) });
+        }
     }
+
+    /// Show failed opens in one OK alert, one line per file (#23908).
+    pub(crate) fn show_open_failure_alerts(&mut self, failures: Vec<String>) {
+        if failures.is_empty() {
+            return;
+        }
+        let id = crate::jobs_ui::open_failure_id(self);
+        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
+    }
+
+    /// Start queued batch opens while job slots are free, in the order given: a refusal at the
+    /// limit keeps the file queued for the next freed slot, any other failure is reported with
+    /// its set (#23908).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drain_pending_opens(&mut self) {
+        while let Some(next) = self.jobs.pending_opens.front() {
+            let (path, order) = (next.path.clone(), next.order);
+            match self.open_path_placed(&path, None, order) {
+                Ok(_) => {
+                    self.jobs.pending_opens.pop_front();
+                    // An open that finished without a job leaves no later event to end the batch.
+                    crate::jobs_ui::end_batch(self);
+                }
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => break,
+                Err(e) => {
+                    self.jobs.pending_opens.pop_front();
+                    self.open_failed_in_batch(&path, &e, order);
+                    crate::jobs_ui::end_batch(self);
+                }
+            }
+        }
+    }
+
+    /// Queued opens only exist where paths open in the background; elsewhere the queue is empty.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn drain_pending_opens(&mut self) {}
 
     /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
     pub fn place_failed(&mut self, name: &str, err: &str) {
@@ -578,22 +636,48 @@ impl PhotocraftApp {
     }
 
     /// Which of the files called `names`, dropped onto the window just now, are placed on the
-    /// active document's canvas rather than opened, for a shell that reads dropped files itself
+    /// canvas under the pointer rather than opened, for a shell that reads dropped files itself
     /// (the browser reads them asynchronously, so the web shell can't hand them to
     /// [`open_dropped`](Self::open_dropped)). It delivers those through
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833).
+    /// Transform still open is applied first (#4833). A canvas drop activates the document that
+    /// canvas shows, so the active document is the one the files are placed in.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
         let at = self.cursor_pos(ctx);
-        let to = self.drop_to(ctx, at);
+        let mut to = self.drop_to(ctx, at);
+        // The files go to the document the canvas shows there, which the drop activates, as on the desktop
+        // (`canvas::window_drop::open`): on a pane of an n-up or Tile arrangement that pane's document; on the single
+        // canvas while the active document floats, the docked document it shows (#24251).
+        if matches!(to, DropTo::Canvas { .. })
+            && let Some(p) = at
+            && let Some(shown) = match crate::canvas::arranged_cells(self, self.last_canvas_rect) {
+                Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
+                None => crate::canvas::tabs::main_canvas_document(self),
+            }
+            && self.session.active_index() != Some(shown)
+        {
+            self.session.set_active(shown);
+            // A Free Transform open in the document just left is applied there, with a file placed in it; `commit`
+            // below would take it for another document's box and cancel it, taking the placed layer back.
+            crate::transform_tool::end_if_left(self);
+            to = self.drop_to(ctx, at);
+        }
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         places
+    }
+
+    /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
+    /// frame. The strip alone knows the slot between two tabs a drop opens in (`DocumentTabsEvent::FilesDropped`), so a
+    /// shell that reads dropped files itself leaves those for the framework to deliver.
+    pub fn dropped_on_tab_strip(&mut self, ctx: &egui::Context) -> bool {
+        let at = self.cursor_pos(ctx);
+        at.zip(self.dock_drop_rect).is_some_and(|(p, strip)| strip.contains(p))
     }
 
     /// Whether the active document takes no placed files (#19764).
@@ -1072,6 +1156,8 @@ mod dialog_order_tests;
 mod place_multiple_files_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_drop_pane_tests;
 
 #[cfg(test)]
 mod unreadable_alert_tests;

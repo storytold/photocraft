@@ -231,6 +231,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // An Outline Fill on a new layer paints only that layer, so the target needn't be paintable: a type or Smart
+        // Object layer can sit under it. In place, the usual check stands.
+        if spec.id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
@@ -245,6 +250,11 @@ impl Session {
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
+        }
+        // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
+        // no longer lists also while no layer is active; the menu (no params) still needs an active layer (#10882).
+        if spec.id == "select.isolateLayers" && params.get("on").and_then(Value::as_bool) == Some(false) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
@@ -349,6 +359,32 @@ impl Session {
     /// [`Self::edit`], recording a history state only when `record` is set. An unrecorded change
     /// still marks the document modified and leaves the redo states alone.
     pub(crate) fn edit_with<R>(&mut self, label: &str, record: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, record, false, f)
+    }
+
+    pub(crate) fn edit_after_calibration<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
+        self.apply_edit(label, true, true, f)
+    }
+
+    pub(crate) fn prepare_edit_document(
+        before: &Document,
+        doc: &mut Document,
+        restrict: Option<color_channels::Restriction>,
+        filter_mask_layer: Option<LayerId>,
+        ctx: &jobs::JobCtx,
+    ) -> Result<()> {
+        ctx.check()?;
+        if let Some(restrict) = restrict {
+            channel_cmds::restrict_to_color(before, doc, restrict.layer, restrict.colors)?;
+        }
+        if let Some(id) = filter_mask_layer {
+            smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
+        }
+        smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
+        ctx.check()
+    }
+
+    fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -359,6 +395,7 @@ impl Session {
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
+        let ctx = self.inline_edit_ctx();
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
@@ -374,17 +411,15 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
-        if let Some(restrict) = restrict {
-            channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
-        }
-        if let Some(id) = filter_mask_layer {
-            smart_cmds::refresh_after_filter_mask_edit(&mut doc, id)?;
+        if !prepared {
+            Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {
             st.set_active_layer(previous_active_layer);
             return Err(EngineError::Other(error));
         }
+        ctx.check()?;
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
         fix_selection(st);

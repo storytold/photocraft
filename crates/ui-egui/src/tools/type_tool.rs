@@ -30,6 +30,7 @@ pub(crate) use defaults::apply_defaults;
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
+mod spell_underline;
 pub mod task_bar;
 mod values;
 mod vertical_cursor;
@@ -43,6 +44,7 @@ use defaults::apply;
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
+pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,
@@ -68,6 +70,7 @@ pub use panel::{character_panel, type_properties};
 #[cfg(test)]
 pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
+pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
 
@@ -146,6 +149,8 @@ mod font_picker_recent_tests;
 mod font_picker_stack_tests;
 #[cfg(test)]
 mod font_picker_tests;
+#[cfg(test)]
+mod font_similar_view_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]

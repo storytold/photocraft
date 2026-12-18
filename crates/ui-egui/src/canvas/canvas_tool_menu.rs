@@ -99,6 +99,9 @@ pub struct CanvasToolMenu {
     pub has_path: bool,
     #[serde(default)]
     pub path_name: Option<String>,
+    /// Whether `path_name` "layer" is a saved path called that, not the active layer's own path (#23869).
+    #[serde(default)]
+    pub path_saved: bool,
     /// The selected tool when Space holds the Hand over it (`tool` is then the Hand): the menu
     /// closes when that tool changes (#11271).
     #[serde(default)]
@@ -170,6 +173,8 @@ const MAX_SUGGESTIONS: usize = 3;
 const SPELLING_REPLACE: &str = "spelling.replace.";
 const SPELLING_NONE: &str = "spelling.none";
 const SPELLING_ADD: &str = "spelling.add";
+/// Ignore All: the word is not underlined, nor offered spelling rows, for the rest of the run (#8204).
+const SPELLING_IGNORE_ALL: &str = "spelling.ignoreAll";
 
 /// One menu row: label and command id. `None` is a separator.
 pub type Row<S = &'static str> = Option<(S, S)>;
@@ -393,8 +398,14 @@ pub const FAUX_ITALIC: &str = "type.fauxItalic";
 pub const LAYER_STYLE: &str = "layer.layerStyle.blendingOptions";
 
 /// Type edit rows that act on the whole layer (it may stop being type): the edit ends first.
-const ENDS_TYPE_EDIT: [&str; 5] =
-    ["type.rasterizeTypeLayer", "type.createWorkPath", "type.convertToShape", "type.convertToParagraphText", "type.convertToPointText"];
+pub(crate) const ENDS_TYPE_EDIT: [&str; 6] = [
+    "type.rasterizeTypeLayer",
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.convertToParagraphText",
+    "type.convertToPointText",
+    "type.togglePointParagraph",
+];
 
 /// The pasteboard menu's Select Custom Color… row.
 pub const PASTEBOARD_PICK: &str = "pasteboard.selectCustomColor";
@@ -1177,8 +1188,8 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
     let st = app.session.active()?;
     let same = match target {
         PathRef::Work => name == "work",
-        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name),
-        PathRef::Layer(id) => name == "layer" && st.active_layer.is_some_and(|a| a.0 == id),
+        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || menu.path_saved)),
+        PathRef::Layer(id) => name == "layer" && !menu.path_saved && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
     };
     let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
@@ -1687,7 +1698,9 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
         return None;
     }
     let at = crate::type_tool::offset_at(app, photocraft_doc::LayerId(layer), doc[0], doc[1]);
-    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS})).ok()?;
+    // A word Ignore All took is not offered again.
+    let ignore = crate::type_tool::ignored_words(app);
+    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS, "ignore": ignore})).ok()?;
     let hit = found["misspellings"].as_array()?.iter().find(|m| {
         let (a, b) = (m["start"].as_u64().unwrap_or(u64::MAX) as usize, m["end"].as_u64().unwrap_or(0) as usize);
         a <= at && at <= b
@@ -1702,13 +1715,14 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
 }
 
 /// The spelling rows heading the type edit menu (label, id): the suggestions, or a greyed note
-/// when there are none, then Add to Dictionary. Empty away from a misspelled word.
+/// when there are none, then Ignore All and Add to Dictionary. Empty away from a misspelled word.
 pub fn spelling_rows(menu: &CanvasToolMenu) -> Vec<(String, String)> {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return Vec::new() };
     let mut rows: Vec<(String, String)> = sp.suggestions.iter().enumerate().map(|(i, s)| (s.clone(), format!("{SPELLING_REPLACE}{i}"))).collect();
     if rows.is_empty() {
         rows.push(("No Spelling Suggestions".into(), SPELLING_NONE.into()));
     }
+    rows.push(("Ignore All".into(), SPELLING_IGNORE_ALL.into()));
     rows.push(("Add to Dictionary".into(), SPELLING_ADD.into()));
     rows
 }
@@ -1720,7 +1734,7 @@ fn is_spelling(menu: &CanvasToolMenu, command: &str) -> bool {
 
 /// Does a spelling row's label come from the UI (translated) rather than from the dictionary?
 pub fn spelling_label_is_ui(id: &str) -> bool {
-    matches!(id, SPELLING_NONE | SPELLING_ADD)
+    matches!(id, SPELLING_NONE | SPELLING_IGNORE_ALL | SPELLING_ADD)
 }
 
 /// The pasteboard colour a pasteboard menu row picks (`None` for Select Custom Color… or a row
@@ -1765,9 +1779,12 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
 }
 
 /// The `edit.checkSpelling` call a spelling row makes: replace the word with a suggestion, or add
-/// it to the user dictionary.
+/// it to the user dictionary. Ignore All changes no engine state: it is its own row id.
 fn spelling_call(menu: &CanvasToolMenu, command: &str) -> (String, Value) {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return ("edit.checkSpelling".into(), json!({})) };
+    if command == SPELLING_IGNORE_ALL {
+        return (command.into(), json!({"word": sp.word}));
+    }
     let replace = command.strip_prefix(SPELLING_REPLACE).and_then(|n| n.parse::<usize>().ok()).and_then(|n| sp.suggestions.get(n));
     match replace {
         Some(to) => {
@@ -1783,9 +1800,28 @@ pub fn pasteboard_at(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let outside = doc.iter().all(|v| v.is_finite()) && (doc[0] < 0.0 || doc[1] < 0.0 || doc[0] >= w || doc[1] >= h);
+    // Every tool with the Brush Preset picker gets the pasteboard menu there (#25076); the Healing Brush, Color
+    // Replacement, Background Eraser and Remove tools are not measured and keep their picker.
     let uses_pasteboard_menu = matches!(
         tool,
-        Tool::Brush | Tool::SpotHealing | Tool::CloneStamp | Tool::Eraser | Tool::Blur | Tool::Dodge | Tool::Pen | Tool::PathSelection | Tool::QuickSelection
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::MixerBrush
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+            | Tool::SpotHealing
+            | Tool::Pen
+            | Tool::PathSelection
+            | Tool::QuickSelection
     ) || (!path_menu(tool) && !crate::paint_mouse::has_brush_picker(tool));
     // The Gradient tool opens its preset picker there instead, where it opens one over the image (#17508).
     let uses_pasteboard_menu = uses_pasteboard_menu && !(tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app));
@@ -1976,13 +2012,13 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     });
     let shape = shape_layer.is_some();
     let can_mask = layer.is_some_and(|l| !matches!(l.content, LayerContent::Shape(_))) && !locked;
-    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && n != "layer");
+    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && (n != "layer" || menu.path_saved));
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
-        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer")),
+        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
@@ -2066,6 +2102,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         has_selection: false,
         has_path: false,
         path_name: None,
+        path_saved: false,
         under: None,
         sampler: None,
         sampler_at: None,
@@ -2182,6 +2219,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
 fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) {
     menu.has_selection = app.session.active().is_some_and(|s| s.doc.selection.is_some());
     menu.path_name = crate::vector_ui::active_path_name(app);
+    menu.path_saved = crate::vector_ui::active_path_is_saved(app);
     menu.has_path = menu.path_name.is_some() || pen_pending(app);
     if point_menu(menu.tool) && menu.has_path {
         menu.point = point.and_then(|(target, hit)| point_at(app, target, hit));
@@ -2331,9 +2369,15 @@ fn choose_eyedropper(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMe
     Ok(())
 }
 
-/// A spelling row: replace the word under the pointer (the caret lands after the replacement), or
-/// add it to the user dictionary.
+/// A spelling row: replace the word under the pointer (the caret lands after the replacement),
+/// ignore it for the rest of the run, or add it to the user dictionary.
 fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    if command == SPELLING_IGNORE_ALL {
+        if let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind {
+            crate::type_tool::ignore_all(app, &sp.word);
+        }
+        return Ok(());
+    }
     let (id, params) = engine_call(app, menu, command);
     let result = app.run(&id, params)?;
     if let Some(end) = result["end"].as_u64().map(|e| e as usize)
@@ -2386,10 +2430,16 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // #19579: the alternates popup under the selection; the edit stays live.
         SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
+            let mut params = json!({});
             if ENDS_TYPE_EDIT.contains(&command) {
+                // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited
+                // layer first: the command then refuses instead of changing the neighbour.
+                if let Some(edited) = app.ui.text_edit.as_ref().filter(|e| !e.mask).map(|e| e.layer) {
+                    params["layer"] = json!(edited);
+                }
                 crate::type_tool::commit(app);
             }
-            crate::menus::invoke(app, ctx, command, json!({}))?;
+            crate::menus::invoke(app, ctx, command, params)?;
         }
     }
     if format_edit {
@@ -2495,12 +2545,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu)
     {
-        pen_dialogs::open_subpaths(app, command, &name, &subpaths);
+        pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
         return Ok(());
     }
     match command {
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
-            pen_dialogs::open(app, command, &name);
+            pen_dialogs::open_target(app, command, &name, !pending && menu.path_saved);
         }
         // The engine refuses these with no layer named unless two or more shape layers are selected and nothing
         // else (#18450), but the row is enabled for one shape layer with several components, whatever else is
@@ -2633,8 +2683,35 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
+/// A canvas menu request: the tool host's [`ContextRequest`], or a right drag the host no longer reports.
+#[derive(Clone, Copy)]
+struct Asked {
+    at: Pos2,
+    mods: Mods,
+    momentary: Option<MomentaryTool>,
+    source: ContextSource,
+}
+
+impl From<ContextRequest> for Asked {
+    fn from(request: ContextRequest) -> Self {
+        Asked { at: request.at, mods: request.mods, momentary: request.momentary, source: request.source }
+    }
+}
+
+/// A secondary press the tool did not take that came up after moving past the click distance. The tool host asks for
+/// the canvas menu only when such a press ends as a click; a right press here opens the menu however far it moved
+/// before the button came up (a high-DPI mouse's click, a drag that ends elsewhere). A press the tool or a stand-in
+/// took ran a gesture and asks for nothing; one made with a momentary tool held, or with a modifier held (the colour
+/// HUD's Shift+Alt drag), keeps the host's click rule.
+fn refused_secondary_drag(ctx: &Context, app: &PhotocraftApp, canvas: &CanvasOutput, host: &ToolHostResponse) -> Option<Asked> {
+    let PressPhase::Release { start, pos, click: false, .. } = canvas.press.phase else { return None };
+    let plain = craft::ui::runtime::pointer::mods(ctx) == Mods::NONE;
+    let refused = start.button == PointerButton::Secondary && plain && host.gesture.is_none() && app.canvas_tools.momentary.held().is_none();
+    refused.then_some(Asked { at: pos, mods: Mods::NONE, momentary: None, source: ContextSource::Pointer })
+}
+
 /// Takes an ordinary Eyedropper right-click in another document's tile without changing the active document.
-fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
+fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: Asked) -> bool {
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
         || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
@@ -2699,7 +2776,8 @@ pub(crate) fn run(
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
     // A right press that ended a Gradient drag made the gradient instead (#18703).
-    if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
+    let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
+    if let Some(request) = asked.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
         // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
         // holds no key: its right-click is routed like any other modified one.
@@ -2787,6 +2865,10 @@ mod type_edit_menu_rows_tests;
 mod patch_menu_tests;
 
 #[cfg(test)]
+#[path = "pasteboard_right_click_tools_tests.rs"]
+mod pasteboard_right_click_tools_tests;
+
+#[cfg(test)]
 #[path = "../task_bar_pasteboard_entry_tests.rs"]
 mod task_bar_pasteboard_entry_tests;
 
@@ -2805,6 +2887,9 @@ mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod saved_layer_path_tests;
 
 #[cfg(test)]
 mod type_layer_menu_tests;

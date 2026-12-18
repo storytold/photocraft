@@ -85,7 +85,7 @@ fn range_param(text: &str, p: &Value) -> (usize, usize) {
 pub const KERN_MIN: f64 = -1000.0;
 pub const KERN_MAX: f64 = 10_000.0;
 /// Minimum for the legacy size-step path and Reset Character.
-pub const TYPE_SIZE_MIN_PT: f64 = 0.1;
+pub const TYPE_SIZE_MIN_PT: f64 = 0.01;
 const TYPE_STYLE_SIZE_MIN_PT: f32 = 0.01;
 pub const TYPE_SIZE_MAX_PT: f64 = 1296.0;
 pub const TRACKING_MIN: f64 = -1000.0;
@@ -107,14 +107,21 @@ pub fn check_kerning(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
+/// Whether `size` (points) is a type size the engine keeps. Sizes are stored as `f32`, and the controls send that
+/// `f32` widened to a number: 0.01 as an `f32` reads just below the 0.01 it was typed as. So the check runs in the
+/// `f32` domain the size is kept in, as the step keys' clamp does.
+pub fn type_size_in_range(size: f64) -> bool {
+    size.is_finite() && (TYPE_SIZE_MIN_PT as f32..=TYPE_SIZE_MAX_PT as f32).contains(&(size as f32))
+}
+
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
-            Some(size) if (f64::from(TYPE_STYLE_SIZE_MIN_PT)..=TYPE_SIZE_MAX_PT).contains(&size) => {}
-            _ => return Err(format!("size must be between {TYPE_STYLE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
+            Some(size) if type_size_in_range(size) => {}
+            _ => return Err(format!("size must be between {TYPE_SIZE_MIN_PT} and {TYPE_SIZE_MAX_PT} pt")),
         }
     }
     if let Some(v) = p.get("tracking") {
@@ -736,6 +743,20 @@ pub fn style_range(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut CharSt
     }
     t.runs = out.into_iter().map(|(len, style)| TextRun { len, style }).collect();
     t.sync_summary();
+}
+
+/// The style of the paragraph at byte `at`: the last paragraph run starting at or before it.
+fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
+    let mut start = 0usize;
+    let mut style = ParagraphStyle::default();
+    for r in t.paragraph_runs() {
+        if start > at {
+            break;
+        }
+        style = r.style;
+        start = start.saturating_add(r.len);
+    }
+    style
 }
 
 /// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs).
@@ -1429,7 +1450,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Type",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}?,"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
+            params: r##"{"layer":id?,"text":str? (replace all, styles kept),"replace":{"start":char,"end":char,"text":str}? (with "paragraph":{type.setStyle's paragraph keys}? set on the paragraph at start, in the same step),"runs":[{"start":char,"end":char,"pastedStyle":json?,…character keys}]?,"box":[x,y,w,h]? (to paragraph text),"point":[x,y]? (to point text),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"antialias":"none|sharp|crisp|strong|smooth"?,"name":str?,"kerning":1/1000em|"metrics"|"optical"|"off"? (with "range":[startChar,endChar]?, default all),"kernPair":{"at":caretChar,"by":1/1000em}? (Alt+←/→: the pair before the caret becomes manual, its current kerning + by)}"##,
             enabled: has_doc,
             journal: true,
             run: |s, p| {
@@ -1437,6 +1458,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = p.get("name").and_then(Value::as_str).map(str::to_string);
                 check_kerning(p).map_err(|m| bad("type.edit", m))?;
                 check_size_tracking(p).map_err(|m| bad("type.edit", m))?;
+                if let Some(para) = p.get("paragraph") {
+                    check_list(para).map_err(|m| bad("type.edit", format!("paragraph: {m}")))?;
+                }
                 let mut pasted_styles = Vec::new();
                 if let Some(Value::Array(runs)) = p.get("runs") {
                     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles.character;
@@ -1516,7 +1540,23 @@ pub fn specs() -> Vec<CommandSpec> {
                         let a = byte_at(&t.text, r.get("start").and_then(Value::as_u64).unwrap_or(0) as usize);
                         let b = byte_at(&t.text, r.get("end").and_then(Value::as_u64).map_or(usize::MAX, |x| x as usize));
                         let new = r.get("text").and_then(Value::as_str).unwrap_or("");
+                        // A replacement inside one paragraph keeps it the same paragraph, with its own style, even when it
+                        // removes all of the last paragraph's text (whose style run goes with it).
+                        let within = !new.contains(['\r', '\n']) && !t.text.get(a..b.max(a)).unwrap_or("").contains(['\r', '\n']);
+                        let own = within.then(|| paragraph_style_at(t, a));
                         replace_text(t, a, b.max(a), new);
+                        // The paragraph keys go in the same step: they style the paragraph the replacement is at.
+                        let para = p.get("paragraph");
+                        if own.is_some() || para.is_some() {
+                            style_paragraphs(t, a, a, &|st| {
+                                if let Some(own) = &own {
+                                    st.clone_from(own);
+                                }
+                                if let Some(para) = para {
+                                    apply_para_props(st, para);
+                                }
+                            });
+                        }
                     }
                     if let Some(Value::Array(runs)) = p.get("runs") {
                         for (r, (pasted, sheet)) in runs.iter().zip(&pasted_styles) {

@@ -192,6 +192,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     // Only the label scrubs; a drag on the field selects its text (#16814).
                     .label_scrub_only()
                     .popup_slider(1.0..=100.0)
+                    // The arrow is a Tab stop of its own named "Opacity slider"; Enter or Space opens the slider (#18643).
+                    .popup_slider_focus_stop()
                     // The open slider is one edit: Escape puts back the value from before it opened, also while a
                     // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
                     .step(1.0)

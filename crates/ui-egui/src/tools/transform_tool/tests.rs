@@ -838,7 +838,7 @@ fn untouched_warp_of_a_cylinder_copy_keeps_its_own_step() {
     let (layers, steps) = (app.session.active().unwrap().doc.layers.len(), app.session.active().unwrap().history.past_len());
     assert_eq!(warp(&app, layers - 1), Some(WarpStyle::Cylinder));
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransformCopy", json!({})).unwrap();
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "Warp mode shows the cylinder");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
@@ -849,6 +849,26 @@ fn untouched_warp_of_a_cylinder_copy_keeps_its_own_step() {
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.layers.len(), st.history.past_len()), (layers, steps), "one undo takes back the copy only");
     assert_eq!(warp(&app, layers - 1), Some(WarpStyle::Cylinder));
+}
+
+#[test]
+fn opening_and_restoring_a_stored_smart_warp_does_not_prompt() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.warp", json!({"style": "cylinder", "values": [8, 24, 24, 8, 0.3, 0.3, 0.5], "rect": [8, 8, 24, 24]})).unwrap();
+    begin_warp(&mut app, &ctx).unwrap();
+    assert!(
+        app.transform_preview.as_ref().is_some_and(|preview| preview.doc.id == app.session.active().unwrap().doc.id),
+        "the active document has a mounted transform preview"
+    );
+    assert!(super::unsaved_transform(&app).is_none(), "opening the stored Warp is clean");
+    let opening = session_warp(&app).clone();
+    assert!(opening.stored, "the existing Smart Warp is stored");
+    set_warp(&mut app, Warp::none(opening.warp.bounds));
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "a different stored Warp is dirty");
+    set_warp(&mut app, opening.warp);
+    assert!(super::unsaved_transform(&app).is_none(), "authoring the opening Warp values restores the clean draft");
 }
 
 /// #1099: cancel, frame cleanup and a commit before the next frame all belong to the
@@ -2104,7 +2124,7 @@ fn a_thin_layer_scaled_then_warped_commits_the_curve() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     scale_box(&mut app, 30.0, 1.0);
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     // The bottom edge's two inner points pulled 40 px down: the middle of the edge sags 30 px.
     let mut pulled = warp_mesh(&app);
     for k in [13, 14] {
@@ -2440,7 +2460,7 @@ fn targeted_unlinked_mask_transforms_alone_through_the_box() {
     app.ui.mask_target = true;
     begin(&mut app, &ctx).unwrap();
     let app_ctx = app.ctx().clone();
-    enter_warp(&mut app, &app_ctx);
+    enter_warp(&mut app, &app_ctx).unwrap();
     assert!(open(&app).session.warp().is_none());
 }
 
@@ -2594,6 +2614,7 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     let before = past(&app);
     crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap();
     assert!(!app.dialog_open(), "no prompt");
+    assert!(super::unsaved_transform(&app).is_none(), "opening the default identity Warp is not an edit");
     let w0 = session_warp(&app).warp.clone();
     assert!(session_warp(&app).on_type, "type takes only the styles");
     // Unwarped type opens as Arc at Bend 0 (#12499).
@@ -2603,6 +2624,7 @@ fn warp_on_type_takes_a_style_and_keeps_the_type_editable() {
     assert_eq!(session_warp(&app).warp, w0, "the refused split changed nothing");
     // Pick Flag in the options bar, then Enter.
     set_warp(&mut app, Warp { style: WarpStyle::Flag, bend: 40.0, ..Warp::none(w0.bounds) });
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "a changed Warp is unsaved");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     let st = app.session.active().unwrap();
@@ -2734,14 +2756,14 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     let rect = |app: &PhotocraftApp| rect_of(open(app));
     let (warped, box0) = (texels(&app), rect(&app));
     assert!(warped[1] > 24 && box0[3] > 32.0, "the render with the warp hangs below the box: {warped:?} {box0:?}");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "the source over the warp box");
     leave_warp(&mut app);
     settle(&mut app);
     assert!(open(&app).session.warp().is_none());
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "back to the render with the warp");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "and back again, without a re-render");
     let _ = intercept(&mut app, "edit.undo", &json!({}));
@@ -2780,13 +2802,13 @@ fn undo_after_an_ordinary_warp_on_a_masked_stored_warp_previews_the_unwarped_sou
     move_box(&mut app, 4.0, 0.0);
     settle(&mut app);
     // Moved: an ordinary Warp over the render, with the unlinked mask applied to its texels.
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert!(open(&app).session.warp().is_some(), "in Warp");
     let _ = intercept(&mut app, "edit.undo", &json!({}));
     let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!(open(&app).session.warp().is_none() && open(&app).untouched(), "back to the untouched box");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!(texels(&app), [24, 24], "the source without the stored warp, not the render with it");
 }
@@ -2814,7 +2836,7 @@ fn warp_on_a_moved_box_after_leaving_a_masked_stored_warp_shows_the_mask() {
     begin(&mut app, &ctx).unwrap();
     let texels = |app: &PhotocraftApp| app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0;
     let of_box = texels(&app);
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert_eq!(texels(&app).size, [24, 24], "the stored warp is edited from the unwarped source");
     leave_warp(&mut app);
@@ -2822,7 +2844,7 @@ fn warp_on_a_moved_box_after_leaving_a_masked_stored_warp_shows_the_mask() {
     assert_eq!(texels(&app), of_box, "back on the box's texels");
     move_box(&mut app, 4.0, 0.0);
     settle(&mut app);
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert!(open(&app).session.warp().is_some(), "in Warp");
     let masked = texels(&app);
@@ -2858,7 +2880,7 @@ fn warp_switched_off_by_an_edit_brings_the_boxs_texels_back() {
         img.pixels.iter().any(|p| p.a() == 0)
     };
     assert!(!hidden(&app), "the box's texels leave the mask to the composite");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     assert!(open(&app).session.warp().is_some(), "in Warp");
     assert!(hidden(&app), "Warp's texels carry the mask");
@@ -2866,11 +2888,49 @@ fn warp_switched_off_by_an_edit_brings_the_boxs_texels_back() {
         super::begin::apply_edit(&mut app, TransformEdit::LeaveWarp, 0.0);
         assert!(open(&app).session.warp().is_none(), "Warp is off");
         assert!(!hidden(&app), "the box's texels are back, without the mask");
-        enter_warp(&mut app, &ctx);
+        enter_warp(&mut app, &ctx).unwrap();
         settle(&mut app);
         assert!(open(&app).session.warp().is_some(), "in Warp again");
         assert!(hidden(&app), "Warp shows the mask again");
     }
+}
+
+/// A box mode picked in Warp mode over a layer with an unlinked mask (#12493) leaves Warp with the warp held, as
+/// without the mask: the box gets its texels back, the held warp is drawn with Warp's (which carry the mask), and
+/// Warp mode comes back on them.
+#[test]
+fn a_box_mode_holds_the_warp_over_an_unlinked_mask() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 32, 32));
+    let ctx = app.ctx().clone();
+    app.run("shape.create", json!({"kind": "rect", "rect": [8, 8, 24, 24], "fill": "#ff0000"})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 64), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    begin(&mut app, &ctx).unwrap();
+    enter_warp(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let warp = open(&app).session.warp().expect("in Warp").warp.clone();
+    let bent = Warp { style: WarpStyle::Arc, bend: 50.0, ..warp };
+    app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(SessionWarp::new(bent, false)), 0.0);
+    let hidden = |t: &PreviewTextures| t.level_image(0).unwrap().0.pixels.iter().any(|p| p.a() == 0);
+    hold_warp(&mut app);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(open(&app).session.warp().is_none(), "Warp mode ends");
+    assert!(held_warp(open(&app), pv).is_some(), "the warp is held");
+    assert!(super::unsaved_transform(&app).is_some(), "the held bend is an unsaved change, so a close asks first");
+    assert!(!hidden(&pv.textures), "the box's texels leave the mask to the composite");
+    assert!(pv.other_texels.as_ref().is_some_and(|o| hidden(&o.texture)), "Warp's texels, with the mask, are kept for the held warp");
+    enter_warp(&mut app, &ctx).unwrap();
+    assert!(open(&app).session.warp().is_some(), "Warp mode goes on with the held warp");
+    assert!(hidden(&app.transform_preview.as_ref().unwrap().textures), "on Warp's texels, with the mask");
 }
 
 /// A cylinder on a pixel layer commits as previewed: the pixels wrap round between the
@@ -3026,6 +3086,24 @@ fn save_copy_via_the_menu_writes_the_committed_transform() {
     assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))));
 }
 
+/// #24867: Export As and Quick Export, from the File and the Layer menu, commit the open Free Transform
+/// first, as Save does, so they write what the canvas shows.
+#[test]
+fn export_commands_commit_the_open_transform() {
+    let square = photocraft_geom::Rect::new(8, 8, 24, 24);
+    for id in ["file.export.exportAs", "file.export.quickExportAsPng", "layer.exportAs", "layer.quickExportAsPng"] {
+        let mut app = app_with_square(64, square);
+        app.background_jobs = false;
+        let ctx = app.ctx().clone();
+        begin(&mut app, &ctx).unwrap();
+        set_quad(&mut app, corners([16.0, 8.0, 32.0, 24.0]));
+        assert!(before_save(&mut app, id, &json!({})).is_none(), "{id}");
+        assert!(app.ui.transform.is_none(), "{id} committed the transform");
+        let doc = &app.session.active().unwrap().doc;
+        assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))), "{id} exports the moved pixels");
+    }
+}
+
 /// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
 /// reads the unit it draws after the number.
 #[test]
@@ -3164,7 +3242,7 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
     let scaled = quad_of(open(&app));
     assert_ne!(scaled, opened);
     let (frame, map) = (open(&app).placed.unwrap().frame, open(&app).doc_map().unwrap());
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     settle(&mut app);
     for at in BoxState::from_rect(frame).quad {
         let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
@@ -3224,7 +3302,7 @@ fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
     let quad = super::draw::texture_quad(t, pv);
     let (top, bottom) = (quad.iter().map(|p| p.y).fold(f64::MAX, f64::min), quad.iter().map(|p| p.y).fold(f64::MIN, f64::max));
     assert!(top < frame[1] || bottom > frame[3], "the texture is drawn past the frame: {quad:?}");
-    enter_warp(&mut app, &ctx);
+    enter_warp(&mut app, &ctx).unwrap();
     let pv = app.transform_preview.as_ref().unwrap();
     assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
     // The committed Warp Text bends the laid-out lines, not the box: the preview's mesh does too.
