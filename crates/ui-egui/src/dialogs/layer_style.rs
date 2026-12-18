@@ -754,7 +754,12 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
         if draft.kind != EffectKind::OuterGlow || !applied.enabled() {
             return None;
         }
-        let values = values_of(applied, light);
+        let mut values = values_of(applied, light);
+        // Keep the confirmed swatch for the next dialog. The applied color may differ after
+        // conversion to the document mode, even when the dialog showed the same swatch.
+        if let (Some(color), Some(StyleValue::Color(confirmed))) = (values.get_mut("color"), draft.params.get("color")) {
+            *color = json!(color_picker_ui::hex(confirmed.to_rgb_array()));
+        }
         let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
         original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
     });

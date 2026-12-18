@@ -3,6 +3,8 @@
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_color::ColorMode;
+use photocraft_doc::{Effect, effects::FxPaint};
 use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::{Value, json};
 
@@ -93,6 +95,30 @@ fn editing_an_existing_outer_glow_updates_the_next_new_glow() {
     other_document(&mut app);
     let next = open_glow(&mut app);
     assert_eq!(values(&app, next), edited);
+}
+
+#[test]
+fn the_next_rgb_outer_glow_uses_the_swatch_confirmed_in_another_mode() {
+    for (mode, expected) in [("grayscale", ColorMode::Grayscale), ("cmyk", ColorMode::Cmyk)] {
+        let mut app = app_with_layer(32);
+        app.run("file.new", json!({"width": 32, "height": 32, "mode": mode})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let id = open_glow(&mut app);
+        let glow = first_of(&app, id, EffectKind::OuterGlow);
+        edit(&mut app, id, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+        let confirmed = values(&app, id)["color"].clone();
+        confirm(&mut app, id);
+
+        let state = app.session.active().unwrap();
+        let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        assert!(
+            layer.effects.items.iter().any(|effect| { matches!(effect, Effect::OuterGlow(g) if matches!(&g.paint, FxPaint::Color(c) if c.mode == expected)) }),
+            "the applied glow must use the {mode} document model"
+        );
+        other_document(&mut app);
+        let next = open_glow(&mut app);
+        assert_eq!(values(&app, next)["color"], confirmed, "the confirmed swatch survives the {mode} document");
+    }
 }
 
 #[test]
