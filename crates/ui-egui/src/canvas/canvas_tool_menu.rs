@@ -395,8 +395,14 @@ pub const FAUX_ITALIC: &str = "type.fauxItalic";
 pub const LAYER_STYLE: &str = "layer.layerStyle.blendingOptions";
 
 /// Type edit rows that act on the whole layer (it may stop being type): the edit ends first.
-const ENDS_TYPE_EDIT: [&str; 5] =
-    ["type.rasterizeTypeLayer", "type.createWorkPath", "type.convertToShape", "type.convertToParagraphText", "type.convertToPointText"];
+pub(crate) const ENDS_TYPE_EDIT: [&str; 6] = [
+    "type.rasterizeTypeLayer",
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.convertToParagraphText",
+    "type.convertToPointText",
+    "type.togglePointParagraph",
+];
 
 /// The pasteboard menu's Select Custom Color… row.
 pub const PASTEBOARD_PICK: &str = "pasteboard.selectCustomColor";
@@ -2419,10 +2425,16 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // #19579: the alternates popup under the selection; the edit stays live.
         SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
+            let mut params = json!({});
             if ENDS_TYPE_EDIT.contains(&command) {
+                // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited
+                // layer first: the command then refuses instead of changing the neighbour.
+                if let Some(edited) = app.ui.text_edit.as_ref().filter(|e| !e.mask).map(|e| e.layer) {
+                    params["layer"] = json!(edited);
+                }
                 crate::type_tool::commit(app);
             }
-            crate::menus::invoke(app, ctx, command, json!({}))?;
+            crate::menus::invoke(app, ctx, command, params)?;
         }
     }
     if format_edit {

@@ -323,8 +323,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     });
     let takes = primary && !previewing && guide_select::interactive(app);
     let tool = app.ui.tool;
-    let mut bound = shown.clone();
-    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::bound(&mut bound))
+    // The engine applies the guide edit on commit. The widget keeps the live proposal across frames.
+    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::given(shown.clone()))
         // Dashed Lines, as measured in the reference application: one screen pixel on, one off; the gaps show the
         // image on the canvas and are black on the pasteboard (#18989).
         .pixel_dash_gap((page, Color32::BLACK))

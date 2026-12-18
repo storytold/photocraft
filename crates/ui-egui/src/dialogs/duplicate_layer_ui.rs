@@ -3,7 +3,7 @@
 //! the New Layer button still duplicate at once.
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::dialog::{ButtonPlace, DialogId};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::TextField;
@@ -79,12 +79,15 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let shown_for = std::sync::Mutex::new(source.to_string());
     // The proposal the As: field currently holds: only an untouched one is replaced when the destination changes.
     let proposal = std::sync::Mutex::new(name.clone().unwrap_or_default());
-    // Whether Document was New in the pass before, so only the change to New moves the focus.
-    let chose_new = std::sync::Mutex::new(false);
+    // Whether Document was New in the pass before, so only the change to New moves the focus. Set from the values the
+    // dialog opens with once it is open: a remembered Document = New is no change and leaves the opening focus on As:
+    // (#23551).
+    let chose_new = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let opened_new = std::sync::Arc::clone(&chose_new);
     // Set by the change to New, done once Name keeps the focus into a later pass: building the rows (automation's set), a
     // measuring run or the dialog's opening focus on As: leaves it pending.
     let focus_name = std::sync::Arc::new(std::sync::Mutex::new(NameFocus::Done));
-    Ok(params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
+    let id = params::open_param(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         if let Some((copy, plain)) = &names {
             let chosen = fields.text("document").map(str::to_owned);
             let mut shown = shown_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -120,7 +123,10 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         rows.push(document_name(std::sync::Arc::clone(&focus_name)));
         // OK and Cancel stand in a column on the right, as in the reference (#21920).
         ParamDialog::command(KEY, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
-    }))
+    });
+    let new = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some_and(|dialog| dialog.fields().text("document") == Some("new"));
+    *opened_new.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = new;
+    Ok(id)
 }
 
 /// The value of the Artboard row that puts the copy on the canvas.
