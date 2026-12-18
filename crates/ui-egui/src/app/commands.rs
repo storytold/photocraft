@@ -521,6 +521,7 @@ impl PhotocraftApp {
             // New path text becomes the editable target; its source work path stays intact.
             let _ = self.session.execute("channel.target.composite", json!({}));
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
         }
@@ -610,6 +611,7 @@ impl PhotocraftApp {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
             // was made from is no longer selected, so the next fill layer isn't masked by it too.
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
         }
         if result.is_ok() && creates_active_mask {
             // Adding a mask selects its thumbnail: the next brush or footer Delete targets it.
@@ -624,6 +626,7 @@ impl PhotocraftApp {
             self.ui.mask_target = false;
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
+                self.ui.selected_path_saved = false;
             }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
@@ -774,6 +777,7 @@ impl PhotocraftApp {
         };
         if !same_document {
             self.ui.selected_path = None;
+            self.ui.selected_path_saved = false;
             self.ui.canvas_tool_menu = None;
         }
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).

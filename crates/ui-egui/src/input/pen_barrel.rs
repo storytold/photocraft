@@ -46,8 +46,8 @@ struct RightPress {
     origin: Pos2,
     /// The pen went past [`JITTER`]: a right-drag, whose moves all pass.
     dragging: bool,
-    /// Made in the air with the button alone (the tip never pressed) and no Alt: a click however
-    /// far the pen moves, so all its moves are held back.
+    /// Made in the air with the button alone (the tip never pressed) and no Alt since: a click
+    /// however far the pen moves, so all its moves are held back.
     tipless: bool,
 }
 
@@ -70,7 +70,7 @@ impl BarrelRightClick {
             self.used = false;
         }
         let active = input.held || input.pressed;
-        // Alt+right is a drag (brush resize, the colour HUD), so a press in the air with Alt held may drag as a tap does.
+        // Alt+right is a drag (brush resize, the colour HUD), so a press in the air that Alt joins may drag as a tap does.
         let alt = modifiers.alt;
         // The tip pressed after all, or Alt went down: a tap, whose moves may make a right-drag again.
         if let Some(r) = self.press.as_mut() {
@@ -94,8 +94,19 @@ impl BarrelRightClick {
                     }
                     out.push(e);
                 }
+                // Alt+right is a drag (brush resize, the colour HUD): the press stays egui's primary one, the pen's own
+                // contact, and the runtime's barrel path (`PenSource::set_barrel`, app.rs) hands it to the tools as
+                // the secondary press. A right press made of it would end at once on Windows, whose missed-release
+                // check finds no right button held for a pen (#25086).
+                Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers }
+                    if active && self.press.is_none() && (alt || modifiers.alt) =>
+                {
+                    self.used = true;
+                    self.last_pos = Some(pos);
+                    out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers });
+                }
                 Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers } if active && self.press.is_none() => {
-                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts && !alt && !modifiers.alt });
+                    self.press = Some(RightPress { origin: pos, dragging: false, tipless: input.tipless && !lifts });
                     self.used = true;
                     self.last_pos = Some(pos);
                     out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers });
@@ -208,6 +219,24 @@ mod tests {
         run(&mut b, BarrelInput { tipless: true, ..HELD }, vec![button(50.0, PointerButton::Primary, true)]);
         let got = run(&mut b, STILL_HELD, vec![moved(55.0), moved(80.0), button(80.0, PointerButton::Primary, false)]);
         assert_eq!(got, vec![moved(80.0), button(80.0, PointerButton::Secondary, false)]);
+    }
+
+    /// With Alt the press stays the pen's primary contact, which the runtime's barrel path hands the tools as the
+    /// secondary press (#25086): its moves pass from the first, and letting go of the button is no right-click.
+    #[test]
+    fn an_alt_press_with_the_button_stays_the_pens_own_press() {
+        for tipless in [true, false] {
+            let mut b = BarrelRightClick::default();
+            let mut events = vec![moved(50.0), button(50.0, PointerButton::Primary, true)];
+            b.apply(BarrelInput { tipless, ..HELD }, &mut events, Modifiers::ALT);
+            assert_eq!(events, vec![moved(50.0), button(50.0, PointerButton::Primary, true)], "tipless {tipless}");
+            let mut events = vec![moved(54.0), moved(90.0), button(90.0, PointerButton::Primary, false)];
+            b.apply(BarrelInput { tipless, ..STILL_HELD }, &mut events, Modifiers::ALT);
+            assert_eq!(events, vec![moved(54.0), moved(90.0), button(90.0, PointerButton::Primary, false)], "tipless {tipless}");
+            let mut events = vec![];
+            b.apply(BarrelInput { held: false, pressed: false, clicked: true, tipless: false }, &mut events, Modifiers::NONE);
+            assert_eq!(events, vec![], "tipless {tipless}: the button's own click is no second right-click");
+        }
     }
 
     #[test]

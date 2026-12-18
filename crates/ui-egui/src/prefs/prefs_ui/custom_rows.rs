@@ -1262,7 +1262,7 @@ fn cursor_preview(ui: &mut egui::Ui, cursor: PaintedCursor, painting: bool) {
     // Picture caches the result by content, including theme/direction-dependent cursor art.
     let image = || cursor_preview_image(bitmap.as_ref(), scale, painting);
     // Decorative within its named group: Picture uses a nonempty label as a tooltip.
-    Picture::new("", hash.finish(), &image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
+    Picture::new("", hash.finish(), image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
 }
 
 /// Original procedural sample strokes, overlaid with the same rasterised PaintedCursor art as

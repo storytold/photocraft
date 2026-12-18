@@ -45,6 +45,7 @@ mod guide_snap_selected_layer_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
+mod open_fit;
 pub mod outline;
 pub mod paint_mouse;
 mod paint_thread;
