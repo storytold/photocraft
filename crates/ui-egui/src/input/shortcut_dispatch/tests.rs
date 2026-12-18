@@ -193,6 +193,30 @@ fn logged(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     take_log(&h.ctx).into_iter().map(|(id, _)| id).collect()
 }
 
+#[test]
+fn preset_browser_menu_actions_are_not_redispatched_and_unknown_commands_still_report() {
+    use craft::ui::patterns::presets::PresetItemCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet, FirePhase, FireSource, Fired};
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    for command in [PresetItemCommands::Delete, PresetItemCommands::DeleteGroup, PresetItemCommands::Rename, PresetItemCommands::RenameGroup] {
+        let id = command.id();
+        let fired = Fired::new(CommandRef::new(id), FireSource::Menu, FirePhase::Press, 0.0);
+        super::run_fired(h.state_mut(), &ctx, &[fired]);
+        assert!(take_log(&ctx).is_empty(), "the preset browser already applied {id}");
+    }
+
+    let delete_group = PresetItemCommands::DeleteGroup.id();
+    let preset_key = Fired::new(CommandRef::new(delete_group), FireSource::Key, FirePhase::Press, 0.0);
+    super::run_fired(h.state_mut(), &ctx, &[preset_key]);
+    assert!(matches!(take_log(&ctx).as_slice(), [(id, Outcome::Disabled(reason))] if id == delete_group && reason.contains("not available")));
+
+    let unknown_menu = Fired::new(CommandRef::new("photocraft.noSuchCommand"), FireSource::Menu, FirePhase::Press, 0.0);
+    super::run_fired(h.state_mut(), &ctx, &[unknown_menu]);
+    assert!(matches!(take_log(&ctx).as_slice(), [(id, Outcome::Disabled(reason))] if id == "photocraft.noSuchCommand" && reason.contains("not available")));
+}
+
 fn names(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     h.state().session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.name.clone()).collect()
 }

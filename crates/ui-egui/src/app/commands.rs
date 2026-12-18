@@ -130,6 +130,16 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
+        if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        if id == "layer.smartObjects.saveContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -435,7 +445,7 @@ impl PhotocraftApp {
                 }
                 let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
                 }
                 self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;

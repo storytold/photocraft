@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK};
-use craft_psd::resources::ids;
+use craft_psd::resources::{decode_resource_name, ids};
 use craft_psd::tagged::BlockData;
 use craft_psd::{ColorMode as PsdMode, LayerNode, LayerRecord, PsdFile, TaggedBlock};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
@@ -704,6 +704,7 @@ impl Ctx<'_> {
         };
         let rendered = matches!(content, LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Smart(_));
         let mut l = Layer::new(name, content);
+        self.warn_unreadable_placed_warp(&l, rec, smart_key);
         l.psd_blocks = blocks;
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
@@ -734,6 +735,21 @@ impl Ctx<'_> {
             if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
                 cache.fill = f.clone();
             }
+        }
+    }
+
+    /// Warns for a smart object whose placed-layer warp can't be read. The stored pixels are the
+    /// reference application's warped render; only a re-render loses it. The layer id tells
+    /// same-named copies apart.
+    fn warn_unreadable_placed_warp(&mut self, l: &Layer, rec: &LayerRecord, smart_key: Option<&[u8; 4]>) {
+        if matches!(l.content, LayerContent::Smart(_))
+            && let Some(k) = smart_key
+            && rec.block(k).is_some_and(|b| blocks::placed_warp_unreadable(k, &b.data))
+        {
+            self.warn(format!(
+                "layer \"{}\" (id {}): its smart object warp could not be read; the layer keeps its warped pixels, but Replace Contents and other re-renders draw its contents without the warp",
+                l.name, l.id.0
+            ));
         }
     }
 
@@ -1395,7 +1411,7 @@ fn read_initial_metadata(
                             symmetry: None,
                         });
                     }
-                    None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+                    None => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
                 }
                 saved_paths += 1;
             }
@@ -1403,11 +1419,11 @@ fn read_initial_metadata(
             crate::vector_map::CLIPPING_PATH => {
                 let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
                 doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
-                doc.metadata.psd_resources.push((resource.id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone())));
+                doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
             id if MAPPED_RESOURCES.contains(&id) => {}
-            id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+            id => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
         }
     }
     if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {

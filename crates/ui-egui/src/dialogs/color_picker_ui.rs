@@ -274,10 +274,11 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     id
 }
 
-/// Whether the active document is 8-bit Lab, where the picker works in Lab as the reference application's does. Lab
-/// 16-bit is not measured and keeps the RGB picker.
+/// Whether the active document is 8-bit or 16-bit Lab, where the picker works in Lab as the reference application's
+/// does (#25355). 32-bit Lab is not measured and keeps the RGB picker.
 pub(crate) fn lab_document(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Lab && st.doc.depth == photocraft_doc::SampleType::U8)
+    use photocraft_doc::{ColorMode, SampleType};
+    app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Lab && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
 }
 
 /// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
@@ -693,3 +694,7 @@ mod lab_focus_tests;
 #[cfg(test)]
 #[path = "color_picker_lab_model_tests.rs"]
 mod lab_model_tests;
+
+#[cfg(test)]
+#[path = "color_picker_lab16_tests.rs"]
+mod lab16_tests;
