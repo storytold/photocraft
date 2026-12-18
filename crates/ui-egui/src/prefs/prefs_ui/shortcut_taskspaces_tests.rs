@@ -362,3 +362,34 @@ fn headless_apply_to_all_carries_only_the_change() {
     assert!(!s.prefs().shortcuts.contains_key("tools.select.hand"), "the refused call stored nothing");
     assert_eq!(keys(&s, "selectMask.hand", "H").1.len(), 8);
 }
+
+/// A workspace tool that already holds a main key and eight further ones is left as it was when Apply to All Commands
+/// would give it another: the engine takes at most that many, and OK would otherwise be refused whole. The toolbar's
+/// tool and the other workspace take the key, and OK saves.
+#[test]
+fn ticked_a_workspace_tool_at_its_key_limit_is_left_alone_and_ok_saves() {
+    let mut h = harness();
+    open(&mut h);
+    // Nine keys that are not the toolbar tool's H, so the key the edit takes from the toolbar's tool is not one of them.
+    let workspace_tool = CommandRef::new("selectMask.hand");
+    let none = h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open");
+    none.keymap.set_bindings(&workspace_tool, vec![craft::keymap::Binding::parse("L").expect("a key")], craft::keymap::Policy::Steal).expect("replaces");
+    for key in ["A", "C", "D", "E", "F", "G", "I", "J"] {
+        let binding = craft::keymap::Binding::parse(key).expect("a key");
+        super::shortcuts::assign(h.state_mut(), &workspace_tool, binding, craft::keymap::Policy::Steal).expect("assigns");
+    }
+    let before = keys(h.state(), "selectMask.hand");
+    assert_eq!(before.len(), 9, "a main key and eight further ones: {before:?}");
+    choose(&mut h, TOOL_AREA);
+    click_tick(&mut h);
+    find(&mut h, "Hand");
+    press(&mut h, "Hand Tool: H", Key::K);
+    accept(&mut h);
+    assert_eq!(keys(h.state(), "tools.select.hand"), ["K"], "the toolbar's Hand Tool took the key");
+    assert_eq!(keys(h.state(), "selectMask.hand"), before, "the full workspace tool is left as it was");
+    assert_eq!(keys(h.state(), "fill.hand"), ["K"], "the other workspace took it");
+    let ctx = h.ctx.clone();
+    super::shortcuts::press_ok(h.state_mut(), &ctx);
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().shortcuts.get("tools.select.hand").map(String::as_str), Some("K"), "OK saved the toolbar's key");
+}
