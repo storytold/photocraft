@@ -14,7 +14,20 @@ mod right_click;
 mod gradient_fill_layer_shift_right_click;
 
 pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    harness_on(prefs, None)
+}
+
+/// [`harness`] on the window system `windows` (`None`: the headless default, which reports no buttons).
+pub(super) fn harness_on(prefs: Option<&str>, windows: Option<std::sync::Arc<craft::window::system::FakeSystem>>) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut app = match &windows {
+        // The runtime takes its window system when it is installed, before the app is made on the context.
+        Some(windows) => {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context_with(&ctx, crate::theme::AppTheme::default(), windows.clone());
+            PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), crate::Services::default())
+        }
+        None => PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()),
+    };
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
