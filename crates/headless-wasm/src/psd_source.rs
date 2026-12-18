@@ -94,7 +94,7 @@ pub fn with_source<T>(reader: PsdReader, open: impl FnOnce(Source) -> T) -> Resu
     if !size.is_finite() || size < 0.0 || size > 9_007_199_254_740_991.0 || size.fract() != 0.0 {
         return Err(JsError::new("PSD reader size must be a nonnegative safe integer").into());
     }
-    READER.with(|slot| {
+    READER.with(|slot| -> Result<(), JsValue> {
         let Ok(mut slot) = slot.try_borrow_mut() else {
             return Err(JsError::new("a PSD is already being opened").into());
         };
