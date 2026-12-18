@@ -246,6 +246,10 @@ fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> bool {
                 [v, v, v, a]
             })
         }
+        Adjustment::HueSaturation { .. } => {
+            let Some(hue) = adjust::ByteHue::prepare(adj) else { return false };
+            map_transparent_tiles(surface, |p| hue.pixel(p))
+        }
         _ => {
             let Some([red, green, blue]) = byte_channel_table(adj) else { return false };
             map_transparent_tiles(surface, |[r, g, b, a]| if a == 0 { [r, g, b, a] } else { [red[r as usize], green[g as usize], blue[b as usize], a] })

@@ -1,0 +1,133 @@
+//! Hue/Saturation for stored, unselected RGBA8 pixels.
+use super::{color, colorize_saturation, hue_range_tables, hue_saturation_in, lut, range_lightness, rgb_to_hsl};
+use photocraft_doc::Adjustment;
+
+/// The master adjustment has only 256 possible lightened samples. Its output
+/// extrema depend on the darkest and brightest of those samples.
+pub struct ByteHue {
+    hue: f32,
+    saturation: f32,
+    lightness: f32,
+    colorize: bool,
+    ranges: Option<[Vec<f32>; 3]>,
+    light: [f32; 256],
+    extrema: Vec<(f32, f32)>,
+}
+
+impl ByteHue {
+    pub fn prepare(adj: &Adjustment) -> Option<Self> {
+        let Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } = adj else { return None };
+        let s = colorize_saturation((*saturation / 100.0).clamp(-1.0, 1.0), *lightness / 100.0, *colorize, None);
+        let l = (*lightness / 100.0).clamp(-1.0, 1.0);
+        let light: [f32; 256] = std::array::from_fn(|i| {
+            let x = i as f32 / 255.0;
+            if l > 0.0 { x + (1.0 - x) * l } else { x * (1.0 + l) }
+        });
+        let ranges = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges));
+        let mut extrema = Vec::new();
+        if !*colorize && ranges.is_none() {
+            extrema.reserve_exact(256 * 257 / 2);
+            for (i, &max) in light.iter().enumerate() {
+                for &min in &light[..=i] {
+                    let (_, saturation, lightness) = rgb_to_hsl([max, min, min]);
+                    let saturation = color::scale_saturation(saturation, s).clamp(0.0, 1.0);
+                    extrema.push(if saturation <= 0.0 { (lightness, lightness) } else { color::hsl_extrema(saturation, lightness) });
+                }
+            }
+        }
+        Some(Self { hue: *hue, saturation: s, lightness: l, colorize: *colorize, ranges, light, extrema })
+    }
+
+    #[inline]
+    pub fn pixel(&self, px: [u8; 4]) -> [u8; 4] {
+        let [r, g, b, a] = px;
+        if a == 0 {
+            return px;
+        }
+        let rgb = if self.extrema.is_empty() {
+            let c = [r, g, b].map(|v| f32::from(v) / 255.0);
+            let (dh, ds, dl) = self.ranges.as_ref().map_or((0.0, 0.0, 0.0), |t| {
+                let h = rgb_to_hsl(c).0;
+                (lut(&t[0], h), lut(&t[1], h), lut(&t[2], h))
+            });
+            let out = hue_saturation_in(c, self.hue + dh, self.saturation, ds.clamp(-1.0, 1.0), self.lightness, self.colorize, None);
+            if dl == 0.0 { out } else { range_lightness(out, dl) }
+        } else {
+            let mx = usize::from(r.max(g).max(b));
+            let mn = usize::from(r.min(g).min(b));
+            let (p, q) = self.extrema[mx * (mx + 1) / 2 + mn];
+            if p == q {
+                [p; 3]
+            } else {
+                let [r, g, b] = [r, g, b].map(|c| self.light[usize::from(c)]);
+                let max = self.light[mx];
+                let d = max - self.light[mn];
+                let sector = if r == max {
+                    let h = (g - b) / d;
+                    if h < 0.0 { h + 6.0 } else { h }
+                } else if g == max {
+                    (b - r) / d + 2.0
+                } else {
+                    (r - g) / d + 4.0
+                };
+                let h = sector / 6.0 + self.hue / 360.0;
+                color::hue_rgb(color::wrap_turn(h), p, q)
+            }
+        };
+        let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        [r, g, b, a]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Buffer, adjust};
+    use photocraft_color::ColorMode;
+    use photocraft_doc::adjust::HueRange;
+    use photocraft_geom::Rect;
+
+    #[test]
+    fn bounded_turn_matches_remainder_at_wrap_boundaries() {
+        for n in -3..=3 {
+            let x = n as f32;
+            for h in [x.next_down(), x, x.next_up(), -0.0] {
+                assert_eq!(color::wrap_turn(h).to_bits(), h.rem_euclid(1.0).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_hues_match_the_buffer_at_byte_precision() {
+        let pixels: Vec<_> = (0..=255u8)
+            .flat_map(|r| {
+                (0..=255u8).step_by(7).flat_map(move |g| {
+                    let b = r.wrapping_mul(139).wrapping_add(g);
+                    [[r, g, b, 255], [b, r, g, 93], [g, b, r, 0], [g, r, r, 7], [r, r, r, 243]]
+                })
+            })
+            .collect();
+        for (h, s, l, colorize, range) in [
+            (30., 25., -10., false, false),
+            (-170., -55., 28., false, false),
+            (100., 100., 0., false, false),
+            (0., -100., 100., false, false),
+            (57., 60., -13., true, false),
+            (150., 65., 15., false, true),
+        ] {
+            let mut ranges = HueRange::defaults();
+            if range {
+                ranges[1].hue = 27.;
+                ranges[1].saturation = -43.;
+                ranges[1].lightness = 21.;
+            }
+            let adj = Adjustment::HueSaturation { hue: h, saturation: s, lightness: l, colorize, ranges, inactive: None };
+            let fast = ByteHue::prepare(&adj).unwrap();
+            let mut buf = Buffer { rect: Rect::new(0, 0, pixels.len() as i32, 1), px: pixels.iter().map(|p| p.map(|c| f32::from(c) / 255.)).collect() };
+            adjust::apply_in(&adj, &mut buf, adjust::Transfer::Srgb, None, ColorMode::Rgb);
+            for (&input, general) in pixels.iter().zip(&buf.px) {
+                assert_eq!(fast.pixel(input), general.map(|x| (x.clamp(0., 1.) * 255. + 0.5) as u8), "{input:?} {adj:?}");
+            }
+        }
+    }
+}

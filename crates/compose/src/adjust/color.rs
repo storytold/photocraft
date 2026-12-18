@@ -64,9 +64,12 @@ pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, co
     }
     // Raising saturation divides by 1 - s, lowering it multiplies by 1 + s: +50 % doubles it
     // (measured in Photoshop 27.11); +100 % saturates any colour that has some.
-    let scale = |v: f32, by: f32| if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) };
-    let ss = scale(scale(ss, s), range_s).clamp(0.0, 1.0);
+    let ss = scale_saturation(scale_saturation(ss, s), range_s).clamp(0.0, 1.0);
     hsl_to_rgb(hh, ss, ll)
+}
+
+pub(super) fn scale_saturation(v: f32, by: f32) -> f32 {
+    if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) }
 }
 
 /// The factor 32-bit Hue/Saturation scales chroma by for saturation `s` (-1..1), as Photoshop
@@ -463,14 +466,32 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     if s <= 0.0 {
         return [l; 3];
     }
+    let (p, q) = hsl_extrema(s, l);
+    hue_rgb(h, p, q)
+}
+
+pub(super) fn hsl_extrema(s: f32, l: f32) -> (f32, f32) {
     let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    hue_rgb(h, 2.0 * l - q, q)
+    (2.0 * l - q, q)
+}
+
+/// The HSL channel offsets are within one turn of the principal interval.
+pub(super) fn wrap_turn(t: f32) -> f32 {
+    if (0.0..1.0).contains(&t) {
+        t
+    } else if (1.0..2.0).contains(&t) {
+        t - 1.0
+    } else if t > -1.0 && t < 0.0 {
+        t + 1.0
+    } else {
+        t.rem_euclid(1.0)
+    }
 }
 
 /// The colour of hue `h` (0..1) with its smallest channel at `p` and its largest at `q`.
-fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
+pub(super) fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
     let f = |mut t: f32| {
-        t = t.rem_euclid(1.0);
+        t = wrap_turn(t);
         if t < 1.0 / 6.0 {
             p + (q - p) * 6.0 * t
         } else if t < 0.5 {

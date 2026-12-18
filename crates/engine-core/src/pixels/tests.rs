@@ -636,6 +636,35 @@ fn byte_adjustments_match_general_path_across_channel_and_alpha_values() {
         Adjustment::Threshold { level: 0.5 },
         levels,
         curves,
+        Adjustment::HueSaturation {
+            hue: 30.0,
+            saturation: 25.0,
+            lightness: -10.0,
+            colorize: false,
+            ranges: std::array::from_fn(photocraft_doc::adjust::HueRange::neutral),
+            inactive: None,
+        },
+        Adjustment::HueSaturation {
+            hue: -120.0,
+            saturation: 100.0,
+            lightness: 30.0,
+            colorize: true,
+            ranges: std::array::from_fn(photocraft_doc::adjust::HueRange::neutral),
+            inactive: None,
+        },
+        Adjustment::HueSaturation {
+            hue: -33.0,
+            saturation: -17.0,
+            lightness: 23.0,
+            colorize: false,
+            ranges: std::array::from_fn(|i| {
+                let mut range = photocraft_doc::adjust::HueRange::neutral(i);
+                range.lightness = i as f32 * 10.0;
+                range.hue = i as f32 * -7.0;
+                range
+            }),
+            inactive: None,
+        },
         Adjustment::Exposure { exposure: -1.5, offset: 0.04, gamma: 1.6 },
         Adjustment::Exposure { exposure: 0.0, offset: 0.0, gamma: 1.0 },
         Adjustment::ColorBalance { shadows: [-45.0, 23.0, 0.0], midtones: [10.0, -18.0, 33.0], highlights: [40.0, 20.0, -10.0], preserve_luminosity: true },
