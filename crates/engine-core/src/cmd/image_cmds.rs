@@ -712,7 +712,7 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
         // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     } else {
-        // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
+        // Clip the cache to the new canvas when the shape's paint placement still matches it.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes { translated_old_canvas: old_canvas.translate(dx, dy), dx, dy });
     }
     Ok(())

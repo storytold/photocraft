@@ -235,14 +235,16 @@ fn shifted_pattern_anchors_refresh_to_the_fresh_renderer() {
 #[test]
 fn right_bottom_pattern_clip_keeps_cache_when_linked_anchor_is_unchanged() {
     let (mut session, shape) = patterned_scene(true);
-    let before = match &session.active().unwrap().doc.layer(shape).unwrap().content {
-        LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().pixel(12, 12),
-        _ => unreachable!(),
-    };
+    session
+        .edit("Preserve imported coverage beside a linked pattern", |doc, _| {
+            let format = doc.pixel_format();
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(shape).unwrap().content else { unreachable!() };
+            shape.cache.as_mut().unwrap().fill_rect(Rect::new(12, 12, 13, 13), &photocraft_raster::from_rgba(&format, IMPORTED_EDGE));
+            Ok(())
+        })
+        .unwrap();
+    let before = shape_alpha(&session, shape, 12, 12);
+    assert!(before.is_some_and(|alpha| (alpha - 128.0 / 255.0).abs() < 0.001));
     session.execute("image.crop", json!({"x": 0, "y": 0, "width": 30, "height": 30})).unwrap();
-    let after = match &session.active().unwrap().doc.layer(shape).unwrap().content {
-        LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().pixel(12, 12),
-        _ => unreachable!(),
-    };
-    assert_eq!(after, before, "a linked pattern's unchanged top-left anchor keeps cached pixels on bottom/right trim");
+    assert_eq!(shape_alpha(&session, shape, 12, 12), before, "a linked pattern's unchanged anchor keeps cached coverage on bottom/right trim");
 }

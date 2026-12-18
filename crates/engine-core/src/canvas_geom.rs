@@ -378,8 +378,8 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
-    /// After a crop: keep existing shape cache pixels inside the canvas, clip pixels outside it,
-    /// and render only shapes without a cache.
+    /// After a crop: clip existing shape caches, and render shapes with changed paint placement
+    /// or a missing cache.
     CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
