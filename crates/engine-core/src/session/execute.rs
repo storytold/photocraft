@@ -361,13 +361,25 @@ impl Session {
         self.apply_edit(label, true, true, f)
     }
 
-    fn apply_edit<R>(
-        &mut self,
-        label: &str,
-        record: bool,
-        calibration_current: bool,
-        f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>,
-    ) -> Result<R> {
+    pub(crate) fn prepare_edit_document(
+        before: &Document,
+        doc: &mut Document,
+        restrict: Option<color_channels::Restriction>,
+        filter_mask_layer: Option<LayerId>,
+        ctx: &jobs::JobCtx,
+    ) -> Result<()> {
+        ctx.check()?;
+        if let Some(restrict) = restrict {
+            channel_cmds::restrict_to_color(before, doc, restrict.layer, restrict.colors)?;
+        }
+        if let Some(id) = filter_mask_layer {
+            smart_cmds::refresh_after_filter_mask_edit_in(doc, id, ctx)?;
+        }
+        smart_cmds::mockup::refresh_changed_calibration(before, doc, ctx)?;
+        ctx.check()
+    }
+
+    fn apply_edit<R>(&mut self, label: &str, record: bool, prepared: bool, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         if record {
             crate::actions_cmds::before_action_edit(self);
         }
@@ -378,7 +390,7 @@ impl Session {
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
-        let has_restriction = restrict.is_some();
+        let ctx = self.inline_edit_ctx();
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
@@ -394,20 +406,15 @@ impl Session {
         let mut doc = (*before).clone();
         let mut active = st.active_layer;
         let r = f(&mut doc, &mut active)?;
-        if let Some(restrict) = restrict {
-            channel_cmds::restrict_to_color(&before, &mut doc, restrict.layer, restrict.colors)?;
-        }
-        if let Some(id) = filter_mask_layer {
-            smart_cmds::refresh_after_filter_mask_edit(&mut doc, id)?;
-        }
-        if !calibration_current || has_restriction || filter_mask_layer.is_some() {
-            smart_cmds::mockup::refresh_changed_calibration(&before, &mut doc, &crate::jobs::JobCtx::new())?;
+        if !prepared {
+            Self::prepare_edit_document(&before, &mut doc, restrict, filter_mask_layer, &ctx)?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {
             st.set_active_layer(previous_active_layer);
             return Err(EngineError::Other(error));
         }
+        ctx.check()?;
         *st.doc_mut() = Arc::new(doc);
         st.set_active_layer(active);
         fix_selection(st);

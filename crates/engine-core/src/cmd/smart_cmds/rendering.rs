@@ -824,7 +824,9 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
         sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
         sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
     }
-    let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
+    let ctx = JobCtx::new();
+    super::mockup::retry_pending_calibration(doc, id, &mut sm, &ctx)?;
+    let pixels = render_source(doc, &sm, &ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
     sm.source_size = size;
     *smart_mut(doc, id)? = sm;

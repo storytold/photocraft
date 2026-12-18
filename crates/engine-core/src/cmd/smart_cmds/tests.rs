@@ -28,7 +28,8 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
         })
         .unwrap();
     s.execute("layer.select", json!({"layers": [base.0, art.0]})).unwrap();
-    let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
+    assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture"})).is_err());
+    let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
     let mockup = LayerId(converted["layer"].as_u64().unwrap());
     assert_eq!(converted["depthSource"], "image");
     let doc = &s.active().unwrap().doc;
@@ -179,13 +180,19 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
     doc.layer_mut(depth_id).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.2, 0.2, 0.2, 1.0]);
     let ctx = crate::jobs::JobCtx::new();
     mockup::refresh_changed_calibration(&before, &mut doc, &ctx).unwrap();
-    assert_eq!(params(&before, live_id), params(&doc, live_id));
+    let mut pending = params(&before, live_id);
+    pending["__mockupPendingCalibration"] = json!(true);
+    assert_eq!(pending, params(&doc, live_id));
+    let mut recovered = super::filters::smart(&doc, live_id).unwrap().clone();
+    mockup::retry_pending_calibration(&doc, live_id, &mut recovered, &ctx).unwrap();
+    assert!(recovered.smart_filters[0].params["__mockupPendingCalibration"].is_null());
+    assert_ne!(params(&before, live_id), recovered.smart_filters[0].params);
     assert_ne!(before.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0), doc.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0));
 
     let ctx = crate::jobs::JobCtx::new();
     ctx.cancel_at_check(3);
     assert!(matches!(mockup::refresh_changed_calibration(&before, &mut doc, &ctx), Err(EngineError::Cancelled)));
-    assert_eq!(params(&before, live_id), params(&doc, live_id));
+    assert_eq!(pending, params(&doc, live_id));
 }
 
 #[test]

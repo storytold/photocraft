@@ -1061,6 +1061,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
+    let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     run(
         s,
         label,
@@ -1069,8 +1070,7 @@ pub fn edit_job_then<R: Send + 'static>(
             let mut doc = (*base).clone();
             let mut active = active;
             let r = f(&mut doc, &mut active, ctx)?;
-            ctx.check()?;
-            crate::smart_cmds::mockup::refresh_changed_calibration(&base, &mut doc, ctx)?;
+            Session::prepare_edit_document(&base, &mut doc, restrict, filter_mask_layer, ctx)?;
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
@@ -1218,6 +1218,10 @@ impl Session {
     /// default, a context nothing can cancel.
     pub fn set_inline_job_ctx(&mut self, ctx: Option<JobCtx>) {
         self.jobs.inline = ctx;
+    }
+
+    pub(crate) fn inline_edit_ctx(&self) -> JobCtx {
+        self.jobs.inline.clone().unwrap_or_default()
     }
 
     /// Let the next spawned Batch worker pause on a failed input under Stop For Errors and ask

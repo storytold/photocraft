@@ -613,8 +613,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved =
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap).and_then(|d| moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap));
+        let moved = if p.whole.is_empty() {
+            moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap)
+        } else {
+            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
+                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) })
+        };
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.

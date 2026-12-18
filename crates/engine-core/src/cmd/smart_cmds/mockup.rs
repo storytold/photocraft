@@ -231,11 +231,31 @@ fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value, ctx:
     };
     let mut params = params.clone();
     params["__mockupFrame"] = frame_json(canvas);
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("__mockupPendingCalibration");
+    }
     let bounds = doc.layer(artwork).and_then(|layer| layer.surface()).map(super::Surface::content_bounds).unwrap_or(canvas).intersect(&canvas);
     let seed = if bounds.is_empty() { canvas } else { bounds };
     let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2), ctx)?;
     params["__mockupSegmentMap"] = json!(segment);
     photocraft_io::smart_map::displace_embed_map(&params, &map).map(Some).ok_or_else(|| other("Could not embed the mockup displacement map."))
+}
+
+/// A linked-source reload retries calibration once the artwork is available.
+pub(super) fn retry_pending_calibration(doc: &super::Document, id: LayerId, sm: &mut super::SmartObject, ctx: &super::JobCtx) -> Result<()> {
+    let canvas = doc.bounds();
+    if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
+        return Ok(());
+    }
+    for filter in &mut sm.smart_filters {
+        if refreshes_map(&filter.params)
+            && filter.params["__mockupPendingCalibration"] == true
+            && let Some(params) = calibrate_image(doc, id, &filter.params, ctx)?
+        {
+            filter.params = params;
+        }
+    }
+    Ok(())
 }
 
 fn calibration_inputs(params: &Value) -> impl Iterator<Item = LayerId> + '_ {
@@ -312,7 +332,10 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
                     // A failed refresh leaves the rendered cache intact. Restore its
                     // matching map as well and keep the edit that changed the input.
                     let sm = super::filters::smart_mut(doc, id)?;
-                    for (index, previous) in updates {
+                    for (index, mut previous) in updates {
+                        if !matches!(error, EngineError::Cancelled) {
+                            previous["__mockupPendingCalibration"] = json!(true);
+                        }
                         sm.smart_filters[index].params = previous;
                     }
                     if matches!(error, EngineError::Cancelled) {
@@ -564,6 +587,10 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
     for y in (area.y0..area.y1).step_by(96) {
         ctx.check()?;
         let strip = Rect::new(area.x0, y, area.x1, (y + 96).min(area.y1));
+        let mut pixels = art.read_region(strip);
+        if channels == 4 && pixels.chunks_exact(4).all(|pixel| pixel[3] == 0.0) {
+            continue;
+        }
         let sample = strip.inflate(halo).intersect(&doc.bounds());
         let background = photocraft_compose::render_layer_in(doc, base, sample);
         if background.rect != sample {
@@ -582,7 +609,6 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
                 photocraft_algo::matting::gaussian_blur(&luma, w, h, 8.0)
             }
         });
-        let mut pixels = art.read_region(strip);
         for (i, p) in pixels.chunks_exact_mut(channels).enumerate() {
             let px = strip.x0 + (i % strip.width() as usize) as i32;
             let py = strip.y0 + (i / strip.width() as usize) as i32;
