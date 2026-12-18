@@ -59,7 +59,7 @@ fn control(h: &mut H, method: &str, params: Value) -> Value {
 
 /// Pick `label` in the panel's filter type select with the pointer.
 fn pick_type(h: &mut H, label: &str) {
-    let select = h.get_by_role_and_label(Role::ComboBox, "Filter type").rect().center();
+    let select = h.get_by_role_and_label(Role::ComboBox, "Kind filter type").rect().center();
     click(h, select, Modifiers::NONE);
     let entry = h
         .query_all_by_label(label)
@@ -132,7 +132,7 @@ fn selected_with_nothing_selected_says_no_layers_match() {
 }
 
 /// Select › Isolate Layers switches the filter type to Selected with the current selection and checks its menu item;
-/// run again, it turns the filter off: every row is listed and the set is dropped. Its reply keeps `isolated` and
+/// run again, it switches the filter off (#18186): every row is listed and the set is dropped. Its reply keeps `isolated` and
 /// `layers`.
 #[test]
 fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
@@ -146,7 +146,7 @@ fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
     let off = h.state_mut().run("select.isolateLayers", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!((off["isolated"].clone(), off["layers"].clone()), (json!(false), json!([])));
-    assert_ne!(h.state().ui.layer_filter.by, FilterBy::Selected);
+    assert!(h.state().ui.layer_filter_off, "the switch is off");
     assert_eq!(rows(&h).len(), 5, "every row again: {:?}", rows(&h));
     assert!(isolated(&h).is_empty());
     assert_eq!(checked(&h), Some(false));

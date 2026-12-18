@@ -399,6 +399,9 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
         embed_icc: opts.encode.embed_icc,
+        // The merged image's planes are read as raw samples below, and its extra channels are
+        // written from the document's own.
+        keep_opened_merged: false,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter

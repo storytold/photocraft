@@ -95,6 +95,11 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         authorize(id, &params)?;
     }
+    // The macOS bar shows a menu whole from Show All Menu Items until another command runs: the app does not see its
+    // menus open and close (#14333).
+    if app.services.native_menu.is_some() && !id.starts_with(super::SHOW_ALL_ITEM) {
+        app.menu_show_all = super::ShowAll::default();
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
@@ -451,7 +456,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.wiaSupport" => {
             let r = app.run("file.import.wiaSupport", params.clone())?;
             if let Some((message, hint)) = wia_no_device_text(&r) {
-                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                // This notice requires an explicit OK; Escape and the title-bar close button do not answer it.
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message)
+                    .tone(craft::theme::variant::Tone::Bad, hint)
+                    .close_on_escape(false)
+                    .show_close_button(false);
                 crate::dialogs::alerts::show(app, alert);
             }
             Ok(r)
@@ -1058,7 +1067,9 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "type.convertToPointText" => Some((|| {
+        // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
+        // point text `ask_point_overflow` has nothing to ask.
+        "type.convertToPointText" | "type.togglePointParagraph" => Some((|| {
             if let Some(asked) = ask_point_overflow(app, params) {
                 return asked.map(dialog_reply);
             }
@@ -1250,6 +1261,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
+            // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
+            crate::transform_tool::hold_warp(app);
             let mode = crate::transform_tool::mode_for_command(id);
             crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
@@ -1368,6 +1381,7 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
+        _ if id.starts_with(super::SHOW_ALL_ITEM) => Some(show_all_items(app, ctx, id)),
         _ if id.starts_with(DOCUMENT_ITEM) => Some((|| {
             let count = app.session.documents().len();
             let next =
@@ -1381,6 +1395,21 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         })()),
         _ => None,
     }
+}
+
+/// Show All Menu Items (#14333): the top-level menu of the row's path shows every item, the hidden ones too, and the
+/// in-window bar opens it again (choosing the row closed it). The result lists the rows of the row's menu as they show
+/// now, so an agent sees what was hidden.
+fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
+    app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
+    ctx.request_repaint();
+    let items: Vec<Value> = super::menu_rows(app)
+        .into_iter()
+        .filter(|row| row.path.starts_with(&path))
+        .map(|row| json!({"id": row.command.id, "label": row.label, "path": row.path, "enabled": row.enabled}))
+        .collect();
+    Ok(json!({"menu": path, "items": items}))
 }
 
 /// Pointer-dependent shell command; pixel picking and selection remain engine commands. A gesture in progress needs
