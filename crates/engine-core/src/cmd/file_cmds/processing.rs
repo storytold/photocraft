@@ -227,6 +227,12 @@ fn image_processor_output<'a>(p: &'a Value, source: &str) -> Result<ImageProcess
 }
 
 fn image_processor_folder_inputs(p: &Value, output: ImageProcessorOutput<'_>) -> Result<Vec<BatchInput>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let ImageProcessorOutput::Folder { path, .. } = output
+        && !std::path::Path::new(path).is_dir()
+    {
+        return Err(image_processor_param("Please specify a destination folder."));
+    }
     if p.get("input").or_else(|| p.get("files")).and_then(Value::as_str) == Some("") {
         // Treat the empty dialog field as an empty file list while retaining normal validation.
         let mut params = p.clone();
@@ -616,7 +622,7 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let align = p.get("align").and_then(Value::as_bool).unwrap_or(false) && n > 1;
     if smart && !align {
         // "Create Smart Object after Loading Layers": the layers go inside one smart object, ready
-        // for Layer ΓÇ║ Smart Objects ΓÇ║ Stack Mode. Like Photoshop, they sit at the top level of the
+        // for Layer › Smart Objects › Stack Mode. Like Photoshop, they sit at the top level of the
         // contents, with no wrapper group.
         let layers = std::mem::take(&mut *stack.layers);
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;

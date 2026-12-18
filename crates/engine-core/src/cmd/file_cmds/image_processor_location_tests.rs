@@ -49,6 +49,7 @@ fn flat_destination_groups_by_format_and_keeps_duplicate_basenames_separate() ->
     source(&input, "tile.ppm")?;
     source(&input, "sub/tile.ppm")?;
     let output = root.path().join("out");
+    fs::create_dir(&output)?;
     let files = run(json!({
         "input":input,"includeSubfolders":true,"output":output,"saveInSameLocation":false,"jpeg":{},"psd":{},"tiff":{}
     }))?;
@@ -63,6 +64,7 @@ fn keep_structure_routes_by_source_subfolder_without_format_folders() -> Result<
     let output = root.path().join("out");
     source(&input, "a.ppm")?;
     source(&input, "sub/deeper/b.ppm")?;
+    fs::create_dir(&output)?;
     let files = run(json!({"input":input,"includeSubfolders":true,"output":output,"keepFolderStructure":true,"format":"tiff"}))?;
     assert_eq!(files, ["a.tif", "sub/deeper/b.tif"].map(|name| output.join(name)));
     assert!(!output.join("TIFF").exists());
@@ -80,6 +82,27 @@ fn existing_callers_keep_their_paths_for_folder_sources_and_open_documents() -> 
     session.execute("file.new", json!({"name":"Open Image","width":2,"height":1})).unwrap();
     let saved = session.execute(COMMAND, json!({"source":"current","output":output,"saveInSameLocation":true,"format":"png"})).unwrap();
     assert_eq!(serde_json::from_value::<Vec<PathBuf>>(saved["files"].clone()).unwrap(), [output.join("Open Image.png")]);
+    Ok(())
+}
+
+#[test]
+fn explicit_destination_must_exist_before_processing() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let input = source(root.path(), "tile.ppm")?;
+    let output = root.path().join("missing");
+    let mut session = crate::session();
+
+    let result = session.execute(COMMAND, json!({"input":[input],"output":output,"saveInSameLocation":false,"jpeg":{}}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("Please specify a destination folder.")), "{result:?}");
+    assert!(!output.exists());
+
+    let input = root.path().join("missing-source");
+    let result = session.execute(COMMAND, json!({"input":input,"output":output,"keepFolderStructure":true,"format":"jpg"}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("Please specify a destination folder.")), "{result:?}");
+
+    let result = session.execute(COMMAND, json!({"input":input,"output":output,"keepFolderStructure":true,"jpeg":false}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("You must save to at least one file type.")), "{result:?}");
+    assert!(!output.exists());
     Ok(())
 }
 
