@@ -3,9 +3,9 @@
 //! gives 107, 0,0,255 gives 51), blends a soft dab per channel, and is one "Eraser" history step.
 //! One targeted channel still takes the stroke alone, and a Brush stroke is still refused.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use photocraft_engine_core::ChannelTarget;
+use photocraft_engine_core::channel_cmds::ChannelTarget;
 
 use crate::Session;
 
@@ -97,10 +97,11 @@ fn one_targeted_channel_changes_alone() {
 #[test]
 fn a_brush_stroke_is_still_refused_and_changes_nothing() {
     let mut s = single_ink_session();
-    let before = tones(&s, 20, 20);
+    let (before, steps) = (tones(&s, 20, 20), s.active().unwrap().history.past_len());
     let err = s.execute("paint.stroke", erase(json!({"erase": false}))).unwrap_err();
     assert!(err.to_string().contains("Multichannel"), "{err}");
     assert_eq!(tones(&s, 20, 20), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
 #[test]
