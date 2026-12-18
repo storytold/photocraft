@@ -9,7 +9,7 @@ struct View {
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
 };
-struct Tile { r: vec4<f32>, core: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1
+struct Tile { r: vec4<f32>, core: vec4<f32>, m: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1; mip levels
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var samp: sampler;
@@ -91,6 +91,42 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 // --- document tiles ------------------------------------------------------------------------
 
+// The fraction of the span [lo, hi) that texel `i` covers.
+fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
+    return max(min(hi, i + 1.0) - max(lo, i), 0.0) / (hi - lo);
+}
+
+// Zoomed out: the average of the texels under one screen pixel, `lod` levels below the
+// texture's (`c`: level-0 texel coordinates of the pixel centre), read over the pixel's whole
+// footprint (two to four texels a side) one level finer than the one `lod` falls in. Trilinear
+// filtering blends the two levels around `lod` instead, which blurs every zoom between them
+// (#24460); here only that finer level's own averaging is left. At whole levels (50 %, 25 %)
+// the footprint covers exactly the texels the next level averages, so they draw as before.
+fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
+    let level = clamp(floor(lod) - 1.0, 0.0, tile.m.x - 1.0);
+    let dims = vec2<i32>(textureDimensions(tex, i32(level)));
+    let at = c / exp2(level);
+    let r = clamp(exp2(lod - level), 1.0, 4.0) * 0.5;
+    let lo = at - vec2(r);
+    let hi = at + vec2(r);
+    // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most five.
+    let first = floor(lo);
+    var sum = vec4(0.0);
+    for (var y = 0; y < 5; y++) {
+        let ty = first.y + f32(y);
+        let wy = box_weight(lo.y, hi.y, ty);
+        if (wy <= 0.0) { continue; }
+        for (var x = 0; x < 5; x++) {
+            let tx = first.x + f32(x);
+            let w = box_weight(lo.x, hi.x, tx) * wy;
+            if (w <= 0.0) { continue; }
+            let q = clamp(vec2<i32>(vec2(tx, ty)), vec2(0), dims - 1);
+            sum += textureLoad(tex, q, i32(level)) * w;
+        }
+    }
+    return sum;
+}
+
 @vertex
 fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     // The texels are drawn from the snapped origin (crisp at 100 %), but the document's outer edge sits where the
@@ -120,8 +156,8 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
     let mode = view.c.x;
     var col: vec4<f32>;
     if (mode < 0.5) {
-        // Zoomed out: trilinear through the mip chain.
-        col = textureSampleLevel(tex, samp, t / size, view.c.y);
+        let per = vec2<f32>(textureDimensions(tex, 0)) / size;
+        col = area_average(t * per, view.c.y + log2(max(per.x, per.y)));
     } else if (mode < 1.5) {
         col = textureSampleLevel(tex, samp, t / size, 0.0);
     } else {
