@@ -1164,8 +1164,9 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
-        // With no document, Paste is quiet. A focused text editor handles its own Paste.
-        if command_id != "edit.paste" || app.session.active().is_some() {
+        // A focused editor handles Paste with no document. Save is quiet on an untouched new document.
+        let quiet = (command_id == "edit.paste" && app.session.active().is_none()) || (command_id == "file.save" && crate::menus::untouched_new_document(app));
+        if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(
                 tl!(template),
