@@ -98,29 +98,31 @@ fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
 
 // Zoomed out: the average of the texels under one screen pixel, `lod` levels below the
 // texture's (`c`: level-0 texel coordinates of the pixel centre), read over the pixel's whole
-// footprint (two to four texels a side) one level finer than the one `lod` falls in. Trilinear
-// filtering blends the two levels around `lod` instead, which blurs every zoom between them
-// (#24460); here only that finer level's own averaging is left. At whole levels (50 %, 25 %)
-// the footprint covers exactly the texels the next level averages, so they draw as before.
+// footprint (one to two texels a side) on the finer of the two levels around `lod`. Trilinear
+// filtering blends that level with the coarser one, which blurs every zoom between them
+// (#24460). At whole levels (50 %, 25 %) the footprint is one texel, centred on it: the same
+// texels as before. This is the level the background redraw's reduced picture goes to
+// (`preview_level`), and a footprint of at most two texels stays inside a viewport page's
+// one-texel apron.
 fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
-    let level = clamp(floor(lod) - 1.0, 0.0, tile.m.x - 1.0);
+    let level = clamp(floor(lod), 0.0, tile.m.x - 1.0);
     let dims = vec2<i32>(textureDimensions(tex, i32(level)));
     // A level's side is half the one before, rounded down, and its texels average their share of
     // the whole side (`MIP_WGSL`): map by the level's real size, which an odd side makes a little
     // more than half.
     let k = vec2<f32>(dims) / vec2<f32>(textureDimensions(tex, 0));
     let at = c * k;
-    let r = clamp(exp2(lod) * k, vec2(1.0), vec2(4.0)) * 0.5;
+    let r = clamp(exp2(lod) * k, vec2(1.0), vec2(2.0)) * 0.5;
     let lo = at - r;
     let hi = at + r;
-    // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most five.
+    // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most three.
     let first = floor(lo);
     var sum = vec4(0.0);
-    for (var y = 0; y < 5; y++) {
+    for (var y = 0; y < 3; y++) {
         let ty = first.y + f32(y);
         let wy = box_weight(lo.y, hi.y, ty);
         if (wy <= 0.0) { continue; }
-        for (var x = 0; x < 5; x++) {
+        for (var x = 0; x < 3; x++) {
             let tx = first.x + f32(x);
             let w = box_weight(lo.x, hi.x, tx) * wy;
             if (w <= 0.0) { continue; }

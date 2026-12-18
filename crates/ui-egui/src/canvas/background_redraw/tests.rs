@@ -140,15 +140,14 @@ fn kept_composites_come_back_only_for_the_exact_state_and_stay_bounded() {
 
 #[test]
 fn the_reduced_picture_goes_to_the_mip_level_the_view_samples() {
-    // Zoomed out, the canvas shader reads one level finer than the one -log2(scale) falls in
-    // (#24460): the picture goes there, and between 50% and 25% that is the full redraw.
+    // The canvas shader samples level -log2(scale) when zoomed out (trilinear between the two
+    // around it): the picture goes to the finer one.
     assert_eq!(preview_level(1.0), None);
     assert_eq!(preview_level(0.6), None);
-    assert_eq!(preview_level(0.5), None);
-    assert_eq!(preview_level(0.3), None);
-    assert_eq!(preview_level(0.25), Some(1));
-    assert_eq!(preview_level(0.2), Some(1));
-    assert_eq!(preview_level(0.1), Some(2));
+    assert_eq!(preview_level(0.5), Some(1));
+    assert_eq!(preview_level(0.3), Some(1));
+    assert_eq!(preview_level(0.25), Some(2));
+    assert_eq!(preview_level(0.1), Some(3));
     assert_eq!(preview_level(0.01), Some(MAX_PREVIEW_LEVEL));
     for bad in [0.0, -0.5, f32::NAN, f32::INFINITY] {
         assert_eq!(preview_level(bad), None, "{bad}");
