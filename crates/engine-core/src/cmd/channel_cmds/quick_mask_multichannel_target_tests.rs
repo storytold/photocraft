@@ -64,6 +64,28 @@ fn undoing_the_exit_targets_the_quick_mask_again() {
 }
 
 #[test]
+fn retargeting_the_composite_in_quick_mask_keeps_quick_mask_active_and_restores_saved_ink() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    let saved_ink = view(&s).target;
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(!view(&s).all_inks, "Quick Mask targeting never promotes to all inks");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, saved_ink, "exit restores the ink saved on entry");
+}
+
+#[test]
+fn composite_shortcut_restores_composite_without_a_composite_row() {
+    let mut s = multichannel();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(!view(&s).all_inks);
+}
+
+#[test]
 fn an_rgb_document_still_targets_the_composite_after_quick_mask() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 4})).unwrap();

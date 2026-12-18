@@ -22,7 +22,7 @@ fn numbered_keys_select_the_channels_panel_rows() {
     tap(&mut harness, Key::Num6, Modifiers::COMMAND);
     assert_eq!(targeted_row(harness.state()), Some(Row::Alpha(3)));
     tap(&mut harness, Key::Num2, Modifiers::COMMAND);
-    assert_eq!(targeted_row(harness.state()), Some(Row::Alpha(3)));
+    assert_eq!(targeted_row(harness.state()), None, "Cmd+2 restores the composite without adding a row");
 
     harness.state_mut().run(crate::panels::QUICK_MASK, json!({})).unwrap();
     tap(&mut harness, Key::Num3, Modifiers::COMMAND);

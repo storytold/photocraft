@@ -588,7 +588,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
-        let first_ink = (t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel)
+        let first_ink = (t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none())
             .then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some()))
             .flatten();
         let ink_visibility = if first_ink.is_some() { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
@@ -708,6 +708,9 @@ pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
 /// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
     if uses_multichannel_shortcuts(doc) {
+        if slot == 2 {
+            return Some(ChannelTarget::Composite);
+        }
         let index = slot.checked_sub(3)?;
         if index < doc.channels.len() {
             return Some(ChannelTarget::Alpha(index));
