@@ -317,11 +317,14 @@ fn discard_intent_hash_matches(key: &str, hash: &str) -> bool {
     recovery_identity_hash(key) == hash || recovery_key_hash(key) == hash
 }
 
+fn is_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn parse_discard_intent_name(name: &str) -> Option<(&str, &str)> {
     let identity = name.strip_prefix('.')?.strip_suffix(DISCARD_INTENT_SUFFIX)?;
     let (key_hash, digest) = identity.split_once('-')?;
-    (key_hash.len() == 64 && key_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then_some((key_hash, digest))
+    (is_hash(key_hash) && is_hash(digest)).then_some((key_hash, digest))
 }
 
 fn read_discard_intent(path: &Path, name: &str) -> Option<(String, Hash)> {
@@ -738,12 +741,7 @@ pub fn discover_recovery(recovery_dir: &Path) -> RecoveryDiscovery {
 /// Reopen the updated editor's private profile. Its committed snapshot and metadata
 /// can be newer than the sidecar if the app stopped between those publications.
 pub fn list_updated_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
-    let pending = pending_discard_intents(recovery_dir);
-    list_recovery_entries(recovery_dir, true)
-        .entries
-        .into_iter()
-        .filter(|entry| !pending.contains(&(entry.info.key.clone(), entry.committed_manifest.clone())))
-        .collect()
+    list_recovery_entries(recovery_dir, true).entries
 }
 
 fn list_recovery_entries(recovery_dir: &Path, updated_profile: bool) -> RecoveryDiscovery {
@@ -868,10 +866,11 @@ pub fn recover_latest(recovery_dir: &Path, entry: RecoveryEntry) -> Result<(Reco
     // A writer may retire an old tile while this reader is decoding it. Retry only
     // a newer committed snapshot, with the metadata that belongs to that snapshot.
     let current = recovery_entry(recovery_dir, &entry.info.key)
-        .filter(|current| !pending.contains(&(current.info.key.clone(), current.committed_manifest.clone())))
         .filter(|current| failure.is_none() || current.committed_manifest != entry.committed_manifest)
         .ok_or_else(|| failure.unwrap_or_else(|| FormatError::corrupt("the recovery snapshot changed and could not be rediscovered")))?;
-    let doc = recover_with_pending(&current, &pending)?;
+    // Read the intents again after looking up the replacement: a peer can
+    // record a discard for that revision while this reader is refreshing.
+    let doc = recover(&current)?;
     Ok((current, doc))
 }
 
@@ -950,10 +949,9 @@ impl RecoveryStore {
     /// deleted: [`adopt`](Self::adopt) each document the app opens. Entries that fail to load stay
     /// on disk untouched.
     pub fn recover(&self) -> Vec<(RecoveryEntry, Document)> {
+        let entries = list_recovery_entries(&self.dir, self.committed_metadata).entries;
         let pending = pending_discard_intents(&self.dir);
-        let entries = if self.committed_metadata { list_recovery_entries(&self.dir, true).entries } else { list_recovery_entries(&self.dir, false).entries };
-        let entries = entries.into_iter().filter(|entry| !pending.contains(&(entry.info.key.clone(), entry.committed_manifest.clone())));
-        entries.filter_map(|e| recover_with_pending(&e, &pending).ok().map(|doc| (e, doc))).collect()
+        entries.into_iter().filter_map(|e| recover_with_pending(&e, &pending).ok().map(|doc| (e, doc))).collect()
     }
 
     /// Remember the exact snapshot loaded for this document. Merely adopting an
@@ -1189,11 +1187,6 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
 /// The retirement directory is the retry record. Do not drop it while its sidecar still needs cleanup.
 /// The caller holds the same key lock used by writers and explicit discards.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn sweep_retired_bundle(recovery_dir: &Path, retired: &Path, lock_hash: &str, identity_hash: Option<&str>, retired_digest: &str) -> Result<()> {
     let mut matching_keys = Vec::new();
     for entry in std::fs::read_dir(recovery_dir)? {
@@ -1224,7 +1217,6 @@ fn sweep_retired_bundle(recovery_dir: &Path, retired: &Path, lock_hash: &str, id
     remove_discarded_bundle(retired)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(target_arch = "wasm32"))]
 fn incomplete_recovery_bundle(path: &Path) -> bool {
     let opts = crate::LoadOptions::default();
@@ -1333,12 +1325,12 @@ mod tests {
         assert_eq!(recovery_key_hash("Work"), recovery_key_hash("work"));
         assert_ne!(recovery_identity_hash("Work"), recovery_identity_hash("work"));
         for key in ["Work", "work"] {
-            let intent = dir.join(format!(".{}-{}{DISCARD_INTENT_SUFFIX}", recovery_identity_hash(key), entry.committed_manifest));
-            std::fs::write(intent, key).unwrap();
+            let target = RecoveryTarget::new(key.into(), Some(entry.committed_manifest.clone()));
+            record_discard_intent(&dir, &target).unwrap();
         }
         let pending = pending_discard_intents(&dir);
         assert!(pending.contains(&("Work".into(), entry.committed_manifest.clone())));
-        assert!(pending.contains(&("work".into(), entry.committed_manifest)));
+        assert!(pending.contains(&("work".into(), entry.committed_manifest.clone())));
         assert!(recover(&entry).is_err());
         assert!(entry.bundle.is_dir(), "read-only filtering leaves the snapshot intact");
         drop(saver);
@@ -1354,9 +1346,10 @@ mod tests {
         let entry = recovery_entry(&dir, "profile").unwrap();
         let target = RecoveryTarget::new(entry.info.key.clone(), Some(entry.committed_manifest.clone()));
         record_discard_intent(&dir, &target).unwrap();
+        assert_eq!(list_recovery(&dir).len(), 1);
+        assert_eq!(list_updated_recovery(&dir).len(), 1);
         for committed_metadata in [false, true] {
-            let mut store = RecoveryStore::new(&dir);
-            store.committed_metadata = committed_metadata;
+            let store = RecoveryStore::in_profile(dir.clone(), committed_metadata);
             assert!(store.recover().is_empty());
             assert!(entry.bundle.is_dir());
             assert_eq!(snapshot_digest(&entry.bundle).unwrap(), Some(entry.committed_manifest.clone()));
@@ -1384,6 +1377,7 @@ mod tests {
         let current_intent = RecoveryTarget::new("refresh".into(), Some(current.committed_manifest.clone()));
         record_discard_intent(&dir, &current_intent).unwrap();
         assert!(recover_latest(&dir, old).is_err());
+        assert!(recover_latest(&dir, current.clone()).is_err());
         assert!(current.bundle.is_dir());
         drop(saver);
         std::fs::remove_dir_all(dir).unwrap();
