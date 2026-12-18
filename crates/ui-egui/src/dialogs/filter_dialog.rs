@@ -1399,11 +1399,8 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
-    if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
-        for key in MATCH_COLOR_SELECTION_FLAGS {
-            let (enabled, checked) = match_color_selection_checkbox(fields, key);
-            map.insert(key.into(), json!(enabled && checked));
-        }
+    if command == MATCH_COLOR {
+        apply_match_color_selection_params(fields, &mut map);
     }
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
@@ -1590,6 +1587,15 @@ fn source_index(fields: &Map<String, Value>) -> Option<usize> {
 pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key: &str, checked: bool) {
     fields.set(key, checked);
     fields.set(format!("__{key}Edited"), true);
+}
+
+fn apply_match_color_selection_params(fields: &DialogFields, params: &mut Map<String, Value>) {
+    if fields.contains(MATCH_COLOR_SELECTIONS) {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            let (enabled, checked) = match_color_selection_checkbox(fields, key);
+            params.insert(key.into(), json!(enabled && checked));
+        }
+    }
 }
 
 /// Whether the checkbox can be edited and what it shows. A disabled box can display a checkmark
