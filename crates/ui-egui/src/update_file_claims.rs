@@ -887,7 +887,7 @@ mod tests {
         let (reader, observed) = read_document(&path)?;
         assert_eq!(observed.windows_file_id, written.windows_file_id);
         assert_eq!(observed.len, written.len);
-        let error = protect_published_document(&path, written, &reader, blake3::hash(saved)).unwrap_err();
+        let error = protect_published_document(&path, written.clone(), &reader, blake3::hash(saved)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert!(protect_published_document(&path, written, &reader, blake3::hash(different)).is_ok());
         Ok(())
