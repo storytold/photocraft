@@ -168,21 +168,24 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_new_pick_uses_native_picker_after_provider_forgets_abandoned_request() {
+fn a_new_pick_falls_back_only_for_a_pending_native_save() {
     use craft::host::Files;
-    let (mut app, files, _written) = app();
-    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(!last_request(&files).fallback, "nothing is pending, so the native picker is used");
-    let first = app.file_dialog.take().unwrap().id;
-    files.forget(first);
-
-    // The provider still reports the forgotten request, but it has released its active native slot.
-    files.pick(PickRequest::open("forgotten"));
-    let retained = files.pending_pick();
-    assert!(retained.is_some(), "the provider retains abandoned request state");
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(!last_request(&files).fallback, "forgotten provider state does not force an in-app picker");
+    for (pending_request, has_file_panels, should_fallback) in [
+        (PickRequest::save("pending-save"), true, true),
+        (PickRequest::save("no-panels"), false, false),
+        (PickRequest::open("forgotten-open"), true, false),
+        (PickRequest::folder("forgotten-folder"), true, false),
+        (PickRequest::save("in-app-fallback").fallback(true), true, false),
+    ] {
+        let (mut app, files, _) = app();
+        if has_file_panels {
+            app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+        }
+        files.pick(pending_request);
+        assert!(files.pending_pick().is_some(), "the scripted provider reports its pending request");
+        app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+        assert_eq!(last_request(&files).fallback, should_fallback);
+    }
 }
 
 #[test]
