@@ -27,6 +27,27 @@ pub(crate) fn apply_tone(buf: &mut Buffer, space: ToneSpace, luts: &[Vec<f32>; 4
     }
 }
 
+/// Expand the three RGB rows used by a destructive integer Levels or Curves edit
+/// directly to stored 16-bit samples. Equal channel rows share one allocation.
+pub fn rgb16_tone_tables(adj: &Adjustment) -> [std::sync::Arc<[u16]>; 3] {
+    let rows = tone_luts_depth(adj, None);
+    let mut built: Vec<(&[f32], std::sync::Arc<[u16]>)> = Vec::new();
+    std::array::from_fn(|c| {
+        let row = rows[c].as_slice();
+        if let Some((_, table)) = built.iter().find(|(other, _)| *other == row) {
+            return table.clone();
+        }
+        let table: std::sync::Arc<[u16]> = (0..=u16::MAX)
+            .map(|sample| {
+                let value = lut(row, f32::from(sample) / 65535.0);
+                (value.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+            })
+            .collect();
+        built.push((row, table.clone()));
+        table
+    })
+}
+
 /// Per-channel LUTs of a Levels or Curves adjustment: each channel's record first, then the
 /// master (composite) record, as Photoshop does (psd-tools levels_rgb.psd and curves_rgb.psd,
 /// #975). Four rows: the three `per_channel` channels then black
