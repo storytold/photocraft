@@ -871,12 +871,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: export,
         },
         CommandSpec {
-            id: "layer.newFillLayer.pattern",
+            id: crate::pattern_fill_cmds::CREATE,
             label: "Pattern…",
             menu: &["Layer", "New Fill Layer"],
             shortcut: None,
             params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask)}"##,
-            enabled: has_doc,
+            enabled: |s| match s.active().map(|st| st.doc.mode) {
+                Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+                Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+                _ => has_doc(s),
+            },
             journal: true,
             run: new_fill_layer,
         },
@@ -998,6 +1002,25 @@ mod tests {
         s.execute("layer.newFillLayer.pattern", json!({"pattern": "Largest"})).unwrap();
         let [r, g, b, a] = pixel(&s, 5, 5);
         assert!(a == 1.0 && (r - 0.2).abs() < 0.01 && (g - 0.4).abs() < 0.01 && (b - 0.6).abs() < 0.01, "{:?}", [r, g, b, a]);
+    }
+
+    #[test]
+    fn pattern_fill_refuses_bitmap_and_indexed_without_copying_patterns_or_recording_history() {
+        let command = crate::pattern_fill_cmds::CREATE;
+        for (mode, reason) in [("bitmap", "Bitmap"), ("rgb", "Indexed Color")] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "background": "white"})).unwrap();
+            if mode == "rgb" {
+                s.execute("image.mode.indexedColor", json!({})).unwrap();
+            }
+            let before = s.active().unwrap().doc.clone();
+            let history = s.active().unwrap().history.entries();
+            assert!(s.disabled_reason(command).is_some_and(|why| why.contains(reason)));
+            let err = s.execute(command, json!({"pattern": "Checkerboard"})).unwrap_err();
+            assert!(matches!(err, EngineError::Disabled(..)));
+            assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+            assert_eq!(s.active().unwrap().history.entries(), history);
+        }
     }
 
     #[test]

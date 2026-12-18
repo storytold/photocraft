@@ -40,6 +40,24 @@ fn every_new_adjustment_layer_row_shows_its_own_glyph() {
 }
 
 #[test]
+fn pattern_fill_menus_follow_the_active_document_mode() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let command = photocraft_engine::pattern_fill_cmds::CREATE;
+    for (mode, enabled) in [("rgb", true), ("bitmap", false), ("indexed", false), ("rgb", true)] {
+        let initial = if mode == "indexed" { "rgb" } else { mode };
+        app.run("file.new", json!({"width": 16, "height": 16, "mode": initial, "background": "white"})).unwrap();
+        if mode == "indexed" {
+            app.run("image.mode.indexedColor", json!({})).unwrap();
+        }
+        let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
+        let menu = tree.footer().adjustment_menu;
+        let pattern = menu.iter().find(|e| e.value().is_some_and(|id| id == command)).unwrap();
+        assert_eq!(pattern.is_enabled(), enabled, "Layers panel in {mode}");
+        assert_eq!(crate::menus::is_enabled(&app, command), enabled, "Layer menu in {mode}");
+    }
+}
+
+#[test]
 fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();

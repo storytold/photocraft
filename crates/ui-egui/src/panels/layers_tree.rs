@@ -102,6 +102,7 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     link_enabled: bool,
+    pattern_fill_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
     working_text: Option<u64>,
@@ -150,6 +151,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         link_enabled: app.session.is_enabled("layer.linkLayers"),
+        pattern_fill_enabled: app.session.is_enabled(photocraft_engine::pattern_fill_cmds::CREATE),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
@@ -216,6 +218,7 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     link_enabled: bool,
+    pattern_fill_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
     working_text: Option<u64>,
@@ -277,6 +280,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
+            pattern_fill_enabled: app.session.is_enabled(photocraft_engine::pattern_fill_cmds::CREATE),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
             empty,
@@ -632,8 +636,8 @@ impl LayerTree for PhotoLayers {
             }
         });
         type FooterMenus = (Vec<Entry<String>>, Vec<Entry<String>>);
-        static MENUS: crate::i18n::LangCache<(), FooterMenus> = crate::i18n::LangCache::new();
-        let (adjustments, styles) = MENUS.get_or_build((), || {
+        static MENUS: crate::i18n::LangCache<bool, FooterMenus> = crate::i18n::LangCache::new();
+        let (adjustments, styles) = MENUS.get_or_build(self.pattern_fill_enabled, || {
             const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
@@ -649,7 +653,9 @@ impl LayerTree for PhotoLayers {
             adjustments.extend([
                 Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
-                Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
+                Entry::new(photocraft_engine::pattern_fill_cmds::CREATE.to_string(), tl!("Pattern…").to_string())
+                    .icon(IconSpec::svg(IconId::new("grid")))
+                    .enabled(self.pattern_fill_enabled),
             ]);
             let mut styles = vec![Entry::new(String::new(), tl!("Blending Options…").to_string()), Entry::separator()];
             styles.extend(crate::layer_style::KINDS.iter().map(|&(kind, label)| Entry::new(kind.to_string(), format!("{}…", tl!(label)))));
