@@ -155,6 +155,18 @@ pub(crate) fn destructive(doc: &Document, target: LayerId, kind: &str, params: &
     Some((*s.active()?.doc).clone())
 }
 
+/// The hosted dialog supplies the default Gradient Map before it sends parameters to the preview
+/// layer. Match the initial swatches of the Session used by `destructive`.
+fn preview_params(kind: &str, params: &Value) -> Value {
+    use photocraft_engine::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+
+    let mut params = params.clone();
+    if kind == "gradientMap" {
+        supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&photocraft_engine::ToolState::default())));
+    }
+    params
+}
+
 /// Largest premultiplied difference between two composites.
 pub(crate) fn max_diff(a: &Document, b: &Document) -> f32 {
     let (ra, rb) = (photocraft_compose::render(a, a.bounds()), photocraft_compose::render(b, b.bounds()));
@@ -164,6 +176,11 @@ pub(crate) fn max_diff(a: &Document, b: &Document) -> f32 {
 
 /// Kinds that make colour from gray: grayscale documents preview them on the CPU proxy.
 const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photoFilter", "channelMixer", "gradientMap", "selectiveColor"];
+
+/// Kinds the command itself refuses in an 8- or 16-bit Grayscale document (Hue/Saturation is greyed
+/// there, #14749; 32 bit was not measured and keeps it): their dialog never opens, so there is no
+/// preview to compare.
+pub(crate) const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
 #[test]
 fn preview_composite_matches_the_destructive_command() {
@@ -178,7 +195,11 @@ fn preview_composite_matches_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        let got = preview_document(&doc, target, kind, &params);
+                        if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                            assert!(want.is_none(), "{what}: the command should refuse it");
+                            continue;
+                        }
+                        let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");
@@ -217,7 +238,11 @@ fn a_clipped_target_previews_like_the_destructive_command() {
                     for params in [sample(kind), json!({})] {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
-                        let got = preview_document(&doc, target, kind, &params);
+                        if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                            assert!(want.is_none(), "{what}: the command should refuse it");
+                            continue;
+                        }
+                        let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");
@@ -423,11 +448,37 @@ fn preview_changes_nothing_outside_its_region() {
     }
 }
 
-fn app_with(doc: Document, target: LayerId) -> PhotocraftApp {
+fn app_with(doc: Document, target: LayerId) -> Box<PhotocraftApp> {
     let mut s = photocraft_engine::Session::new();
     s.add_document(doc, None);
     s.select_layer(target).unwrap();
     PhotocraftApp::new(s, crate::Services::default())
+}
+
+/// Lays `edits` over the open dialog's parameters and puts the result into the hosted value, as the editor's widgets do.
+fn edit(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId, edits: &Value) {
+    let mut params = crate::adjust_dialog::open_params(app).unwrap();
+    if let (Some(params), Some(edits)) = (params.as_object_mut(), edits.as_object()) {
+        params.extend(edits.clone());
+    }
+    assert!(crate::adjust_dialog::apply_params(app, id, &params), "the hosted value takes the edit");
+}
+
+/// The open dialog's engine parameters, read from the hosted value.
+fn params_now(app: &PhotocraftApp) -> Value {
+    crate::adjust_dialog::open_params(app).unwrap()
+}
+
+/// Sets the dialog's Preview box through the control channel (`ui.dialog.set`).
+fn set_preview(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId, on: bool) {
+    let ctx = app.ctx().clone();
+    let (request, _) = crate::control::ControlRequest::new("ui.dialog.set", json!({"dialog": id, "field": "preview", "value": on}));
+    assert!(matches!(crate::control::handle(app, &ctx, &request), crate::control::Reply::Done(_)));
+}
+
+/// Cancel in the open dialog `id`.
+fn close_dialog(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
+    crate::dialogs::testing::cancel(app, id).unwrap();
 }
 
 /// The dialog previews through the layer (no CPU proxy run), each change only swaps the
@@ -437,9 +488,9 @@ fn dialog_previews_through_the_layer() {
     use egui_kittest::Harness;
     for confirm in [false, true] {
         let (doc, target) = document(ColorMode::Rgb, SampleType::U16, true);
+        let app = app_with(doc, target);
         let mut harness =
-            Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app_with(doc, target));
-        PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ALL[0]);
+            Harness::builder().with_size(egui::vec2(1200.0, 900.0)).with_context(app.ctx().clone()).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
         let id = crate::adjust_dialog::open(harness.state_mut(), "image.adjustments.levels").unwrap();
         harness.run_steps(2);
         let committed = harness.state().session.active().unwrap().doc.clone();
@@ -452,8 +503,7 @@ fn dialog_previews_through_the_layer() {
         let (again, k1b) = display_doc(app, 0).unwrap();
         assert!(Arc::ptr_eq(&first, &again) && k1 == k1b);
         // A change: new key, and the canvas only recomposites the target's area.
-        let d = app.ui.dialog_mut(id).unwrap();
-        d.fields.insert("gamma".into(), json!(1.6));
+        edit(app, id, &json!({"gamma": 1.6}));
         let (second, k2) = display_doc(app, 0).unwrap();
         assert_ne!(k1, k2);
         let rev = app.session.active().unwrap().revision;
@@ -473,23 +523,24 @@ fn dialog_previews_through_the_layer() {
         assert_eq!(switch_damage(app, 0, region, corner), region, "back to the document: everything");
         assert_eq!(uncovered(app, doc_id, k2, all), None);
         // The preview equals the command with the dialog's settings.
-        let params = crate::filter_dialog::params_of(&app.ui.dialog_mut(id).unwrap().fields);
+        let params = params_now(app);
         let want = destructive(&committed, target, "levels", &params).unwrap();
         assert!(max_diff(&second, &want) <= 1.0 / 255.0);
         // Preview off: the committed document.
-        app.ui.dialog_mut(id).unwrap().fields.insert("__preview".into(), json!(false));
+        set_preview(app, id, false);
         assert!(display_doc(app, 0).is_none());
         assert!(on_layer(app, 0), "still the layer path, just hidden");
         harness.run_steps(2);
         assert!(Arc::ptr_eq(&harness.state().session.active().unwrap().doc, &committed), "previewing leaves the document alone");
         if confirm {
-            crate::dialogs::confirm(harness.state_mut(), id).unwrap();
+            let ctx = harness.ctx.clone();
+            crate::dialogs::confirm(harness.state_mut(), &ctx, id).unwrap();
             let st = harness.state().session.active().unwrap();
             assert_eq!(st.history.past_len(), steps + 1, "one history step");
             assert!(st.doc.layer(PREVIEW_LAYER).is_none());
             assert!(max_diff(&st.doc, &want) <= 1e-6, "OK runs the real command");
         } else {
-            harness.state_mut().ui.close_dialog(id);
+            close_dialog(harness.state_mut(), id);
             harness.run_steps(2);
             let st = harness.state().session.active().unwrap();
             assert!(Arc::ptr_eq(&st.doc, &committed), "Cancel leaves the document untouched");
@@ -513,18 +564,18 @@ fn a_clipped_target_dialog_previews_through_the_layer() {
     assert!(first.layer(PREVIEW_LAYER).is_some());
     let (again, k1b) = display_doc(&mut app, 0).unwrap();
     assert!(Arc::ptr_eq(&first, &again) && k1 == k1b, "unchanged settings reuse the cached preview");
-    app.ui.dialog_mut(id).unwrap().fields.insert("gamma".into(), json!(1.6));
+    edit(&mut app, id, &json!({"gamma": 1.6}));
     let (second, k2) = display_doc(&mut app, 0).unwrap();
     assert_ne!(k1, k2);
     let st = app.session.active().unwrap();
     assert_eq!(switch_region(&app, st.doc.id, st.revision, k1, k2), Some(region(&doc, target)));
-    let params = crate::filter_dialog::params_of(&app.ui.dialog_mut(id).unwrap().fields);
+    let params = params_now(&app);
     let want = destructive(&doc, target, "levels", &params).unwrap();
     assert!(max_diff(&second, &want) <= 1.0 / 255.0);
-    app.ui.dialog_mut(id).unwrap().fields.insert("__preview".into(), json!(false));
+    set_preview(&mut app, id, false);
     assert!(display_doc(&mut app, 0).is_none());
     assert!(on_layer(&mut app, 0), "still the layer path, just hidden");
-    app.ui.close_dialog(id);
+    close_dialog(&mut app, id);
     assert!(display_doc(&mut app, 0).is_none() && !on_layer(&mut app, 0));
 }
 
@@ -574,7 +625,7 @@ fn an_ineligible_adjustment_preview_records_why_it_uses_the_proxy() {
     assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("not a pixel layer")));
     assert_eq!(app.render_path.history().count(), 1);
     // Closing the dialog ends the reason, though the canvas is still current (no refresh).
-    app.ui.close_dialog(dialog);
+    close_dialog(&mut app, dialog);
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc), None);
     assert_eq!(app.render_path.history().count(), 2);
@@ -600,7 +651,7 @@ fn an_adjustment_preview_keeps_the_canvas_reason() {
     let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.curves").unwrap();
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc_id), Some(&canvas));
-    app.ui.close_dialog(dialog);
+    close_dialog(&mut app, dialog);
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc_id), Some(&canvas));
     // The canvas entry, then the preview's start and end: never the canvas back on the GPU.
@@ -616,23 +667,11 @@ fn an_adjustment_preview_keeps_the_canvas_reason() {
     let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.curves").unwrap();
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc_id), Some(&cpu));
-    app.ui.close_dialog(dialog);
+    close_dialog(&mut app, dialog);
     assert!(!on_layer(&mut app, 0));
     assert_eq!(app.render_path.current(doc_id), Some(&cpu));
     assert_eq!(app.render_path.history().count(), 1, "the app-wide entry only");
     assert!(!canvas_back_on_gpu(&app));
-}
-
-#[test]
-fn proxy_factor_follows_the_zoom() {
-    assert_eq!(proxy_factor(1.0), 1);
-    assert_eq!(proxy_factor(0.6), 1);
-    assert_eq!(proxy_factor(0.5), 2);
-    assert_eq!(proxy_factor(0.2), 4);
-    assert_eq!(proxy_factor(0.1), 8);
-    assert_eq!(proxy_factor(0.0001), 64);
-    assert_eq!(proxy_factor(0.0), 1);
-    assert_eq!(proxy_factor(f32::NAN), 1);
 }
 
 /// The zoomed-out proxy keeps the preview layer (with the dialog's settings) under its own ids.
@@ -668,9 +707,12 @@ fn a_live_adjust_drag_damages_only_the_visible_part_of_its_layer() {
     let k1 = live_key(&mut app, &doc, 7, target, &json!({"gamma": 1.1}));
     let k2 = live_key(&mut app, &doc, 7, target, &json!({"gamma": 1.4}));
     assert_ne!(k1, k2, "a different setting is a different key");
-    assert_eq!(k1 & LIVE_TAG, LIVE_TAG, "keys carry the live tag");
-    assert_eq!(k1 >> LIVE_SESSION_SHIFT, k2 >> LIVE_SESSION_SHIFT, "the same drag is one session");
-    assert_ne!(k1 >> LIVE_SESSION_SHIFT, TAG >> LIVE_SESSION_SHIFT, "never the dialog's tag");
+    assert_ne!((k1, k2), (0, 0), "a preview key is never the committed document's");
+    // A key from the dialog's lane is not this drag's: the Properties lane does not own it.
+    let mut dialog_lane = LivePreview::new(PreviewLane::Dialog);
+    dialog_lane.begin(PreviewSession::new(id.0, 7, target.0), pixel_rect(&bounds));
+    let dialog_key = dialog_lane.key(settings_hash(&[b"x"]), 0.0).raw();
+    assert!(live_switch_region(&app, id, 7, k1, dialog_key).is_none(), "never the dialog's lane");
 
     // Between two of the drag's previews, and between one and the committed document.
     let region = live_switch_region(&app, id, 7, k1, k2).expect("same session");
@@ -722,18 +764,249 @@ fn captured_subset_preview_stays_on_the_command_path_when_the_panel_changes() {
         app.session.execute("channel.target", json!({"colors":[0,2]})).unwrap();
         let command = format!("image.adjustments.{kind}");
         let id = crate::adjust_dialog::open(&mut app, &command).unwrap();
-        if let Some(values) = sample(kind).as_object() {
-            app.ui.dialog_mut(id).unwrap().fields.extend(values.clone());
-        }
+        edit(&mut app, id, &sample(kind));
         app.session.execute("channel.target", json!({"channel":"composite"})).unwrap();
         assert!(!on_layer(&mut app, 0), "captured colour set cannot use an all-channel adjustment layer");
-        let params = crate::filter_dialog::params_of(&app.ui.dialog_mut(id).unwrap().fields);
+        let params = params_now(&app);
         let doc = app.session.active().unwrap().doc.clone();
         let preview = crate::filter_dialog::preview_document(&doc, Some(target), &command, &params, 1).unwrap();
         let expected = destructive(&doc, target, kind, &params).unwrap();
         assert!(max_diff(&preview, &expected) <= 1e-6);
         app.session.execute("channel.target", json!({"colors":[0,2]})).unwrap();
-        app.ui.dialog_mut(id).unwrap().fields.insert("target".into(), json!("pixels"));
+        edit(&mut app, id, &json!({"target": "pixels"}));
         assert!(on_layer(&mut app, 0), "explicit composite target overrides the panel too");
     }
+}
+
+/// An app whose active document has a Levels adjustment layer, as the Properties panel edits it: the app and the layer.
+fn adjustment_layer_app() -> (Box<PhotocraftApp>, LayerId) {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let mut app = app_with(doc, target);
+    app.run("layer.newAdjustmentLayer.levels", json!({})).expect("adjustment layer");
+    let layer = app.session.active().and_then(|d| d.active_layer).expect("active layer");
+    (app, layer)
+}
+
+/// The primary button going down (`true`) or up over the panel.
+fn primary(pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: egui::pos2(20.0, 20.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// What one frame of [`live_frame`] showed.
+struct LiveFrame {
+    /// The key the canvas shows (0 for the committed document).
+    key: u64,
+    /// The gamma of the layer in the document the canvas shows: the parameters it drew.
+    gamma: f32,
+    /// How soon egui is asked for the next frame.
+    repaint: std::time::Duration,
+}
+
+/// The gamma of the Levels adjustment `layer` of `doc`.
+fn gamma_of(doc: &Document, layer: LayerId) -> f32 {
+    match doc.layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Adjustment(Adjustment::Levels { master, .. })) => master.gamma,
+        other => panic!("not a Levels layer: {:?}", other.is_some()),
+    }
+}
+
+/// One frame at `time` (s) with `events`, the Properties panel proposing `params` for `layer` (`None`: no drag, as
+/// after its OK or Cancel), and the canvas taking `draw_ms` to draw. `beside` is another document the same canvas run
+/// draws first, as a tiled or floating layout does.
+fn live_frame_beside(
+    app: &mut PhotocraftApp,
+    time: f64,
+    events: Vec<egui::Event>,
+    layer: LayerId,
+    params: Option<Value>,
+    draw_ms: f64,
+    beside: Option<&Document>,
+) -> LiveFrame {
+    app.live_adjust = params.map(|p| (layer, p));
+    let ctx = app.ctx().clone();
+    let input = egui::RawInput { time: Some(time), events, ..Default::default() };
+    let (mut key, mut gamma) = (0, 0.0);
+    let out = crate::testing::run_ui(&ctx, input, |_| {
+        if let Some(other) = beside {
+            let _ = live_shown(app, other, 1);
+            live_drawn(app, other.id, draw_ms);
+        }
+        let (doc, shown) = crate::canvas::display_doc(app, 0);
+        (key, gamma) = (shown, gamma_of(&doc, layer));
+        if let Some(doc) = app.session.active().map(|st| st.doc.id) {
+            live_drawn(app, doc, draw_ms);
+        }
+    });
+    let repaint = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+    LiveFrame { key, gamma, repaint }
+}
+
+fn live_frame(app: &mut PhotocraftApp, time: f64, events: Vec<egui::Event>, layer: LayerId, params: Option<Value>, draw_ms: f64) -> LiveFrame {
+    live_frame_beside(app, time, events, layer, params, draw_ms, None)
+}
+
+/// A pointer button other than the primary going down or up.
+fn secondary(pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: egui::pos2(20.0, 20.0), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// A Properties-panel drag whose canvas takes long to draw (a large image on a slow machine's CPU compositor) keeps
+/// what it drew while the pointer moves, instead of blocking the window on every step, and draws the newest value
+/// once the pointer rests and when the button goes up (#6978).
+#[test]
+fn a_slow_properties_drag_draws_its_newest_value_when_the_pointer_rests() {
+    let (mut app, layer) = adjustment_layer_app();
+    let first = live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    assert!(near(first.gamma, 1.2), "the drag's first step shows on the canvas: {}", first.gamma);
+
+    let moving = live_frame(&mut app, 1.05, vec![], layer, Some(json!({"gamma": 1.5})), 1.0);
+    assert_eq!(moving.key, first.key, "while the pointer moves, a slow drag keeps what it drew");
+    assert!(near(moving.gamma, 1.2), "{}", moving.gamma);
+    assert!(moving.repaint <= std::time::Duration::from_secs_f64(LIVE_SETTLE_S), "and asks for a frame for when the pointer has rested: {:?}", moving.repaint);
+    let still = live_frame(&mut app, 1.1, vec![], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(still.gamma, 1.2), "every step of the move: {}", still.gamma);
+
+    let rested = live_frame(&mut app, 1.1 + LIVE_SETTLE_S + 0.05, vec![], layer, Some(json!({"gamma": 1.8})), 900.0);
+    assert!(near(rested.gamma, 1.8), "the pointer rested: the newest value draws, not an earlier one: {}", rested.gamma);
+
+    let moved = live_frame(&mut app, 2.0, vec![], layer, Some(json!({"gamma": 2.0})), 1.0);
+    assert!(near(moved.gamma, 1.8), "moving on keeps the value drawn at the rest: {}", moved.gamma);
+    let released = live_frame(&mut app, 2.01, vec![primary(false)], layer, Some(json!({"gamma": 2.0})), 900.0);
+    assert!(near(released.gamma, 2.0), "the button went up: the last value draws at once: {}", released.gamma);
+}
+
+/// After a slow drag ends, the canvas shows the committed document, not the last gesture's preview. Each drag is timed
+/// on its own: the next draws its first value at once, and once a value draws in time the drag shows every step
+/// (#6978).
+#[test]
+fn a_slow_drag_starts_from_the_committed_document_and_a_fast_draw_ends_the_wait() {
+    let (mut app, layer) = adjustment_layer_app();
+    live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    live_frame(&mut app, 1.01, vec![primary(false)], layer, Some(json!({"gamma": 1.4})), 900.0);
+    // The panel ended the gesture (OK or Cancel): no preview.
+    let ended = live_frame(&mut app, 1.02, vec![], layer, None, 1.0);
+    assert_eq!(ended.key, 0);
+    assert!(near(ended.gamma, 1.0), "{}", ended.gamma);
+
+    let next = live_frame(&mut app, 3.0, vec![primary(true)], layer, Some(json!({"gamma": 0.8})), 1.0);
+    assert!(near(next.gamma, 0.8), "the new drag's first value draws at once: {}", next.gamma);
+    let fast = live_frame(&mut app, 3.05, vec![], layer, Some(json!({"gamma": 0.6})), 1.0);
+    assert!(near(fast.gamma, 0.6), "it drew in time: the next step shows at once: {}", fast.gamma);
+}
+
+/// Another button going down or up during the drag is not the end of the hold.
+#[test]
+fn another_button_does_not_end_a_slow_drags_hold() {
+    let (mut app, layer) = adjustment_layer_app();
+    live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    let pressed = live_frame(&mut app, 1.05, vec![secondary(true)], layer, Some(json!({"gamma": 1.5})), 1.0);
+    assert!(near(pressed.gamma, 1.2), "{}", pressed.gamma);
+    let released = live_frame(&mut app, 1.1, vec![secondary(false)], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(released.gamma, 1.2), "{}", released.gamma);
+}
+
+/// A pass in another viewport (a Navigator or Histogram floated in its own window), whose pointer reports the button as
+/// up, neither ends nor restarts the hold: the canvas keeps what the drag drew.
+#[test]
+fn a_pass_in_another_viewport_does_not_end_a_slow_drags_hold() {
+    let (mut app, layer) = adjustment_layer_app();
+    live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    let moving = live_frame(&mut app, 1.05, vec![], layer, Some(json!({"gamma": 1.5})), 1.0);
+    assert!(near(moving.gamma, 1.2), "{}", moving.gamma);
+
+    // The floated panel draws the document on its own step, in its own viewport, with its button up.
+    app.live_adjust = Some((layer, json!({"gamma": 1.5})));
+    let ctx = app.ctx().clone();
+    let floated = egui::ViewportId::from_hash_of("floated navigator");
+    let viewports = [(floated, egui::ViewportInfo::default())].into_iter().collect();
+    let input = egui::RawInput { viewport_id: floated, viewports, time: Some(1.06), ..Default::default() };
+    let mut beside = 0.0;
+    crate::testing::run_ui(&ctx, input, |_| {
+        let (doc, _) = crate::canvas::display_doc(&mut app, 0);
+        beside = gamma_of(&doc, layer);
+    });
+    assert!(near(beside, 1.2), "the floated panel reads what the drag shows: {beside}");
+
+    let after = live_frame(&mut app, 1.1, vec![], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(after.gamma, 1.2), "the canvas still keeps what it drew, not the committed document: {}", after.gamma);
+    let rested = live_frame(&mut app, 1.1 + LIVE_SETTLE_S + 0.05, vec![], layer, Some(json!({"gamma": 1.8})), 1.0);
+    assert!(near(rested.gamma, 1.8), "{}", rested.gamma);
+}
+
+/// Drawing another document in the same canvas run does not reset what the drag learned: the hold applies in a tiled
+/// or floating layout too.
+#[test]
+fn drawing_another_document_does_not_reset_a_slow_drag() {
+    let (mut app, layer) = adjustment_layer_app();
+    let mut beside = (*app.session.active().expect("active").doc).clone();
+    beside.id = DocId(beside.id.0 + 1000);
+    live_frame_beside(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0, Some(&beside));
+    let moving = live_frame_beside(&mut app, 1.05, vec![], layer, Some(json!({"gamma": 1.5})), 1.0, Some(&beside));
+    assert!(near(moving.gamma, 1.2), "{}", moving.gamma);
+    let rested = live_frame_beside(&mut app, 1.4, vec![], layer, Some(json!({"gamma": 1.5})), 1.0, Some(&beside));
+    assert!(near(rested.gamma, 1.5), "{}", rested.gamma);
+}
+
+/// A panel that stays open between drags (the Color Picker keeps its live value after the release) times each drag
+/// afresh: a slow earlier drag does not hold the next one's first value back when that one draws in time.
+#[test]
+fn a_new_press_in_a_panel_that_stays_open_is_timed_afresh() {
+    let (mut app, layer) = adjustment_layer_app();
+    live_frame(&mut app, 1.0, vec![primary(true)], layer, Some(json!({"gamma": 1.2})), 900.0);
+    let released = live_frame(&mut app, 1.01, vec![primary(false)], layer, Some(json!({"gamma": 1.4})), 900.0);
+    assert!(near(released.gamma, 1.4), "{}", released.gamma);
+
+    // The live value stays set: the panel did not commit or cancel.
+    let next = live_frame(&mut app, 3.0, vec![primary(true)], layer, Some(json!({"gamma": 0.8})), 1.0);
+    assert!(near(next.gamma, 0.8), "the new drag's first value draws at once, not the committed document: {}", next.gamma);
+    let fast = live_frame(&mut app, 3.05, vec![], layer, Some(json!({"gamma": 0.6})), 1.0);
+    assert!(near(fast.gamma, 0.6), "it drew in time: the next step shows at once: {}", fast.gamma);
+}
+
+/// In a single-channel view the canvas composites the drag's value again for the channel overlay; that work is part of
+/// what a step costs, so a step whose overlay is slow makes the drag wait like a slow picture does.
+#[test]
+fn a_channel_views_overlay_counts_in_a_drag_steps_cost() {
+    let (mut app, layer) = adjustment_layer_app();
+    app.run("channel.target", json!({"channel": "red"})).expect("the red channel alone");
+    app.live_adjust = Some((layer, json!({"gamma": 1.2})));
+    app.sync_views();
+    let view = app.ui.views[0].clone();
+    let ctx = app.ctx().clone();
+    let trace = crate::canvas::document_display::picture_cost_trace_id();
+    ctx.data_mut(|data| data.insert_temp(trace, Vec::<&'static str>::new()));
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 80.0));
+    crate::testing::run_ui(&ctx, egui::RawInput { time: Some(1.0), ..Default::default() }, |ui| {
+        crate::canvas::canvas_view(&mut app, ui, crate::canvas::document_display::CanvasHost::main(0), rect, view.clone(), true);
+    });
+    let parts = ctx.data(|data| data.get_temp::<Vec<&'static str>>(trace)).unwrap_or_default();
+    assert!(parts.contains(&"overlay"), "the overlay's preparation counts: {parts:?}");
+    assert!(parts.contains(&"overlay display"), "and its drawing: {parts:?}");
+    assert!(app.live_adjust_preview.as_ref().is_some_and(|p| p.timed.is_some()), "the pass reported the step's cost");
+}
+
+/// The pixel grid reads the drawn value's pixels again after the picture is drawn; that read is part of what a step
+/// costs, so a drag whose grid is slow waits like one whose picture is slow.
+#[test]
+fn the_pixel_grid_counts_in_a_drag_steps_cost() {
+    let (mut app, layer) = adjustment_layer_app();
+    app.ui.view.extras = true;
+    app.ui.view.show.pixel_grid = true;
+    app.live_adjust = Some((layer, json!({"gamma": 1.2})));
+    app.sync_views();
+    let view = app.ui.views[0].clone();
+    let ctx = app.ctx().clone();
+    let trace = crate::canvas::document_display::picture_cost_trace_id();
+    ctx.data_mut(|data| data.insert_temp(trace, Vec::<&'static str>::new()));
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 80.0));
+    crate::testing::run_ui(&ctx, egui::RawInput { time: Some(1.0), ..Default::default() }, |ui| {
+        crate::canvas::canvas_view(&mut app, ui, crate::canvas::document_display::CanvasHost::main(0), rect, view.clone(), true);
+    });
+    let parts = ctx.data(|data| data.get_temp::<Vec<&'static str>>(trace)).unwrap_or_default();
+    assert!(parts.contains(&"pixel grid"), "the grid's read counts: {parts:?}");
+    assert!(app.live_adjust_preview.as_ref().is_some_and(|p| p.timed.is_some()), "the pass reported the step's cost");
 }

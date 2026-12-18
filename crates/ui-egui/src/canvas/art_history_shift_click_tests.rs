@@ -8,7 +8,7 @@ use crate::state::Tool;
 use serde_json::json;
 
 /// Create a session whose initial history state is white and whose current canvas is black.
-fn app_with_history_source() -> PhotocraftApp {
+fn app_with_history_source() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     // State 0 ("New"): white 160x160 RGB canvas, which is the default history source.
     app.run("file.new", json!({"width": 160, "height": 160, "background": "white"})).unwrap();
@@ -56,7 +56,8 @@ fn art_history_brush_shift_click_paints_only_at_new_point_without_connecting_lin
     assert_eq!(app.session.documents()[0].history.undo_label(), Some("Art History Brush"));
     assert_eq!(last_points(&app, "paint.artHistoryBrush"), vec![[135.0, 135.0]]);
     assert!(red(&app, 135, 135) > 0.5, "Shift-click paints around (135, 135)");
-    for t in [50, 65, 80, 95, 110] {
+    // The middle of the diagonal: each click's generated strokes reach about 36 px (#18336).
+    for t in [65, 80, 95] {
         assert_eq!(red(&app, t, t), 0.0, "no connecting line painted at ({t}, {t})");
     }
 
