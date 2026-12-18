@@ -965,7 +965,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // An open popup or modal stops it, as it stops the host's own hover scroll.
     if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() && !overlay_blocks_hover(&ctx) {
         let (pos, down, focused, dt) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.any_down(), input.focused, input.stable_dt));
-        if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused) {
+        if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused)
+            // Another layer (a floating bar, a panel) over the bars takes the pointer, so the canvas is not under it.
+            && ctx.layer_id_at(pos) == Some(ui.layer_id())
+        {
             let band = Env::of(ui).tokens.tokens().size.hit.edge;
             response.scroll = scrollbar_hover::step(space.view.rect, covered, band, pos, dt.min(0.05));
         }
