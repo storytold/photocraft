@@ -8,12 +8,15 @@
 //! sessions it could not lock belong to a page that may be open; they are never listed, adopted
 //! or deleted (see [`Recovery::claim`]). Without the Web Locks API (insecure contexts), no
 //! earlier entries are offered, which is the safe side.
+use std::cell::Cell;
+use std::rc::Rc;
+
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{Blob, IdbDatabase, IdbTransactionMode};
 
 use crate::indexed_presets::{FILES, TIMEOUT_MS, before, js, open, request, write_capped, write_files};
-use crate::recovery_bridge::{MAX_ENTRIES, MAX_SNAPSHOT_BYTES, Recovery, recover_on_launch, session_of};
+use crate::recovery_bridge::{MAX_ENTRIES, MAX_SNAPSHOT_BYTES, Recovery, candidate_sessions, recover_on_launch, session_of};
 use photocraft_ui_egui::Services;
 
 const DATABASE: &str = "photocraft.recovery";
@@ -59,21 +62,39 @@ async fn hold(name: &str, if_available: bool, deadline: f64) -> Result<bool, Str
     let options = Object::new();
     Reflect::set(&options, &JsValue::from_str("ifAvailable"), &JsValue::from_bool(if_available)).map_err(js)?;
     let mut failed = None;
+    let timed_out = Rc::new(Cell::new(false));
     let granted = Promise::new(&mut |resolve, reject| {
+        let timed_out_cb = timed_out.clone();
         let callback = Closure::once_into_js(move |lock: JsValue| -> Promise {
-            let got = !lock.is_null();
+            let got = !lock.is_null() && !timed_out_cb.get();
             let _ = resolve.call1(&JsValue::NULL, &JsValue::from_bool(got));
             if got { Promise::new(&mut |_, _| {}) } else { Promise::resolve(&JsValue::UNDEFINED) }
         });
-        if let Err(e) = request.call3(&locks, &JsValue::from_str(name), &options, &callback) {
-            failed = Some(e);
-            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("lock request failed"));
+        match request.call3(&locks, &JsValue::from_str(name), &options, &callback) {
+            Ok(val) => {
+                // `locks.request` rejects asynchronously in opaque origins / sandboxed iframes:
+                // forward that rejection immediately instead of waiting for `deadline` or leaking
+                // an unhandled rejection.
+                if let Ok(catch_fn) = Reflect::get(&val, &JsValue::from_str("catch")).and_then(JsCast::dyn_into::<Function>) {
+                    let _ = catch_fn.call1(&val, &reject);
+                }
+            }
+            Err(e) => {
+                failed = Some(e);
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("lock request failed"));
+            }
         }
     });
     if let Some(e) = failed {
         return Err(js(e));
     }
-    Ok(before(&granted, deadline).await?.as_bool().unwrap_or(false))
+    match before(&granted, deadline).await {
+        Ok(val) => Ok(val.as_bool().unwrap_or(false)),
+        Err(e) => {
+            timed_out.set(true);
+            Err(e)
+        }
+    }
 }
 
 /// One record, read in its own transaction (and under its own deadline) so one slow record
@@ -107,12 +128,15 @@ async fn read(db: &IdbDatabase, recovery: &Recovery, deadline: f64) -> Result<()
         // each in turn) may hold up startup for at most this long. Claims that were granted
         // promptly are kept.
         let claim_deadline = js_sys::Date::now() + TIMEOUT_MS;
-        for session in names.iter().filter_map(|n| session_of(n)).filter(|s| *s != own) {
+        for session in candidate_sessions(&names, &own) {
+            if claimed.len() >= MAX_ENTRIES {
+                break;
+            }
             if js_sys::Date::now() >= claim_deadline {
                 log::warn!("Crash recovery stopped claiming earlier sessions: the lock manager is slow");
                 break;
             }
-            if claimed.len() < MAX_ENTRIES && !claimed.contains(&session) && hold(&lock_name(session), true, claim_deadline).await.unwrap_or(false) {
+            if hold(&lock_name(session), true, claim_deadline).await.unwrap_or(false) {
                 recovery.claim(session);
                 claimed.push(session);
             }
@@ -150,19 +174,20 @@ async fn read(db: &IdbDatabase, recovery: &Recovery, deadline: f64) -> Result<()
 }
 
 /// The UI's autosave and recovery hooks over `db`. `db` is `None` when storage was unavailable.
-pub fn services(db: Option<IdbDatabase>, recovery: Recovery) -> Services {
+pub fn services(db: Option<IdbDatabase>, recovery: Recovery, ctx: egui::Context) -> Services {
     let (r1, r2, r3, r4, r5) = (recovery.clone(), recovery.clone(), recovery.clone(), recovery.clone(), recovery);
     let (db1, db2) = (db.clone(), db);
     Services {
         autosave: Some(Box::new(move |doc, revision, path| {
             let db = db1.clone().ok_or("browser storage is unavailable, so recovery data cannot be kept")?;
             let batch = r1.snapshot(doc, revision, path, (js_sys::Date::now() / 1000.0) as u64)?;
-            let (id, done) = (doc.id.0, r1.clone());
+            let (id, done, wake) = (doc.id.0, r1.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 // A quota error lands here, and the UI shows it as "Autosave failed".
                 // The total cap is enforced inside the transaction, against what every tab stored.
                 let result = write_capped(&db, &batch, Some((MAX_TOTAL_BYTES, crate::recovery_bridge::TOTAL_LIMIT_MSG))).await;
                 done.finish(id, revision, result);
+                wake.request_repaint();
             });
             Ok(())
         })),

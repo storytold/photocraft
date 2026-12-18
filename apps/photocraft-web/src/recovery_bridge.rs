@@ -45,6 +45,12 @@ pub fn session_of(key: &str) -> Option<&str> {
     key.strip_prefix("web-")?.rsplit_once('-').map(|(session, _)| session).filter(|s| !s.is_empty())
 }
 
+/// Distinct foreign sessions present in `names`, in order, excluding `own`.
+pub fn candidate_sessions<'a>(names: &'a [String], own: &str) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    names.iter().filter_map(|n| session_of(n)).filter(|s| *s != own && seen.insert(*s)).collect()
+}
+
 /// Whether the stored preferences (the UI's JSON text) leave "Recover on launch" on. Unreadable
 /// or missing preferences keep the default, which is on.
 pub fn recover_on_launch(prefs: Option<&str>) -> bool {
@@ -496,5 +502,26 @@ mod tests {
             }
             assert!(now.recoverable().is_empty(), "only the {keep} record is left");
         }
+    }
+
+    /// A live tab holding multiple documents has several records under the same session; startup
+    /// probes each foreign session at most once, skipping this tab's own session and malformed keys.
+    #[test]
+    fn candidate_sessions_probes_each_foreign_session_once_and_skips_own() {
+        let names: Vec<String> = [
+            "web-live-1.json",
+            "web-live-1.pcraft",
+            "web-live-2.json",
+            "web-live-2.pcraft",
+            "web-me-1.json",
+            "web-me-1.pcraft",
+            "orphan.pcraft",
+            "web-dead-3.json",
+            "web-dead-3.pcraft",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(candidate_sessions(&names, "me"), vec!["live", "dead"]);
     }
 }

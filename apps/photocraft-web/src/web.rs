@@ -124,7 +124,7 @@ pub fn start() {
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     // Crash recovery (#6615): the UI's autosave timer and launch recovery, over IndexedDB.
-                    let stored = crate::indexed_recovery::services(recovery_db, recovery);
+                    let stored = crate::indexed_recovery::services(recovery_db, recovery, cc.egui_ctx.clone());
                     (services.autosave, services.autosave_results, services.flush_autosaves) =
                         (stored.autosave, stored.autosave_results, stored.flush_autosaves);
                     (services.discard_autosave, services.recover, services.adopt_autosave) = (stored.discard_autosave, stored.recover, stored.adopt_autosave);
@@ -304,6 +304,9 @@ fn save_when_hidden(runner: Rc<eframe::WebRunner>) {
     for (target, event) in targets {
         let (runner, document) = (runner.clone(), document.clone());
         let cb = Closure::<dyn FnMut()>::new(move || {
+            if STOPPED.load(Ordering::Relaxed) {
+                return;
+            }
             if event == "visibilitychange" && document.visibility_state() != web_sys::VisibilityState::Hidden {
                 return;
             }
