@@ -307,6 +307,7 @@ layer.combineShapes.subtractFrontShape
 layer.combineShapes.intersectShapeAreas
 layer.combineShapes.excludeOverlappingShapes
 layer.combineShapes.mergeShapeComponents
+shape.roundCorners
 select.convertToShape
 layer.vectorMask.info
 path.moveAnchors
@@ -476,6 +477,7 @@ select.sky
 select.isolateLayers
 select.transformSelection
 paint.bucket
+paint.outlineFill
 paint.gradient
 edit.stroke
 edit.transform.rotate180

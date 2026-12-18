@@ -552,6 +552,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loading_preferences_discards_recent_file_shortcuts() {
+        use crate::prefs::SavedPrefsExt;
+
+        let bindings = json!({
+            "shortcuts": {"file.openRecent.0": "Cmd+1", "file.open": "Cmd+Shift+O"},
+            "alternateShortcuts": {"file.openRecent.12": ["Cmd+2"], "file.clearRecent": ["F7"]}
+        });
+        let mut saved = bindings.clone();
+        saved["shortcutSets"] = json!({"Custom": bindings});
+        let mut session = crate::Session::new();
+        assert!(session.load_prefs_json(&saved.to_string()).unwrap().is_empty());
+        let prefs = session.prefs();
+        for set in [&ShortcutSet::of(prefs), &prefs.shortcut_sets["Custom"]] {
+            assert!(!set.shortcuts.contains_key("file.openRecent.0"));
+            assert!(!set.alternate_shortcuts.contains_key("file.openRecent.12"));
+            assert_eq!(set.shortcuts["file.open"], "Cmd+Shift+O");
+            assert_eq!(set.alternate_shortcuts["file.clearRecent"], ["F7"]);
+        }
+    }
+
+    #[test]
     fn normalize_shortcut_cmd_plus() {
         // Cmd+ (single plus) and Cmd++ (double plus) both normalize to the + key.
         assert_eq!(normalize_shortcut("Cmd++"), Some("Cmd++".to_string()));

@@ -20,6 +20,7 @@ use craft::keymap::{Binding, Chord, CommandDef, CommandKind, Overrides, Scope};
 use craft::layers::ui::panel::LayersPanelCommands;
 use craft::ui::canvas::{MomentaryCommands, PickStep, ViewCommands, tool_pick};
 use craft::ui::docking::WorkspaceCommands;
+use craft::ui::patterns::presets::PresetItemCommands;
 use craft::ui::rails::{LastUsed, RailTool};
 use craft::ui::runtime::commands::{AppCatalog, ChromeCommand, CommandRef, CommandSet, EditCommands, FirePhase, FireSource, Fired};
 use craft::ui::runtime::frame::ChromeToggle;
@@ -845,6 +846,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if f.target.is_some() || held_by_perspective_crop(app, f) {
             continue;
         }
+        if preset_browser_menu_command_is_handled(f) {
+            continue;
+        }
         // The chrome toggles come back as the framework's command; the canvas runs its view commands itself.
         // The Swatches and Workspace commands run through their sets' handlers (`run_pressed`).
         if let Some((id, bridged)) = bridge_of(&f.command).filter(|(_, bridged)| !matches!(bridged, Bridged::Swatches(_) | Bridged::Workspace(_))) {
@@ -906,6 +910,15 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             run_pressed(app, ctx, f);
         }
     }
+}
+
+/// The preset browser applies these target-bearing events (or starts inline rename) while it handles its menu row.
+/// Its menu also reports the command id so the app can bind shortcuts; that second, app-scope report has no preset
+/// target and must not be dispatched as a second command.
+fn preset_browser_menu_command_is_handled(fired: &Fired) -> bool {
+    const COMMANDS: [PresetItemCommands; 4] =
+        [PresetItemCommands::Delete, PresetItemCommands::DeleteGroup, PresetItemCommands::Rename, PresetItemCommands::RenameGroup];
+    fired.source == FireSource::Menu && fired.target.is_none() && COMMANDS.iter().any(|command| command.id() == fired.command.id)
 }
 
 /// Whether a menu is open: one of the bar's, or any menu the keyboard is in.

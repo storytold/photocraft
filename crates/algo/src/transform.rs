@@ -452,6 +452,31 @@ fn corner_bounds(corners: &[(f64, f64); 4], support: i32) -> Option<Rect> {
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
+/// The destination rectangle of a smooth rotation, skew, distort or perspective: columns from the
+/// rounded leftmost to the rounded rightmost corner, rows from the row holding the top corner to
+/// the row holding the bottom one. A sliver past the rounded column edge is dropped and the
+/// coverage of a corner never spills into the next column or row: the reference application's
+/// bounds for these transforms (measured for rotations, skews, a distort and a perspective, #17885).
+/// A result too narrow to round to a column keeps the columns it touches.
+fn rotated_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    // A quarter turn's sine and cosine leave its corners a hair off whole pixels: that adds no row.
+    const HAIR: f64 = 1e-6;
+    let lim = f64::from(WARP_REACH);
+    let side = |v: f64| v.clamp(-lim, lim) as i32;
+    let span = |axis: fn(&(f64, f64)) -> f64| {
+        let lo = corners.iter().map(axis).fold(f64::MAX, f64::min);
+        let hi = corners.iter().map(axis).fold(f64::MIN, f64::max);
+        (lo, hi, side((lo + HAIR).floor()), side((hi - HAIR).ceil()))
+    };
+    let (x_lo, x_hi, touched_x0, touched_x1) = span(|c| c.0);
+    let (_, _, y0, y1) = span(|c| c.1);
+    let (x0, x1) = (side(x_lo.round()), side(x_hi.round()));
+    Some(if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::new(touched_x0, y0, touched_x1, y1) })
+}
+
 /// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
 /// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
 #[derive(Clone, Copy)]
@@ -794,6 +819,10 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), wherever a pre-reduction below moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -856,7 +885,13 @@ fn warp(
         && h.0[0] / h.0[8] >= 1.0
         && h.0[4] / h.0[8] >= 1.0
         && (sx > 1.0 || sy > 1.0);
+    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
     let bounds = corner_bounds(&corners, i32::from(!exact_scale_support));
+    // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
+    // the filter footprint is estimated per tile, so the kept pixels have the values they had.
+    // Like `bounds`, the corners only bound the result while the whole source is in front of the horizon.
+    let keep =
+        (side.is_some() && canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned).then(|| rotated_bounds(&given)).flatten();
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
@@ -880,6 +915,8 @@ fn warp(
     let total = tiles.len().max(1);
     let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
     let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    // Pixels behind the horizon, and those a smooth turn or distort drops past its bounds, stay empty.
+    let skipped = |x: i32, y: i32| keep.is_some_and(|k| !k.contains(x, y)) || front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0);
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -980,7 +1017,7 @@ fn warp(
         let mut acc = [0.0f64; 8];
         for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
-                if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
+                if skipped(x, y) {
                     continue;
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
