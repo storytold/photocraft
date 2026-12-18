@@ -762,6 +762,29 @@ fn multichannel_composite_does_not_turn_clear_or_transform_into_first_ink_edits(
 }
 
 #[test]
+fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
+    let mut s = session();
+    s.execute("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+    s.edit("seed layer", |doc, active| {
+        let bounds = doc.bounds();
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let color = photocraft_raster::from_rgba(&surface.format(), [0.8, 0.3, 0.6, 1.0]);
+        surface.fill_rect(bounds, &color);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.tools.background = [0.9, 0.1, 0.2, 1.0];
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
+
+    s.execute("edit.clear", json!({})).unwrap();
+
+    let after_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
+    assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
+}
+
+#[test]
 fn command_backslash_targets_the_layer_mask_and_command_2_the_composite() {
     let mut s = session();
     s.execute("layer.new.layer", json!({})).unwrap();
