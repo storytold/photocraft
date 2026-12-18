@@ -165,6 +165,25 @@ fn offset_selection_records_same_colour_source_index_inside_damage() {
 }
 
 #[test]
+fn reusable_index_bounds_skip_contained_zero_tiles_and_reject_sparse_outliers() {
+    use photocraft_geom::{Rect, TileCoord};
+
+    let bounds = TileCoord::new(0, 0).rect();
+    let edge = Rect::new(bounds.x1, 0, bounds.x1 + 1, 1);
+    let mut contained = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    let origin = Rect::new(0, 0, 1, 1);
+    contained.write_interleaved(origin, &[1]);
+    contained.write_interleaved(origin, &[0]);
+    assert_eq!(contained.tile_count(), 1, "the all-zero tile remains allocated");
+    assert!(super::indices_within(&contained, bounds));
+
+    contained.write_interleaved(edge, &[0]);
+    assert!(super::indices_within(&contained, bounds), "allocated default pixels outside the layer are harmless");
+    contained.write_interleaved(edge, &[1]);
+    assert!(!super::indices_within(&contained, bounds), "a non-default index outside the layer invalidates reuse");
+}
+
+#[test]
 fn a_small_stroke_reuses_the_untouched_index_tile() {
     use photocraft_geom::{Rect, TileCoord};
     use photocraft_raster::Surface;

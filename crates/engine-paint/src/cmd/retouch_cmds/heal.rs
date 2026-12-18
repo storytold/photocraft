@@ -235,7 +235,7 @@ fn record_painted_indices(
     let known = pre.color_indices.as_ref().filter(|map| map.holds(id, before));
     // A map may have entries beyond the content bounds, for example after import. Do not
     // retain them if a later stroke expands the surface into those positions again.
-    let reusable = known.filter(|map| map.indices.default_bytes() == [0] && r.contains_rect(&map.indices.content_bounds()));
+    let reusable = known.filter(|map| indices_within(&map.indices, r));
     let (work, mut indices) = match reusable {
         Some(map) => (r.intersect(&damage), map.indices.clone()),
         None => (r, Surface::new(PixelFormat::GRAY8)),
@@ -313,6 +313,26 @@ fn record_painted_indices(
     }
     doc.color_indices = Some(ColorIndices { layer: id, pixels: after.clone(), indices });
 }
+
+/// Whether every non-default index lies within the layer's current content bounds. Tiles fully
+/// inside `bounds` need no pixel inspection, including allocated all-zero tiles.
+fn indices_within(indices: &Surface, bounds: Rect) -> bool {
+    let default = indices.default_bytes();
+    if default != [0] {
+        return false;
+    }
+    indices.tiles().all(|(coord, tile)| {
+        let tile_rect = coord.rect();
+        if bounds.contains_rect(&tile_rect) {
+            return true;
+        }
+        tile.content_bounds(default).is_none_or(|(x0, y0, x1, y1)| {
+            let occupied = Rect::new(x0.into(), y0.into(), x1.into(), y1.into()).translate(tile_rect.x0, tile_rect.y0);
+            bounds.contains_rect(&occupied)
+        })
+    })
+}
+
 fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<HistorySource> {
     use crate::channel_cmds::{Target, target_of};
     use crate::history_source::{SourceRefusal, checked_source};
