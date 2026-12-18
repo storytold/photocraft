@@ -288,7 +288,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 /// The 11 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
 /// change, one history step and the end of the preview. The other kinds are only checked for what
 /// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
-/// (`3D LUT File`) and `invert` (its empty body with adjustment header and actions). Other modes and depths do not boot the app:
+/// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
 /// see `every_adjustment_layer_converts_and_composites_in_every_document_setting`.
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
@@ -312,7 +312,7 @@ fn every_adjustment_control_family_edits_through_properties() {
         } else if kind == "levels" {
             assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
         } else if kind == "invert" {
-            assert!(label_rect(&h, "Invert has no settings.").is_none(), "Invert leaves its Properties body empty");
+            assert!(label_rect(&h, "No options for Invert").is_some(), "Invert's translated note is in Properties");
         } else if kind == "curves" {
             assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
         } else if kind == "colorLookup" {
@@ -1008,12 +1008,12 @@ fn levels_handles_in_properties_follow_a_drag() {
     }
 }
 
-/// #25677: Invert has no editable fields, but Properties retains its adjustment identity and shared actions.
+/// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.
 #[test]
-fn invert_properties_keeps_header_and_bottom_actions_with_empty_body() {
+fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
     let h = app_harness("invert", "rgb", 8);
     assert!(label_rect(&h, "Invert").is_some(), "Invert adjustment header remains visible");
-    assert!(label_rect(&h, "Invert has no settings.").is_none(), "the obsolete body note is absent");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "exactly one translated body note is visible");
     for action in ["Clip to layer below", "View previous state", "Reset to defaults", "Layer visibility", "Delete layer"] {
         assert!(h.query_all_by_label(action).next().is_some(), "shared bottom action {action} remains available");
     }

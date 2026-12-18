@@ -204,9 +204,14 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let t = Tokens::get(ui.ctx());
     match adj {
         Adjustment::ColorLookup { .. } => return crate::adjust_ui::color_lookup_editor(app, ui, id, adj),
-        // Invert has no controls. Leave its Properties body empty while the panel keeps its
-        // adjustment header and the shared bottom action row.
-        Adjustment::Invert => return,
+        // Invert has no controls. Keep one centered note in its Properties body while the panel
+        // retains its adjustment header and shared bottom action row.
+        Adjustment::Invert => {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(tl!("No options for Invert")).italics().color(t.text_faint));
+            });
+            return;
+        }
         Adjustment::RawDevelop { .. } => {
             ui.label(
                 egui::RichText::new(tl!(
