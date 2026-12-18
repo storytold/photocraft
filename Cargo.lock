@@ -1996,7 +1996,7 @@ dependencies = [
 [[package]]
 name = "craft-jxl"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=a7dccb62a08887643d84b1e85b37834d6ffc2de0#a7dccb62a08887643d84b1e85b37834d6ffc2de0"
+source = "git+https://github.com/storytold/craft-libs?rev=639396c95ef94f4be56189eb83262a4ae8f3b884#639396c95ef94f4be56189eb83262a4ae8f3b884"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "jxl-oxide",
