@@ -130,7 +130,7 @@ fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
     session
         .edit("Set a canvas-aligned gradient", |doc, _| {
             let layer = doc.layer_mut(shape).unwrap();
-            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            let LayerContent::Shape(shape) = &mut layer.content else { panic!("expected shape layer") };
             shape.fill = Some(Fill::Gradient {
                 stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
                 angle: 0.0,
@@ -153,7 +153,7 @@ fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
     session.execute("image.crop", json!({"x": 3, "y": 2, "width": 35, "height": 36})).unwrap();
 
     let doc = &session.active().unwrap().doc;
-    let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { unreachable!() };
+    let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { panic!("expected shape layer") };
     let cache = shape_layer.cache.as_ref().unwrap();
     let fresh = photocraft_compose::shape_paint::render_shape(doc, shape_layer, doc.pixel_format(), doc.bounds());
     for (x, y) in [(2, 8), (10, 18), (24, 25)] {
@@ -167,7 +167,7 @@ fn shifted_crop_preserves_cached_coverage_when_aligned_paint_frame_is_unchanged(
     session
         .edit("Set a layer-aligned gradient", |doc, _| {
             let layer = doc.layer_mut(shape).unwrap();
-            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            let LayerContent::Shape(shape) = &mut layer.content else { panic!("expected shape layer") };
             shape.fill = Some(Fill::Gradient {
                 stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
                 angle: 0.0,
@@ -203,7 +203,7 @@ fn patterned_scene(link: bool) -> (Session, LayerId) {
             pattern.id = "crop-test".into();
             doc.patterns.push(pattern);
             let layer = doc.layer_mut(shape).unwrap();
-            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            let LayerContent::Shape(shape) = &mut layer.content else { panic!("expected shape layer") };
             shape.fill = Some(Fill::Pattern { name: "crop test".into(), id: "crop-test".into(), scale: 1.0, angle: 0.0, link, phase: (0.0, 0.0) });
             crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
             Ok(())
@@ -218,11 +218,11 @@ fn shifted_pattern_anchors_refresh_to_the_fresh_renderer() {
         let (mut session, shape) = patterned_scene(link);
         let old_cache = match &session.active().unwrap().doc.layer(shape).unwrap().content {
             LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().clone(),
-            _ => unreachable!(),
+            _ => panic!("expected shape layer"),
         };
         session.execute("image.crop", json!({"x": crop_x, "y": 0, "width": 40 - crop_x, "height": 40})).unwrap();
         let doc = &session.active().unwrap().doc;
-        let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { unreachable!() };
+        let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { panic!("expected shape layer") };
         let cache = shape_layer.cache.as_ref().unwrap();
         let fresh = photocraft_compose::shape_paint::render_shape(doc, shape_layer, doc.pixel_format(), doc.bounds());
         assert_eq!(cache.pixel(4, 12), fresh.pixel(4, 12), "link={link}: crop cache must match fresh paint placement");
@@ -238,7 +238,7 @@ fn right_bottom_pattern_clip_keeps_cache_when_linked_anchor_is_unchanged() {
     session
         .edit("Preserve imported coverage beside a linked pattern", |doc, _| {
             let format = doc.pixel_format();
-            let LayerContent::Shape(shape) = &mut doc.layer_mut(shape).unwrap().content else { unreachable!() };
+            let LayerContent::Shape(shape) = &mut doc.layer_mut(shape).unwrap().content else { panic!("expected shape layer") };
             shape.cache.as_mut().unwrap().fill_rect(Rect::new(12, 12, 13, 13), &photocraft_raster::from_rgba(&format, IMPORTED_EDGE));
             Ok(())
         })
