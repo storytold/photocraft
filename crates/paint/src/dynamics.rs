@@ -624,6 +624,10 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Maximum steps this stroke may emit (defaults to [`MAX_STEPS_PER_STROKE`]).
+    max_steps: u64,
+    /// Whether any due step was dropped because a per-segment or per-stroke budget ran out.
+    dropped: bool,
 }
 
 impl PathWalker {
@@ -644,7 +648,21 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            max_steps: MAX_STEPS_PER_STROKE,
+            dropped: false,
         }
+    }
+
+    /// Override the total step budget ([`MAX_STEPS_PER_STROKE`]) for this stroke.
+    #[must_use]
+    pub fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    /// Whether any due step was dropped because the per-segment or per-stroke step budget ran out.
+    pub fn dabs_dropped(&self) -> bool {
+        self.dropped
     }
 
     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
@@ -749,7 +767,8 @@ impl PathWalker {
     }
 
     fn emit_step(&mut self, point: StrokePoint, timed: bool, out: &mut impl FnMut(StepInput)) {
-        if self.step >= MAX_STEPS_PER_STROKE {
+        if self.step >= self.max_steps {
+            self.dropped = true;
             return;
         }
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
@@ -789,15 +808,18 @@ impl PathWalker {
                 None => {
                     if !self.grid.is_some_and(|g| self.grid_steps(&a, &p, g, out)) {
                         let mut emitted = 0usize;
-                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
+                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < self.max_steps {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
-                        // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
-                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
+                        // Only when a cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
+                        let cut_short = self.next_at <= len + 1e-9;
+                        if cut_short {
+                            self.dropped = true;
+                        }
                         self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
                 }
@@ -807,11 +829,14 @@ impl PathWalker {
                     self.speed_acc += dt;
                     let max_n = (len / MIN_SPEED_STEP).ceil().max(1.0) as usize;
                     let mut n = 0;
-                    while self.speed_acc >= iv && n < max_n && self.step < MAX_STEPS_PER_STROKE {
+                    while self.speed_acc >= iv && n < max_n && self.step < self.max_steps {
                         self.speed_acc -= iv;
                         let f = ((dt - self.speed_acc) / dt).clamp(0.0, 1.0);
                         self.emit(lerp_pt(&a, &p, f), out);
                         n += 1;
+                    }
+                    if self.speed_acc >= iv && n < max_n {
+                        self.dropped = true;
                     }
                     if n == max_n {
                         self.speed_acc = self.speed_acc.rem_euclid(iv);
@@ -824,6 +849,7 @@ impl PathWalker {
             if dt > 0.0 && dt.is_finite() {
                 if dt > iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64 {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
+                    self.dropped = true;
                     self.time_acc = 0.0;
                     self.emit_timed(p, out);
                     self.last = Some(p);
@@ -832,6 +858,10 @@ impl PathWalker {
                 self.time_acc += dt;
                 let mut n = 0;
                 while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
+                    if self.step >= self.max_steps {
+                        self.dropped = true;
+                        break;
+                    }
                     self.time_acc -= iv;
                     let f = ((dt - self.time_acc) / dt).clamp(0.0, 1.0);
                     let q = lerp_pt(&a, &p, f);
@@ -842,6 +872,9 @@ impl PathWalker {
                         self.stepped = stepped;
                     }
                     n += 1;
+                }
+                if self.time_acc >= iv {
+                    self.dropped = true;
                 }
             }
         }
@@ -1510,20 +1543,26 @@ impl BackgroundEraserSpacing {
             walker.note_direction(dx, dy);
         }
         self.finish(walker, builder, dabs);
-        if !len.is_finite() || len <= 1e-9 || walker.step >= MAX_STEPS_PER_STROKE {
+        if !len.is_finite() || len <= 1e-9 {
+            return;
+        }
+        // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
+        // 10 % drifts the summed nominal pitch past an end it divides exactly.
+        let end = len + (len * GRID_END_SLACK).max(1e-9);
+        if walker.step >= walker.max_steps {
+            if walker.next_at <= end {
+                walker.dropped = true;
+            }
             return;
         }
         let constant = Self::constant_pitch(brush, &from, &point, self.nominal_step);
         let before = walker.step;
-        // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
-        // 10 % drifts the summed nominal pitch past an end it divides exactly.
-        let end = len + (len * GRID_END_SLACK).max(1e-9);
         for _ in 0..MAX_BACKGROUND_CANDIDATES_PER_SEGMENT {
             if walker.next_at > end {
                 walker.next_at -= len;
                 return;
             }
-            if walker.step >= MAX_STEPS_PER_STROKE || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
+            if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
                 break;
             }
             let candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
@@ -1545,6 +1584,7 @@ impl BackgroundEraserSpacing {
         }
         // A guarded segment drops its remaining work and restarts from its endpoint, like the ordinary walker.
         if walker.next_at <= end {
+            walker.dropped = true;
             walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
         } else {
             walker.next_at -= len;
@@ -1584,6 +1624,18 @@ impl DabGenerator {
             self.background_spacing = Some(BackgroundEraserSpacing::default());
         }
         self
+    }
+
+    /// Override the total primary step budget ([`MAX_STEPS_PER_STROKE`]) for this stroke.
+    #[must_use]
+    pub fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.walker = self.walker.with_max_steps(max_steps);
+        self
+    }
+
+    /// Whether any due primary dab was dropped because the stroke hit a step budget (#26103).
+    pub fn dabs_dropped(&self) -> bool {
+        self.walker.dabs_dropped()
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
@@ -1878,6 +1930,37 @@ mod walker_budget_tests {
         let before = steps.get();
         walker.push(StrokePoint::new(end + 0.8, 0.0, 1.0), &one, &mut count);
         assert_eq!(steps.get(), before + 1);
+        assert!(!walker.dabs_dropped(), "ending right at the cap dropped nothing");
+    }
+
+    #[test]
+    fn airbrush_hold_exhausting_budget_before_move_reports_dropped_dabs() {
+        let brush = BrushSettings {
+            size: 10.0,
+            spacing: 0.25,
+            spacing_enabled: true,
+            build_up: true,
+            build_up_rate: 20.0,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let pt = |x: f64, t: f64| StrokePoint { time: t, ..StrokePoint::new(x, 10.0, 1.0) };
+        // Hold for 500 ms (2 initial + 10 timed = 12 steps), then move 40 px: cap of 12 drops the move.
+        let mut cut = DabGenerator::new(&brush, 1.0).with_max_steps(12);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        cut.push(&[pt(10.0, 0.0), pt(10.0, 500.0), pt(50.0, 520.0)], &mut dabs, &mut dual);
+        cut.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 12);
+        assert!(cut.dabs_dropped(), "later move dabs were dropped after the hold used the budget");
+        assert!(dabs.iter().all(|d| (d.center.x - 10.0).abs() < 1e-6), "no dabs reached the moved end");
+
+        // Ending right at the cap with no further movement drops nothing.
+        let mut exact = DabGenerator::new(&brush, 1.0).with_max_steps(12);
+        dabs.clear();
+        exact.push(&[pt(10.0, 0.0), pt(10.0, 500.0)], &mut dabs, &mut dual);
+        exact.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 12);
+        assert!(!exact.dabs_dropped(), "ending right at the budget without dropping any due dab stays quiet");
     }
 }
 

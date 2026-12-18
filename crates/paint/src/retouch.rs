@@ -458,6 +458,14 @@ pub fn dab_stroke_area(stroke: &Stroke, halo: i32) -> u64 {
 /// Run a sequential-dab stroke: `effect(work, footprint)` edits the working copy for each dab in
 /// order; the result is mixed back at `stroke.brush.opacity × selection`.
 ///
+/// Result of [`apply_dab_stroke_outcome`]: the damaged rectangle and whether the dab scheduler
+/// dropped any dabs because the stroke hit its step budget (#26103).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DabStrokeOutcome {
+    pub bounds: Rect,
+    pub truncated: bool,
+}
+
 /// The working copy covers the stroke bounds grown by `halo` pixels so neighbourhood effects (blur,
 /// sharpen) can read around each dab; only the stroke bounds are written back. With
 /// `lock_transparency`, alpha is preserved. Returns the damaged rectangle, or [`StrokeTooLarge`]
@@ -470,7 +478,34 @@ pub fn apply_dab_stroke(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeOpts::plain(), effect).map(|o| o.bounds)
+}
+
+/// Like [`apply_dab_stroke`], also reporting whether the dab scheduler dropped dabs because the
+/// stroke hit its step budget (#26103).
+pub fn apply_dab_stroke_outcome(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<DabStrokeOutcome, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeOpts::plain(), effect)
+}
+
+/// [`apply_dab_stroke_outcome`] with an explicit primary-step budget override (for testing budget
+/// exhaustion without painting millions of dabs).
+pub fn apply_dab_stroke_outcome_with_max_steps(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    halo: i32,
+    max_steps: Option<u64>,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<DabStrokeOutcome, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeOpts { mode: DabStrokeMode::Plain, max_steps }, effect)
 }
 
 /// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
@@ -485,7 +520,8 @@ pub fn apply_dab_stroke_with_mods(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeOpts { mode: DabStrokeMode::Modulated, max_steps: None }, effect)
+        .map(|o| o.bounds)
 }
 
 /// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
@@ -498,7 +534,7 @@ pub fn apply_background_eraser_dab_stroke(
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
     let mode = if background_eraser_half_tip(limits) { DabStrokeMode::BackgroundEraser } else { DabStrokeMode::Plain };
-    apply_dab_stroke_opts(target, stroke, selection, false, 0, mode, effect)
+    apply_dab_stroke_opts(target, stroke, selection, false, 0, DabStrokeOpts { mode, max_steps: None }, effect).map(|o| o.bounds)
 }
 
 /// Whether Background Eraser dabs keep half a tip apart: measured with Limits Contiguous only;
@@ -514,21 +550,39 @@ enum DabStrokeMode {
     BackgroundEraser,
 }
 
+struct DabStrokeOpts {
+    mode: DabStrokeMode,
+    max_steps: Option<u64>,
+}
+
+impl DabStrokeOpts {
+    fn plain() -> Self {
+        Self { mode: DabStrokeMode::Plain, max_steps: None }
+    }
+}
+
 fn apply_dab_stroke_opts(
     target: &mut Surface,
     stroke: &Stroke,
     selection: Option<&Surface>,
     lock_transparency: bool,
     halo: i32,
-    mode: DabStrokeMode,
+    opts: DabStrokeOpts,
     mut effect: impl FnMut(&mut Region, &Footprint),
-) -> Result<Rect, StrokeTooLarge> {
-    let ds = match mode {
-        DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
-        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
-    };
+) -> Result<DabStrokeOutcome, StrokeTooLarge> {
+    let mut generator = crate::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+    if opts.mode == DabStrokeMode::BackgroundEraser {
+        generator = generator.for_background_eraser();
+    }
+    if let Some(limit) = opts.max_steps {
+        generator = generator.with_max_steps(limit);
+    }
+    let (mut ds, mut dual) = (Vec::new(), Vec::new());
+    generator.push(&stroke.points, &mut ds, &mut dual);
+    generator.finish(&mut ds, &mut dual);
+    let truncated = generator.dabs_dropped();
     if ds.is_empty() {
-        return Ok(Rect::EMPTY);
+        return Ok(DabStrokeOutcome { bounds: Rect::EMPTY, truncated });
     }
     let ctx = crate::BrushContext::new(&stroke.brush);
     let bounds = ds.iter().fold(Rect::EMPTY, |r, d| r.union(&ctx.dab_rect(d, false)));
@@ -544,11 +598,11 @@ fn apply_dab_stroke_opts(
     // dominated a long thin stroke's memory (#11135).
     let mut work = Region::read(target, outer);
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if opts.mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back_banded(target, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
-    Ok(bounds)
+    Ok(DabStrokeOutcome { bounds, truncated })
 }
 
 /// A sequential-dab stroke whose dense working copy would exceed the memory budget.
