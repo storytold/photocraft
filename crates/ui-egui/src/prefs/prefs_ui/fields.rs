@@ -395,6 +395,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    tweak(&mut rules, super::custom_rows::GAMUT_OPACITY, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
@@ -779,3 +780,7 @@ mod tools_page_layout_tests;
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "gamut_opacity_field_tests.rs"]
+mod gamut_opacity_field_tests;
