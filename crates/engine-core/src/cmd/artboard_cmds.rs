@@ -369,8 +369,16 @@ pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
 
 fn next_artboard_name(doc: &Document) -> String {
     let names: Vec<&str> = doc.artboards().into_iter().map(|b| b.1).collect();
-    // `names.len() + 1` candidates always include a free one.
-    (1..=names.len() + 1).map(|n| format!("Artboard {n}")).find(|n| !names.contains(&n.as_str())).unwrap_or_else(|| "Artboard".into())
+    let highest = names.iter().filter_map(|name| name.strip_prefix("Artboard ").and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0);
+    format!("Artboard {}", highest + 1)
+}
+
+/// Dialog defaults for a new artboard: the next numbered name and the topmost board's size,
+/// falling back to the canvas when the document has no boards.
+pub fn new_artboard_dialog_defaults(doc: &Document) -> (String, i64, i64) {
+    let name = next_artboard_name(doc);
+    let (width, height) = doc.artboards().last().map(|(_, _, board)| (board.rect.width(), board.rect.height())).unwrap_or((doc.size.width, doc.size.height));
+    (name, i64::from(width), i64::from(height))
 }
 
 /// File › New with Artboards (#9086): one board over the whole canvas, its background the
@@ -1911,3 +1919,7 @@ mod pdf_zip_encoding_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_defaults_tests.rs"]
+mod new_artboard_defaults_tests;
