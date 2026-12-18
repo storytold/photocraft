@@ -299,7 +299,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
             // The renamed (or just saved) path stays the panel's target.
             if run(app, "path.rename", params).is_some() {
-                app.ui.selected_path_saved = matches!(key, PathRef::Saved(_));
+                app.ui.selected_path_saved = matches!(key, PathRef::Saved(_) | PathRef::Work);
                 app.ui.selected_path = Some(text);
             }
         }

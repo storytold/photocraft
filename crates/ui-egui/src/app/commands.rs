@@ -727,6 +727,7 @@ impl PhotocraftApp {
         };
         if !same_document {
             self.ui.selected_path = None;
+            self.ui.selected_path_saved = false;
             self.ui.canvas_tool_menu = None;
         }
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).

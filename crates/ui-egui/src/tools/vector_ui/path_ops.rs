@@ -27,6 +27,7 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
 /// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
 pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
     app.ui.selected_path_saved
+        && app.ui.selected_path.as_deref() == Some("layer")
         && active_path_name(app).as_deref() == Some("layer")
         && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
 }

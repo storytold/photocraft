@@ -49,3 +49,34 @@ fn make_selection_uses_the_layers_own_path_once_its_row_is_selected_again() {
     let [_, _, x1, y1] = selected_bounds(&app);
     assert!(x1 <= 35 && y1 <= 35, "the shape layer's own path was selected");
 }
+
+#[test]
+fn a_work_path_renamed_to_layer_is_the_saved_path_the_menu_acts_on() {
+    let mut app = app();
+    app.run("path.delete", json!({"name": "layer", "saved": true})).unwrap();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[60, 60], [90, 60], [90, 90]]}]}})).unwrap();
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Work)));
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::rename(PathRef::Work, "layer"));
+    make_selection_from_menu(&mut app);
+    let [x0, y0, ..] = selected_bounds(&app);
+    assert!(x0 >= 55 && y0 >= 55, "the renamed saved path was selected, not the shape layer's");
+}
+
+#[test]
+fn the_saved_path_called_layer_is_the_one_path_selection_edits() {
+    let mut app = app();
+    assert!(crate::vector_ui::selected_saved_path_index(&app).is_none(), "nothing selected yet");
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert_eq!(crate::vector_ui::selected_saved_path_index(&app).map(|(i, _)| i), Some(0));
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Layer(layer))));
+    assert!(crate::vector_ui::selected_saved_path_index(&app).is_none(), "the layer row is not the saved path");
+}
+
+#[test]
+fn a_cleared_selection_does_not_keep_the_saved_path_identity() {
+    let mut app = app();
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    app.ui.selected_path = None;
+    assert!(!crate::vector_ui::active_path_is_saved(&app), "the layer row is the fallback target now");
+}
