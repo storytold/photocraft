@@ -1070,7 +1070,7 @@ pub fn edit_job_then<R: Send + 'static>(
             let mut active = active;
             let r = f(&mut doc, &mut active, ctx)?;
             ctx.check()?;
-            crate::smart_cmds::mockup::refresh_changed_calibration(&base, &mut doc)?;
+            crate::smart_cmds::mockup::refresh_changed_calibration(&base, &mut doc, ctx)?;
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {

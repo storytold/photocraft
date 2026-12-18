@@ -165,13 +165,27 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
     let before = doc.clone();
     doc.layer_mut(depth_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(28, 0, 64, 48), &[1.0, 1.0, 1.0, 1.0]);
 
-    mockup::refresh_changed_calibration(&before, &mut doc).unwrap();
+    mockup::refresh_changed_calibration(&before, &mut doc, &crate::jobs::JobCtx::new()).unwrap();
 
     let params = |doc: &Document, id| super::filters::smart(doc, id).unwrap().smart_filters[0].params.clone();
     assert_eq!(params(&before, legacy_id), params(&doc, legacy_id));
     let map = photocraft_io::smart_map::displace_embedded_map(&params(&doc, live_id)).unwrap();
     assert_eq!(map.rect, Rect::new(0, 0, 64, 48));
     assert!(map.data.iter().any(|&value| (value - 0.5).abs() > 0.1));
+
+    // Enabling the filter makes its unavailable linked source a render failure.
+    super::filters::smart_mut(&mut doc, live_id).unwrap().filters_enabled = true;
+    let before = doc.clone();
+    doc.layer_mut(depth_id).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.2, 0.2, 0.2, 1.0]);
+    let ctx = crate::jobs::JobCtx::new();
+    mockup::refresh_changed_calibration(&before, &mut doc, &ctx).unwrap();
+    assert_eq!(params(&before, live_id), params(&doc, live_id));
+    assert_ne!(before.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0), doc.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0));
+
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.cancel_at_check(3);
+    assert!(matches!(mockup::refresh_changed_calibration(&before, &mut doc, &ctx), Err(EngineError::Cancelled)));
+    assert_eq!(params(&before, live_id), params(&doc, live_id));
 }
 
 #[test]

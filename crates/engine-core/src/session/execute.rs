@@ -401,7 +401,7 @@ impl Session {
             smart_cmds::refresh_after_filter_mask_edit(&mut doc, id)?;
         }
         if !calibration_current || has_restriction || filter_mask_layer.is_some() {
-            smart_cmds::mockup::refresh_changed_calibration(&before, &mut doc)?;
+            smart_cmds::mockup::refresh_changed_calibration(&before, &mut doc, &crate::jobs::JobCtx::new())?;
         }
         if let Err(error) = photocraft_raster::spill::check_since(scratch_generation).and_then(|()| before.scratch_health()).and_then(|()| doc.scratch_health())
         {

@@ -62,6 +62,7 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
 pub(super) fn convert(s: &mut Session) -> Result<Value> {
     let (base, depth, art) = layers(s).map_err(other)?;
     super::placing::refuse_open_contents(s, &[art])?;
+    let ctx = super::JobCtx::new();
     let id = s.edit("Convert to Mockup", |doc, active| {
         let surface = doc.layer(base).ok_or(EngineError::NoLayer(base))?;
         let area = doc.bounds();
@@ -70,10 +71,10 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
             return Err(other("The base layer has no visible pixels on the canvas."));
         }
         let (map, depth_source) = if let Some(depth) = depth {
-            let map = depth_map(doc, depth, area).ok_or_else(|| other("The depth map has no pixels on the canvas."))?;
+            let map = depth_map(doc, depth, area, &ctx)?.ok_or_else(|| other("The depth map has no pixels on the canvas."))?;
             (map, "layer")
         } else {
-            (fold_map(&pixels, false), "image")
+            (fold_map(&pixels, false, &ctx)?, "image")
         };
         // Displace samples in canvas coordinates, so moving the artwork keeps the folds fixed.
         let scale = (area.width().min(area.height()) as f32 * 0.045 / 1.28).clamp(12.0, 120.0);
@@ -82,7 +83,7 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
         let LayerContent::Smart(sm) = &layer.content else { return Err(other("Could not create the mockup layer.")) };
         let bounds = sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(area).intersect(&area);
         let seed = if bounds.is_empty() { area } else { bounds };
-        let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2));
+        let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2), &ctx)?;
         let settings = json!({
             "horizontal": scale, "vertical": scale, "__mockupSurface": true, "__mockupRefreshMap": true,
             "__mockupBaseLayer": base.0, "__mockupFrame": frame_json(area),
@@ -112,7 +113,7 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
 }
 
 /// Resample the supplied height map or the luminance fallback onto a small grid.
-fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
+fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool, ctx: &super::JobCtx) -> Result<Image> {
     let width = base.rect.width() as usize;
     let height = base.rect.height() as usize;
     let step = width.max(height).div_ceil(192);
@@ -121,6 +122,9 @@ fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
     let mut luma = vec![0.0; w * h];
     let mut weights = vec![0.0; w * h];
     for (i, p) in base.px.iter().enumerate() {
+        if i % 65_536 == 0 {
+            ctx.check()?;
+        }
         let cell = (i / width / step) * w + (i % width) / step;
         luma[cell] += luminance(p) * p[3];
         weights[cell] += p[3];
@@ -132,7 +136,8 @@ fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
         let height = if weight > 0.001 { (*value / weight).clamp(0.0, 1.0) } else { 0.5 };
         *value = if explicit_depth { height } else { height.sqrt() };
     }
-    if explicit_depth { project_surface(w, h, &height_field) } else { fold_surface(w, h, &height_field) }
+    ctx.check()?;
+    Ok(if explicit_depth { project_surface(w, h, &height_field) } else { fold_surface(w, h, &height_field) })
 }
 
 /// Estimate fold relief at two scales and attenuate patches without a consistent
@@ -198,33 +203,37 @@ fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
     map
 }
 
-fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect) -> Option<Image> {
-    let mut layer = doc.layer(depth)?.clone();
+fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect, ctx: &super::JobCtx) -> Result<Option<Image>> {
+    let Some(mut layer) = doc.layer(depth).cloned() else { return Ok(None) };
+    ctx.check()?;
     layer.visible = true;
     let height = photocraft_compose::render_layer_in(doc, &layer, canvas);
-    (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true))
+    ctx.check()?;
+    (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true, ctx)).transpose()
 }
 
-fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value) -> Result<Option<Value>> {
+fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value, ctx: &super::JobCtx) -> Result<Option<Value>> {
+    ctx.check()?;
     let Some(base) = params["__mockupBaseLayer"].as_u64().map(LayerId).and_then(|id| doc.layer(id)).filter(|layer| layer.visible) else {
         return Ok(None);
     };
     let canvas = doc.bounds();
     let pixels = photocraft_compose::render_layer_in(doc, base, canvas);
+    ctx.check()?;
     if pixels.rect != canvas || !pixels.px.iter().any(|p| p[3] > 0.0) {
         return Ok(None);
     }
     let map = if let Some(depth) = params["__mockupDepthLayer"].as_u64().map(LayerId) {
-        let Some(map) = depth_map(doc, depth, canvas) else { return Ok(None) };
+        let Some(map) = depth_map(doc, depth, canvas, ctx)? else { return Ok(None) };
         map
     } else {
-        fold_map(&pixels, false)
+        fold_map(&pixels, false, ctx)?
     };
     let mut params = params.clone();
     params["__mockupFrame"] = frame_json(canvas);
     let bounds = doc.layer(artwork).and_then(|layer| layer.surface()).map(super::Surface::content_bounds).unwrap_or(canvas).intersect(&canvas);
     let seed = if bounds.is_empty() { canvas } else { bounds };
-    let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2));
+    let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2), ctx)?;
     params["__mockupSegmentMap"] = json!(segment);
     photocraft_io::smart_map::displace_embed_map(&params, &map).map(Some).ok_or_else(|| other("Could not embed the mockup displacement map."))
 }
@@ -239,9 +248,10 @@ fn refreshes_map(params: &Value) -> bool {
 }
 
 /// Keep the mockup map aligned with its source layer.
-pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document) -> Result<()> {
+pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document, ctx: &super::JobCtx) -> Result<()> {
     use std::collections::BTreeSet;
 
+    ctx.check()?;
     let canvas = doc.bounds();
     if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
         return Ok(());
@@ -270,6 +280,7 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
     }
     let roots: Vec<_> = dirty.iter().copied().collect();
     for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed, true)? {
+        ctx.check()?;
         if before.layer(id).is_none() {
             continue;
         }
@@ -279,19 +290,39 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
         for (index, filter) in sm.smart_filters.iter().enumerate() {
             if refreshes_map(&filter.params)
                 && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
-                && let Some(params) = calibrate_image(doc, id, &filter.params)?
+                && let Some(params) = calibrate_image(doc, id, &filter.params, ctx)?
             {
                 updates.push((index, params));
                 redraw |= sm.filters_enabled && filter.visible;
             }
         }
-        for (index, params) in updates {
-            super::filters::smart_mut(doc, id)?.smart_filters[index].params = params;
+        if updates.is_empty() {
+            continue;
+        }
+        let sm = super::filters::smart_mut(doc, id)?;
+        for (index, params) in &mut updates {
+            std::mem::swap(&mut sm.smart_filters[*index].params, params);
         }
         if redraw {
-            super::rendering::refresh_or_fail(doc, id)?;
-            dirty.insert(id);
+            match super::rendering::refresh_or_fail_in(doc, id, ctx) {
+                Ok(()) => {
+                    dirty.insert(id);
+                }
+                Err(error) => {
+                    // A failed refresh leaves the rendered cache intact. Restore its
+                    // matching map as well and keep the edit that changed the input.
+                    let sm = super::filters::smart_mut(doc, id)?;
+                    for (index, previous) in updates {
+                        sm.smart_filters[index].params = previous;
+                    }
+                    if matches!(error, EngineError::Cancelled) {
+                        return Err(error);
+                    }
+                    eprintln!("Could not refresh mockup {} after editing its input: {error}", id.0);
+                }
+            }
         }
+        ctx.check()?;
     }
     Ok(())
 }
@@ -421,12 +452,15 @@ const SEGMENT_SIDE: usize = 64;
 
 /// Find the connected region of similar surface color under the original artwork
 /// on a coarse grid so individual threads do not break the region apart.
-fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (String, Vec<u8>) {
+fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32), ctx: &super::JobCtx) -> Result<(String, Vec<u8>)> {
     let n = SEGMENT_SIDE;
     let width = base.rect.width() as usize;
     let height = base.rect.height() as usize;
     let mut sums = vec![[0.0; 4]; n * n];
     for (i, p) in base.px.iter().enumerate() {
+        if i % 65_536 == 0 {
+            ctx.check()?;
+        }
         let cell = (i / width * n / height) * n + (i % width) * n / width;
         for (sum, channel) in sums[cell][..3].iter_mut().zip(p) {
             *sum += channel * p[3];
@@ -457,7 +491,7 @@ fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (Stri
     let mut mask = vec![0; n * n];
     if color[3] <= 0.0 {
         mask.fill(255);
-        return (color_hex, mask);
+        return Ok((color_hex, mask));
     }
     // Normalize out most brightness variation so highlights and shadows on
     // the same fabric do not create holes in its connected region.
@@ -479,7 +513,7 @@ fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (Stri
             }
         }
     }
-    (color_hex, mask)
+    Ok((color_hex, mask))
 }
 
 fn segment_coverage(mask: &[f32], canvas: Rect, x: i32, y: i32) -> f32 {
