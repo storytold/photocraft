@@ -516,6 +516,70 @@ pub(crate) const HUE_SATURATION_UNAVAILABLE: &str = "The command \"Hue/Saturatio
 /// The reference application's alert for Hue/Saturation on an empty pixel layer.
 pub(crate) const HUE_SATURATION_EMPTY: &str = "Could not complete the Hue/Saturation command because the active layer is empty.";
 
+/// Image › Adjustments › Replace Color's id.
+pub(crate) const REPLACE_COLOR_ID: &str = "image.adjustments.replaceColor";
+/// The reference application's alert for Replace Color on a document or target it refuses.
+pub(crate) const REPLACE_COLOR_UNAVAILABLE: &str = "The command \"Replace Color\" is not currently available.";
+/// The reference application's alert for Replace Color on an empty pixel layer.
+pub(crate) const REPLACE_COLOR_EMPTY: &str = "Could not complete the Replace Color command because the active layer is empty.";
+
+/// Replace Color's precondition with no params: the Channels panel's target, as
+/// [`replace_color_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn replace_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, REPLACE_COLOR_ID, Value::Null);
+    replace_color_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Replace Color's precondition for a call with `p`, its target filled in from the Channels panel,
+/// as the reference application has it (#26054): greyed in an RGB 32-bit document, on a hidden
+/// pixel layer (the active one or the one `"layer"` names) and with several layers selected;
+/// otherwise [`has_adjustable`]'s (which already refuses type layers, groups and locked pixels,
+/// and the session refuses Bitmap). An alpha channel or Quick Mask target keeps [`has_adjustable`]
+/// alone; `None` for a layer mask or a smart object's filter mask, which keep today's check. A
+/// layer inside a hidden group, a hidden smart object, 32-bit Grayscale/Lab, an adjustment layer
+/// and a single colour channel keep today's behaviour (not measured).
+pub(crate) fn replace_color_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    let d = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            if d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32 {
+                return Some(Err(REPLACE_COLOR_UNAVAILABLE.into()));
+            }
+            if d.selected_layers().len() > 1 {
+                return Some(Err(REPLACE_COLOR_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok();
+            let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(REPLACE_COLOR_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) })
+        }
+    }
+}
+
+/// Why Replace Color with `p` (its target filled in) must stop before it edits anything (#26054):
+/// [`replace_color_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target
+/// Replace Color works on.
+pub(crate) fn replace_color_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = replace_color_enabled_with(s, p) {
+        return Err(EngineError::Disabled(REPLACE_COLOR_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(REPLACE_COLOR_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Hue/Saturation's precondition with no params: the Channels panel's target, as
 /// [`hue_saturation_enabled_with`] checks it, else [`has_adjustable`].
 pub(crate) fn hue_saturation_target_enabled(s: &Session) -> std::result::Result<(), String> {
@@ -754,7 +818,7 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
 fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
-        return Ok(!s.content_bounds().is_empty());
+        return Ok(!canvas.is_empty() || !s.content_bounds().is_empty());
     }
     let (alpha, bpp) = (fmt.channels() - 1, fmt.bytes_per_pixel());
     // An opaque default shows wherever the canvas holds no tile; a stored tile shows only its
@@ -942,7 +1006,8 @@ fn replace_color_params(cmd: &str, p: &Value, default_color: [f32; 4]) -> Result
 }
 
 fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "image.adjustments.replaceColor";
+    const CMD: &str = REPLACE_COLOR_ID;
+    replace_color_refusal(s, p)?;
     let localized_requested = p.get("localized").and_then(Value::as_bool).unwrap_or(false);
     // Only the smart object's own pixels are restricted: a mask, alpha channel or Quick Mask over
     // it edits as for any layer.
@@ -1214,7 +1279,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace Color…",
             ["Image", "Adjustments"],
             r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized points use range % of the longer side; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
-            has_adjustable,
+            replace_color_enabled,
             replace_color
         ),
         spec!(
@@ -1405,3 +1470,5 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+#[cfg(test)]
+mod replace_color_availability_tests;

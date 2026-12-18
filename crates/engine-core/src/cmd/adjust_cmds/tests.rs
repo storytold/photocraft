@@ -58,8 +58,9 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
         for depth in DEPTHS {
             for mode in MODES {
                 // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // RGB 32-bit documents grey Replace Color (#26054, replace_color_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                if (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("replaceColor") && depth == 32 && mode == "rgb") {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
@@ -1290,7 +1291,8 @@ fn a_curves_eyedropper_smart_filter_stores_the_resolved_point_curve_not_the_draw
 
 #[test]
 fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
-    for depth in DEPTHS {
+    // RGB 32-bit refuses Replace Color (#26054).
+    for depth in [8, 16] {
         let mut plain = session(depth, "rgb");
         let mut smart = session(depth, "rgb");
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
