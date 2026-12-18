@@ -4,7 +4,7 @@ alias Sample = vec2<f32>;
 const COMPONENTS: u32 = 1u;
 struct Params {
     h0: vec4<f32>, h1: vec4<f32>, h2: vec4<f32>,
-    size: vec4<f32>, rect: vec4<f32>, view: vec4<f32>, opts: vec4<f32>, bounds: vec4<f32>, fill: vec4<f32>,
+    size: vec4<f32>, rect: vec4<f32>, view: vec4<f32>, opts: vec4<f32>, bounds: vec4<f32>, fill: vec4<f32>, clip: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var source: texture_2d<f32>;
@@ -78,7 +78,7 @@ fn sample_at(at: vec2<f32>, footprint: vec2<f32>, repeat_edge: bool) -> Sample {
             for (var i = 0; i < 4; i++) { value += lifted(pos + vec2(i-1,j-1), clamp_samples) * wx[u32(i)] * wy[u32(j)]; }
         }
     }
-    if repeat_edge {
+    if repeat_edge && p.h1.w == 0.0 {
         // Free Transform repeats the source edge; only its geometric outline is antialiased.
         // Warp's mesh sampler keeps its own transparent-border and triangle-coverage semantics.
         let distance = min(at + 0.5 - p.rect.xy, p.rect.zw - (at + 0.5));
@@ -152,7 +152,7 @@ fn finish(at: vec2<i32>, transformed: Sample) -> vec4<f32> {
     let src = vec2(dot(p.h0.xyz, dst), dot(p.h1.xyz, dst)) / denom - 0.5;
     // Integer translations retain the original nearest-sample path, without coverage work.
     if p.opts.x == 0.0 { return finish(vec2<i32>(v.position.xy), lifted(vec2<i32>(floor(src + 0.5)), false)); }
-    if any(v.position.xy < p.bounds.xy) || any(v.position.xy >= p.bounds.zw) { return finish(vec2<i32>(v.position.xy), Sample(0.0)); }
+    if any(v.position.xy < p.clip.xy) || any(v.position.xy >= p.clip.zw) { return finish(vec2<i32>(v.position.xy), Sample(0.0)); }
     var footprint = vec2(1.0);
     if p.opts.x != 0.0 {
         if p.h2.x == 0.0 && p.h2.y == 0.0 {

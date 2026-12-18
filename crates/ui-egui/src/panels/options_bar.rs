@@ -286,7 +286,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
-    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush))
+    // The Remove tool has its own plain Size field instead (#12547).
+    if (tool.is_brushlike() && !matches!(tool, Tool::Brush | Tool::Pencil | Tool::MixerBrush | Tool::Eraser | Tool::AdjustmentBrush | Tool::Remove))
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
@@ -321,6 +322,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
     fill::members(app, ui, tool);
+    fill::outline_fill_members(app, ui, tool);
     navigate::members(app, ui, tool);
 }
 

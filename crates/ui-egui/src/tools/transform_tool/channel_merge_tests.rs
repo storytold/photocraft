@@ -210,7 +210,7 @@ fn selected_scalar_channel_transform_opens_over_distant_sparse_mask_samples() {
         assert_eq!(transform.rect, [8.0, 8.0, 24.0, 24.0]);
         assert_eq!(transform.target, Some(target));
         assert!(photocraft_engine::channel_transform::locked(&app.session));
-        enter_warp(&mut app, &ctx);
+        enter_warp(&mut app, &ctx).unwrap();
         assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some());
         cancel(&mut app);
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));

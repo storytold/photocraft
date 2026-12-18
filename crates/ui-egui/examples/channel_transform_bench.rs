@@ -86,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     h.run_steps(2);
     println!("24MP isolated_cached_frames_ms={:.2}", start.elapsed().as_secs_f64() * 1000.0);
     let ctx = h.ctx.clone();
-    transform_tool::enter_warp(h.state_mut(), &ctx);
+    transform_tool::enter_warp(h.state_mut(), &ctx)?;
     let start = Instant::now();
     h.run_steps(1);
     println!("24MP isolated_warp_preview_ms={:.2}", start.elapsed().as_secs_f64() * 1000.0);

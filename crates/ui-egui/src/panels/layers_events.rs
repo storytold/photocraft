@@ -246,7 +246,7 @@ fn map_accepted_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: Layer
     let selection = st.selected_layers();
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &doc, active);
     let (targets, picked) = {
-        let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked);
+        let tree = PhotoLayers::new(app, st, crate::layer_filter_ui::listing(&app.ui), false, picked);
         (tree.targets(), tree.selected_filter())
     };
     let layer = |id: &LayerId| doc.layer(*id);
@@ -302,7 +302,7 @@ fn map_accepted_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: Layer
         LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
             add_frame_content_selection(layer(&id), selection, actions);
         }
-        LayersEvent::Rename { layer, text, .. } => {
+        LayersEvent::Rename { row: LayerRowKey::Layer(layer), text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
         }
         LayersEvent::Activate { row, on, .. } => activate(app, ctx, &doc, row, on, actions),
@@ -483,6 +483,7 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         }
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
+            app.ui.selected_path_saved = false;
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
         }
         Some(LayerPart::LayerMask) => {
@@ -612,7 +613,7 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         return None;
     }
     let p = targets_param(targets);
-    let filtered = app.ui.layer_filter.active();
+    let filtered = crate::layer_filter_ui::listing(&app.ui).active();
     let is_opacity = matches!(edit, LayerPropertyEdit::Opacity(_));
     match edit {
         LayerPropertyEdit::Blend(e) => {

@@ -136,7 +136,7 @@ fn sparse_selected_scalar_channel_transform_uses_a_bounded_native_display() {
             });
             let index = app.session.active_index().unwrap();
             texture(&mut app, &ctx, index, None).unwrap();
-            crate::transform_tool::enter_warp(&mut app, &ctx);
+            crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
             texture(&mut app, &ctx, index, None).unwrap();
             app.run("channel.setVisible", json!({"channel":"green","visible":false})).unwrap();
             app.run("channel.setVisible", json!({"channel":"blue","visible":false})).unwrap();

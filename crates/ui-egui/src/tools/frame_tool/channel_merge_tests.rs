@@ -25,7 +25,7 @@ fn frame_thumbnail_refuses_warp_without_discarding_the_affine_transform() {
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     assert!(!crate::canvas_tool_menu::available(&app, &menu, "edit.transform.warp"));
     assert_eq!(crate::menus::invoke(&mut app, &ctx, "edit.transform.warp", json!({})).unwrap_err(), error);
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert_eq!(app.ui.transform, before);
     let st = app.session.active().unwrap();
     assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));

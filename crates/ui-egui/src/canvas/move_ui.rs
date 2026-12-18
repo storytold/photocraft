@@ -839,9 +839,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let canvas = doc.bounds();
         // A channel move leaves the layer (and its Layer Edges outline) where it is.
         let moving = if channel.is_some() { Vec::new() } else { with_descendants(&doc, &ids) };
-        let (bounds, too_big) = match channel {
-            Some((MoveTarget::Color(..), _)) => (bounds, live_bytes(&doc, &ids, MoveAim::Layer) > LIVE_LIMIT),
-            Some((target, _)) => (None, target.bounds(&doc).is_some_and(|b| b.size().area() > LIVE_LIMIT / 16)),
+        let (bounds, too_big, live_mockup) = match channel {
+            Some((MoveTarget::Color(..), _)) => (bounds, live_bytes(&doc, &ids, MoveAim::Layer) > LIVE_LIMIT, false),
+            Some((target, _)) => (None, target.bounds(&doc).is_some_and(|b| b.size().area() > LIVE_LIMIT / 16), false),
             None => {
                 let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
                 // A surface mockup can extend differently on either side at its new position.
@@ -861,19 +861,20 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
                     .unwrap_or(0);
                 let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
                 let dependent = mockups.iter().any(|id| !moving.contains(id));
-                let plane_projection = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+                let bounds = if dependent { None } else { bounds };
+                let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
+                let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
                     matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                        f.visible && f.params["__mockupMode"] == "architecture" && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
+                        f.visible && f.params["__mockupSurface"] == true
                     ))
                 });
-                let bounds = if dependent || plane_projection { None } else { bounds };
-                let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
-                (bounds, over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds))
+                (bounds, over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds), live_mockup)
             }
         };
         // A whole-layer snapshot can follow a drag if it has one clip and plain alpha
         // compositing reproduces it. Wrapped tiles, lone masks and channels use their own preview.
         let snapshot = if channel.is_none()
+            && !live_mockup
             && too_big
             && aim == MoveAim::Layer
             && !pattern
@@ -946,8 +947,9 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
                 let mut d = (*doc).clone();
                 target.apply(&mut d, offset, background, wrap, copy).map(|()| d)
             }
+            None if p.whole.is_empty() => moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap),
             None => moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
-                .and_then(|d| moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap)),
+                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) }),
         };
         match moved {
             Ok(d) => {
@@ -1092,8 +1094,7 @@ fn snapshot_clip(doc: &Document, ids: &[LayerId], canvas: Rect) -> Option<Rect> 
 fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return None };
     let b = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds()?;
-    let m = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
-    Some(b.inflate(m))
+    Some(photocraft_compose::effects::output_bounds(l, b))
 }
 
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the

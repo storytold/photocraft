@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{deform, doc_point, drawn_frame, layout};
+use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -115,6 +115,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.ui.text_edit.is_none() {
         return;
     }
+    super::spell_underline::show(app, ui, canvas, &view, id);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
@@ -205,7 +206,7 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {
-                    let p = doc_pt(doc_point(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y));
+                    let p = doc_pt(doc_point_on_line(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y, ln.baseline));
                     if i == 0 { line.move_to(p) } else { line.line_to(p) }
                 }
                 paths.push(line);
@@ -260,7 +261,9 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        editor.show_at(ui, rect)
+        let output = editor.show_at(ui, rect);
+        host.finish_copy(ui.ctx());
+        output
     };
     app.canvas_tools.type_tool.editor = Some(out.response.id);
     super::editing::take_editor_focus(ui.ctx());

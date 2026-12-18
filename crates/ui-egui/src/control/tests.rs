@@ -1380,7 +1380,7 @@ fn mockup_control_save_and_save_a_copy_preserve_the_original() {
     let art = app.run("layer.new.layer", json!({"name": "Artwork"})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#444444"})).unwrap();
     app.run("layer.select", json!({"layers": [json!(base.0), art["layer"].clone()]})).unwrap();
-    app.run("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    app.run("layer.convertToMockup", json!({})).unwrap();
     app.session.saved_to("/work/source.psd".into());
     let doc = app.session.active().unwrap().doc.clone();
 

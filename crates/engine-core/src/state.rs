@@ -62,6 +62,8 @@ pub struct Clip {
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
+    /// Size decoded when the editor opened, for older links with no recorded dimensions.
+    pub opened_size: photocraft_geom::Size,
     pub child: DocId,
     pub parent: DocId,
     pub layer: LayerId,
@@ -245,8 +247,10 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
-    /// Counter for "Measurement N" labels.
+    /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
+    pub(crate) next_ruler: u64,
+    pub(crate) next_count: u64,
     pub data_points: DataPoints,
 }
 

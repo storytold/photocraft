@@ -35,6 +35,7 @@ use craft::ui::runtime::windows;
 use craft::ui::text::TextField;
 use photocraft_engine::keymap_defs;
 use photocraft_engine::menu_sets::{self, MenuSet};
+use photocraft_engine::prefs::taskspaces;
 use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::{DEFAULTS_NAME, set_name};
 use serde_json::{Map, Value, json};
@@ -60,21 +61,19 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
-/// inside a workspace), so these two categories are empty. The panel toggles and the commands that
-/// open a workspace stay under Application Menus, in the menu that lists them.
+/// The commands of the panels' own flyout menus: PhotoCraft has no rows for them yet (#25169 brings the flyout
+/// rows), so that category is empty. The panel toggles and the commands that open a workspace stay under
+/// Application Menus, in the menu that lists them.
 const PANEL_ROWS: [&str; 0] = [];
-const TASKSPACE_ROWS: [&str; 0] = [];
 
 /// Whether the command is one of the panel flyout commands.
 fn is_panel(b: &craft::keymap::CommandDef) -> bool {
     PANEL_ROWS.contains(&b.command.id.as_str())
 }
 
-/// Whether the command is a key used inside one of the workspaces.
+/// Whether the command is a key used inside one of the workspaces (Select and Mask, Content-Aware Fill, #25170).
 fn is_taskspace(b: &craft::keymap::CommandDef) -> bool {
-    TASKSPACE_ROWS.contains(&b.command.id.as_str())
+    taskspaces::taskspace_key(&b.command.id).is_some()
 }
 
 /// Whether the command belongs to the tool rail: a tool, or one of its keys (the group's next tool,
@@ -83,33 +82,67 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
+/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
+    crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
+}
+
 /// The Shortcuts For category a catalog row belongs to.
-/// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
-/// the workspaces. Application Menus is the last of the four and takes every other row, including a
+/// One row lands in one category: a workspace's keys (its tools too) are the workspace's, then the tool rail wins
+/// over a menu path, then the panel commands. Application Menus is the last of the four and takes every other row, including a
 /// command the menu catalog and the tool rail both leave out (`prefs.get`, `channel.list`, ...): with
 /// only these four categories offered, a row without a home would be unreachable in the dialog.
 /// `every_row_of_the_catalog_has_exactly_one_category` keeps it that way.
 pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
-    if on_the_tool_rail(b) {
+    if is_taskspace(b) {
+        TASKSPACES_AREA
+    } else if on_the_tool_rail(b) {
         TOOL_AREA
     } else if is_panel(b) {
         PANEL_AREA
-    } else if is_taskspace(b) {
-        TASKSPACES_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
         MENU_AREA
     }
 }
 
+/// A command's place in the menu bar: its row in the menu catalog, so the Application Menus tree lists each menu's
+/// commands and submenus in menu order. A command the catalog has no row for comes after them.
+fn menu_rank(def: &CommandDef) -> usize {
+    static RANKS: std::sync::LazyLock<std::collections::HashMap<&'static str, usize>> = std::sync::LazyLock::new(|| {
+        let mut ranks = std::collections::HashMap::new();
+        for (at, (_, _, _, id)) in crate::menu_catalog::CATALOG.iter().enumerate() {
+            ranks.entry(*id).or_insert(at);
+        }
+        ranks
+    });
+    RANKS.get(def.command.id.as_str()).copied().unwrap_or(usize::MAX)
+}
+
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
-/// menus, the panel commands, the tools, and the full-window workspaces.
+/// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
+/// after itself and says where the search field searches (#14315).
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
+            .heading(tl!("Application Menu Command"))
+            .search_hint(tl!("Search in Application Menus"))
+            // As measured: the menus as a tree that opens closed, and a second key on its own row (#25167).
+            .tree_order(&crate::menus::TOP_MENUS)
+            .tree_rank(menu_rank)
+            .key_rows(),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
+            .heading(tl!("Panel Menu Command"))
+            .search_hint(tl!("Search in Panel Menus")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA)
+            .heading(tl!("Tool Panel Command"))
+            .search_hint(tl!("Search in Tools"))
+            .order_by(toolbar_rank)
+            .with_icons(),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
+            .heading(tl!("Taskspace Command"))
+            .search_hint(tl!("Search in Taskspaces")),
     ]
 }
 
@@ -176,6 +209,11 @@ pub(crate) struct MenusDraft {
     pub(crate) colors: BTreeMap<String, String>,
     /// The saved sets as the dialog edits them, keyed by name; the same shape the preferences keep.
     pub(crate) sets: BTreeMap<String, MenuSet>,
+    /// Copies before the first edit, including sets found only on disk. A refused write keeps this copy.
+    original_sets: BTreeMap<String, Option<MenuSet>>,
+    /// Scan errors by set name, including the discovered path. Neither Save nor Delete can
+    /// safely infer the contents of these files from a preferences copy.
+    unreadable: BTreeMap<String, String>,
     /// The set the row names as the one in use; "" is the built-in set.
     pub(crate) set: String,
     /// Set by Save on the built-in set and by New: the pass asks the file service for a name once.
@@ -291,6 +329,7 @@ impl MenusDraft {
     /// Store the menus as they now stand in the set `name` and use it: Save on a saved set, and
     /// what a name from the Save dialog becomes.
     fn store(&mut self, name: &str) {
+        self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
         self.sets.insert(name.to_owned(), self.menus());
         self.set = name.to_owned();
         self.sets_changed = true;
@@ -345,7 +384,11 @@ impl MenusDraft {
     /// another file, and the delete still answers for the file it was made for.
     fn delete_named(&mut self, name: &str) {
         if self.set == name {
-            self.delete();
+            // A refused Delete must not free a slot for a new set at the cap.
+            self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
+            if !self.unreadable.contains_key(name) {
+                self.delete();
+            }
             self.file_delete.insert(name.to_owned(), self.set_file_of(name));
         }
     }
@@ -463,7 +506,12 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
-    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
+    // same workspace's keys (#25170).
+    rows.extend(keymap_defs::taskspace_defs());
+    Keymap::new(rows, keymap_defs::taskspace_scopes(Scopes::new()), platform)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// A run started with Use Legacy Undo Shortcuts lists, under Edit, ⌘Z's command as Undo/Redo, then Step Forward and
@@ -535,8 +583,14 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
     // (`menu_sets::merged_with_prefs`). Reading the file whole instead would empty a set whose changes
     // are on items we have no measured number for - the file of such a set holds no rows at all. A
     // file that does not read is said out loud, not skipped in silence (#14450).
-    let (from_files, errors) = read_set_files(app);
+    let mut unreadable = BTreeMap::new();
+    let (from_files, errors) = sets_folder(app).map_or_else(Default::default, |dir| {
+        menu_sets::read_sets_with_failures(&dir, |name, error| {
+            unreadable.insert(name, error);
+        })
+    });
     if let Some(session) = app.prefs_rt.shortcuts.as_mut() {
+        session.menus.unreadable = unreadable;
         for file in from_files {
             let held = session.menus.sets.get(&file.name).cloned();
             if held.is_none() && session.menus.sets.len() >= menu_sets::MAX_SETS {
@@ -608,7 +662,8 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options() -> Options {
+fn options(apply_to_all: bool, keymap: &Keymap) -> Options {
+    let platform = keymap.platform();
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -626,8 +681,15 @@ fn options() -> Options {
         o.match_case = true;
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
-        o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(command_key));
+        // A free key: the workspace keys Apply to All Commands takes, else the function key's action warning (#25170).
+        let note = taskspace_note(apply_to_all, keymap);
+        let free = note.clone();
+        o.pending_note = Some(Box::new(move |def, binding| free(def, binding).or_else(|| action_key_note(binding))));
+        o.conflict_note = Some(Box::new(move |def, binding| note(def, binding)));
+        if apply_to_all {
+            o.after_edit = Some(Box::new(give_to_taskspaces));
+        }
+        o.accept = Some(Box::new(move |def, binding| command_key(def, binding, platform)));
         o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
@@ -638,17 +700,17 @@ fn options() -> Options {
 
 /// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
 /// Ctrl or an F-key ([`menu_command_key`]).
-fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+fn command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     tool_key(def, binding)?;
-    menu_command_key(def, binding)
+    menu_command_key(def, binding, platform)
 }
 
 /// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
 /// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
 /// (D, X, the bracket keys) are not tools and keep today's handling.
 pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
-    let chord = binding.trigger.chord;
-    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+    let letter = binding.trigger.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt);
+    if !matches!(def.kind, CommandKind::Tool { .. }) || letter {
         return Ok(());
     }
     let key = binding.trigger.display(Platform::current());
@@ -658,7 +720,7 @@ pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String
 /// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
 /// chord, and every chord of a row that is not a tool, is stored as pressed.
 pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
-    let chord = &mut binding.trigger.chord;
+    let craft::keymap::Trigger::Keys { chord, .. } = &mut binding.trigger else { return binding };
     if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
         chord.mods.shift = false;
     }
@@ -668,10 +730,9 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
-pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
-    let chord = binding.trigger.chord;
-    let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
+    let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus
         || allowed
@@ -679,15 +740,93 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
     {
         return Ok(());
     }
-    let key = binding.trigger.display(Platform::current());
+    let key = binding.trigger.display(platform);
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
+}
+
+/// The tooltip of Apply to All Commands (#25170).
+const APPLY_TO_ALL_TIP: &str = "Update shortcuts for shared commands across tools and taskspaces";
+
+/// Whether `def` is one of the toolbar's tools, the rows Apply to All Commands shares with the workspaces.
+fn is_toolbar_tool(def: &CommandDef) -> bool {
+    matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()
+}
+
+/// A note on a key waiting in a shortcut cell, shared by the free-key and the conflict warnings.
+type KeyNote = std::sync::Arc<dyn Fn(&CommandDef, &Binding) -> Option<String> + Send + Sync>;
+
+/// The workspace keys a toolbar tool's key would take with Apply to All Commands on, as the reference application
+/// warns of them (#25170): "If you continue, you will change these shortcuts already in use:" and a line per command,
+/// "- Taskspaces > Select and Mask > Black & White". The dialog shows it for a free key and under the conflict
+/// message of a key other commands hold. Off, it says nothing.
+fn taskspace_note(apply_to_all: bool, keymap: &Keymap) -> KeyNote {
+    // The workspaces' other commands with their keys as this pass starts: (scope, place, triggers).
+    let held: Vec<(String, String, Vec<craft::keymap::Trigger>)> = if apply_to_all {
+        taskspaces::TASKSPACE_KEYS
+            .iter()
+            .filter(|k| !k.is_tool())
+            .map(|k| (k.scope.to_owned(), k.place(), keymap.bindings(&CommandRef::new(k.id)).into_iter().map(|b| b.trigger).collect()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::sync::Arc::new(move |def, binding| {
+        if !is_toolbar_tool(def) {
+            return None;
+        }
+        let scopes: Vec<&str> = taskspaces::same_tool(&def.label).map(|k| k.scope).collect();
+        let lines: String = held
+            .iter()
+            .filter(|(scope, _, keys)| scopes.contains(&scope.as_str()) && keys.contains(&binding.trigger))
+            .map(|(_, place, _)| format!("\n- {place}"))
+            .collect();
+        (!lines.is_empty()).then(|| format!("{}{lines}", tl!("If you continue, you will change these shortcuts already in use:")))
+    })
+}
+
+/// Apply to All Commands (#25170): the edit of a toolbar tool's keys is made to the same tool in every workspace too.
+/// The keys the edit gave the tool go to the workspace's tool, taken from the workspace's other commands that held them
+/// (the keys the waiting key's warning names), and the keys it took from the tool leave it. Keys the edit left alone
+/// stay as each workspace has them. It runs inside the edit, so one Undo takes both back.
+fn give_to_taskspaces(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
+    let Some(def) = keymap.bindable(command).filter(|def| is_toolbar_tool(def)) else { return };
+    let (now, was) = (keymap.bindings(command), before.bindings(command));
+    let added: Vec<Binding> = now.iter().filter(|key| !was.contains(key)).cloned().collect();
+    let removed: Vec<Binding> = was.iter().filter(|key| !now.contains(key)).cloned().collect();
+    if added.is_empty() && removed.is_empty() {
+        return;
+    }
+    let twins: Vec<CommandRef> = taskspaces::same_tool(&def.label).map(|k| CommandRef::new(k.id)).collect();
+    for twin in &twins {
+        let mut keys: Vec<Binding> = keymap.bindings(twin).into_iter().filter(|key| !removed.contains(key)).collect();
+        for key in &added {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        // A tool keeps one main key and at most MAX_ALTERNATES further ones, as the engine's save takes it: a twin that
+        // would get more stays as it was, so the whole edit is not refused when OK saves it.
+        if keys.len() > 1 + photocraft_engine::prefs::MAX_ALTERNATES {
+            continue;
+        }
+        // A key the workspace cannot take leaves that workspace's tool as it was.
+        let _ = keymap.set_bindings(twin, keys, craft::keymap::Policy::Steal);
+    }
+}
+
+/// Apply to All Commands, under the legacy rows while Tools or Taskspaces is shown (#25170).
+fn apply_to_all_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Apply to All Commands").to_string()).tooltip(tl!(APPLY_TO_ALL_TIP).to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
 }
 
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
 /// given the same key, and the action's key then wins over the command's (#14310).
 fn action_key_note(binding: &Binding) -> Option<String> {
-    let chord = binding.trigger.chord;
-    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+    let function_key = binding.trigger.chord().is_some_and(|c| c.is_function_key() && !c.mods.is_none());
+    (function_key && !binding.trigger.is_hold())
         .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
@@ -710,7 +849,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let session_id = session.id;
     let rows = crate::menus::base_rows(app);
     let panel_rows = panel_menu_rows(app, ui.ctx());
-    let options = options();
+    let mut apply_to_all = app.prefs_rt.apply_to_all_commands;
+    let options = options(apply_to_all, &session.keymap);
     let builtins = builtins();
     let ShortcutsSession {
         id: _,
@@ -742,14 +882,22 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let mut tabs = [menus_tab(lists, menus, menus_search, menus_tree, menus_for)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
+    // Apply to All Commands is offered only for Tools and Taskspaces (#25170).
+    let shown_area = state.snapshot(keymap).map(|snapshot| snapshot.area);
+    let tools_shown = shown_area.as_deref().is_some_and(|area| area == TOOL_AREA || area == TASKSPACES_AREA);
     let output = dialog(keymap, profiles, &builtins, &options)
         .tabs(&mut tabs)
         .under_sets(|ui| {
             legacy_undo_row(ui, &mut legacy);
             legacy_channel_row(ui, legacy_channel);
+            if tools_shown {
+                apply_to_all_row(ui, &mut apply_to_all);
+            }
         })
         .show(ui, state);
     drop(tabs);
+    // The tick is there again on the next opening, Cancel and OK alike (#25170).
+    app.prefs_rt.apply_to_all_commands = apply_to_all;
     // The Menu For choice is there again on the next opening, Cancel and OK alike (#14447).
     app.prefs_rt.menus_for = *menus_for;
     if legacy != was_legacy {
@@ -975,7 +1123,10 @@ pub(crate) fn save_keys(app: &mut PhotocraftApp, keymap: &Keymap, profiles: &Pro
 /// Writes the Menus tab's draft to the preferences: the menus in use as the tab has always written
 /// them, and, once the Set row touched them, the saved sets and the one in use through `edit.menus`
 /// — the params slice 1 added, which check the set names, colours and hideable ids.
-fn save_menus(app: &mut PhotocraftApp, menus: &MenusDraft) -> Result<Value, String> {
+fn save_menus(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> Result<Value, String> {
+    // Resolve file operations before committing the saved sets. The live menus still reflect
+    // the user's edits, so a failed Save reopens as modified and can be retried.
+    let errors = write_set_files(app, menus);
     if menus.sets_changed {
         // OK sends only what the engine would store: a set whose name it refuses is left out, and
         // inside a set only items it lets be hidden and colours it knows. Since `sets` replaces
@@ -999,20 +1150,16 @@ fn save_menus(app: &mut PhotocraftApp, menus: &MenusDraft) -> Result<Value, Stri
     }
     let call = json!({"values": {"menus": {"hidden": menus.hidden, "colors": menus.colors}}});
     let written = app.run("prefs.set", call).map_err(|e| e.to_string())?;
-    // OK is also what writes and deletes the sets' `.mnu` files: as with the preferences, nothing the
-    // Set row did reaches the disk before it, so a cancelled dialog leaves the folder alone.
-    write_set_files(app, menus);
+    if !errors.is_empty() {
+        app.ui.status = errors;
+        app.ui.status_error = true;
+    }
     Ok(written)
 }
 
-/// The `.mnu` files of the sets the row saved, and the files of the sets it deleted: the file the Save
-/// dialog chose for a set, else the file the menu-sets folder was found holding it in, else the set's
-/// own file in that folder, which is where the reference application keeps its sets. The write makes
-/// the folder when it is not there. Files that cannot be written or deleted are said on the app's
-/// status line rather than undoing the preferences write that came before it, and several of them are
-/// said together: five broken files are five sets, not one (#14450).
-fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
-    let Some(dir) = sets_folder(app) else { return };
+/// Apply the queued file changes at OK, keeping the previous saved copy for failed operations.
+fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
+    let Some(dir) = sets_folder(app) else { return String::new() };
     let mut refused_write = Vec::new();
     // The two queues carry no order of their own, so they are resolved at OK. The writes are
     // resolved on what the draft ends with: a name whose set is gone - deleted, and not made again
@@ -1022,9 +1169,14 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     // path that refused the write - records only that that name's save failed. The queued deletes
     // below step aside for a failed save of their name, and for the very path a landed save wrote.
     let mut saved_at: BTreeMap<&str, PathBuf> = BTreeMap::new();
-    let mut save_refused: BTreeSet<&str> = BTreeSet::new();
+    let mut failed: BTreeSet<&str> = BTreeSet::new();
     for name in menus.file_write.keys() {
         let Some(set) = menus.sets.get(name) else { continue };
+        if let Some(error) = menus.unreadable.get(name) {
+            failed.insert(name.as_str());
+            refused_write.push(error.clone());
+            continue;
+        }
         // Where the write goes: the set's own file, or - spelling out what `write_set` would do -
         // the menu-sets folder's own name for the set.
         let to = match menus.set_file_of(name) {
@@ -1039,13 +1191,13 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
                     saved_at.insert(name.as_str(), path.clone());
                 }
                 Err(e) => {
-                    save_refused.insert(name.as_str());
+                    failed.insert(name.as_str());
                     refused_write.push(e);
                 }
             },
             Err(e) => {
                 // The name has no file it could be written to, so there is nothing to land.
-                save_refused.insert(name.as_str());
+                failed.insert(name.as_str());
                 refused_write.push(e.clone());
             }
         }
@@ -1060,10 +1212,15 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     // ELSEWHERE spares nothing, and the old file goes with the set that moved: a file left standing in
     // the folder would offer the deleted set back at the next open (#14450).
     for (name, target) in &menus.file_delete {
-        if save_refused.contains(name.as_str()) {
+        if failed.contains(name.as_str()) {
             // The set's replacement never reached the disk: the file this delete was made for is the
             // only copy of it the folder holds, and it stays for the next open to read. Said by the
             // refused-save line above, so this delete adds no line of its own.
+            continue;
+        }
+        if let Some(error) = menus.unreadable.get(name) {
+            failed.insert(name.as_str());
+            refused_delete.push(error.clone());
             continue;
         }
         let path = match target {
@@ -1071,6 +1228,7 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
             None => match menu_sets::path_of(&dir, name) {
                 Ok(path) => path,
                 Err(e) => {
+                    failed.insert(name.as_str());
                     refused_delete.push(e);
                     continue;
                 }
@@ -1080,7 +1238,24 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
             continue;
         }
         if let Err(e) = take_set_file(app, &path) {
+            failed.insert(name.as_str());
             refused_delete.push(e);
+        }
+    }
+    for name in failed {
+        // A replacement that landed stays saved: only the cleanup of its old file failed, which
+        // the delete line says.
+        if saved_at.contains_key(name) {
+            continue;
+        }
+        if let Some(Some(original)) = menus.original_sets.remove(name) {
+            // A set whose delete failed comes back, but never past the engine's limit (a set made in
+            // its freed slot is already saved): its file still stands and offers it at the next open.
+            if menus.sets.contains_key(name) || menus.sets.len() < menu_sets::MAX_SETS {
+                menus.sets.insert(name.to_owned(), original);
+            }
+        } else {
+            menus.sets.remove(name);
         }
     }
     // One status line for both kinds of failure: the delete line must not hide the save line.
@@ -1091,10 +1266,7 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     .into_iter()
     .flatten()
     .collect();
-    if !said.is_empty() {
-        app.ui.status = said.join(" ");
-        app.ui.status_error = true;
-    }
+    said.join(" ")
 }
 
 /// Takes a deleted set's file away as the Delete question says: to the system's trash, where the user
@@ -1146,16 +1318,6 @@ fn set_lines_text(subject: &str, errors: &[String]) -> Option<String> {
     let (first, rest) = errors.split_first()?;
     let said = if rest.is_empty() { first.clone() } else { crate::i18n::fmt(tl!("{error} and {n} more"), &[("error", first), ("n", &rest.len().to_string())]) };
     Some(crate::i18n::fmt(subject, &[("error", &said)]))
-}
-
-/// The set files the menu-sets folder holds, each with the name its file gives and the path it stands
-/// at, and one message per file that could not be read. The folder itself is not an error: it comes
-/// with the first saved set.
-fn read_set_files(app: &PhotocraftApp) -> (Vec<menu_sets::SetFile>, Vec<String>) {
-    match sets_folder(app) {
-        Some(dir) => menu_sets::read_sets(&dir),
-        None => (Vec::new(), Vec::new()),
-    }
 }
 
 /// The name the Save dialog is given: the measured "<current set name> Copy.MNU", inside the
@@ -1410,15 +1572,37 @@ pub(crate) struct MenusLists<'r> {
 /// panel as "Submenu › Item": the ids of submenus are the application menus'.
 pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Row> {
     use craft::ui::menu::PanelRow;
-    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
+    /// The label of the command-less submenu row keyed `part` among `rows` (built in English), at any depth.
+    fn keyed_submenu_label(rows: &[PanelRow], part: &str) -> Option<String> {
+        rows.iter().find_map(|row| match row {
+            PanelRow::Keyed(key, inner) if &**key == part => match &**inner {
+                PanelRow::SubmenuEnabled(label, ..) => Some(label.as_str().to_string()),
+                _ => None,
+            },
+            PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => keyed_submenu_label(rows, part),
+            PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => keyed_submenu_label(std::slice::from_ref(&**inner), part),
+            _ => None,
+        })
+    }
+    fn walk(rows: &[PanelRow], english: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
         for row in rows {
             match row {
                 PanelRow::Submenu(label, rows) => {
                     let name = format!("{prefix}{} › ", label.as_str());
-                    walk(rows, panel, title, &name, ctx, out);
+                    walk(rows, english, panel, title, &name, ctx, out);
+                }
+                // A submenu row with no command is named by its key (the Character panel's greyed submenus). Its label
+                // is the English one, as the Menus tab translates a row's label to show it and searches both.
+                PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => {
+                    let PanelRow::SubmenuEnabled(label, ..) = &**inner else { continue };
+                    let label = keyed_submenu_label(english, part).unwrap_or_else(|| label.as_str().to_string());
+                    let id = MenuCustomization::panel_item_id(panel, part);
+                    if out.iter().all(|listed| listed.command.id != id) {
+                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{label}")));
+                    }
                 }
                 PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
-                    walk(std::slice::from_ref(&**inner), panel, title, prefix, ctx, out);
+                    walk(std::slice::from_ref(&**inner), english, panel, title, prefix, ctx, out);
                 }
                 row => {
                     let Some(command) = crate::panels::panel_docking::panel_row_command(row) else { continue };
@@ -1437,7 +1621,8 @@ pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<R
     let mut out = Vec::new();
     for entry in crate::panels::registry::PANELS {
         let title = (entry.label)();
-        walk(&(entry.rows)(app), entry.id, &title, "", ctx, &mut out);
+        let english = crate::i18n::with_language(crate::i18n::Lang::EN, || (entry.rows)(app));
+        walk(&(entry.rows)(app), &english, entry.id, &title, "", ctx, &mut out);
     }
     out
 }
@@ -1799,7 +1984,7 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
-    let options = options();
+    let options = options(app.prefs_rt.apply_to_all_commands, &session.keymap);
     let builtins = builtins();
     let mut out = Err("the dialog drew no pass".to_owned());
     crate::testing::run_ui(ctx, Default::default(), |ui| {

@@ -121,8 +121,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ctx.request_repaint();
         }
         let request = apply_edit(app, edit, now);
-        if let Some(TransformRequest::NeedWarp { .. }) = request {
-            enter_warp(app, &ctx);
+        if let Some(TransformRequest::NeedWarp { .. }) = request
+            && let Err(error) = enter_warp(app, &ctx)
+        {
+            app.ui.status = error;
         }
     }
     for edit in warp_out.edits {

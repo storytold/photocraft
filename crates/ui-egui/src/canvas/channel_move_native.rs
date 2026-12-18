@@ -273,6 +273,7 @@ impl Preview {
             size,
             opacity: l.opacity * l.fill_opacity,
             steps,
+            sample: doc.depth,
             fill,
             content: [bounds; 3],
             lifted: [photocraft_geom::Rect::EMPTY; 3],
@@ -319,7 +320,7 @@ impl Preview {
         let pipes = self.pipes.get()?;
         let slot = if colors.len() > 1 { &pipes.native_multiple } else { &pipes.native_scalar };
         let pass = slot.get_or_init(|| validated(&self.rs.device, || pipeline(&self.rs.device, &pipes.native_inputs, colors.len() > 1))).get()?.as_ref()?;
-        let mut data = [0.0f32; 36];
+        let mut data = [0.0f32; UNIFORM_BYTES as usize / size_of::<f32>()];
         data[3] = factor as f32;
         data[4] = dx as f32;
         data[5] = dy as f32;

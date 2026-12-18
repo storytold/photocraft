@@ -74,8 +74,14 @@ pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: 
             move_to(app, [x, y], mods);
         }
         ToolEvent::Up { x, y } => {
+            let pen = app.stylus.feed.get().is_some();
             release(app, [x, y], mods);
             app.stylus.feed.set(None);
+            if pen {
+                let response = app.canvas_tools.last_response.take().unwrap_or_default();
+                lift_pen(app, [x, y]);
+                return response;
+            }
         }
     }
     app.canvas_tools.last_response.take().unwrap_or_default()
@@ -89,6 +95,14 @@ fn pen(app: &PhotocraftApp, pressure: f32) {
         return;
     }
     feed.set((pressure != 1.0).then(|| PenSample { pressure, ..PenSample::default() }));
+}
+
+/// Retires the pen readings of a finished gesture: an injected pass only reads the tablet's queue and leaves it for
+/// the next physical pointer pass, so without one the next stroke, a mouse's too, would pair with them. One physical
+/// move where the pen left, as the tablet's next report would bring.
+fn lift_pen(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let pos = to_screen(app, at);
+    raw_frame(app, vec![egui::Event::PointerMoved(pos)]);
 }
 
 /// The context the canvas pass runs in: the app's own, which its code outside the pass reads too.

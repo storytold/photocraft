@@ -24,7 +24,7 @@ use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use photocraft_doc::text::{CharStyle, FontFeature};
 use serde_json::{Map, Value, json};
 
-use super::layout::{deform, doc_point, layout};
+use super::layout::{deform, doc_point_on_line, layout};
 use super::{LayerId, PhotocraftApp, text_layer};
 
 /// How long the pointer's selection stays before the flyout shows, in seconds: the reference application shows it
@@ -218,7 +218,7 @@ fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, 
     let line = l.lines.get(cluster.line)?;
     // Type on a path or warped: the point bends with the text, as the caret and selection do.
     let warp = deform(app, id, &l);
-    let p = doc_point(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
+    let p = doc_point_on_line(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent, line.baseline);
     Some(view.to_screen(craft::behavior::kurbo::Point::new(p.x, p.y)))
 }
 

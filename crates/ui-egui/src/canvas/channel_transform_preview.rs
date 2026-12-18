@@ -317,7 +317,9 @@ pub(crate) fn texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, 
         return None;
     }
     let (display, display_key) = crate::canvas::canvas_display(app, &app.session.documents().get(idx)?.doc, output);
-    let geometry = Geometry::of(app.ui.transform.as_ref()?);
+    let transform = app.ui.transform.as_ref()?;
+    let mut geometry = Geometry::of(transform);
+    geometry.warp = geometry.warp.or_else(|| crate::transform_tool::held_warp(transform, app.transform_preview.as_ref()?));
     let t = &geometry;
     let pv = app.transform_preview.as_mut()?;
     let preview = pv.channel.as_mut()?;
@@ -792,7 +794,7 @@ mod tests {
             let before = a.session.active().unwrap().doc.clone();
             let ctx = egui::Context::default();
             crate::transform_tool::begin(&mut a, &ctx).unwrap();
-            crate::transform_tool::enter_warp(&mut a, &ctx);
+            crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
             let captured = a.ui.transform.as_ref().unwrap().target.clone();
             crate::transform_tool::edit_session_warp(&mut a, "edit.transform.warpGrid", &json!({"size":3})).unwrap();
             assert_eq!(a.ui.transform.as_ref().unwrap().session.warp().unwrap().warp.mesh.as_ref().unwrap().us.len(), 4);
@@ -1339,6 +1341,32 @@ mod tests {
     }
 
     #[test]
+    fn held_colour_warp_matches_the_commit_after_moving_the_box() {
+        let mut a = app();
+        a.run("channel.target", json!({"channel":"green"})).unwrap();
+        let ctx = egui::Context::default();
+        crate::transform_tool::begin(&mut a, &ctx).unwrap();
+        crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
+        edit(&mut a, |t| {
+            let warp = t.warp.as_mut().unwrap();
+            let mut mesh = warp.to_mesh(1, 1);
+            mesh.points[5][1] += 5.0;
+            *warp = photocraft_geom::warp::Warp::custom(mesh, warp.bounds);
+        });
+        crate::transform_tool::hold_warp(&mut a);
+        assert!(a.ui.transform.as_ref().unwrap().session.warp().is_none());
+        edit(&mut a, |t| t.quad = t.quad.map(|[x, y]| [x + 3.0, y + 1.0]));
+        texture(&mut a, &ctx, 0, None).expect("held warp preview");
+        let preview = a.transform_preview.as_ref().unwrap().channel.as_ref().unwrap();
+        let layer = preview.layer.unwrap();
+        let shown = preview.shown.layer(layer).unwrap().surface().unwrap().clone();
+        assert_ne!(&shown, preview.base.layer(layer).unwrap().surface().unwrap());
+        crate::transform_tool::commit(&mut a);
+        let committed = a.session.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+        assert_eq!(&shown, committed);
+    }
+
+    #[test]
     fn targeted_mask_can_hide_reappear_and_warp_without_retargeting() {
         let mut a = app();
         a.session
@@ -1353,7 +1381,7 @@ mod tests {
         a.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
         let ctx = egui::Context::default();
         crate::transform_tool::begin(&mut a, &ctx).unwrap();
-        crate::transform_tool::enter_warp(&mut a, &ctx);
+        crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
         let t = crate::channel_transform_preview::Geometry::of(a.ui.transform.as_ref().unwrap());
         a.run("view.layerMask", json!({"mode":"off"})).unwrap();
         a.sync_mask_targets();

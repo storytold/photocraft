@@ -72,7 +72,7 @@ fn isolated_channel_transform_ants_stay_above_guides_in_each_view() {
             let ctx = egui::Context::default();
             crate::transform_tool::begin(&mut app, &ctx).unwrap();
             if warp {
-                crate::transform_tool::enter_warp(&mut app, &ctx);
+                crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
                 crate::channel_transform_preview::edit(&mut app, |t| {
                     t.warp = Some(photocraft_geom::warp::Warp::preset(photocraft_geom::warp::WarpStyle::Arc, 25.0, t.rect));
                 });

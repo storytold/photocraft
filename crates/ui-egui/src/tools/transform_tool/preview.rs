@@ -30,6 +30,26 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// An overset paragraph's box: its frame moves without lifting pixels from the canvas, so the document
+    /// is shown as it is and the texture is one transparent texel.
+    pub(super) fn paragraph_frame(doc: Arc<Document>) -> Self {
+        Self {
+            doc,
+            pixels: PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
+            above: None,
+            several: None,
+            hidden: Vec::new(),
+            area: Some(photocraft_geom::Rect::EMPTY),
+            opacity: 1.0,
+            styled: false,
+            bare: false,
+            clip: None,
+            texture_rect: None,
+            texture_frame: None,
+            source_authorize: None,
+        }
+    }
+
     pub(super) fn with_authorization(mut self, authorize: Option<crate::services::AutomationAuthorizeFn>) -> Self {
         self.source_authorize = authorize;
         self

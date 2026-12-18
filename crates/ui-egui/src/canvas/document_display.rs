@@ -5,7 +5,7 @@
 use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
-use craft::behavior::{CanvasView, PixelSize};
+use craft::behavior::{CanvasView, GesturePhase, PixelSize};
 use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
@@ -364,6 +364,14 @@ fn isolated_preview_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: u
     texture
 }
 
+fn update_navigator_picture(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, picture: Option<&GpuPicture>, view: &CanvasView) {
+    if let Some(picture) = picture.filter(|p| p.shows_document() && app.navigator_plain.contains(&doc)) {
+        app.navigator_gpu.insert(doc, picture.params(view));
+    } else {
+        app.navigator_gpu.remove(&doc);
+    }
+}
+
 /// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
 /// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
 fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
@@ -463,6 +471,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
     let regions = tools::claimed_regions(app, ctx, host);
 
+    // A new document's fit, made again while the window settles around its canvas (#24491). Followed by the document,
+    // its window and view, not by the canvas id: that one moves with the document's index when another one closes.
+    let fit_key = egui::Id::unique(("open fit", doc.id.0, host.window, host.view));
+    if !measuring {
+        super::open_fit::before_pass(ctx, fit_key, view, rect.size(), ppp);
+    }
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
@@ -522,6 +536,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
+        // The snap of the next pass reads it.
+        if app.session.active_index() == Some(idx) {
+            app.guide_dragging = ruler.is_some_and(|drag| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update))
+                || guides.as_ref().is_some_and(|g| g.edit.response.dragged());
+        }
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
             // The ordinary Type selection stays visible over the tint. The glyphs are the shown
             // document's, so a type preview moves them before it is applied (#20797).
@@ -589,14 +608,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 gpu_picture(app, &GpuRequest { ctx, host, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
             .flatten();
-        match &picture {
-            Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
-                app.navigator_gpu.insert(doc.id, picture.params(&given));
-            }
-            _ => {
-                app.navigator_gpu.remove(&doc.id);
-            }
-        }
+        update_navigator_picture(app, doc.id, picture.as_ref(), &given);
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
             None if isolated_texture.is_none() => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
@@ -752,6 +764,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let tool_view = response.view.filter(|next| Some(*next) != canvas_output.view);
     if let Some(next) = tool_view.or(turned).or(canvas_output.view) {
         view.set_from(&next, ppp);
+    }
+    if !measuring {
+        super::open_fit::after_pass(ctx, fit_key, &queued, view, rect.size(), ppp);
     }
     Shown { output: canvas_output, response, guides, overlay_context }
 }

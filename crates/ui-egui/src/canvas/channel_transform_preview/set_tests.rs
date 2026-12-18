@@ -21,7 +21,7 @@ fn colour_set_box_locks_the_set_and_keeps_all_eyes_through_commit_cancel_and_und
                 t.quad = t.quad.map(|[x, y]| [x + 3.0, y]);
             });
             if warp {
-                crate::transform_tool::enter_warp(&mut a, &ctx);
+                crate::transform_tool::enter_warp(&mut a, &ctx).unwrap();
                 crate::channel_transform_preview::edit(&mut a, |t| {
                     assert!(t.warp.is_some());
                     t.warp = Some(Warp::custom(BezierMesh::identity(t.rect, 1, 1).map_points(|p| [p[0] + 3.0, p[1]]), t.rect));

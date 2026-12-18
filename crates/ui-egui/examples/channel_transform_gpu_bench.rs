@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frames.push(ms(start));
         }
         let ctx = h.ctx.clone();
-        transform_tool::enter_warp(h.state_mut(), &ctx);
+        transform_tool::enter_warp(h.state_mut(), &ctx)?;
         h.run_steps(1);
         let _ = h.render()?;
         let mut warp = Vec::new();

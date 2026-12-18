@@ -18,7 +18,7 @@ mod native_move;
 
 const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FLOAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-const UNIFORM_BYTES: u64 = 144;
+const UNIFORM_BYTES: u64 = 160;
 
 fn supports_channels(rs: &RenderState) -> bool {
     #[cfg(test)]
@@ -83,6 +83,7 @@ pub(crate) struct Preview {
     size: [u32; 2],
     opacity: f32,
     steps: f32,
+    sample: SampleType,
     fill: [f32; 4],
     content: [photocraft_geom::Rect; 3],
     lifted: [photocraft_geom::Rect; 3],
@@ -371,6 +372,7 @@ impl Preview {
             size,
             opacity: l.opacity.clamp(0.0, 1.0) * l.fill_opacity.clamp(0.0, 1.0),
             steps,
+            sample: doc.depth,
             fill,
             content,
             lifted,
@@ -502,10 +504,16 @@ impl Preview {
         if integer_translation {
             interp = 0.0;
         }
-        let mut data = Vec::with_capacity(36);
-        for (i, row) in inv.0.as_chunks::<3>().0.iter().enumerate() {
+        let (output, clip, hard_edges) = match move_bounds {
+            Some(bounds) => (bounds, bounds, false),
+            None if t.warp.is_none() && interp != 0.0 => smooth_preview_bounds(source_bounds, &h, self.sample, interp)?,
+            None => (photocraft_geom::Rect::EMPTY, photocraft_geom::Rect::EMPTY, false),
+        };
+        let mut data = Vec::with_capacity(UNIFORM_BYTES as usize / size_of::<f32>());
+        let flags = [photocraft_geom::TILE_SIZE as f32, f32::from(hard_edges), 0.0];
+        for (row, flag) in inv.0.as_chunks::<3>().0.iter().zip(flags) {
             data.extend(row.iter().map(|v| *v as f32));
-            data.push(if i == 0 { photocraft_geom::TILE_SIZE as f32 } else { 0.0 });
+            data.push(flag);
         }
         // Retain the original scalar uniform values; sets use the same layout with a mask.
         let target = if colors.len() == 1 { [component as f32, *self.fill.get(component)?] } else { [mask as f32, 0.0] };
@@ -515,16 +523,9 @@ impl Preview {
         data.extend([visible as f32, f32::from(in_color), self.opacity, f32::from(encode)]);
         let identity = t.warp.as_ref().map_or_else(|| h.is_identity(), photocraft_geom::warp::Warp::is_identity);
         data.extend([interp, f32::from(self.selected), self.steps, if move_bounds.is_some() { 2.0 } else { f32::from(identity) }]);
-        // Perspective edge coverage uses the CPU sampler's destination-tile midpoint.
-        let output = if let Some(bounds) = move_bounds {
-            bounds
-        } else if t.warp.is_none() && interp != 0.0 {
-            photocraft_algo::transform::warp_output_bounds(source_bounds, &h).unwrap_or(photocraft_geom::Rect::EMPTY)
-        } else {
-            photocraft_geom::Rect::EMPTY
-        };
         data.extend([output.x0, output.y0, output.x1, output.y1].map(|v| v as f32));
         data.extend(self.fill);
+        data.extend([clip.x0, clip.y0, clip.x1, clip.y1].map(|v| v as f32));
         if data.iter().any(|v| !v.is_finite()) {
             return None;
         }
@@ -609,6 +610,27 @@ fn bytes(values: &[f32]) -> Vec<u8> {
 }
 
 /// A projective horizon through any part of the source is refused by commit as well.
+/// Keep the same pixels as the native edit while measuring perspective footprints over its full tiles.
+fn smooth_preview_bounds(
+    source: photocraft_geom::Rect,
+    h: &photocraft_algo::transform::Homography,
+    sample: SampleType,
+    interp: f32,
+) -> Option<(photocraft_geom::Rect, photocraft_geom::Rect, bool)> {
+    use photocraft_algo::transform::{Interp, direct_warp_edge_clip, warp_output_bounds};
+    if source.is_empty() {
+        return Some((source, source, false));
+    }
+    let margin = source.inflate(1);
+    if crosses_horizon(h, [margin.x0, margin.y0, margin.x1, margin.y1].map(f64::from)) {
+        return None;
+    }
+    let interp = if interp == 1.0 { Interp::Bilinear } else { Interp::Bicubic };
+    let (clip, hard_edges) = direct_warp_edge_clip(source, h, sample, interp);
+    let output = if hard_edges { clip? } else { warp_output_bounds(source, h)? };
+    Some((output, clip.unwrap_or(output), hard_edges))
+}
+
 fn crosses_horizon(h: &photocraft_algo::transform::Homography, rect: [f64; 4]) -> bool {
     let denominators = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]].map(|[x, y]| h.0[6] * x + h.0[7] * y + h.0[8]);
     denominators.iter().any(|v| !v.is_finite() || v.abs() < 1e-12 || v.signum() != denominators[0].signum())

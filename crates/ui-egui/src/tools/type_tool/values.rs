@@ -22,7 +22,7 @@ use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
-use super::panel::{OPENTYPE_BUTTONS, toggle_opentype};
+use super::panel::{opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -656,7 +656,7 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
             }
             Step::Kerning(v) => apply_kerning(app, v, key),
             Step::OpenType { tag, on } => {
-                if let Some((_, id, _)) = OPENTYPE_BUTTONS.iter().find(|(t, _, _)| *t == tag) {
+                if let Some(id) = opentype_command(tag) {
                     // The toggle takes the state the button showed.
                     toggle_opentype(app, id, !on);
                 }
@@ -714,13 +714,13 @@ pub(crate) fn apply_bar(app: &mut PhotocraftApp, event: &EditEvent<TypeBarChange
 /// Feeds the font hover preview from the control whose preview starts, moves or ends in this pass; a control whose
 /// preview did not change reports nothing and never ends the preview another control shows (#5152). A served family
 /// previews once the lead has rested on it.
-pub(crate) fn follow_family(app: &mut PhotocraftApp, preview: Preview<String>, rested: Option<&str>) {
+pub(crate) fn follow_family(app: &mut PhotocraftApp, owner: crate::type_font_preview::PreviewOwner, preview: Preview<String>, rested: Option<&str>) {
     match preview {
-        Preview::Shows(family) => crate::type_font_preview::follow(app, Some(&family), rested),
-        Preview::Ended => crate::type_font_preview::follow(app, None, None),
+        Preview::Shows(family) => crate::type_font_preview::follow_from(app, Some(owner), Some(&family), rested),
+        Preview::Ended => crate::type_font_preview::follow_from(app, Some(owner), None, None),
         _ => {
             if let Some(family) = rested {
-                crate::type_font_preview::follow(app, Some(family), Some(family));
+                crate::type_font_preview::follow_from(app, Some(owner), Some(family), Some(family));
             }
         }
     }
