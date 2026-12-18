@@ -349,3 +349,81 @@ fn a_copy_job_renders_its_shapes_for_the_destination_as_it_lands() {
     let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
     assert!(!painted.is_empty() && painted.x0 >= 70 && painted.x1 <= 90, "the shape shows where it is: {painted:?}");
 }
+
+/// Review of #25214: a shape painted only with a pattern the destination does not hold yet is rendered again for a
+/// canvas resized while the copy ran with that pattern, so it lands painted rather than clear.
+#[test]
+fn a_copy_job_renders_a_pattern_shape_with_its_pattern_for_a_resized_destination() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    assert!(doc(&s, 1).patterns.is_empty(), "the destination lacks the pattern");
+    s.set_active(0);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Canvas Size", |doc, _| {
+            doc.size = photocraft_geom::Size::new(80, 50);
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let LayerContent::Shape(sh) = &doc(&s, 1).layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let painted = photocraft_compose::bounds::content_bounds(sh.cache.as_ref().expect("a rendered shape"));
+    assert!(!painted.is_empty() && painted.x0 >= 20 && painted.x1 <= 40, "the shape shows its pattern where it is: {painted:?}");
+}
+
+/// Review of #25214: a pattern id the destination takes while a copy job runs (no resize) is its own once the copies
+/// land, so a copied shape painted with that id renders with the destination's pattern, which it keeps.
+#[test]
+fn a_copy_job_renders_a_pattern_shape_with_a_pattern_the_destination_took_meanwhile() {
+    let pattern = |rgba: [f32; 4]| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 4, 4), &rgba);
+        let mut pattern = photocraft_doc::Pattern::new("blocks", tile, 4, 4);
+        pattern.id = "blocks".into();
+        pattern
+    };
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120, "height": 50})).unwrap();
+    let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [20, 10, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Pattern fill", |doc, _| {
+        doc.patterns.push(pattern([0.0, 0.0, 1.0, 1.0]));
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(shape).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.new", json!({"width": 60, "height": 50})).unwrap();
+    assert!(doc(&s, 1).patterns.is_empty(), "the destination lacks the pattern as the job starts");
+    s.set_active(0);
+    let event = copy_as_job_while(&mut s, |s| {
+        s.set_active(1);
+        s.edit("Pattern", |doc, _| {
+            doc.patterns.push(pattern([0.0, 1.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+    });
+    assert!(matches!(event.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", event.outcome);
+    let dest = doc(&s, 1);
+    assert_eq!(dest.patterns.iter().filter(|p| p.id == "blocks").count(), 1, "the destination keeps its own pattern of that id");
+    let LayerContent::Shape(sh) = &dest.layers.last().unwrap().content else { panic!("the copy is a shape") };
+    let mut px = [[0.0f32; 4]; 1];
+    sh.cache.as_ref().expect("a rendered shape").read_rgba_into(Rect::new(30, 20, 31, 21), &mut px);
+    assert!(px[0][1] > 0.5 && px[0][2] < 0.5, "the copy shows the destination's green pattern, not the source's blue: {:?}", px[0]);
+}

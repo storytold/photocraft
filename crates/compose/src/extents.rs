@@ -1,3 +1,5 @@
+use photocraft_doc::GlobalLight;
+
 use super::content::{render_content_with, surface_to_buffer_with};
 use super::ctx::Ctx;
 use super::{
@@ -84,9 +86,7 @@ pub fn effect_source_bounds(layer: &Layer, canvas: Rect) -> Rect {
         // A Frame's stroke is part of the group's content its effects are built from.
         LayerContent::Group(g) if g.artboard.is_none() && !advanced::shapeless(layer) => {
             g.children.iter().filter(|c| c.visible).fold(frame_stroke_bounds(layer, canvas), |acc, c| {
-                let m = if effects::has_effects(c) { effects::margin(c) } else { 0 };
-                let b = effect_source_bounds(c, canvas);
-                let b = if b.is_empty() { b } else { b.inflate(m) };
+                let b = effects::output_bounds(c, effect_source_bounds(c, canvas));
                 if b.is_empty() {
                     acc
                 } else if acc.is_empty() {
@@ -552,23 +552,35 @@ pub(crate) fn shapeless_stroke_bounds(layer: &Layer) -> Option<Rect> {
 /// Adjustment layers count as empty: they only change pixels already there (which is what an
 /// isolated group needs; see [`change_bounds`] for the document-level question).
 pub fn composite_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
+    composite_bounds_impl(layer, canvas, None, true)
+}
+
+/// A merge's output bounds, including effects placed by the document light and pixels outside
+/// the original canvas. The canvas is still the source extent for canvas-sized layers.
+pub fn composite_bounds_uncropped(layer: &Layer, canvas: Rect, light: &GlobalLight) -> Option<Rect> {
+    composite_bounds_impl(layer, canvas, Some(light), false)
+}
+
+fn composite_bounds_impl(layer: &Layer, canvas: Rect, light: Option<&GlobalLight>, crop: bool) -> Option<Rect> {
+    let output = |source| {
+        let bounds = effects::output_bounds_with_light(layer, source, light);
+        if crop { bounds.intersect(&canvas) } else { bounds }
+    };
     if layer.frame.is_some() {
-        let bounds = layer_bounds(layer, canvas);
-        return Some(if bounds.is_empty() { bounds } else { bounds.inflate(effects::margin(layer)).intersect(&canvas) });
+        return Some(output(layer_bounds(layer, canvas)));
     }
     if !transparent_outside(layer) {
         return None;
     }
-    let m = if effects::has_effects(layer) { effects::margin(layer) } else { 0 };
     let own = match &layer.content {
         // A shapeless group's effects cover the whole layer: `layer_bounds` gives the canvas.
         LayerContent::Group(g) if g.artboard.is_none() && !advanced::shapeless(layer) => {
             // Children up to its effects' reach off the canvas still cast them onto it (group
             // effects are built past the canvas).
-            let near = canvas.inflate(m);
+            let near = if crop && effects::has_effects(layer) { canvas.inflate(effects::bounds_margin(layer)) } else { canvas };
             let mut acc = frame_stroke_bounds(layer, near);
             for c in g.children.iter().filter(|c| c.visible) {
-                let b = composite_bounds(c, near)?;
+                let b = composite_bounds_impl(c, near, light, crop)?;
                 if !b.is_empty() {
                     acc = if acc.is_empty() { b } else { acc.union(&b) };
                 }
@@ -581,7 +593,7 @@ pub fn composite_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
     if own.is_empty() {
         return Some(Rect::EMPTY);
     }
-    Some(own.inflate(m).intersect(&canvas))
+    Some(output(own))
 }
 
 /// The document pixels that showing, hiding, moving or restyling `layer` can change, or `None`
@@ -792,7 +804,8 @@ pub fn layer_change_bounds(doc: &Document, id: photocraft_doc::LayerId) -> Optio
     if above(layers, k + 1) || ancestors.iter().any(|(ls, g)| above(ls, g + 1)) {
         return None;
     }
-    let reach = ancestors.iter().filter_map(|(ls, g)| ls.get(*g)).filter(|l| effects::has_effects(l)).fold(0i32, |r, l| r.saturating_add(effects::margin(l)));
+    let reach =
+        ancestors.iter().filter_map(|(ls, g)| ls.get(*g)).filter(|l| effects::has_effects(l)).fold(0i32, |r, l| r.saturating_add(effects::bounds_margin(l)));
     // Bounded within that reach of the canvas, not on it: a layer just off the canvas still
     // moves a parent's shadow onto it (group effects are built past the canvas).
     let canvas = doc.bounds();
@@ -810,7 +823,7 @@ pub fn effects_reach(layer: &Layer) -> Option<Rect> {
     }
     let everywhere = Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4);
     let bounds = shapeless_stroke_bounds(layer).unwrap_or_else(|| effect_source_bounds(layer, everywhere));
-    Some(bounds.inflate(effects::margin(layer)))
+    Some(effects::output_bounds(layer, bounds))
 }
 
 /// Whether the layer's content is transparent outside its bounds (every surface it draws from

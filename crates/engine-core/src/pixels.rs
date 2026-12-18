@@ -63,25 +63,43 @@ pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::Pix
 
 pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
     let canvas = solo.bounds();
-    // The canvas grown to every visible layer's content and effects, so no layer is clipped by `composite_bounds`.
-    let reach = solo
-        .layers
-        .iter()
-        .filter(|layer| layer.visible)
-        .map(|layer| {
-            let margin = if photocraft_compose::effects::has_effects(layer) { photocraft_compose::effects::margin(layer) } else { 0 };
-            let bounds = photocraft_compose::layer_bounds(layer, canvas);
-            if bounds.is_empty() { bounds } else { bounds.inflate(margin) }
-        })
-        .filter(|bounds| !bounds.is_empty())
-        .fold(canvas, |a, b| a.union(&b));
     solo.layers
         .iter()
         .filter(|layer| layer.visible)
-        .map(|layer| photocraft_compose::composite_bounds(layer, reach).unwrap_or(canvas))
+        .map(|layer| photocraft_compose::composite_bounds_uncropped(layer, canvas, &solo.global_light).unwrap_or(canvas))
         .filter(|bounds| !bounds.is_empty())
         .reduce(|a, b| a.union(&b))
         .unwrap_or(Rect::EMPTY)
+}
+
+#[cfg(test)]
+#[test]
+fn uncropped_merge_bounds_follow_document_light_through_nested_group_styles() -> Result<(), &'static str> {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Effect;
+    use photocraft_geom::Size;
+
+    let mut doc = Document::new("distant shadow bounds", Size::new(140, 140), ColorMode::Rgb, SampleType::U8);
+    doc.global_light.angle = 180.0;
+    let mut raster = Layer::raster("source", doc.pixel_format());
+    raster.surface_mut().ok_or("the source must be raster")?.fill_rect(Rect::new(20, 20, 120, 120), &[1.0, 0.0, 0.0, 1.0]);
+
+    let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else {
+        return Err("the default effect must be a drop shadow");
+    };
+    shadow.distance = 30_000.0;
+    shadow.size = 0.0;
+    shadow.angle = 90.0;
+    shadow.use_global_light = true;
+    raster.effects.items.push(Effect::DropShadow(shadow.clone()));
+    doc.layers.push(raster.clone());
+    assert_eq!(layer_composite_bounds_uncropped(&doc), Rect::new(18, 18, 30_122, 122));
+
+    let mut inner = Layer::group("styled", vec![raster]);
+    inner.effects.items.push(Effect::DropShadow(shadow));
+    doc.layers[0] = Layer::group("outer", vec![inner]);
+    assert_eq!(layer_composite_bounds_uncropped(&doc), Rect::new(16, 16, 60_124, 124));
+    Ok(())
 }
 
 /// Most bytes of tiles an adjustment may materialize beyond the ones a surface stores: two distant
@@ -614,6 +632,7 @@ pub fn merge_down(doc: &Document, lower: &Layer, upper: &Layer) -> crate::Result
     // and read (and a CMYK one separated again) through that profile.
     let mut tmp = doc.clone();
     tmp.layers = vec![bare_lower, upper.clone()].into();
+    tmp.mark_from_artboard(doc, [lower.id, upper.id]);
     // A Background stays canvas-sized; any other layer keeps the pixels outside the canvas (#5067).
     let s = if doc.is_background(lower.id) { composite_layers(&tmp, format, None)? } else { composite_layers_uncropped(&tmp, format)? };
     let mut merged = Layer::new(lower.name.clone(), LayerContent::Raster(s));

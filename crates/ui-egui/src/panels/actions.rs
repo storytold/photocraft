@@ -305,6 +305,9 @@ pub(crate) fn playback_params(app: &PhotocraftApp, command: &str, fields: &Dialo
         Some(action) => drop(map.insert("action".into(), action)),
         None => drop(map.remove("action")),
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_playback_params(app, fields, map);
+    }
     params
 }
 

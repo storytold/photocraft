@@ -192,8 +192,19 @@ pub(super) fn batch_from(d: &Descriptor) -> Mapped {
     p.map_or(Mapped::Unsupported { harmless: false }, |p| step("file.automate.batch", p))
 }
 
+/// `p` without the `actionDeleted` marker `actions.delete` adds to a call: it only stops
+/// PhotoCraft's own playback, so the step still exports by the name it keeps, as Play does.
+pub(super) fn without_deleted_marker(p: &Value) -> Option<Value> {
+    let mut p = p.clone();
+    if p.get("actionDeleted").is_some_and(Value::is_boolean) {
+        p.as_object_mut()?.remove("actionDeleted");
+    }
+    Some(p)
+}
+
 /// Reuse recorded metadata only while params match; represented edits get a fresh descriptor.
 pub(super) fn batch_to(_: &str, p: &Value) -> Option<Descriptor> {
+    let p = &without_deleted_marker(p)?;
     if p.as_object()?.keys().any(|k| {
         ![
             "input",
