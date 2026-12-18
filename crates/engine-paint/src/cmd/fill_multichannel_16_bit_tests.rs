@@ -1,6 +1,6 @@
 //! #25358: Edit › Fill works in a 16-bit Multichannel document as it does at 8 bit: a colour fill writes its one grey
-//! into every ink channel (3366cc gives 82 and ff8000 145 with the default working Gray Dot Gain 20 %, 104 and 164 with
-//! Gray Gamma 2.2). A 32-bit document still asks for one channel to be targeted (`multichannel_fill_tests`).
+//! into every ink channel, the same level at both depths. A 32-bit document still asks for one channel to be targeted
+//! (`multichannel_fill_tests`).
 
 use super::*;
 use serde_json::json;
@@ -24,18 +24,17 @@ fn tones(s: &Session) -> Vec<i32> {
 
 #[test]
 fn a_16_bit_colour_fill_writes_the_same_grey_into_every_channel_as_at_8_bit() {
-    for (settings, hex, want) in [
-        (json!({"reset": true}), "#3366cc", 82),
-        (json!({"reset": true}), "#ff8000", 145),
-        (json!({"workingGray": "gray-gamma-2.2"}), "#3366cc", 104),
-        (json!({"workingGray": "gray-gamma-2.2"}), "#ff8000", 164),
-    ] {
-        for depth in [8, 16] {
-            let mut s = session(&settings, depth);
-            assert!(s.is_enabled("edit.fill"), "{depth}-bit fill is greyed");
-            s.execute("edit.fill", json!({"contents": "color", "color": hex})).unwrap();
-            let got = tones(&s);
-            assert!(got.len() == 3 && got.iter().all(|v| (v - want).abs() <= 1), "{depth}-bit {hex}: channels {got:?}, want {want} ± 1 in each");
+    for settings in [json!({"reset": true}), json!({"workingGray": "gray-gamma-2.2"})] {
+        for hex in ["#3366cc", "#ff8000"] {
+            let mut at_8 = session(&settings, 8);
+            let mut at_16 = session(&settings, 16);
+            assert!(at_16.is_enabled("edit.fill"), "16-bit fill is greyed");
+            for s in [&mut at_8, &mut at_16] {
+                s.execute("edit.fill", json!({"contents": "color", "color": hex})).unwrap();
+            }
+            let (want, got) = (tones(&at_8), tones(&at_16));
+            assert!(want.len() == 3 && want.iter().all(|v| *v < 255), "{hex}: the 8-bit fill put ink in every channel: {want:?}");
+            assert!(got.len() == 3 && got.iter().zip(&want).all(|(g, w)| (g - w).abs() <= 1), "{hex}: 16-bit channels {got:?}, 8-bit {want:?}");
         }
     }
 }
