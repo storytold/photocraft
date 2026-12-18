@@ -245,7 +245,7 @@ fn non_local_effects_rebuild_after_a_move() {
 #[test]
 fn group_maps_rebuild_when_canvas_changes_a_child_gradient_stroke() {
     let _g = held();
-    let gradient = Gradient { opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)], align: false, ..Gradient::default() };
+    let gradient = Gradient { opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)], angle: 0.0, align: false, ..Gradient::default() };
     let mut child = Layer::raster("child", PixelFormat::RGBA8);
     child.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
     child.effects.items = vec![Effect::Stroke(StrokeFx {
