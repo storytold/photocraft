@@ -83,13 +83,21 @@ pub(crate) struct MapProgram {
 /// How far a field value depends on the shape, for a field exact up to `reach`.
 pub(crate) fn field_radius(kind: FieldKind, reach: i32) -> i32 {
     // The nearest seed lies within the reach (seeds may start up to 1 px in, at their sub-pixel
-    // edge); stroke fields classify seeds by their 3×3 local coverage, one more pixel.
+    // edge). The stroke fields below read further, around the edge pixels near the nearest seed.
     match kind {
         // A bevel field also looks at the edge pixels around the foot of the perpendicular (3 px
         // further); each of those takes its direction from the edge pixels within 3 px of it, and
         // those read their own 3×3 coverage neighbourhood (2 px). Measured, the smallest exact halo
         // is reach + 1 (`banded_bevel_fields_match_whole_region_on_anti_aliased_edges`).
         FieldKind::BevelInside | FieldKind::BevelOutside => reach + 9,
+        // A stroke's fields measure the edge pixels within 2 px of the nearest seed, each with its
+        // direction taken as a bevel field's is: as far as the bevel fields' halo.
+        FieldKind::StrokeOutside
+        | FieldKind::StrokeOutsideExact
+        | FieldKind::StrokeOutsideVector
+        | FieldKind::StrokeOutsideVectorChamfer
+        | FieldKind::StrokeInside
+        | FieldKind::StrokeInsideRaster => reach + 9,
         _ => reach + 3,
     }
 }
@@ -344,7 +352,7 @@ pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: Stroke
 // CPU inputs: shape and distance fields
 
 /// Row-major crop of the region-sized `shape` to `r` (inside `region`).
-fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
+pub(crate) fn crop(shape: &[f32], region: Rect, r: Rect) -> Vec<f32> {
     let sw = region.width() as usize;
     let mut out = Vec::with_capacity(r.width() as usize * r.height() as usize);
     for y in r.y0..r.y1 {
@@ -476,6 +484,28 @@ pub(crate) fn paste(shape: &mut [f32], region: Rect, r: Rect, v: &[f32]) {
         let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
         shape[o..o + w].copy_from_slice(src);
     }
+}
+
+/// The smallest rectangle inside `r` holding every pixel where `v` (row-major over `r`) differs
+/// from the region-sized `shape`; empty when they are the same. Bits are compared, so a value
+/// that is not a number never passes for unchanged.
+pub(crate) fn changed(shape: &[f32], region: Rect, r: Rect, v: &[f32]) -> Rect {
+    let (sw, w) = (region.width() as usize, r.width() as usize);
+    let mut d = Rect::EMPTY;
+    if w == 0 {
+        return d;
+    }
+    for (row, src) in v.chunks_exact(w).enumerate() {
+        let o = (r.y0 - region.y0) as usize * sw + row * sw + (r.x0 - region.x0) as usize;
+        let Some(old) = shape.get(o..o + w) else { return r };
+        let same = |i: &usize| src[*i].to_bits() == old[*i].to_bits();
+        let Some(first) = (0..w).find(|i| !same(i)) else { continue };
+        let last = (0..w).rev().find(|i| !same(i)).unwrap_or(first);
+        let y = r.y0 + row as i32;
+        let line = Rect::new(r.x0 + first as i32, y, r.x0 + last as i32 + 1, y + 1);
+        d = if d.is_empty() { line } else { d.union(&line) };
+    }
+    d
 }
 
 // ---------------------------------------------------------------------------------------------

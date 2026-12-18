@@ -177,3 +177,27 @@ fn an_overflowing_vertical_box_converts_without_asking() {
     assert!(point, "converted at once");
     assert_eq!(kept.chars().filter(|c| !c.is_whitespace()).count(), written.chars().filter(|c| !c.is_whitespace()).count(), "{kept:?}");
 }
+
+/// #23854: `ui.menu.invoke` reports the warning it opens as `{"dialog": id}`, the id an agent answers it with, as
+/// other prompts reached through `menus::invoke` do.
+#[test]
+fn the_warning_is_reported_with_its_dialog_id() {
+    let mut h = harness();
+    let reply = convert(&mut h).unwrap();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    assert_eq!(reply, json!({"dialog": id.value().to_string()}));
+}
+
+/// #23854: with another question already open the warning can't open and nothing converts, so the call fails
+/// instead of reporting success.
+#[test]
+fn another_open_question_fails_the_call() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    let other = alerts::open_prompt(h.state_mut(), StandardPrompt::custom("Another question".to_owned())).unwrap();
+    h.run_steps(2);
+    let error = convert(&mut h).unwrap_err();
+    assert!(error.contains("another question"), "{error}");
+    assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().map(|p| p.id()), Some(other), "the other question stays");
+    assert_eq!((text(&h), steps(&h)), before);
+}

@@ -3,6 +3,26 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[test]
+fn coverage_only_keeps_the_formatted_pencil_tip_without_color_tiles() {
+    let mut brush = BrushSettings { aliased: true, hardness: 1.0, size: 9.0, pressure_size: false, ..Default::default() };
+    brush.color_dynamics.enabled = true;
+    let format = Some(PixelFormat::RGBA32F);
+    let mut paint = StrokeRenderer::new(&brush, format, 1.0);
+    let mut coverage = StrokeRenderer::for_coverage(&brush, format, 1.0);
+    let points = [StrokePoint::new(12.4, 8.4, 1.0)];
+    for renderer in [&mut paint, &mut coverage] {
+        renderer.push(&points);
+        renderer.finish();
+    }
+
+    let area = Rect::new(0, 0, 24, 24);
+    assert_eq!(coverage.coverage_in(area), paint.coverage_in(area));
+    assert_eq!((area.x0..area.x1).filter(|&x| coverage.coverage_at(x, 8) > 0.0).count(), 5, "the 32-bit Pencil tip stays narrow");
+    assert!(paint.cov.tiles.values().any(|tile| !tile.col.is_empty()), "ordinary paint still stores dab colour");
+    assert!(coverage.cov.tiles.values().all(|tile| tile.col.is_empty()), "coverage needs no dab colours");
+}
+
+#[test]
 fn packed_tile_coordinates_round_trip_without_collisions() {
     let values = [i32::MIN, i32::MIN + 1, -1_000_003, -1, 0, 1, 1_000_003, i32::MAX - 1, i32::MAX];
     let coords: Vec<_> = values.iter().flat_map(|&x| values.iter().map(move |&y| (x, y))).collect();
@@ -94,8 +114,10 @@ fn overlapping_accumulation_matches_dense_pixel_oracle_and_serial_path() {
     let mut zero_only = make_dab(Rect::new(384, 0, 386, 2), 6, true, true);
     zero_only.vals.fill(0.0);
     let dabs = [
-        make_dab(Rect::new(-67, -3, 68, 67), 1, false, false),   // crosses negative and positive tile edges
-        make_dab(Rect::new(-70, -130, 260, 195), 2, true, true), // lazily enables colour and depth across more tiles
+        make_dab(Rect::new(-67, -3, 68, 67), 1, false, false),     // crosses negative and positive tile edges
+        make_dab(Rect::new(-70, -130, 260, 195), 3, false, false), // coverage-only update in parallel
+        make_dab(Rect::new(-70, -130, 260, 195), 2, true, true),   // lazily enables colour and depth across more tiles
+        make_dab(Rect::new(61, 57, 121, 103), 8, false, false),    // coverage-only update on tiles with colour and depth
         make_dab(Rect::new(62, 60, 70, 68), 3, true, true),
         make_dab(Rect::new(-70, 64, -63, 70), 4, false, true), // depth continues after coverage ceiling
         make_dab(Rect::new(192, 0, 193, 1), 5, true, true),    // revisit an existing tile
