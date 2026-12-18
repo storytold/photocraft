@@ -168,7 +168,7 @@ fn copy_floats_a_duplicate_and_leaves_the_original() {
 #[test]
 fn a_floating_copy_back_at_its_origin_looks_the_same_before_and_after_drop() {
     for depth in [8, 16, 32] {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 80, "height": 60, "background": "transparent", "depth": depth})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap();
         s.edit("paint", |doc, _| {
