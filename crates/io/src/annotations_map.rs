@@ -555,6 +555,26 @@ mod tests {
     }
 
     #[test]
+    fn a_text_length_past_the_entry_end_is_unreadable() {
+        // One txtA entry whose declared length ends before its text: the text would be read
+        // from the bytes after it (another entry's), as many times as there are such entries.
+        let mut entry = b"txtA".to_vec();
+        entry.extend_from_slice(&[1, 0x1C, 0, 1]);
+        entry.extend_from_slice(&[0; 32]); // icon + popup
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // space + colour
+        entry.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // author, name, modified (empty, padded)
+        entry.extend_from_slice(&[0, 0, 0, 0]);
+        entry.extend_from_slice(b"txtC");
+        entry.extend_from_slice(&64u32.to_be_bytes()); // 64 bytes of text, none in the entry
+        let len = (entry.len() + 4) as u32;
+        let mut b = vec![0, 2, 0, 1, 0, 0, 0, 1];
+        b.extend_from_slice(&len.to_be_bytes());
+        b.extend_from_slice(&entry);
+        b.extend_from_slice(&[b'A'; 64]);
+        assert!(parse_entries(&b).is_none());
+    }
+
+    #[test]
     fn scale_resource_roundtrip_and_keep_rules() {
         let s = MeasurementScale { pixel_length: 150.0, logical_length: 2.0, units: "mm".into() };
         assert_eq!(scale_from_resource(&write_scale_resource(&s)), Some(s.clone()));

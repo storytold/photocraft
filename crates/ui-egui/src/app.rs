@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::adjustment_layer_active;
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
@@ -134,6 +134,8 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            tool_picker_converters: HashMap::new(),
+            tool_ink_converters: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
@@ -141,7 +143,10 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            opened_on_satin: false,
+            vanishing_committing: Vec::new(),
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -169,6 +174,7 @@ impl PhotocraftApp {
             type_path_damage: None,
             type_box_preview: None,
             type_font_preview: None,
+            match_font: Default::default(),
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),
@@ -239,6 +245,7 @@ impl PhotocraftApp {
             updates_rt: Default::default(),
             discard: None,
             close_request_active: None,
+            save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -339,7 +346,18 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        // The open tool preset picker's keys, before its list's key focus takes them (#19790).
+        crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // Another application can change the OS clipboard only while this window is away: probe it again on return.
+        let focus_id = egui::Id::unique("photocraft-window-was-focused");
+        if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
+            crate::menus::forget_clipboard_kinds(ctx);
+        }
+        ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
+        let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
+        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
@@ -377,6 +395,7 @@ impl eframe::App for PhotocraftApp {
             self.ui.status_error = true;
         }
         self.ui_frame(ui, frame);
+        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
     }
 }
 

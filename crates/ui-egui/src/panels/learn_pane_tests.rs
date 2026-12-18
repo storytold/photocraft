@@ -4,12 +4,12 @@ use crate::PhotocraftApp;
 #[test]
 fn automation_remembers_the_tab_and_rejects_unknown_tabs() {
     let ctx = Context::default();
-    assert_eq!(command(&ctx, "ui.learn.open", &json!({})).unwrap(), json!({"open": true, "tab": "skills"}));
-    command(&ctx, "ui.learn.setTab", &json!({"tab": "forYou"})).unwrap();
-    assert!(command(&ctx, "ui.learn.setTab", &json!({"tab": "missing"})).is_err());
-    command(&ctx, "ui.learn.close", &json!({})).unwrap();
+    assert_eq!(command(&ctx, "ui.learn.open", &json!({})).unwrap().unwrap(), json!({"open": true, "tab": "skills"}));
+    command(&ctx, "ui.learn.setTab", &json!({"tab": "forYou"})).unwrap().unwrap();
+    assert!(command(&ctx, "ui.learn.setTab", &json!({"tab": "missing"})).unwrap().is_err());
+    command(&ctx, "ui.learn.close", &json!({})).unwrap().unwrap();
     assert!(!is_open(&ctx));
-    assert_eq!(command(&ctx, "ui.learn.open", &json!({})).unwrap(), json!({"open": true, "tab": "forYou"}));
+    assert_eq!(command(&ctx, "ui.learn.open", &json!({})).unwrap().unwrap(), json!({"open": true, "tab": "forYou"}));
 }
 
 #[test]

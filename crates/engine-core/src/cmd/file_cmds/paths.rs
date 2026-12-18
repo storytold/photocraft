@@ -153,7 +153,8 @@ pub fn layered_extension(ext: &str) -> bool {
 /// original is never overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
-        "psd" | "psb" | "pcraft" => true,
+        "pcraft" => true,
+        "psd" | "psb" => !has_surface_mockups(doc),
         "ora" => photocraft_io::ora_losses(doc).is_empty(),
         _ => false,
     }
@@ -169,8 +170,20 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
     match extension(path).as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
+        Some("psd" | "psb" | "tif" | "tiff") if has_surface_mockups(doc) => vec!["editable surface mockups".into()],
         _ => Vec::new(),
     }
+}
+
+/// A surface mockup remains editable only in the native format.
+pub fn mockup_export_loses_editability(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    ext != Some(photocraft_format::EXTENSION) && has_surface_mockups(doc)
+}
+
+fn has_surface_mockups(doc: &photocraft_doc::Document) -> bool {
+    doc.walk().iter().any(|(_, _, layer)| {
+        matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f| f.params["__mockupSurface"] == true))
+    })
 }
 
 /// Whether `path` names a document template (.psdt). A template opens as a new untitled document

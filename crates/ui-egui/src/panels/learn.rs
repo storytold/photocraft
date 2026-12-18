@@ -66,7 +66,7 @@ pub(crate) fn set_open(ctx: &Context, open: bool) {
     }
 }
 
-pub(super) fn command(ctx: &Context, id: &str, params: &Value) -> Result<Value, String> {
+pub(crate) fn command(ctx: &Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
         "ui.learn.open" => set_open(ctx, true),
         "ui.learn.close" => set_open(ctx, false),
@@ -74,16 +74,16 @@ pub(super) fn command(ctx: &Context, id: &str, params: &Value) -> Result<Value, 
             let tab = match params.get("tab").and_then(Value::as_str) {
                 Some("forYou") => Tab::ForYou,
                 Some("skills") => Tab::Skills,
-                _ => return Err(tl!("Learn tab must be forYou or skills").into()),
+                _ => return Some(Err(tl!("Learn tab must be forYou or skills").into())),
             };
             let mut view = state(ctx);
             switch_tab(&mut view, tab);
             save(ctx, view);
         }
-        _ => return Err(format!("unknown command `{id}`")),
+        _ => return None,
     }
     let view = state(ctx);
-    Ok(json!({"open": view.open, "tab": if view.tab == Tab::Skills { "skills" } else { "forYou" }}))
+    Some(Ok(json!({"open": view.open, "tab": if view.tab == Tab::Skills { "skills" } else { "forYou" }})))
 }
 
 fn switch_tab(view: &mut State, tab: Tab) {
@@ -98,16 +98,17 @@ fn go_main(view: &mut State) {
     view.focus_skill = None;
 }
 
-pub(super) fn show(ui: &mut Ui, ctx: &Context) {
-    let mut view = state(ctx);
+pub(crate) fn show(ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let mut view = state(&ctx);
     if !view.open {
         return;
     }
     let before = view.clone();
     let width = WIDTH.min(ui.available_width() * 0.5);
-    Panel::right("photocraft_learn").resizable(false).exact_size(width).show(ui, |ui| draw(ui, &mut view));
+    Panel::right("photocraft_learn").resizable(false).exact_size(width).show_inside(ui, |ui| draw(ui, &mut view));
     if before != view {
-        save(ctx, view);
+        save(&ctx, view);
     }
 }
 

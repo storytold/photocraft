@@ -49,6 +49,19 @@ pub fn pixels_locked(app: &PhotocraftApp) -> bool {
         && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_float(&st.doc, l))
 }
 
+/// In Indexed Color and Bitmap documents the Move tool moves the Background, unsnapped, as the reference application
+/// does (#19857); RGB, CMYK, Grayscale, Lab and Duotone keep refusing it. The engine's commit allows the same move.
+pub(crate) fn background_moves_freely(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
+    use photocraft_color::ColorMode;
+    matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap) && doc.is_background(id)
+}
+
+/// The layer can't move: its own lock or one around it, except a Background that [`background_moves_freely`].
+fn locked_in_place(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
+    let locks = photocraft_engine::layer_multi_cmds::move_locks(doc, id);
+    locks.all || locks.position && !background_moves_freely(doc, id)
+}
+
 /// The Move tool's drag would cut the selected pixels of a layer whose locks refuse it, Lock image pixels included
 /// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). A piece already floating (an arrow-key nudge
 /// floats it whatever Lock image pixels says) is refused the drag by that lock alone, with the same alert: Lock
@@ -73,10 +86,7 @@ fn layers_locked(app: &PhotocraftApp) -> bool {
 /// A layer the move takes is locked in place itself or through its groups.
 fn targets_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    })
+    photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| locked_in_place(&st.doc, *id))
 }
 
 /// A group the move takes holds a layer with Lock position or Lock all (#18138). Artboards are not counted. Only the
@@ -94,10 +104,7 @@ fn group_child_locked(app: &PhotocraftApp) -> bool {
 /// locked in place itself, so the alert says [`GROUP_MESSAGE`]. The arrow-key nudge asks this before it moves.
 pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let own_locked = st.selected_layers().iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    });
+    let own_locked = st.selected_layers().iter().any(|id| locked_in_place(&st.doc, *id));
     !own_locked && !targets_locked(app) && group_child_locked(app)
 }
 
@@ -107,8 +114,7 @@ pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
 pub fn nudge_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [id] = st.selected_layers() else { return false };
-    let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-    st.doc.selection.is_none() && (locks.position || locks.all)
+    st.doc.selection.is_none() && locked_in_place(&st.doc, *id)
 }
 
 /// Opens [`NUDGE_MESSAGE`] as an alert; a press while it is open adds no second one (`alerts::show`).
@@ -162,10 +168,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let selected = st.selected_layers();
     // Every selected layer counts, also one the move leaves to its selected group.
-    let own_locked = selected.iter().any(|id| {
-        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
-        locks.position || locks.all
-    });
+    let own_locked = selected.iter().any(|id| locked_in_place(&st.doc, *id));
     let pixels_refused = (st.doc.selection.is_some() && pixels_locked(app)) || pixel_drag_locked(app);
     let targets = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, selected);
     let mut linked = targets.into_iter().filter(|id| !selected.contains(id));
@@ -213,3 +216,7 @@ mod move_lock_group_child_tests;
 #[cfg(test)]
 #[path = "move_lock_pixels_selection_tests.rs"]
 mod move_lock_pixels_selection_tests;
+
+#[cfg(test)]
+#[path = "move_indexed_background_tests.rs"]
+mod move_indexed_background_tests;
