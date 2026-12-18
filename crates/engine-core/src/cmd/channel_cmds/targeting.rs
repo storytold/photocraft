@@ -583,10 +583,13 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
     if let Some(st) = s.active_mut() {
         let colors = color_count(&st.doc);
         let n = st.doc.channels.len();
+        let first_ink = (t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel)
+            .then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some()))
+            .flatten();
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
-        v.target = t;
-        v.all_inks = false;
+        v.target = first_ink.map_or(t, ChannelTarget::Alpha);
+        v.all_inks = first_ink.is_some();
         v.selected_colors.clear();
         v.adjustment_icon = icon;
         match t {
@@ -594,7 +597,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
             ChannelTarget::Composite => {
                 v.layer_mask = None;
                 v.color_hidden.clear();
-                v.alpha_visible.clear();
+                v.alpha_visible = if first_ink.is_some() { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
             }
             ChannelTarget::LayerMask | ChannelTarget::VectorMask => v.color_hidden.clear(),
             ChannelTarget::Color(k) => {
