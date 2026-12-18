@@ -118,6 +118,51 @@ pub struct Tile {
     cell: Arc<spill::Cell>,
 }
 
+/// Source and destination for a contiguous group of stored pixels. The append
+/// case maps straight into reserved storage on a scratch-pool miss.
+enum PixelBlock<'a, const N: usize> {
+    InPlace(&'a mut [[u8; N]]),
+    Copy(&'a [[u8; N]], &'a mut [[u8; N]]),
+    Append(&'a [[u8; N]], &'a mut Vec<u8>),
+}
+
+impl<const N: usize> PixelBlock<'_, N> {
+    fn source(&self) -> &[[u8; N]] {
+        match self {
+            Self::InPlace(pixels) => pixels,
+            Self::Copy(pixels, _) | Self::Append(pixels, _) => pixels,
+        }
+    }
+
+    #[inline]
+    fn apply(self, mut map: impl FnMut([u8; N]) -> [u8; N]) {
+        match self {
+            Self::InPlace(pixels) => {
+                for p in pixels {
+                    *p = map(*p);
+                }
+            }
+            Self::Copy(src, dst) => {
+                let (groups, tail) = src.as_chunks::<4>();
+                let (out, rest) = dst.as_chunks_mut::<4>();
+                for (d, group) in out.iter_mut().zip(groups) {
+                    *d = group.map(&mut map);
+                }
+                for (d, &p) in rest.iter_mut().zip(tail) {
+                    *d = map(p);
+                }
+            }
+            Self::Append(src, dst) => {
+                let (groups, tail) = src.as_chunks::<4>();
+                for group in groups {
+                    dst.extend_from_slice(group.map(&mut map).as_flattened());
+                }
+                dst.extend(tail.iter().copied().flat_map(map));
+            }
+        }
+    }
+}
+
 impl Tile {
     /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
@@ -971,6 +1016,17 @@ impl Surface {
     /// As [`Self::map_stored_pixels`], with private scratch state per distinct tile.
     /// State may cache computations; the result must still depend only on the input pixel.
     pub fn map_stored_pixels_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(&mut self, init: impl Fn() -> F + Sync) -> bool {
+        self.map_stored_pixels_adaptive(|_| true, init, |p| p)
+    }
+
+    /// Choose a pointwise map once per block. The cached and direct maps must
+    /// agree on every pixel. Cached state is initialized only on demand per tile.
+    pub fn map_stored_pixels_adaptive<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(
+        &mut self,
+        use_cache: impl Fn(&[[u8; N]]) -> bool + Sync,
+        init: impl Fn() -> F + Sync,
+        direct: impl Fn([u8; N]) -> [u8; N] + Sync,
+    ) -> bool {
         if N == 0 || self.format.bytes_per_pixel() != N {
             return false;
         }
@@ -990,44 +1046,34 @@ impl Surface {
             true
         });
         let visit = |tile: &mut Arc<Tile>| {
-            let mut map = init();
-            if let Some(unique) = Arc::get_mut(tile) {
-                let mut bytes = unique.bytes_mut();
-                let (groups, tail) = bytes.as_chunks_mut::<N>().0.as_chunks_mut::<64>();
-                for group in groups {
-                    for p in group {
-                        *p = map(*p);
-                    }
+            let mut cached = None;
+            let mut apply = |block: PixelBlock<'_, N>| {
+                if use_cache(block.source()) {
+                    block.apply(cached.get_or_insert_with(&init));
+                } else {
+                    block.apply(&direct);
                 }
-                for p in tail {
-                    *p = map(*p);
+            };
+            if let Some(unique) = Arc::get_mut(tile) {
+                for block in unique.bytes_mut().as_chunks_mut::<N>().0.chunks_mut(4096) {
+                    apply(PixelBlock::InPlace(block));
                 }
             } else {
                 // Like Tile::clone, retain an unreadable backing so the transaction detects it.
                 let Ok(source) = tile.try_bytes() else { return };
                 let mut bytes = scratch::overwrite_buffer(source.len());
                 let (pixels, trailing_bytes) = source.as_chunks::<N>();
-                let (groups, tail) = pixels.as_chunks::<64>();
                 if bytes.len() == source.len() {
                     let (out, extra) = bytes.as_chunks_mut::<N>();
-                    let (dst, rest) = out.as_chunks_mut::<64>();
-                    for (out, group) in dst.iter_mut().zip(groups) {
-                        for (d, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(group.as_chunks::<4>().0) {
-                            *d = src.map(&mut map);
-                        }
-                    }
-                    for (out, &src) in rest.iter_mut().zip(tail) {
-                        *out = map(src);
+                    for (src, dst) in pixels.chunks(4096).zip(out.chunks_mut(4096)) {
+                        apply(PixelBlock::Copy(src, dst));
                     }
                     extra.copy_from_slice(trailing_bytes);
                 } else {
                     bytes.clear();
-                    for group in groups {
-                        for src in group.as_chunks::<4>().0 {
-                            bytes.extend_from_slice(src.map(&mut map).as_flattened());
-                        }
+                    for src in pixels.chunks(4096) {
+                        apply(PixelBlock::Append(src, &mut bytes));
                     }
-                    bytes.extend(tail.iter().copied().flat_map(&mut map));
                     bytes.extend_from_slice(trailing_bytes);
                 }
                 drop(source);

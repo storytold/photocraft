@@ -713,3 +713,30 @@ fn stored_byte_map_matches_general_storage_and_preserves_shared_clear_pixels() {
     adjust_surface(&mut result, &Adjustment::Invert, None, ColorMode::Rgb).unwrap();
     assert_eq!(result.to_interleaved(bounds), before);
 }
+
+#[test]
+fn adaptive_hue_matches_general_across_cached_and_direct_blocks() {
+    let r = Rect::new(0, 0, TILE_SIZE, TILE_SIZE);
+    let bytes: Vec<_> = (0..(TILE_SIZE * TILE_SIZE) as u32)
+        .flat_map(|i| {
+            let rgb = if i / 4096 % 2 == 0 { i.wrapping_mul(0x9e37_79b1) } else { (i % 4) * 0x244322 };
+            let [red, green, blue, _] = rgb.to_le_bytes();
+            [red, green, blue, (i % 256) as u8]
+        })
+        .collect();
+    let source = Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes);
+    let adj = Adjustment::HueSaturation {
+        hue: 30.,
+        saturation: 25.,
+        lightness: -10.,
+        colorize: false,
+        ranges: photocraft_doc::adjust::HueRange::defaults(),
+        inactive: None,
+    };
+    let expected = one_pass(&source, &adj, None, ColorMode::Rgb);
+    for mut actual in [source.clone(), Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes)] {
+        adjust_surface(&mut actual, &adj, None, ColorMode::Rgb).unwrap();
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(source.to_interleaved(r), bytes);
+}

@@ -209,10 +209,10 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
 /// retain the bounded path's tile layout: small gaps inside the old bounds acquire
 /// a shared default tile, while large gaps stay absent. Neither needs a pixel pass.
 fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
-    map_transparent_tiles_with(surface, || &map)
+    map_transparent_tiles_with(surface, |s| s.map_stored_pixels(&map))
 }
 
-fn map_transparent_tiles_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(surface: &mut Surface, init: impl Fn() -> F + Sync) -> bool {
+fn map_transparent_tiles_with(surface: &mut Surface, map: impl FnOnce(&mut Surface) -> bool) -> bool {
     let mut missing = Vec::new();
     if surface.tile_bounds().tile_count() != surface.tile_count() as u64 {
         let r = surface.content_bounds();
@@ -221,7 +221,7 @@ fn map_transparent_tiles_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(surf
             missing.extend(r.tiles().filter(|coord| surface.tile(*coord).is_none()));
         }
     }
-    if !surface.map_stored_pixels_with(init) {
+    if !map(surface) {
         return false;
     }
     if !missing.is_empty() {
@@ -252,7 +252,7 @@ fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> bool {
         }
         Adjustment::HueSaturation { .. } => {
             let Some(hue) = adjust::ByteHue::prepare(adj) else { return false };
-            map_transparent_tiles_with(surface, || hue.mapper())
+            map_transparent_tiles_with(surface, |s| s.map_stored_pixels_adaptive(adjust::ByteHue::use_palette, || hue.mapper(), |p| hue.pixel(p)))
         }
         _ => {
             let Some([red, green, blue]) = byte_channel_table(adj) else { return false };

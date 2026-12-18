@@ -90,6 +90,32 @@ impl ByteHue {
         Some(Self { hue: *hue, saturation: s, lightness: l, colorize: *colorize, ranges, light, extrema })
     }
 
+    /// Look for repeated visible RGB values in short windows across this block.
+    /// Several hits justify probing the palette. Transparent samples contribute
+    /// no evidence, and a hash collision alone cannot count as a repeat.
+    pub fn use_palette(block: &[[u8; 4]]) -> bool {
+        let mut seen = [u32::MAX; 32];
+        let mut hits = 0;
+        for window in block.chunks(1024) {
+            let start = window.len().saturating_sub(16) / 2;
+            for &px in window[start..].iter().take(16) {
+                if px[3] == 0 {
+                    continue;
+                }
+                let rgb = u32::from_le_bytes(px) & 0x00ff_ffff;
+                let slot = &mut seen[(rgb.wrapping_mul(0x9e37_79b1) >> 27) as usize];
+                if *slot == rgb {
+                    hits += 1;
+                    if hits == 3 {
+                        return true;
+                    }
+                }
+                *slot = rgb;
+            }
+        }
+        false
+    }
+
     /// Keep a small palette per tile. Hue/Saturation preserves alpha, so two
     /// samples of the same RGB colour can share a result at any nonzero opacity.
     pub fn mapper(&self) -> impl FnMut([u8; 4]) -> [u8; 4] + '_ {
@@ -157,6 +183,20 @@ mod tests {
     use photocraft_color::ColorMode;
     use photocraft_doc::adjust::HueRange;
     use photocraft_geom::Rect;
+
+    #[test]
+    fn palette_selection_distinguishes_adjacent_blocks_and_ignores_hidden_rgb() {
+        let noise: Vec<_> = (0..4096u32)
+            .map(|i| {
+                let [r, g, b, _] = i.wrapping_mul(0x9e37_79b1).to_le_bytes();
+                [r, g, b, 255]
+            })
+            .collect();
+        let repeated: Vec<_> = (0..4096).map(|i| [33, (i % 4) as u8, 55, (i % 251 + 1) as u8]).collect();
+        let clear = vec![[33, 44, 55, 0]; 4096];
+        let mixed = [noise.as_slice(), repeated.as_slice(), clear.as_slice(), noise.as_slice()].concat();
+        assert_eq!(mixed.chunks(4096).map(ByteHue::use_palette).collect::<Vec<_>>(), [false, true, false, false]);
+    }
 
     #[test]
     fn byte_sectors_match_float_interpolation_at_boundaries_and_between_them() {
