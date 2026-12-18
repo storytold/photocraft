@@ -13,6 +13,7 @@ pub(crate) mod dialog;
 pub(crate) mod move_tool;
 pub(crate) mod outline_fill;
 pub(crate) mod retouch;
+mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
@@ -951,9 +952,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
-    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
-        tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
+    let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
+        let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
+        (response, selected.autoscrolls_on_hover())
     });
+    // #23923: the scroll bars take the hover, so over them the host scrolls nothing; the tool's outline still wants it.
+    if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() {
+        let (pos, down, focused, dt) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.any_down(), input.focused, input.stable_dt));
+        if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused) {
+            let band = Env::of(ui).tokens.tokens().size.hit.edge;
+            response.scroll = scrollbar_hover::step(space.view.rect, covered, band, pos, dt.min(0.05));
+        }
+    }
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(mut scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         // #13024: Shift accelerates the edge scroll while drawing a new selection.

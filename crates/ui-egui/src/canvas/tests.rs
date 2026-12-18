@@ -5,6 +5,7 @@ use craft::behavior::kurbo::Size;
 use craft::keymap::Mods;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::primitives::Revision;
+use craft::ui::runtime::env::Env;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::presets::PresetsExt;
 
@@ -113,6 +114,28 @@ fn selection_edge_scroll_keeps_the_pace_of_other_gestures() {
     assert!(normal > 1.0, "temporary Move still scrolls");
     let modified = edge_scroll(&mut stand_in, edge, Mods { shift: true, ..command }, 6);
     assert!((modified - normal).abs() < 0.01, "Shift preserves the temporary Move speed");
+}
+
+/// #23923: the scroll bars take the hover, but an open outline keeps scrolling while the pointer is over them, as it
+/// does just inside and just past them.
+#[test]
+fn polygon_outline_scrolls_while_the_pointer_is_over_the_scroll_bars() {
+    let mut app = edge_scroll_app(Tool::PolygonLasso);
+    let canvas = testing::view(&app).unwrap().rect;
+    let bars = Env::of_root(&testing::ctx(&app)).tokens.tokens().size.icon.md;
+    let over = egui::pos2(canvas.right() - bars / 2.0, canvas.center().y + 20.0);
+    let before = edge_scroll(&mut app, over, Mods::NONE, 8);
+    assert_eq!(before, 0.0, "with no outline open, hovering the scroll bar scrolls nothing");
+    testing::click(&mut app, [800.0, 450.0], egui::Modifiers::NONE);
+    let moved = edge_scroll(&mut app, over, Mods::NONE, 8);
+    assert!(moved > 1.0, "right bar: the open outline scrolls toward the pointer, moved {moved}");
+    let host = craft::ui::runtime::windows::WindowHost::of(&testing::ctx(&app));
+    let top = app.ui.views[0].center[1];
+    host.inject_move(egui::ViewportId::ROOT, egui::pos2(canvas.center().x, canvas.bottom() - bars / 2.0), Mods::NONE, 0.0);
+    for _ in 0..8 {
+        testing::frame(&mut app);
+    }
+    assert!(app.ui.views[0].center[1] > top + 1.0, "bottom bar: the view scrolls down");
 }
 
 #[test]
