@@ -1364,6 +1364,41 @@ mod tests {
     }
 
     #[test]
+    fn initialization_read_error_stays_unknown_after_manifest_returns() {
+        let dir = std::env::temp_dir().join(format!("pcraft-recovery-initial-identity-{}", new_recovery_token()));
+        let seed = Autosaver::new(&dir, "unreadable");
+        seed.request(recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None, SaveOptions::default());
+        assert!(seed.flush().is_some_and(|result| result.is_ok()));
+        drop(seed);
+
+        let bundle = recovery_bundle(&dir, "unreadable");
+        let manifest = bundle.join(crate::store::MANIFEST);
+        let sidecar = dir.join("unreadable.json");
+        let expected_digest = snapshot_digest(&bundle).unwrap().unwrap();
+        let expected_sidecar = std::fs::read(&sidecar).unwrap();
+        let held_manifest = dir.join(format!("{}.held", crate::store::MANIFEST));
+        std::fs::rename(&manifest, &held_manifest).unwrap();
+        std::fs::create_dir(&manifest).unwrap();
+
+        // A directory at the manifest path deterministically makes initialization unreadable.
+        let uncertain = Autosaver::new(&dir, "unreadable");
+        assert!(uncertain.lease.target.lock().unwrap().unreadable_at_open);
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::rename(&held_manifest, &manifest).unwrap();
+
+        let error = remove_entry_if_current(&dir, &uncertain.lease).unwrap_err().to_string();
+        assert!(error.contains("initial identity could not be read"));
+        assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
+        assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
+
+        let mut missing = RecoveryTarget::new("confirmed-missing".into(), None);
+        remove_entry_for_target(&dir, &mut missing).unwrap();
+        assert!(!recovery_bundle(&dir, "confirmed-missing").exists());
+        drop(uncertain);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn recover_latest_rejects_only_the_pending_current_digest() {
         let dir = std::env::temp_dir().join(format!("pcraft-recovery-refresh-discard-{}", new_recovery_token()));
         let saver = Autosaver::new(&dir, "refresh");
