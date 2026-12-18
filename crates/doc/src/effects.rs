@@ -124,31 +124,12 @@ impl Contour {
 pub enum FxPaint {
     Color(Color),
     Gradient(Gradient),
-    /// Pattern by name/id (rendered once pattern data is available), placed like a Pattern
-    /// Overlay: rotated by `angle`, tiled from the layer's effects reference point when `link` is
-    /// on (else the document origin), shifted by `phase` (#14998).
+    /// Pattern by name/id (rendered once pattern data is available).
     Pattern {
         name: String,
         id: String,
         scale: f32,
-        /// Rotation in degrees (counter-clockwise).
-        #[serde(default)]
-        angle: f32,
-        /// "Link with Layer": the pattern origin follows the layer (else the canvas).
-        #[serde(default = "yes")]
-        link: bool,
-        /// Phase (origin offset) in pixels.
-        #[serde(default)]
-        phase: (f32, f32),
     },
-}
-
-impl FxPaint {
-    /// A pattern paint at `scale`, linked with the layer, angle 0 and phase 0 / 0: the placement
-    /// pattern strokes and glows had before they carried their own.
-    pub fn pattern(name: impl Into<String>, id: impl Into<String>, scale: f32) -> FxPaint {
-        FxPaint::Pattern { name: name.into(), id: id.into(), scale, angle: 0.0, link: true, phase: (0.0, 0.0) }
-    }
 }
 
 /// Blend mode + opacity + enabled, shared by every effect.
@@ -229,6 +210,45 @@ pub struct StrokeFx {
     /// Overprint (PSD `overprint`).
     #[serde(default)]
     pub overprint: bool,
+    /// Dither and Method of a gradient fill, Link with Layer, phase and angle of a pattern fill (#16766, #14998).
+    #[serde(default, skip_serializing_if = "StrokeFill::is_default")]
+    pub fill: StrokeFill,
+}
+
+/// A stroke's fill settings beyond its paint (Layer Style › Stroke, #16766): Dither and the
+/// recorded Method of a gradient fill, Link with Layer, the phase and the angle of a pattern fill. They stay
+/// whatever the Fill Type, as the dialog keeps a page's values while the type changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default)]
+pub struct StrokeFill {
+    /// Gradient › Dither (PSD `Dthr`): the gradient's noise, as Gradient Overlay's Dither.
+    pub dither: bool,
+    /// Gradient › Method: the gradient as the Gradient Editor holds it behind the baked render
+    /// stops, as a Gradient Overlay keeps it ([`GradientInterpolation`]). `None`: no recorded
+    /// method, the stops render as they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<GradientInterpolation>,
+    /// Pattern › Link with Layer (PSD `Lnkd`): the pattern tiles from the layer, else from the
+    /// canvas origin.
+    pub link: bool,
+    /// Pattern phase (origin offset) in pixels.
+    pub phase: (f32, f32),
+    /// Pattern › Angle (PSD `Angl`): the pattern's rotation in degrees, counter-clockwise, as a
+    /// Pattern Overlay's (#14998).
+    pub angle: f32,
+}
+
+impl Default for StrokeFill {
+    fn default() -> Self {
+        StrokeFill { dither: false, interpolation: None, link: true, phase: (0.0, 0.0), angle: 0.0 }
+    }
+}
+
+impl StrokeFill {
+    /// Whether every setting is the default (the field is then left out of a saved effect).
+    pub fn is_default(&self) -> bool {
+        *self == StrokeFill::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -373,7 +393,12 @@ impl Effect {
         match &mut self {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&mut g.paint),
-            Effect::Stroke(s) => paint(&mut s.paint),
+            Effect::Stroke(s) => {
+                paint(&mut s.paint);
+                if let Some(source) = &mut s.fill.interpolation {
+                    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+                }
+            }
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
                 gradient.stops.iter_mut().for_each(|s| cc(&mut s.1));

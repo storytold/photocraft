@@ -5,7 +5,7 @@
 //! 135: `#` black, `.` white, `g` the grey Background; `?` (edge anti-alias) is free.
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Layer, Pattern, StrokeFx, StrokePosition};
+use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Layer, Pattern, StrokeFill, StrokeFx, StrokePosition};
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 
@@ -40,8 +40,16 @@ fn doc(s: &Setup) -> Document {
     let mut d = Document::with_background("Stroke pattern", Size::new(400, 300), ColorMode::Rgb, SampleType::U8, Color::rgb(GREY, GREY, GREY));
     let mut l = Layer::raster("Shape", d.pixel_format());
     l.surface_mut().unwrap().fill_rect(Rect::from_xywh(100 + s.moved.0, 75 + s.moved.1, 200, 150), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
-    let paint = FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: s.scale, angle: s.angle, link: s.link, phase: s.phase };
-    l.effects.items.push(Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size: 20.0, position: s.position, paint, overprint: false }));
+    let paint = FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: s.scale };
+    let fill = StrokeFill { angle: s.angle, link: s.link, phase: s.phase, ..StrokeFill::default() };
+    l.effects.items.push(Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 20.0,
+        position: s.position,
+        paint,
+        overprint: false,
+        fill,
+    }));
     l.effects.reference = s.reference.map(|(x, y)| (x + f64::from(s.moved.0), y + f64::from(s.moved.1)));
     d.patterns.push(pat);
     d.layers.push(l);

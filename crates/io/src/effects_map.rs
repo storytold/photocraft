@@ -9,7 +9,7 @@ use photocraft_doc::adjust::CurvePoint;
 use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{
     Bevel, BevelContour, BevelStyle, BevelTechnique, BevelTexture, Contour, Effect, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique, Gradient, Satin,
-    Shadow, StrokeFx, StrokePosition,
+    Shadow, StrokeFill, StrokeFx, StrokePosition,
 };
 
 use crate::blocks::{
@@ -162,7 +162,7 @@ fn psd_contour_points(points: &[CurvePoint]) -> Vec<usize> {
 /// The most points Photoshop reads in an effect's contour (`ShpC` › `Crv `): a layer whose effects
 /// carry a longer one fails to load ("A problem was encountered reading layer … program error"),
 /// and Photoshop then drops all of its effects; 16 loads (#9556).
-const PSD_CONTOUR_POINTS: usize = 16;
+pub const PSD_CONTOUR_POINTS: usize = 16;
 fn contour_value(c: &Contour) -> Value {
     let (name, points) = match c {
         Contour::Linear => ("Linear".to_string(), vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }]),
@@ -233,22 +233,40 @@ fn parse_glow(d: &Descriptor, inner: bool) -> Glow {
 }
 
 fn parse_stroke(d: &Descriptor) -> StrokeFx {
+    let mut fill = StrokeFill::default();
     let paint = match enum_of(d, "PntT") {
-        Some(b"GrFl") => FxPaint::Gradient(gradient_from(d)),
+        Some(b"GrFl") => {
+            let mut gradient = gradient_from(d);
+            // The reference application's own gradient (stops, midpoints, Smoothness, method) behind the baked
+            // stops, as a Gradient Overlay keeps it, so the Method shows and a save writes it (#16766).
+            fill.interpolation = get_desc(d, "Grad").and_then(|g| crate::blocks::gradient_interpolation(g, crate::blocks::gradient_method(d), false));
+            if let Some(src) = &fill.interpolation {
+                gradient.stops = crate::gradient_bake::bake_interpolation(src);
+                if let Some(opacity) = crate::gradient_bake::bake_interpolation_opacity(src) {
+                    gradient.opacity_stops = opacity;
+                }
+            }
+            fill.dither = bool_of(d, "Dthr");
+            FxPaint::Gradient(gradient)
+        }
         Some(b"Ptrn") => {
             let p = get_desc(d, "Ptrn");
             let text = |k: &str| match p.and_then(|p| p.get(k)) {
                 Some(Value::Text(t)) => t.to_string_lossy(),
                 _ => String::new(),
             };
-            // A stroke keeps Link with Layer under `Lnkd` (a Pattern Overlay under `Algn`): read
-            // either, `Lnkd` first. Angle and phase use the overlay's keys (#14998).
-            let (angle, align, phase) = pattern_placement(d);
-            let link = match d.get("Lnkd") {
+            // Link with Layer (`Lnkd`, on unless false) and the phase, as the Layer Style page edits them (#16766).
+            // A file without `Lnkd` may keep it under `Algn`, the key a Pattern Overlay uses (#14998).
+            fill.link = match d.get("Lnkd") {
                 Some(Value::Boolean(on)) => *on,
-                _ => align,
+                _ => !matches!(d.get("Algn"), Some(Value::Boolean(false))),
             };
-            FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0), angle, link, phase }
+            // A non-finite phase or angle would render as NaN and make the document unsavable: it reads as 0.
+            let axis = |p: &Descriptor, k: &str| Some(f(p, k, 0.0)).filter(|v| v.is_finite()).unwrap_or(0.0);
+            fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
+            // Angle under the Pattern Overlay's key (#14998).
+            fill.angle = axis(d, "Angl");
+            FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
     };
@@ -262,6 +280,7 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
         },
         paint,
         overprint: bool_of(d, "overprint"),
+        fill,
     }
 }
 
@@ -498,8 +517,11 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                 FxPaint::Color(c) => {
                     d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("SClr") }).with("Clr ", Value::Descriptor(color_to_desc(c)))
                 }
-                FxPaint::Gradient(g) => gradient_keys(d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("GrFl") }), g, None),
-                FxPaint::Pattern { name, id, scale, angle, link, phase } => d
+                FxPaint::Gradient(g) => {
+                    gradient_keys(d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("GrFl") }), g, s.fill.interpolation.as_ref())
+                        .with("Dthr", Value::Boolean(s.fill.dither))
+                }
+                FxPaint::Pattern { name, id, scale } => d
                     .with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("Ptrn") })
                     .with(
                         "Ptrn",
@@ -510,12 +532,14 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                         ),
                     )
                     .with("Scl ", unit(b"#Prc", scale * 100.0))
-                    .with("Lnkd", Value::Boolean(*link))
-                    .with("Angl", unit(b"#Ang", *angle))
+                    .with("Lnkd", Value::Boolean(s.fill.link))
+                    .with("Angl", unit(b"#Ang", s.fill.angle))
                     .with(
                         "phase",
                         Value::Descriptor(
-                            Descriptor::new("Pnt ").with("Hrzn", Value::Double(f64::from(phase.0))).with("Vrtc", Value::Double(f64::from(phase.1))),
+                            Descriptor::new("Pnt ")
+                                .with("Hrzn", Value::Double(f64::from(s.fill.phase.0)))
+                                .with("Vrtc", Value::Double(f64::from(s.fill.phase.1))),
                         ),
                     ),
             };

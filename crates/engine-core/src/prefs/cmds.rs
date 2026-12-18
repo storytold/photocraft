@@ -25,6 +25,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
@@ -38,6 +39,8 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
+    "edit.menus.switchSet",
+    "layer.smartObjects.convertToLayers.retainTransforms",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -437,6 +440,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.general", "General…", Some("Cmd+K")),
         section!("edit.preferences.interface", "Interface…"),
         section!("edit.preferences.workspace", "Workspace…"),
+        section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
         section!("edit.preferences.historyLog", "History Log…"),
         section!("edit.preferences.fileHandling", "File Handling…"),
@@ -466,7 +470,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Menus…",
             ["Edit"],
             Some("Cmd+Alt+Shift+M"),
-            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"red|orange|yellow|green|blue|violet|gray|none"}?,"reset":bool=false}"##,
+            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"red|orange|yellow|green|blue|violet|gray|none"}?,"reset":bool=false,"useSet":"<name>"|""(the built-in set)? (loads it before the other changes),"saveSet":"<name>"? (saves the menus as they end up and uses it; New is a saveSet under a fresh name),"deleteSet":"<name>"?,"sets":{"<name>":{"hidden":[…],"colors":{…}}}? (replaces every saved set, as the dialog's OK does),"activeSet":"<name>"|""?} → the menus as they now are, plus sets, activeSet, defaultsName and modified (the menus differ from the set in use: the dialog marks it "(modified)"). <id>: a command id, a submenu id ("Edit > Paste Special") or a panel menu item id ("panel:<panel>/<command key>", "panel:info/info.colorSamplers")"##,
             menus,
             true
         ),

@@ -206,10 +206,22 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // An explicit `rect` defines a pattern directly without reading the active selection.
+        if spec.id == "edit.definePattern" && params.get("rect").and_then(Value::as_array).is_some_and(|a| a.len() == 4) {
+            self.active().ok_or_else(|| "no document open".to_string())?;
+            return if crate::pattern_cmds::layer_mask_targeted(self) { Err("a layer mask is the target".into()) } else { Ok(()) };
+        }
         // Scale Effects naming its layer (a script or agent) is not refused for a
         // multi-selection; only the menu entry and a call without `layer` are (#14993).
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
+        }
+        // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
+        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
+        // two-layer rule.
+        if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
+            let d = self.active().ok_or_else(|| "no document open".to_string())?;
+            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -219,6 +231,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // An Outline Fill on a new layer paints only that layer, so the target needn't be paintable: a type or Smart
+        // Object layer can sit under it. In place, the usual check stands.
+        if spec.id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
@@ -227,6 +244,11 @@ impl Session {
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
         if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
+        // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
+        // selection the menu reads (#18312).
+        if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves

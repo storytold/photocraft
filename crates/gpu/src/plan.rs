@@ -60,6 +60,10 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
         return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
     }
+    // A filter runs on the CPU, on the composite beneath its layer (#11408).
+    if photocraft_compose::has_filter_layers(doc) {
+        return Err(Unsupported("filter layers (composited on the CPU)".into()));
+    }
     let mut p = Planner::new(DocCtx::of(doc));
     let root = p.clear();
     // Start at the topmost layer that hides everything beneath it (an opaque fill layer): the

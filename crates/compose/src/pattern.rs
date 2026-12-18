@@ -752,6 +752,28 @@ impl Placement {
         Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
     }
 
+    /// A Pattern Overlay's placement (#14961). Unlinked and unrotated, it samples the way the
+    /// reference application does: the phase rounds half away from zero to a whole pixel, and a
+    /// magnified tile is read at each pixel's integer index rather than its centre (texel `i`
+    /// lands on document offset `i × scale`), so every edge inside the tile gets one mixed pixel
+    /// instead of two. At 100 % and below with a whole-pixel phase this is
+    /// [`Placement::anchored`]. Linked and rotated overlays are not measured and keep it.
+    pub fn overlay(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+        if link || angle.rem_euclid(360.0) != 0.0 {
+            return Self::anchored(anchor, link, phase, scale, angle);
+        }
+        let mut place = Self::anchored(anchor, false, (phase.0.round(), phase.1.round()), scale, angle);
+        if place.inv_scale < 1.0 {
+            // The sampler reads the pixel centre `x + 0.5` and puts texel centres at `i + 0.5`;
+            // reading index `x` at texel `i` instead moves the origin back by
+            // (scale - 1) / 2 document pixels. Only the origin moves, so the GPU mirror reads
+            // it through `parts` unchanged.
+            let shift = 0.5 * (1.0 / place.inv_scale - 1.0);
+            place.origin = (place.origin.0 - shift, place.origin.1 - shift);
+        }
+        place
+    }
+
     /// (origin, inverse rotation (cos, sin), inverse scale), for GPU shaders.
     pub fn parts(&self) -> ((f64, f64), (f64, f64), f64) {
         (self.origin, self.cs, self.inv_scale)
