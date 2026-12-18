@@ -28,6 +28,10 @@ pub struct VideoData {
     /// Immutable original footage of a file-backed sequence. COW surfaces share unchanged
     /// pixel tiles with edited frames; blank video layers have no original source.
     pub original_frames: Option<Vec<Surface>>,
+    /// Per-frame 0-based index into the file source (`None` for an inserted blank frame).
+    /// Absent on blank video layers and documents saved before source indices were tracked
+    /// (on a file-backed layer without it, slot `i` maps to source frame `i`).
+    pub source_frames: Option<Vec<Option<usize>>>,
     pub source: VideoSource,
     pub fps: f32,
     /// Show the altered (painted) frames rather than the original footage.
@@ -36,7 +40,7 @@ pub struct VideoData {
 
 impl VideoData {
     pub fn new(frames: Vec<Surface>, fps: f32) -> Self {
-        VideoData { frames, original_frames: None, source: VideoSource::Blank, fps, show_altered: true }
+        VideoData { frames, original_frames: None, source_frames: None, source: VideoSource::Blank, fps, show_altered: true }
     }
     pub fn len(&self) -> usize {
         self.frames.len()
@@ -52,6 +56,7 @@ impl PartialEq for VideoData {
     fn eq(&self, o: &Self) -> bool {
         self.frames.len() == o.frames.len()
             && self.original_frames.as_ref().map(Vec::len) == o.original_frames.as_ref().map(Vec::len)
+            && self.source_frames == o.source_frames
             && self.source == o.source
             && self.fps == o.fps
             && self.show_altered == o.show_altered

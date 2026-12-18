@@ -188,6 +188,10 @@ pub struct VideoDataM {
     /// frame snapshots were stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_frames: Option<Vec<SurfaceM>>,
+    /// Optional for backward compatibility with native documents created before per-frame
+    /// source indices were stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_frames: Option<Vec<Option<usize>>>,
     pub source: photocraft_doc::VideoSource,
     pub fps: f32,
     #[serde(default)]
