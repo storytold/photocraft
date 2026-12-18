@@ -131,7 +131,8 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
             }
             Err(_) => committed,
         }
-    } else if kind == "gradientMap" && mode == ColorMode::Rgb
+    } else if kind == "gradientMap"
+        && mode == ColorMode::Rgb
         && app.session.active().is_some_and(|s| s.doc.depth == photocraft_doc::SampleType::U8)
         && !app.session.tools.mask_targeted
     {

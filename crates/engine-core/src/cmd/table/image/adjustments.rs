@@ -101,7 +101,8 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 let mut gradient_params = p.clone();
-                if kind == "gradientMap" && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                if kind == "gradientMap"
+                    && doc_mode(s) == photocraft_color::ColorMode::Rgb
                     && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
                     && !s.tools.mask_targeted
                 {

@@ -1,6 +1,5 @@
 //! The destructive Gradient Map captures the swatches from which it opens (#14686).
 
-
 use super::*;
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
