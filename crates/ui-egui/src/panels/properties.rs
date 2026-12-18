@@ -1,5 +1,6 @@
 //! The Properties panel: an `Inspector` over the active layer (or the document), whose body is the
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
+//! An adjustment with no editable settings can leave the body empty while retaining its header and actions.
 
 use craft::behavior::IconId;
 use craft::ui::patterns::panels::Inspector;
