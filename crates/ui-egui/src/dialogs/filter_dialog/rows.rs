@@ -632,20 +632,32 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     };
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
-    // A first Add to Sample, before any sample, starts from the clicked colour too: one point matches through
-    // `color`, and Color Range's matcher starts its range there as well.
     let effective = tool.with_mods(mods);
-    let sets_color = effective == SampleTool::Sample || (effective == SampleTool::Add && samples.add.is_empty());
     // Where it was picked: Localized Color Clusters match the colour near this point (#4457); added and
     // subtracted samples go to `points` / `subtractPoints` in click order.
     samples.pick(at, size, tool, mods);
+    // Plain Eyedropper and the first Add to Sample show the clicked colour; further Add to Sample clicks
+    // show the centre of the Lab bounding box spanning all added samples (#26056). Subtract keeps the
+    // existing swatch.
+    let swatch = match effective {
+        SampleTool::Sample => Some(rgb),
+        SampleTool::Add if samples.add.len() <= 1 => Some(rgb),
+        SampleTool::Add => {
+            let labs: Vec<[f32; 3]> =
+                samples.add.iter().filter_map(|p| crate::canvas::composite_color(app, p[0], p[1])).map(photocraft_color::convert::srgb_to_lab).collect();
+            let centre = photocraft_algo::selection::LabRange::spanning(&labs)
+                .map(|r| if r.lo == r.hi { rgb } else { photocraft_color::convert::lab_to_srgb([0, 1, 2].map(|k| 0.5 * (r.lo[k] + r.hi[k]))) });
+            Some(centre.unwrap_or(rgb))
+        }
+        _ => None,
+    };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return true };
     // PLAN: the sheet names `set_json_field`; these keys have no row, which `set_json_field` refuses, so the typed `set_field` (dl.K70) writes them.
     dialog.set_field("points", FieldValue::Json(json!(samples.add)));
     dialog.set_field("subtractPoints", FieldValue::Json(json!(samples.subtract)));
     dialog.set_field("order", FieldValue::Json(json!(samples.order)));
-    if sets_color {
-        dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
+    if let Some(swatch) = swatch {
+        dialog.answer_eyedropper("color", Srgba::from_rgb_array(swatch));
     }
     true
 }
@@ -689,3 +701,7 @@ fn radial_blur(params: &mut Vec<Param>) {
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
 }
+
+#[cfg(test)]
+#[path = "replace_color_swatch_tests.rs"]
+mod replace_color_swatch_tests;
