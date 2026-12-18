@@ -88,6 +88,11 @@ pub fn step_key(s: &Session, what: &str) -> String {
 
 // ---------- pixel helpers ----------
 
+/// [`map_pixels_in`]'s dense buffers: bytes per sample read (an `f32`), and per pixel for its RGBA,
+/// the result and the selection coverage.
+const MAP_BYTES_PER_SAMPLE: u64 = 4;
+const MAP_BYTES_PER_PIXEL: u64 = 36;
+
 /// Rewrite the active pixel layer's RGBA over the selection bounds (or the canvas). `f` gets the
 /// area, the pixels, and the selection coverage per pixel; results are blended back by coverage,
 /// and transparency stays locked when the layer locks it. When `p` targets an alpha channel, the
@@ -103,6 +108,11 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         let selection = doc.selection.clone();
         let area = if whole { canvas } else { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) };
         let (surf, lock_alpha) = if channel {
+            // A targeted channel (one sample a pixel) is first made explicit over the whole canvas,
+            // through a dense read and write. The command's own budget is checked over the canvas
+            // before that, so a channel too large for it is refused before anything is read
+            // (#25486); other commands that target a channel keep their own checks.
+            crate::allocation::check_dense(canvas, MAP_BYTES_PER_SAMPLE.saturating_add(MAP_BYTES_PER_PIXEL), label)?;
             let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), p)? else { return Ok(()) };
             (surf, false)
         } else {
@@ -121,7 +131,7 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         // The area is read whole into dense buffers held at once: its samples, their RGBA and the
         // result (16 bytes each) and the selection coverage. Refused before anything is read when
         // that is past the dense budget (#25486): a legal canvas can be 300000 px a side.
-        crate::allocation::check_dense(area, (n as u64).saturating_mul(4).saturating_add(36), label)?;
+        crate::allocation::check_dense(area, (n as u64).saturating_mul(MAP_BYTES_PER_SAMPLE).saturating_add(MAP_BYTES_PER_PIXEL), label)?;
         let mut raw = surf.read_region(area);
         let orig: Vec<[f32; 4]> = raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)).collect();
         let w = area.width() as usize;
