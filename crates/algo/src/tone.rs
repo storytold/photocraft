@@ -11,8 +11,10 @@ use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
 use serde::{Deserialize, Serialize};
 
 use crate::fxutil::gauss_blur_n;
-use crate::other2::{hsl_to_rgb, rgb_to_hsl};
 use crate::photo_util::{par_map, par_rows};
+
+pub mod hue_saturation;
+use hue_saturation::{hue_saturation, lighten, rgb_to_hsl};
 
 fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
@@ -77,21 +79,28 @@ pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightnes
 /// Photoshop's Result Color Picker sets the sliders. A shift the sliders can't reach (a grey has
 /// no hue to turn, black or white no saturation to give) goes as far as they do.
 pub fn replace_color_shift(from: [f32; 3], to: [f32; 3]) -> (f32, f32, f32) {
-    let [fh, fs, fl] = rgb_to_hsl(from);
-    let [th, ts, tl] = rgb_to_hsl(to);
+    let (fh, _, fl) = rgb_to_hsl(from);
+    let (th, ts, tl) = rgb_to_hsl(to);
     // Hue turns the short way round; a grey target keeps the hue where it is.
     let hue = if ts <= 0.0 { 0.0 } else { ((th - fh + 0.5).rem_euclid(1.0) - 0.5) * 360.0 };
-    // Inverse of the shift in `replace_color_masked`: up moves toward 1, down toward 0.
-    let amount = |from: f32, to: f32| {
-        if to >= from {
-            if from >= 1.0 { 0.0 } else { (to - from) / (1.0 - from) * 100.0 }
-        } else if from <= 0.0 {
-            0.0
-        } else {
-            (to / from - 1.0) * 100.0
-        }
+    // Lightness moves the channels first. Invert saturation relative to that result:
+    // raising divides by 1 - s, lowering multiplies by 1 + s. A gray stays gray.
+    let lightness = if tl > fl {
+        (tl - fl) / (1.0 - fl)
+    } else if tl < fl {
+        tl / fl - 1.0
+    } else {
+        0.0
     };
-    (hue.clamp(-180.0, 180.0), amount(fs, ts).clamp(-100.0, 100.0), amount(fl, tl).clamp(-100.0, 100.0))
+    let (_, fs, _) = rgb_to_hsl(from.map(|v| lighten(v, lightness)));
+    let saturation = if fs <= 0.0 {
+        0.0
+    } else if ts > fs {
+        1.0 - fs / ts
+    } else {
+        ts / fs - 1.0
+    };
+    (hue.clamp(-180.0, 180.0), saturation.clamp(-1.0, 1.0) * 100.0, lightness.clamp(-1.0, 1.0) * 100.0)
 }
 
 /// Replace Color's hue, saturation and lightness shift, applied to each pixel as far as `mask`
@@ -102,10 +111,7 @@ pub fn replace_color_masked(px: &mut [[f32; 4]], mask: &[f32], hue: f32, saturat
             continue;
         }
         let c = [q[0], q[1], q[2]];
-        let [hh, ss, ll] = rgb_to_hsl(c);
-        let s = if saturation >= 0.0 { ss + (1.0 - ss) * saturation / 100.0 } else { ss * (1.0 + saturation / 100.0) };
-        let l = if lightness >= 0.0 { ll + (1.0 - ll) * lightness / 100.0 } else { ll * (1.0 + lightness / 100.0) };
-        let o = hsl_to_rgb([(hh + hue / 360.0).rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0)]);
+        let o = hue_saturation(c, hue, saturation / 100.0, lightness / 100.0, false);
         for i in 0..3 {
             q[i] = (c[i] + (o[i] - c[i]) * k).clamp(0.0, 1.0);
         }
@@ -432,6 +438,27 @@ mod hdr_toning_highlight_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_color_preserves_neutrals_and_blends_the_adjusted_pixel_by_coverage() {
+        let gray = [0.5; 3];
+        assert_eq!(replace_color_result(gray, 0.0, 50.0, 0.0), gray);
+        let pink = [1.0, 0.8, 0.8];
+        let darkened = replace_color_result(pink, 0.0, 0.0, -50.0);
+        for (out, input) in darkened.into_iter().zip(pink) {
+            assert!((out - input * 0.5).abs() < 1e-6);
+        }
+
+        let input = [60.0, 20.0, 20.0].map(|v| v / 255.0);
+        let result = replace_color_result(input, 90.0, 50.0, 30.0);
+        let mut pixels = [[input[0], input[1], input[2], 0.6]];
+        replace_color_masked(&mut pixels, &[0.25], 90.0, 50.0, 30.0);
+        for (i, expected) in [104.0, 132.0, 76.0].into_iter().enumerate() {
+            assert!((result[i] * 255.0 - expected).abs() <= 1.0);
+            assert!((pixels[0][i] - (input[i] * 0.75 + result[i] * 0.25)).abs() < 1e-6);
+        }
+        assert_eq!(pixels[0][3], 0.6);
+    }
 
     /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
     /// the sliders that give it.
