@@ -5,7 +5,7 @@
 use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
-use craft::behavior::{CanvasView, PixelSize};
+use craft::behavior::{CanvasView, GesturePhase, PixelSize};
 use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
@@ -513,6 +513,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
+        // The snap of the next pass reads it.
+        if app.session.active_index() == Some(idx) {
+            app.guide_dragging = ruler.is_some_and(|drag| matches!(drag.phase, GesturePhase::Begin | GesturePhase::Update))
+                || guides.as_ref().is_some_and(|g| g.edit.response.dragged());
+        }
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
             // The ordinary Type selection stays visible over the tint. The glyphs are the shown
             // document's, so a type preview moves them before it is applied (#20797).
