@@ -3,7 +3,9 @@
 //! gives 107, 0,0,255 gives 51), blends a soft dab per channel, and is one "Eraser" history step.
 //! One targeted channel still takes the stroke alone, and a Brush stroke is still refused.
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
+
+use photocraft_engine_core::ChannelTarget;
 
 use crate::Session;
 
@@ -94,10 +96,7 @@ fn one_targeted_channel_changes_alone() {
 
 #[test]
 fn a_brush_stroke_is_still_refused_and_changes_nothing() {
-    let mut s = session(8);
-    // Since #19850 the conversion targets every ink, where a Brush stroke paints each plate; the
-    // refusal this checks is the composite target's, so target it as before that change.
-    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let mut s = single_ink_session();
     let before = tones(&s, 20, 20);
     let err = s.execute("paint.stroke", erase(json!({"erase": false}))).unwrap_err();
     assert!(err.to_string().contains("Multichannel"), "{err}");
@@ -155,10 +154,7 @@ fn color_dynamics_does_not_tint_the_erased_inks() {
 
 #[test]
 fn a_filled_brush_region_is_refused_like_any_brush_stroke() {
-    let mut s = session(8);
-    // Since #19850 the conversion targets every ink, where a Brush stroke paints each plate; the
-    // refusal this checks is the composite target's, so target it as before that change.
-    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let mut s = single_ink_session();
     let (before, steps) = (tones(&s, 20, 20), s.active().unwrap().history.past_len());
     let fill = json!({"points": [[5, 5], [35, 5], [20, 35]], "fill": true, "erase": false, "opacity": 1.0, "hardness": 1.0});
     let err = s.execute("paint.stroke", fill).unwrap_err();
@@ -217,6 +213,17 @@ fn session_in(mode: &str) -> Session {
     s.execute("file.new", json!({"width": 40, "height": 40, "mode": mode, "depth": 8, "background": "white"})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
     s.execute("image.mode.multichannel", json!({})).unwrap();
+    s
+}
+
+/// A one-ink Multichannel document keeps the legacy Composite target, which reaches the paint guard.
+fn single_ink_session() -> Session {
+    let mut s = session_in("grayscale");
+    assert_eq!(tones(&s, 20, 20).len(), 1, "Grayscale converts to one ink");
+    s.execute("channel.target.composite", json!({})).unwrap();
+    let view = &s.active().unwrap().channel_view;
+    assert_eq!(view.target, ChannelTarget::Composite);
+    assert!(!view.all_inks);
     s
 }
 
