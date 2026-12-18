@@ -616,6 +616,11 @@ impl History {
         self.undo.get(i).map(|s| s.doc.clone())
     }
 
+    /// First row id available for edits recorded after this point.
+    pub fn next_row_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Id of History panel row `i`: the [`History::entries`] (0 = oldest, then the current state),
     /// then the redo states, the next redo first ([`History::redo_labels`]). `None` past the end.
     pub fn row_id(&self, i: usize) -> Option<u64> {

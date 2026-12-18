@@ -151,8 +151,8 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params["layer"] = json!(id.0);
     if reset_is_own_step(kind) {
         params["historyName"] = json!("Reset");
-    // These kinds have no settings handled by this editor.
-    } else if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
+    // Exposure Reset, like choosing a preset, stays separate from previous edits.
+    } else if kind != "exposure" && !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
         params["coalesce"] = json!(layer_key(app, id, kind));
     }
     params
@@ -176,6 +176,13 @@ fn changed_keys(committed: &Value, values: &Value) -> Value {
 pub(super) fn commit_params(committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx) -> Option<Value> {
     let curves = matches!(value, AdjustValue::Curves { .. });
     let whole = values::to_params(value, vcx, true);
+    // A label-only edit still needs its own row. Supplying no keys would reset the layer.
+    if let (AdjustValue::Exposure { manual: old, values: a }, AdjustValue::Exposure { manual, values: b }) = (committed, value)
+        && old != manual
+        && a == b
+    {
+        return Some(whole);
+    }
     let mut params = changed_keys(&values::to_params(committed, vcx, true), &whole);
     // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
     // points from the pencil turns the layer back to point curves. Asked of the whole value: the changed keys
@@ -228,7 +235,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let Some((doc, mode)) = app.session.active().map(|s| (s.doc.id.0, s.doc.mode)) else { return };
     let committed_params = adjust_params::to_params(adj);
     let vcx = value_cx(mode, &committed_params);
-    let committed = match values::from_params(kind, &committed_params, &vcx) {
+    let mut committed = match values::from_params(kind, &committed_params, &vcx) {
         Ok(value) => value,
         // A CMYK Channel Mixer has no framework editor yet (#8047): say so in the panel, like an unsupported adjustment
         // above, rather than in the status bar on every frame the layer is shown. The layer is kept as it is.
@@ -241,6 +248,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             return;
         }
     };
+
+    if let AdjustValue::Exposure { manual, .. } = &mut committed {
+        *manual = super::exposure_presets::is_manual(app, id);
+    }
 
     let mut record = match app.adjust_session.take() {
         Some(record) if record.layer == id => record,
@@ -314,8 +325,17 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 // History action, just like accepting a colour picker.
                 let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
-                commit(app, id, &mut record, &committed, after, &vcx, key);
+                // Exposure keeps each named preset and each manual gesture independently undoable.
+                let key = if kind == "exposure" {
+                    crate::history_keys::coalesce("properties-adjustment", &event)
+                } else {
+                    (!(preset || auto)).then(|| layer_key(app, id, kind))
+                };
+                if commit(app, id, &mut record, &committed, after, &vcx, key)
+                    && let AdjustValue::Exposure { manual, .. } = after
+                {
+                    super::exposure_presets::remember(app, id, *manual);
+                }
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
             _ => {}
@@ -364,7 +384,8 @@ fn commit(
     value: &AdjustValue,
     vcx: &ValueCx,
     coalesce: Option<String>,
-) {
+) -> bool {
+    let mut accepted = true;
     if value != committed
         && let Some(mut params) = commit_params(committed, value, vcx)
     {
@@ -376,10 +397,12 @@ fn commit(
         record.session.edited();
         if let Err(err) = app.run("layer.setAdjustment", params) {
             app.ui.status = err;
+            accepted = false;
         }
         tone::keep_after_commit(app, id, rev);
     }
     app.live_adjust = None;
+    accepted
 }
 
 /// A colour well's Color Picker while it is open: its colour previews on the layer. Once it

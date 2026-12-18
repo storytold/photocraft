@@ -288,7 +288,7 @@ pub fn from_params(kind: &str, params: &Value, cx: &ValueCx) -> Result<AdjustVal
         },
         "levels" => AdjustValue::Levels { levels: read_levels(&v, &tone_entries(space, cx.gray(), cx.isolated.as_ref())) },
         "curves" => AdjustValue::Curves { curves: read_curves(&v, &tone_entries(space, cx.gray(), cx.isolated.as_ref())) },
-        "exposure" => AdjustValue::Exposure { values: vec![number(&v, "exposure", 0.0), number(&v, "offset", 0.0), number(&v, "gamma", 1.0)] },
+        "exposure" => AdjustValue::Exposure { values: vec![number(&v, "exposure", 0.0), number(&v, "offset", 0.0), number(&v, "gamma", 1.0)], manual: false },
         "vibrance" => AdjustValue::Vibrance {
             values: vec![number(&v, "temperature", 0.0), number(&v, "tint", 0.0), number(&v, "vibrance", 0.0), number(&v, "saturation", 0.0)],
             use_legacy: flag(&v, "useLegacy", false),
@@ -484,7 +484,7 @@ fn write_params(value: &AdjustValue, cx: &ValueCx) -> Value {
             let entries = tone_entries(space, cx.gray(), cx.isolated.as_ref());
             write_curves(&mut out, &entries, curves, space, cx);
         }
-        AdjustValue::Exposure { values } => {
+        AdjustValue::Exposure { values, .. } => {
             for (key, x) in ["exposure", "offset", "gamma"].into_iter().zip(values) {
                 out.insert(key.into(), json!(x));
             }

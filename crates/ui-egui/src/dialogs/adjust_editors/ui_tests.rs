@@ -1007,3 +1007,149 @@ fn levels_handles_in_properties_follow_a_drag() {
         assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
     }
 }
+
+#[test]
+fn exposure_label_survives_undo_to_an_intermediate_script_row() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    for preset in ["+1 EV", "Custom"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+    }
+    let pixel = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.id != id).unwrap().id;
+    let steps = history_len(&h);
+    h.state_mut()
+        .run(
+            "file.scripts.browse",
+            json!({"steps":[
+                ["layer.renameLayer",{"layer":pixel.0,"name":"First"}],
+                ["layer.renameLayer",{"layer":pixel.0,"name":"Second"}]
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(history_len(&h), steps + 2);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer":id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
+fn exposure_label_survives_a_background_filter() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    for preset in ["+1 EV", "Custom"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+    }
+    let pixel = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.id != id).unwrap().id;
+    h.state_mut().run("layer.select", json!({"layer": pixel.0})).unwrap();
+    h.state_mut().background_jobs = true;
+    let steps = history_len(&h);
+    let result = h.state_mut().run("filter.blur.gaussianBlur", json!({"radius":3})).unwrap();
+    assert_eq!(result["pending"], true);
+    let start = std::time::Instant::now();
+    while h.state().session.has_jobs() && start.elapsed() < std::time::Duration::from_secs(10) {
+        h.step();
+    }
+    assert_eq!(history_len(&h), steps + 1);
+    h.state_mut().run("layer.select", json!({"layer":id.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
+fn exposure_label_follows_the_edited_state_across_a_branch_and_purge() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    h.state_mut().run("history.options", json!({"allowNonLinearHistory":true})).unwrap();
+    for preset in ["+1 EV", "Custom", "+2 EV"] {
+        let steps = history_len(&h);
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+        assert_eq!(history_len(&h), steps + 1, "{preset}");
+    }
+    for (action, label) in [("edit.undo", "Custom"), ("edit.undo", "+1 EV"), ("edit.redo", "Custom")] {
+        h.state_mut().run(action, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some(label));
+    }
+    h.state_mut().run("layer.renameLayer", json!({"layer":id.0, "name":"Branch"})).unwrap();
+    h.state_mut().run("edit.purge.histories", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
+fn exposure_presets_are_undoable_and_manual_entries_are_custom() {
+    fn shown(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<String> {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").value()
+    }
+
+    fn set_exposure(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) {
+        h.get_by_role_and_label(Role::SpinButton, "Exposure").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(text.to_owned()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+    }
+
+    let mut h = app_harness("exposure", "rgb", 16);
+    assert_eq!(shown(&h).as_deref(), Some("Default"));
+    let (id, _) = layer(&h);
+    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "offset": 0.125, "gamma": 2.0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    let steps = history_len(&h);
+
+    for (index, (preset, exposure)) in [("−2 EV", -2.0), ("−1 EV", -1.0), ("+1 EV", 1.0), ("+2 EV", 2.0)].into_iter().enumerate() {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+        assert_eq!(shown(&h).as_deref(), Some(preset));
+        assert_eq!(layer(&h).1, Adjustment::Exposure { exposure, offset: 0.0, gamma: 1.0 });
+        assert_eq!(history_len(&h), steps + index + 1, "a preset commits one step");
+    }
+
+    set_exposure(&mut h, "1");
+    assert_eq!(layer(&h).1, Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 });
+    assert_eq!(shown(&h).as_deref(), Some("Custom"), "typing a named preset's value is a manual edit");
+    // The manual +1 EV and the preset +1 EV have identical values but belong to different history states.
+    for preset in ["+2 EV", "+1 EV"] {
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+        assert_eq!(shown(&h).as_deref(), Some(preset));
+    }
+    let manual = "Undo should restore the Custom label of manually entered +1 EV";
+    for (command, expected) in
+        [("edit.undo", "+2 EV"), ("edit.undo", "Custom"), ("edit.redo", "+2 EV"), ("edit.redo", "+1 EV"), ("edit.undo", "+2 EV"), ("edit.undo", "Custom")]
+    {
+        h.state_mut().run(command, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown(&h).as_deref(), Some(expected), "{manual}: {command}, {expected}");
+    }
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h).as_deref(), Some("+2 EV"));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+
+    set_exposure(&mut h, "0");
+    assert_eq!(shown(&h).as_deref(), Some("Custom"));
+    let reset = h.get_by_label("Reset to defaults").rect().center();
+    click(&mut h, reset);
+    assert_eq!(shown(&h).as_deref(), Some("Default"), "Reset also clears the manual label at neutral values");
+}

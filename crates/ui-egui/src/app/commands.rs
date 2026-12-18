@@ -202,7 +202,9 @@ impl PhotocraftApp {
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
+        let exposure = crate::adjust_editors::exposure_presets::current(self);
         let r = self.run_command_at_depth(id, params);
+        crate::adjust_editors::exposure_presets::inherit(self, exposure);
         self.run_depth -= 1;
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;

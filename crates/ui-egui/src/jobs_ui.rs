@@ -616,7 +616,12 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
-    for e in app.session.poll_jobs() {
+    let exposure = crate::adjust_editors::exposure_presets::before_jobs(app);
+    let events = app.session.poll_jobs();
+    if !events.is_empty() {
+        crate::adjust_editors::exposure_presets::after_jobs(app, exposure);
+    }
+    for e in events {
         on_event(app, ctx, e);
     }
     app.poll_os_clipboard_export(ctx);
