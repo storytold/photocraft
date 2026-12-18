@@ -14,8 +14,8 @@ use serde_json::Value;
 
 use super::limits::{self, Containment, Exit, Meter, STATUS_ACCESS_VIOLATION, STATUS_STACK_BUFFER_OVERRUN, STATUS_STACK_OVERFLOW};
 use super::protocol::{
-    FrameError, FromHost, MAX_FRAME_DEPTH, MAX_FRAME_VALUES, MAX_FROM_HOST, MAX_LINE, MAX_MESSAGE, MAX_TO_HOST, ToHost, check_command, check_dialog_args,
-    check_window, cut, encode_frame, read_frame, send_frame,
+    DialogKind, FrameError, FromHost, MAX_FRAME_DEPTH, MAX_FRAME_VALUES, MAX_FROM_HOST, MAX_LINE, MAX_MESSAGE, MAX_TO_HOST, ToHost, check_command,
+    check_dialog_args, check_window, cut, encode_frame, read_frame, send_frame,
 };
 use super::{SCRIPT_HOST_FLAG, host};
 use crate::bounds::{MAX_CALLS, MAX_OUTPUT_BYTES, MAX_WINDOW_BYTES};
@@ -1114,6 +1114,19 @@ fn read_host(mut output: ChildStdout, shared: &Shared, events: &SyncSender<Event
     shared.finish(events, result);
 }
 
+/// Count a window the host sent, a palette's update or a ScriptUI dialog's, against the run's
+/// [`MAX_WINDOW_BYTES`]: the interface handles every one, keeping the latest controls of each
+/// window. `false` once the run is past it, and stopped.
+fn count_window(shared: &Shared, window: Option<&Value>) -> bool {
+    let len = window.map_or(0, |w| w.to_string().len());
+    let total = shared.windows.fetch_add(len, Ordering::SeqCst).saturating_add(len);
+    if total > MAX_WINDOW_BYTES {
+        shared.kill(Verdict::Violation(format!("more than {} MiB of window updates", MAX_WINDOW_BYTES >> 20)));
+        return false;
+    }
+    true
+}
+
 /// `Some` with the host's own result, `None` when it ended without one (or was stopped).
 fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, coalesce: &str) -> Option<Result<(), String>> {
     loop {
@@ -1171,6 +1184,11 @@ fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, 
                 if !shared.relay_one() {
                     return None;
                 }
+                // A ScriptUI dialog sends its whole window with each of its events, as a palette's
+                // update does: held to the same bound.
+                if kind == DialogKind::Window && !count_window(shared, args.get("window")) {
+                    return None;
+                }
                 shared.awaiting.store(true, Ordering::SeqCst);
                 shared.await_reply(true);
                 Event::Dialog(Modal { kind: kind.into(), args })
@@ -1197,12 +1215,7 @@ fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, 
                     shared.kill(Verdict::Violation(d));
                     return None;
                 }
-                // Bounded on their own: the interface handles every update, keeping the latest
-                // controls of each window.
-                let len = window.as_ref().map_or(0, |w| w.to_string().len());
-                let total = shared.windows.fetch_add(len, Ordering::SeqCst).saturating_add(len);
-                if total > MAX_WINDOW_BYTES {
-                    shared.kill(Verdict::Violation(format!("more than {} MiB of window updates", MAX_WINDOW_BYTES >> 20)));
+                if !count_window(shared, window.as_ref()) {
                     return None;
                 }
                 Event::Window { id, window }

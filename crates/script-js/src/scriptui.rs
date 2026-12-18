@@ -154,6 +154,8 @@ struct Element {
     /// reset the `closed` and `result` the outer one waits on.
     showing: bool,
     result: JsValue,
+    /// Radio buttons: on (its `value`).
+    on: bool,
 }
 
 /// All windows and controls of the run, by id: the ids the UI sees.
@@ -269,6 +271,7 @@ fn create(ctx: &mut Context, kind: Kind, parent: Option<u32>, type_name: &str, t
             closed: false,
             showing: false,
             result: JsValue::undefined(),
+            on: false,
         });
     })?;
     if let Some(p) = parent {
@@ -308,7 +311,15 @@ fn create(ctx: &mut Context, kind: Kind, parent: Option<u32>, type_name: &str, t
             set(&obj, "defaultElement", JsValue::null(), ctx)?;
             set(&obj, "cancelElement", JsValue::null(), ctx)?;
         }
-        Kind::Checkbox | Kind::Radio => set(&obj, "value", false, ctx)?,
+        Kind::Checkbox => set(&obj, "value", false, ctx)?,
+        Kind::Radio => {
+            // An accessor, as in ScriptUI: a radio button the script turns on turns the others
+            // in its group off, as a click does.
+            let get = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(radio_get)).name(js_string!("value")).build();
+            let put = FunctionObjectBuilder::new(ctx.realm(), NativeFunction::from_fn_ptr(radio_set)).name(js_string!("value")).length(1).build();
+            let desc = boa_engine::property::PropertyDescriptor::builder().get(get).set(put).enumerable(true).configurable(true);
+            obj.define_property_or_throw(js_string!("value"), desc, ctx)?;
+        }
         Kind::Dropdown | Kind::ListBox => {
             let items = array(Vec::new(), ctx);
             set(&obj, "items", items, ctx)?;
@@ -1309,7 +1320,9 @@ fn in_window(ctx: &Context, id: u32) -> JsResult<bool> {
 ///
 /// The answer is `{"event": "click" | "change" | "changing" | "close", "id": control,
 /// "values": [{"id": control, "value": …}]}`. Values of controls in other windows, and of
-/// controls the user cannot edit, are ignored.
+/// controls the user cannot edit, are ignored. An edit field, slider or list whose value the user
+/// changed gets its `onChange` before the event, unless the event is its own change: the app
+/// sends a field's change with the click that took its focus, not as an event of its own.
 fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
     let event = answer.get("event").and_then(Value::as_str).unwrap_or("");
     let target = answer.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
@@ -1322,6 +1335,8 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
         },
         None => None,
     };
+    // The controls whose value the values below changed, in the order they came.
+    let mut changed: Vec<(u32, JsObject)> = Vec::new();
     if let Some(values) = answer.get("values").and_then(Value::as_array) {
         for v in values {
             let Some(id) = v.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) else { continue };
@@ -1344,6 +1359,9 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                     if let Some(t) = value.as_str().filter(|_| !readonly)
                         && t.encode_utf16().count() <= MAX_TEXT_UNITS
                     {
+                        if text_of(&get(&obj, "text", ctx)?, ctx)? != t {
+                            changed.push((id, obj.clone()));
+                        }
                         set(&obj, "text", string(t), ctx)?;
                     }
                 }
@@ -1356,6 +1374,9 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                 }
                 Kind::Slider => {
                     if let Some(n) = value.as_f64().filter(|n| n.is_finite()) {
+                        if number_of(&get(&obj, "value", ctx)?, ctx)? != Some(n) {
+                            changed.push((id, obj.clone()));
+                        }
                         set(&obj, "value", n, ctx)?;
                     }
                 }
@@ -1370,6 +1391,13 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                         },
                         None => None,
                     };
+                    let before = element(ctx, id, |e| e.selection.clone())?;
+                    if !match (&before, &chosen) {
+                        (Some(a), Some(b)) => JsObject::equals(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    } {
+                        changed.push((id, obj.clone()));
+                    }
                     // One assignment, which sets the flags itself: a `selected` setter's own
                     // choice made meanwhile then stands (see `selection_set`). A script that
                     // redefined `selection` handles the flags itself.
@@ -1378,6 +1406,22 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
                 _ => {}
             }
         }
+    }
+    // Their changes came before the event: a field loses its focus to the button clicked.
+    let own = target.filter(|_| matches!(event, "change" | "changing"));
+    let mut ran = false;
+    for (id, obj) in changed.into_iter().filter(|(id, _)| Some(*id) != own) {
+        // A handler before may have closed the window, or taken the control out of it.
+        if ran && element(ctx, window, |e| e.closed)? {
+            return Ok(());
+        }
+        if usable(ctx, id)? {
+            ran |= call_handler(ctx, &obj, "onChange")?;
+        }
+    }
+    // One that closed the window ends it: the event it was before goes nowhere.
+    if ran && element(ctx, window, |e| e.closed)? {
+        return Ok(());
     }
     if event == "close" {
         let wobj = element(ctx, window, |e| e.obj.clone())?;
@@ -1416,6 +1460,34 @@ fn dispatch(ctx: &mut Context, window: u32, answer: &Value) -> JsResult<()> {
         default_click(ctx, id, shown)?;
     }
     Ok(())
+}
+
+/// `radio.value`: whether the radio button is on.
+fn radio_get(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let id = this_id(this)?;
+    Ok(JsValue::from(element(ctx, id, |e| e.on)?))
+}
+
+/// `radio.value = x`: on or off. One turned on turns the radio buttons beside it (in the same
+/// parent) off, natively, so no setter of the script's runs meanwhile.
+fn radio_set(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let id = this_id(this)?;
+    let on = args.first().is_some_and(JsValue::to_boolean);
+    with_registry(ctx, |r| {
+        let parent = r.elements.get(id as usize).and_then(|e| e.parent);
+        let siblings = parent.and_then(|p| r.elements.get(p as usize)).map(|p| p.children.clone()).unwrap_or_default();
+        if on {
+            for other in siblings.into_iter().filter(|&o| o != id) {
+                if let Some(e) = r.elements.get_mut(other as usize).filter(|e| Kind::from_code(e.kind) == Kind::Radio) {
+                    e.on = false;
+                }
+            }
+        }
+        if let Some(e) = r.elements.get_mut(id as usize) {
+            e.on = on;
+        }
+    })?;
+    Ok(JsValue::undefined())
 }
 
 /// Radio button `id` on, and the radio buttons beside it (in the same parent) off.

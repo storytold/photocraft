@@ -1002,6 +1002,50 @@ fn a_radio_click_sets_its_group_once() {
     assert_eq!(both(src, events), ["1 1 false true"]);
 }
 
+/// A radio button the script turns on turns the others in its group off, as a click does; the
+/// group beside it keeps its own.
+#[test]
+fn a_radio_button_the_script_turns_on_turns_its_group_off() {
+    let src = r#"
+        var w = new Window("dialog", "Pick");
+        var g = w.add("group"), h = w.add("group");
+        var a = g.add("radiobutton", undefined, "A"), b = g.add("radiobutton", undefined, "B");
+        var c = h.add("radiobutton", undefined, "C");
+        a.value = true; c.value = true;
+        b.value = true;
+        $.writeln(a.value, " ", b.value, " ", c.value);
+        b.value = false;
+        $.writeln(a.value, " ", b.value);
+    "#;
+    assert_eq!(both(src, vec![]), ["false true true", "false false"]);
+}
+
+/// A field the user typed in before clicking a button gets its `onChange` first: the app sends
+/// the edit with the click, as the field loses its focus to the button. One left as it was gets
+/// none, and a list's own change runs its handler once.
+#[test]
+fn a_fields_change_runs_before_the_click_that_took_its_focus() {
+    let src = r#"
+        var w = new Window("dialog", "Name");
+        var e = w.add("edittext", undefined, "old");
+        var f = w.add("edittext", undefined, "same");
+        var l = w.add("dropdownlist", undefined, ["a", "b"]);
+        var ok = w.add("button", undefined, "OK");
+        var seen = [];
+        e.onChange = function () { seen.push("e:" + e.text); };
+        f.onChange = function () { seen.push("f"); };
+        l.onChange = function () { seen.push("l:" + l.selection.text); };
+        ok.onClick = function () { seen.push("ok:" + e.text); w.close(1); };
+        $.writeln(w.show(), " ", seen.join(","));
+    "#;
+    // window 0, e 1, f 2, list 3, OK 4.
+    let events = vec![
+        json!({"event": "change", "id": 3, "values": [{"id": 3, "value": 1}]}),
+        json!({"event": "click", "id": 4, "values": [{"id": 1, "value": "new"}, {"id": 2, "value": "same"}]}),
+    ];
+    assert_eq!(both(src, events), ["1 l:b,e:new,ok:new"]);
+}
+
 /// A click of the default button the app showed closes the dialog with 1, even when the values
 /// sent with it make another button the default.
 #[test]

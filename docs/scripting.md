@@ -37,9 +37,11 @@ platform gains a test run or a feature.
   runs, its controls off meanwhile. Enter clicks the default button and Escape the cancel button
   (or closes the window). Automation lists its values (`ui.inspect`), sets them by control id and
   clicks a button with `ui.dialog.set` (`"field": "click"`), and `ui.dialog.confirm` clicks the
-  default button. A palette doesn't wait: it shows over the canvas while the script goes on,
-  updated by `update()` and `app.refresh()`, its controls only shown. At most 4,096 controls a
-  run, nested at most 16 deep, and 256 MiB of palette updates.
+  default button; `ui.inspect` leaves out what was typed into a password field (`noecho`) and
+  names it under `hidden`. A palette doesn't wait: it shows over the canvas while the script goes
+  on, updated by `update()` and `app.refresh()`, its controls only shown. At most 4,096 controls
+  a run, nested at most 16 deep, 10,000 items in a list and 250,000 in all, and 256 MiB of
+  windows sent (a palette's updates and a dialog's controls at each of its events).
 - Each edit names the document it is for, so a tab the user switches or closes while the script
   runs can't make it edit another document. A run's edits of one document are one History step.
 

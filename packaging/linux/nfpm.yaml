@@ -79,7 +79,8 @@ contents:
   - src: ${STAGE}/usr/lib/
     dst: /usr/lib/
     type: tree
-  # The script host the app starts for each script run, from next to its own executable.
+  # The script host the app starts for each script run, from next to its own executable (Nightly's
+  # is in its /usr/lib tree, beside its app: package.sh drops this entry for it).
   - src: ${STAGE}/usr/bin/photocraft-script-host
     dst: /usr/bin/photocraft-script-host
     file_info: { mode: 0755 }

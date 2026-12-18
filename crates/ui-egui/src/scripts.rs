@@ -332,6 +332,17 @@ struct Active {
     /// The user cancelled its last file picker: the next one asks first, in a dialog with Stop
     /// Script (see [`ask_again`]).
     cancelled_picker: bool,
+    /// It was stopped: nothing it asks of the app waits any more, so it is pumped to its end
+    /// whatever dialog the app has open (see [`held`]).
+    stopped: bool,
+}
+
+impl Active {
+    /// Stop the run; it ends on a later pump, which nothing holds back.
+    fn stop(&mut self) {
+        self.stopped = true;
+        self.run.cancel();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -396,6 +407,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         windows: std::collections::BTreeMap::new(),
         palettes: std::collections::BTreeMap::new(),
         cancelled_picker: false,
+        stopped: false,
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -622,7 +634,9 @@ const WAITING_REPAINT: Duration = Duration::from_millis(250);
 /// would run nothing either.
 fn held(app: &PhotocraftApp) -> bool {
     let Some(a) = app.scripts.run.as_ref() else { return false };
-    if a.dialog.is_some() {
+    // A stopped run sends the app nothing more to run: held back, it would never end, and its
+    // palettes would stay on screen while the other dialog is open.
+    if a.dialog.is_some() || a.stopped {
         return false;
     }
     // The run's own ScriptUI dialogs stay open while its handlers run: they hold nothing.
@@ -694,7 +708,7 @@ fn deliver(app: &mut PhotocraftApp, is: impl Fn(&Open) -> bool, value: Value) {
     }
     a.dialog = None;
     if let Err(e) = a.run.answer(value) {
-        a.run.cancel();
+        a.stop();
         app.scripts.log_line(&e);
     }
 }
@@ -744,7 +758,7 @@ fn stop_at(app: &mut PhotocraftApp, id: DialogId) {
         && a.dialog.is_some_and(|open| open.id == Some(id))
     {
         a.dialog = None;
-        a.run.cancel();
+        a.stop();
     }
 }
 
@@ -830,7 +844,7 @@ fn open_dialog(app: &mut PhotocraftApp, kind: ScriptDialog, args: &Value) {
                 // A window the app can't name could never be answered: the run is stopped rather
                 // than left waiting.
                 if let Some(a) = app.scripts.run.as_mut() {
-                    a.run.cancel();
+                    a.stop();
                 }
                 return;
             };
@@ -987,9 +1001,17 @@ fn ask_picker(app: &mut PhotocraftApp, token: u64, kind: ScriptDialog, args: &Va
     }
 }
 
-/// Close what an ended run left open: the dialog it waited at, and its ScriptUI windows, waiting
-/// or not. A picker's late answer finds no run, and is nobody's.
+/// Close what an ended run left open: the dialog it waited at, its file picker, and its ScriptUI
+/// windows, waiting or not.
 fn close_dialogs(app: &mut PhotocraftApp, ctx: &egui::Context, active: &Active) {
+    // The app's file dialog is the run's while it waits at a picker with no place on the stack
+    // (its answer clears the wait): closed, so it doesn't stay on screen holding every other
+    // file dialog back.
+    if let Some(Open { kind, id: None, .. }) = active.dialog
+        && kind.picker()
+    {
+        app.abandon_file_dialog();
+    }
     if let Some(Open { kind, id: Some(id), .. }) = active.dialog {
         app.framework.dialogs.cancel_by_id(ctx, id);
         // An alert's, a confirmation's or a picker's "asks again" dialog's result is kept by its
@@ -1067,7 +1089,7 @@ fn take_windows(app: &mut PhotocraftApp) {
                     if a.dialog.is_some_and(|open| open.id == Some(id)) {
                         a.dialog = None;
                     }
-                    a.run.cancel();
+                    a.stop();
                 }
                 return;
             }
@@ -1166,7 +1188,7 @@ fn stop_window(ctx: &egui::Context, active: &mut Active) {
             });
         });
     if stop {
-        active.run.cancel();
+        active.stop();
     }
 }
 

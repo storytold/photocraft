@@ -750,6 +750,24 @@ impl PhotocraftApp {
         self.poll_file_dialog_recovery();
     }
 
+    /// Ends the file dialog in progress unanswered, for an owner that is gone (a stopped script
+    /// run): the service forgets its pick, which closes its panel or chooser, and the action that
+    /// asked never continues. Other file dialogs can open again at once.
+    pub(crate) fn abandon_file_dialog(&mut self) {
+        let Some(pending) = self.file_dialog.take() else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(dialog) = pending.recovery {
+                let ctx = self.ctx().clone();
+                self.framework.dialogs.cancel_by_id(&ctx, dialog);
+                let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+            }
+            self.framework.files().forget(pending.id);
+        }
+        // The web's own dialog can't be closed from here: its late answer finds no one.
+        drop(pending);
+    }
+
     /// Ends the file dialog in progress: its action continues with `picked`, and its errors go to
     /// the status bar. Returns the action's result.
     fn finish_file_dialog(&mut self, picked: Picked) -> Result<Value, String> {

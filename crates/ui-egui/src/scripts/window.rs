@@ -207,11 +207,13 @@ impl StackDialog for ScriptWindow {
         self.pending = None;
     }
 
-    /// The window's controls that take a value, by id, and whether it waits for the user.
+    /// The window's controls that take a value, by id, and whether it waits for the user. A
+    /// password field's text is not listed: its id is, under `hidden`, so it can still be set.
     fn json_fields(&self) -> Option<Value> {
         let mut values = serde_json::Map::new();
-        collect_values(&self.tree, &self.edits, &mut values, 0);
-        Some(json!({ "window": self.window, "waiting": self.live, "values": values }))
+        let mut hidden = Vec::new();
+        collect_values(&self.tree, &self.edits, &mut values, &mut hidden, 0);
+        Some(json!({ "window": self.window, "waiting": self.live, "values": values, "hidden": hidden }))
     }
 
     /// A control's value by its id (`"3"`), as the user setting it would; `click` with a button,
@@ -374,13 +376,18 @@ fn find_flag(n: &Value, flag: &str, depth: usize) -> Option<u32> {
     n["children"].as_array()?.iter().find_map(|c| find_flag(c, flag, depth + 1))
 }
 
-/// The values of the controls that take one, by id, with the user's edits.
-fn collect_values(n: &Value, edits: &BTreeMap<u32, Value>, out: &mut serde_json::Map<String, Value>, depth: usize) {
+/// The values of the controls that take one, by id, with the user's edits; the ids of password
+/// fields go to `hidden` instead, as their text is not shown.
+fn collect_values(n: &Value, edits: &BTreeMap<u32, Value>, out: &mut serde_json::Map<String, Value>, hidden: &mut Vec<u32>, depth: usize) {
     if depth > MAX_DRAW_DEPTH {
         return;
     }
     if let Some(id) = id_of(n) {
         let own = match n["type"].as_str() {
+            Some("edittext") if n["noecho"] == true => {
+                hidden.push(id);
+                None
+            }
             Some("edittext") => Some(n["text"].clone()),
             Some("checkbox" | "radiobutton" | "slider") => Some(n["value"].clone()),
             Some("dropdownlist" | "listbox") => Some(n["selection"].clone()),
@@ -391,7 +398,7 @@ fn collect_values(n: &Value, edits: &BTreeMap<u32, Value>, out: &mut serde_json:
         }
     }
     for c in n["children"].as_array().into_iter().flatten() {
-        collect_values(c, edits, out, depth + 1);
+        collect_values(c, edits, out, hidden, depth + 1);
     }
 }
 
@@ -785,5 +792,24 @@ mod tests {
         let values = &w.json_fields().unwrap()["values"];
         assert_eq!((&values["1"], &values["2"], &values["6"]), (&json!("a"), &json!(true), &json!(0)));
         assert!(values.get("7").is_none(), "a button has no value");
+    }
+
+    /// What was typed into a password field is not listed, neither the script's text nor the
+    /// user's; the field is named as hidden, and can still be set.
+    #[test]
+    fn a_password_fields_text_is_not_listed() {
+        let ctx = egui::Context::default();
+        let tree = json!({"id": 0, "type": "window", "text": "Sign in", "children": [
+            {"id": 1, "type": "edittext", "text": "user"},
+            {"id": 2, "type": "edittext", "text": "hunter2", "noecho": true}
+        ]});
+        let mut w = ScriptWindow::new(1, 0, "Script: t".into(), tree);
+        w.set_json_field(&ctx, "2", json!("typed secret")).unwrap();
+        let fields = w.json_fields().unwrap();
+        assert_eq!(fields["values"]["1"], json!("user"));
+        assert!(fields["values"].get("2").is_none(), "{fields}");
+        assert_eq!(fields["hidden"], json!([2]));
+        let shown = fields.to_string();
+        assert!(!shown.contains("hunter2") && !shown.contains("typed secret"), "{shown}");
     }
 }

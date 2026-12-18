@@ -110,7 +110,15 @@ pub(crate) fn command(ctx: &mut Context, id: &str, params: Value) -> JsResult<Va
 /// return the user's answer, waited for in the host call.
 pub(crate) fn modal_value(ctx: &mut Context, kind: ModalKind, args: Value) -> JsResult<Value> {
     checkpoint(ctx)?;
-    count(ctx, 0)?;
+    if kind == ModalKind::Window {
+        // A ScriptUI dialog sends its whole window with each of its events, as a palette's
+        // update does: counted against the same bound.
+        let bytes = args.get("window").map_or(0, |w| w.to_string().len());
+        let counted = shared(ctx)?.borrow_mut().bounds.window(bytes);
+        counted.map_err(|m| stop(ctx, Stop::Fault(m)))?;
+    } else {
+        count(ctx, 0)?;
+    }
     let s = shared(ctx)?;
     // Time at an open dialog is not the script's: stop the budget while the host waits.
     s.borrow_mut().budget.pause();

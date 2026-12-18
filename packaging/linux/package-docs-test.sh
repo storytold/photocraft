@@ -188,5 +188,9 @@ for index, arg in enumerate(args[:-1]):
     assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1" in entry, entry
     assert not (native / "share/applications/ai.storyteller.photocraft.desktop").exists()
     assert (native / "bin/photocraft-nightly").is_file()
+    # The script host sits beside the app it is started from, not at the stable package's path.
+    assert (native / "lib/photocraft-nightly/photocraft-script-host").is_file()
+    assert not (native / "bin/photocraft-script-host").exists()
+    assert "/usr/bin/photocraft-script-host" not in (target / "linux-package/nfpm.yaml").read_text()
     print("PASS: Nightly native package desktop launches the isolated nightly executable")
 PY

@@ -13,6 +13,10 @@ mkdir -p "$work"
 cp -R "$source_tree" "$stage"
 mkdir "$stage/bin/.photocraft-nightly"
 mv "$stage/bin/photocraft" "$stage/bin/.photocraft-nightly/photocraft"
+# The app starts its script host from next to its own executable.
+if [[ -e "$stage/bin/photocraft-script-host" ]]; then
+  mv "$stage/bin/photocraft-script-host" "$stage/bin/.photocraft-nightly/photocraft-script-host"
+fi
 cp "$here/nightly-arch-launch.sh" "$stage/bin/photocraft"
 chmod 755 "$stage/bin/photocraft"
 tar -C "$work" -czf "$destination/$basename.tar.gz" "$basename"

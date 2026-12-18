@@ -8,9 +8,9 @@ pub const MAX_CALLS: usize = 1 << 19;
 /// latest lines, but every line is sent and handled, so their total is bounded here.
 pub const MAX_OUTPUT_BYTES: usize = 32 << 20;
 
-/// Most bytes of ScriptUI window updates one run may send. Each update carries a whole window,
-/// and a palette that shows progress sends one per step, so these are bounded apart from the
-/// output lines.
+/// Most bytes of ScriptUI window updates one run may send. Each update carries a whole window:
+/// a palette that shows progress sends one per step, and a dialog one at each of its events, so
+/// these are bounded apart from the output lines.
 pub const MAX_WINDOW_BYTES: usize = 256 << 20;
 
 /// The calls and output a run has made so far.

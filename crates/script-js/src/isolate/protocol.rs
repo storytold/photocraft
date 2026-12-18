@@ -356,7 +356,9 @@ pub fn check_dialog_args(kind: DialogKind, args: &Value) -> Result<(), String> {
 const MAX_WINDOW_NODES: usize = crate::scriptui::MAX_ELEMENTS;
 
 /// A window's controls: an object tree of at most [`MAX_WINDOW_NODES`] controls, nested at most
-/// [`crate::scriptui::MAX_DEPTH`] deep, each with a 32-bit `id` and a `type`. Checked
+/// [`crate::scriptui::MAX_DEPTH`] deep, each with a 32-bit `id` and a `type`, whose lists hold
+/// at most [`crate::scriptui::MAX_ITEMS`] items each and
+/// [`crate::scriptui::MAX_TOTAL_ITEMS`] in all. Checked
 /// iteratively, so a hostile host cannot overflow the app's stack.
 ///
 /// # Errors
@@ -364,6 +366,7 @@ const MAX_WINDOW_NODES: usize = crate::scriptui::MAX_ELEMENTS;
 pub fn check_window(window: &Value) -> Result<(), String> {
     let mut stack = vec![(window, 0usize)];
     let mut nodes = 0usize;
+    let mut items = 0usize;
     while let Some((node, depth)) = stack.pop() {
         nodes += 1;
         if nodes > MAX_WINDOW_NODES {
@@ -376,6 +379,16 @@ pub fn check_window(window: &Value) -> Result<(), String> {
         // The interface draws a control only when its id fits in 32 bits, as the window's must.
         if m.get("id").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()).is_none() || !m.get("type").is_some_and(Value::is_string) {
             return Err("a window control without a 32-bit id or a type".into());
+        }
+        if let Some(list) = m.get("items") {
+            let Value::Array(list) = list else { return Err("window list items that are not a list".into()) };
+            if list.len() > crate::scriptui::MAX_ITEMS {
+                return Err(format!("a window list with more than {} items", crate::scriptui::MAX_ITEMS));
+            }
+            items += list.len();
+            if items > crate::scriptui::MAX_TOTAL_ITEMS {
+                return Err(format!("a window with more than {} list items in all", crate::scriptui::MAX_TOTAL_ITEMS));
+            }
         }
         if let Some(kids) = m.get("children") {
             let Value::Array(kids) = kids else { return Err("window children that are not a list".into()) };
@@ -452,6 +465,22 @@ mod tests {
             let shown = args.to_string();
             assert!(check_dialog_args(DialogKind::Alert, &args).is_err(), "{}", cut(&shown, 80));
         }
+    }
+
+    /// A window's lists are held to the host's item limits: each one, and all of them together.
+    #[test]
+    fn a_window_past_the_list_item_limits_is_refused() {
+        use crate::scriptui::{MAX_ITEMS, MAX_TOTAL_ITEMS};
+        let list = |id: usize, n: usize| json!({"id": id, "type": "listbox", "items": vec![Value::Null; n]});
+        let window = |lists: Vec<Value>| json!({"id": 0, "type": "window", "children": lists});
+        assert!(check_window(&window(vec![list(1, MAX_ITEMS)])).is_ok(), "a full list is fine");
+        let one = check_window(&window(vec![list(1, MAX_ITEMS + 1)])).unwrap_err();
+        assert!(one.contains("items"), "{one}");
+        let full = MAX_TOTAL_ITEMS / MAX_ITEMS;
+        assert!(check_window(&window((1..=full).map(|i| list(i, MAX_ITEMS)).collect())).is_ok(), "every item a run may have");
+        let all = check_window(&window((1..=full + 1).map(|i| list(i, MAX_ITEMS)).collect())).unwrap_err();
+        assert!(all.contains("in all"), "{all}");
+        assert!(check_window(&json!({"id": 0, "type": "listbox", "items": 3})).is_err(), "items that are not a list");
     }
 
     /// A file picker's arguments are exactly what the script globals send for its kind.

@@ -271,6 +271,27 @@ fn a_runs_commands_wait_while_another_dialog_is_open() {
     assert_eq!(layer_names(&app), ["later"]);
 }
 
+/// A run stopped while another of the app's dialogs is open ends at once, though that dialog
+/// still holds its commands back: its palette goes with it.
+#[test]
+fn a_stopped_run_ends_under_another_dialog_and_its_palette_goes() {
+    let log = Log::default();
+    let palette = json!({"id": 3, "type": "window", "style": "palette", "text": "Progress", "children": []});
+    let mut app = app(vec![vec![Act::Emit(ScriptEvent::Window { id: 3, window: Some(palette) }), Act::Spin]], &log);
+    start_named(&mut app, "batch.jsx");
+    let ctx = egui::Context::default();
+    tick(&mut app, &ctx);
+    assert!(app.scripts.run.as_ref().is_some_and(|a| a.palettes.contains_key(&3)), "the palette shows");
+    let other = app.framework.dialogs.open(StandardPrompt::custom("Busy").button(PromptChoice::Proceed, "OK"));
+    tick(&mut app, &ctx);
+    assert!(app.scripts.running(), "held under the dialog");
+    app.scripts.run.as_mut().unwrap().stop();
+    tick(&mut app, &ctx);
+    assert!(!app.scripts.running(), "the stopped run ended under the dialog, its palette with it");
+    assert!(app.ui.status.contains("cancelled"), "{}", app.ui.status);
+    assert!(app.framework.dialogs.stack().ids().any(|d| d == other), "the other dialog stays");
+}
+
 /// A script's dialog always says that a script opened it, and which: a title the script gives
 /// can't make it pass for one of the app's own.
 #[test]
@@ -664,10 +685,16 @@ fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
     assert!(!h.state().scripts.running());
     let ended = h.state().ui.status.clone();
     assert!(ended.contains("cancelled"), "{ended}");
+    // Its picker closed with it, so other file dialogs can open again.
+    assert_eq!(held.open(), 0, "the stopped run's picker is closed");
+    assert!(!h.state().file_dialog_open());
     held.answer(Picked::Failed("the disk went away".into()));
     h.run_steps(4);
     assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
     assert!(log.answers.borrow().is_empty());
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.browse", json!({})).unwrap();
+    assert_eq!(held.open(), 1, "another file dialog opens");
 }
 
 /// The system's file dialog can hold the whole window, so its Stop window can't be clicked: a
