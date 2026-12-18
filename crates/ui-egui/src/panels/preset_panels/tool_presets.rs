@@ -182,9 +182,7 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
 /// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
-    if select(app, name) {
-        app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
-    }
+    select_row(app, name);
 }
 
 /// Apply a tool preset through the same command as the control channel.
@@ -194,7 +192,9 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
 
 /// Apply a picker or browser row key, including its encoded occurrence.
 pub(crate) fn select_row(app: &mut PhotocraftApp, key: &str) {
-    if run(app, "tool.presets.select", row_params(key)).is_some() {
+    let mut params = row_params(key);
+    params["deferBrush"] = json!(true);
+    if run(app, "tool.presets.select", params).is_some() {
         remember_selection(app, key);
     }
 }
@@ -213,7 +213,10 @@ pub(crate) fn select_for_action(app: &mut PhotocraftApp, mut params: Value, defe
 
 fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer_brush_to_next_step: bool) -> photocraft_engine::Result<Value> {
     let preset = params["preset"].as_str().and_then(|name| {
-        let occurrence = params["occurrence"].as_u64().unwrap_or(0) as usize;
+        let occurrence = match params.get("occurrence") {
+            None | Some(Value::Null) => 0,
+            Some(value) => usize::try_from(value.as_u64()?).ok()?,
+        };
         photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, name, occurrence)
             .map(|index| &app.session.presets().tool_presets[index])
     });
