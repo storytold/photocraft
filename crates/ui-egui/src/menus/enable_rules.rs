@@ -129,7 +129,12 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     let Some(l) = active else { return false };
-    if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
+    if crate::doc_props_ui::is_background(doc, l)
+        && background_blocks(id, doc.selection.is_some())
+        // On a lone Background that is the base of a clip group, Merge Layers runs Merge
+        // Clipping Mask, so the Background rule must not grey it (#12427 review).
+        && !(id == "layer.mergeLayers" && photocraft_engine::layer_multi_cmds::merges_clipping_mask(doc, l.id))
+    {
         return true;
     }
     kind_blocks(id, l)
@@ -755,6 +760,24 @@ mod merge_layers_selection_tests {
         s.execute("layer.new.layer", json!({})).unwrap();
         let app = crate::PhotocraftApp::new(s, crate::Services::default());
         assert!(!disabled(&app, "layer.mergeLayers"), "a single layer merges down onto the layer below");
+    }
+
+    /// The layer above the Background can be clipped onto it: then Ctrl+E on the Background
+    /// alone runs Merge Clipping Mask and stays enabled, despite the Background rule.
+    #[test]
+    fn a_background_that_is_a_clip_base_keeps_merge_layers_enabled() {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({"name": "R1"})).unwrap();
+        s.execute("layer.createClippingMask", json!({})).unwrap();
+        s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+        let mut app = crate::PhotocraftApp::new(s, crate::Services::default());
+        assert!(!disabled(&app, "layer.mergeLayers"), "the Background as a clip base merges the clipped layers");
+        app.session.execute("layer.mergeLayers", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layers.len(), 1, "Merge Clipping Mask merged the clipped layer into the Background");
+        assert_eq!(st.history.undo_label(), Some("Merge Clipping Mask"), "the history step names the command it ran");
     }
 
     /// With only the Background selected (whether alone or in a multi-layer document), Merge Layers
