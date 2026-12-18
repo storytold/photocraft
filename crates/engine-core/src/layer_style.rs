@@ -1152,11 +1152,11 @@ pub(crate) const MAX_STROKES: usize = 10;
 
 /// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
 fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
-    if layer.is_group() {
-        return;
+    let is_group = layer.is_group();
+    if !is_group {
+        layer.effects.psd_raw = None;
     }
-    layer.effects.psd_raw = None;
-    layer.psd_blocks.retain(|(key, _)| !matches!(key, b"lrFX" | b"lmfx"));
+    layer.psd_blocks.retain(|(key, _)| key != b"lrFX" && (is_group || key != b"lmfx"));
 }
 
 /// Applies blending options, effects, and shared light changes in one history step.
@@ -1548,12 +1548,14 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
     }
     s.edit("Delete Effect", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let removed = index < l.effects.items.len();
-        if removed {
+        if index < l.effects.items.len() {
             l.effects.items.remove(index);
-        }
-        if removed && l.effects.items.is_empty() {
-            discard_preserved_style_blocks(l);
+            if l.effects.items.is_empty() {
+                discard_preserved_style_blocks(l);
+            } else {
+                // This legacy block still describes the style before the deletion.
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         }
         Ok(())
     })?;

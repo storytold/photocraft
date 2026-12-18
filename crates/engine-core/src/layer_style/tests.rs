@@ -410,15 +410,24 @@ fn clear_one_effect_by_index() {
     s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     let layer = s.active().unwrap().active_layer.unwrap().0;
+    s.edit("Keep legacy effects", |doc, _| {
+        let layer = doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap();
+        layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
     // Stored in the canonical list order, so the overlay is row 0 and the shadow row 1.
     s.execute("layer.layerStyle.clear", json!({"layer": layer, "effect": 0})).unwrap();
     assert!(matches!(effects(&s)[..], [Effect::DropShadow(_)]));
+    let kept_legacy = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).unwrap().psd_blocks.iter().any(|(key, _)| key == b"lrFX");
+    assert!(!kept_legacy(&s));
     for bad in [json!({"effect": 5}), json!({"effect": -1}), json!({"effect": "x"}), json!({"effect": 0, "layer": u64::MAX})] {
         assert!(s.execute("layer.layerStyle.clear", bad).is_err());
     }
     assert_eq!(effects(&s).len(), 1, "bad params change nothing");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s).len(), 2);
+    assert!(kept_legacy(&s));
 }
 
 #[test]
