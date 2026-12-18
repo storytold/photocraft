@@ -456,6 +456,7 @@ fn interior_effects() -> Vec<(&'static str, Vec<Effect>)> {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     });
     let Effect::DropShadow(mut drop) = Effect::default_drop_shadow() else { unreachable!() };
     drop.distance = 4.0;
@@ -992,6 +993,7 @@ fn shapeless_effects_match_the_cpu() {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     let cases: Vec<(&str, Vec<Effect>)> = vec![
@@ -1432,6 +1434,7 @@ fn hidden_effects() -> Vec<(&'static str, Effect)> {
             position,
             paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
             overprint: false,
+            fill: Default::default(),
         })
     };
     vec![

@@ -321,7 +321,7 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     let bounds = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        crate::damage::align_bounds(l, doc.bounds(), doc.pixel_format().sample)
+        crate::damage::align_bounds(l, doc, doc.pixel_format().sample)
             .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
     };
     // A placement that moves nothing is still refused for a locked layer, as a move is.
@@ -704,7 +704,7 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             }
             g.children.iter_mut().for_each(|c| shift_shown(doc, c, dx, dy, wrap));
         }
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
@@ -738,7 +738,7 @@ fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {
         return false;
     }
     match &l.content {
-        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) => true,
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => true,
         LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().all(|c| subtree_wraps_only(c, depth + 1)),
         LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) => false,
     }
@@ -756,7 +756,7 @@ fn move_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32, wrap: Option<p
 /// delta. Type, shapes and smart objects keep the raw delta, so their masks do too.
 pub(crate) fn wraps_linked_masks(content: &LayerContent) -> bool {
     match content {
-        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) => true,
+        LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => true,
         LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().all(|c| subtree_wraps_only(c, 0)),
         _ => false,
     }

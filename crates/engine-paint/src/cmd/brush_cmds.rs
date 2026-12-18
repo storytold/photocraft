@@ -27,7 +27,6 @@ use serde_json::{Value, json};
 
 pub use crate::brush_defs::{MAX_DEFINED_TIP, MAX_TIP};
 use crate::brush_defs::{sampled_brush, sampled_paint, validate_brush};
-use crate::brush_preset_cmds::preserve_selection;
 use crate::cmd::has_paintable;
 use crate::commands::{CommandSpec, is_mask_target, paint_surface};
 use crate::preset_store::forget_deleted_preset;
@@ -671,6 +670,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
     let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
+    // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
+    // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
+    // the Brush keep the stored check, which their panel shows.
+    if brush.pressure_opacity && !brush.erase {
+        brush.transfer.enabled = true;
+    }
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -777,7 +782,14 @@ pub(crate) fn pencil_shape(mut brush: BrushSettings, p: &Value) -> Result<BrushS
     }
     brush.aliased = true;
     if num(p, "hardness").is_none() {
+        // The tip's Hardness still drops a few rim pixels in 8-bit RGB (#17699).
+        brush.pencil_rim_hardness = Some(brush.hardness);
         brush.hardness = 1.0;
+    }
+    // Erase to History was not measured with a lower hardness and keeps the hard rim, also when
+    // the hardness comes with the command (as the Eraser's options bar sends it).
+    if flag(p, "eraseToHistory", false) {
+        brush.pencil_rim_hardness = Some(1.0);
     }
     if num(p, "flow").is_none() {
         brush.flow = 1.0;
@@ -1670,8 +1682,8 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.delete";
     let name = name_param(p, cmd)?;
-    // With an `occurrence` only that one same-named preset goes (a later duplicate row of the panel);
-    // without it every preset of the name does, as scripts have always had it.
+    // Scripts keep name-only deletion of all case-insensitive matches. The panel supplies an
+    // occurrence so deleting one duplicate row leaves its same-named siblings intact.
     let occurrence = p
         .get("occurrence")
         .filter(|v| !v.is_null())
@@ -1679,15 +1691,17 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let missing = || bad(cmd, format!("no brush preset named `{name}`"));
     let at = match occurrence {
-        Some(n) => Some(s.tools.presets.iter().enumerate().filter(|(_, x)| x.name.eq_ignore_ascii_case(&name)).nth(n).map(|(i, _)| i).ok_or_else(missing)?),
+        Some(n) => {
+            Some(s.tools.presets.iter().enumerate().filter(|(_, preset)| preset.name.eq_ignore_ascii_case(&name)).nth(n).map(|(i, _)| i).ok_or_else(missing)?)
+        }
         None => None,
     };
-    preserve_selection(s, |s| {
+    crate::brush_preset_cmds::preserve_selection(s, |s| {
         let before = s.tools.presets.len();
         let library = std::sync::Arc::make_mut(&mut *s.tools.presets);
         match at {
             Some(i) => drop(library.remove(i)),
-            None => library.retain(|x| !x.name.eq_ignore_ascii_case(&name)),
+            None => library.retain(|preset| !preset.name.eq_ignore_ascii_case(&name)),
         }
         if s.tools.presets.len() == before {
             return Err(missing());
@@ -1717,8 +1731,6 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
-    // Resolve parked rows before a built-in becomes a user preset.
-    let parked = crate::brush_preset_cmds::parked_tool_preset_indices(s);
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
         .filter(|x| x.name.eq_ignore_ascii_case(&name))
@@ -1727,10 +1739,6 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     pr.brush = brush;
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
-    // The update stays in place even if it replaces the tip bitmap.
-    for (tool, index) in parked {
-        crate::brush_preset_cmds::refresh_parked_tool_entry(s, &tool, index);
-    }
     s.brush_presets_changed();
     if s.tools.remembered_preset_entry() != previous_entry {
         s.tools.brush_changed();
@@ -1746,9 +1754,9 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = name_param(p, cmd)?;
     let occurrence = match p.get("occurrence") {
         None | Some(Value::Null) => 0,
-        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
+        Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
     };
-    if s.tools.presets.iter().filter(|x| x.name.eq_ignore_ascii_case(&name)).nth(occurrence).is_none() {
+    if s.tools.presets.iter().filter(|preset| preset.name.eq_ignore_ascii_case(&name)).nth(occurrence).is_none() {
         return Err(bad(cmd, format!("no brush preset named `{name}` at occurrence {occurrence}")));
     }
     s.tools.current_preset = Some(name.clone());
@@ -1914,23 +1922,24 @@ fn define_from_selection_with_renderer_budget(
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
     let name = name_param(p, "brush.defineFromSelection")?;
-    let (mut brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
+    let (brush, tw, th) = sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, render)?;
     // Defining a tip adds a preset, even when its name already exists.
     s.tools.pending_preset_entry = None;
     s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
+    let preset = BrushPreset {
         name: name.clone(),
-        brush: brush.clone(),
+        brush,
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
         captures: PresetCaptures { tool_settings: false, ..Default::default() },
-    });
+    };
+    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow, pressure
+    // toggles and Smoothing, and any locked section, as picking the preset later does (#23118).
+    let current = preset.picked_over(&s.tools.brush);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     s.brush_presets_changed();
-    // The new tip becomes the current brush, but the options bar keeps its Mode, Opacity, Flow and
-    // pressure toggles, as picking the preset later does (#23118).
-    brush.keep_tool_settings(&s.tools.brush);
-    *s.tools.brush = brush;
+    *s.tools.brush = current;
     s.tools.current_preset = Some(name.clone());
     s.tools.brush_changed();
     Ok(json!({ "name": name, "width": tw, "height": th }))
@@ -2176,21 +2185,19 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut b = (*s.tools.brush).clone();
     let mut picked = None;
     let mut picked_color = None;
-    let picked_occurrence = p
-        .get("presetOccurrence")
-        .map(|value| value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`presetOccurrence` must be a non-negative integer")))
-        .transpose()?;
-    if picked_occurrence.is_some() && p.get("preset").and_then(Value::as_str).is_none() {
-        return Err(bad(cmd, "`presetOccurrence` requires `preset`"));
-    }
+    // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
+    let occurrence = match p.get("presetOccurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`presetOccurrence` must be a whole number"))?,
+    };
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
         let preset = s
             .tools
             .presets
             .iter()
-            .filter(|preset| preset.name.eq_ignore_ascii_case(name))
-            .nth(picked_occurrence.unwrap_or_default())
-            .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}` at occurrence {}", picked_occurrence.unwrap_or_default())))?;
+            .filter(|p| p.name.eq_ignore_ascii_case(name))
+            .nth(occurrence)
+            .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
         picked = Some(name.to_string());
@@ -2247,7 +2254,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.pending_preset_entry = None;
     } else if let Some(name) = picked {
         s.tools.current_preset = Some(name);
-        s.tools.current_preset_occurrence = picked_occurrence.unwrap_or_default();
+        s.tools.current_preset_occurrence = occurrence;
         s.tools.pending_preset_entry = None;
         // A preset saved with Include Color brings its colour as the foreground (Photoshop).
         if let Some(c) = picked_color {
@@ -2548,7 +2555,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.delete",
             "Delete Brush Preset",
-            r##"{"name":string,"occurrence":integer? (delete only that zero-based case-insensitive name match; omitted deletes every match)}"##,
+            r##"{"name":string,"occurrence":integer? (delete only that zero-based case-insensitive match; omitted deletes every match)}"##,
             always,
             presets_delete,
             true
@@ -2566,7 +2573,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tools.setBrush",
             "Set Brush",
-            r##"{"preset":name?,"presetOccurrence":integer?=0 (select that zero-based case-insensitive name match; omitted selects the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
+            r##"{"preset":name?,"presetOccurrence":n?=0 (which of the presets named `preset`, 0 the first),"reset":bool?,…BrushSettings fields (camelCase, deep-merged; pose.overrideTiltX/Y:bool; pose.overrideTilt:legacy combined alias; opacity floors at 0.01)}"##,
             always,
             set_brush,
             true
@@ -2748,6 +2755,10 @@ mod eraser_multichannel_tests;
 mod eraser_block_sweep_tests;
 
 #[cfg(test)]
+#[path = "../pencil_rim_hardness_tests.rs"]
+mod pencil_rim_hardness_tests;
+
+#[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
 mod eraser_block_smoothing_tests;
 
@@ -2886,6 +2897,32 @@ mod preset_tool_options_tests {
     }
 
     #[test]
+    fn defining_a_brush_keeps_smoothing_and_locked_sections() {
+        // The review of photocraft#23118's fix: Smoothing and a locked section stay the tool's when the
+        // defined tip becomes the current brush, as when the preset is picked later.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        let mut current = (*s.tools.brush).clone();
+        current.smoothing.amount = 0.4;
+        current.smoothing.pulled_string = true;
+        current.texture.enabled = true;
+        current.locks.texture = true;
+        *s.tools.brush = current.clone();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip is the current brush");
+        assert_eq!(b.smoothing, current.smoothing, "Smoothing stays the tool's");
+        assert_eq!((b.locks.texture, b.texture.enabled), (true, true), "the locked Texture section stays");
+        assert_eq!(b.size, s.tools.presets.iter().find(|p| p.name == "Defined").unwrap().brush.size, "the new tip keeps its own size");
+    }
+
+    #[test]
     fn defining_a_brush_keeps_tool_options_at_once() {
         // photocraft#23118: the defined tip becomes the current brush the moment it is made, and the
         // options bar keeps its Mode, Opacity, Flow and pressure toggles then too.
@@ -2941,6 +2978,3 @@ mod preset_tool_options_tests {
 #[cfg(test)]
 #[path = "../eraser_bitmap_fallback_tests.rs"]
 mod eraser_bitmap_fallback_tests;
-
-#[cfg(test)]
-mod parked_preset_update_tests;

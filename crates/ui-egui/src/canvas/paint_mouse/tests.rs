@@ -383,6 +383,35 @@ fn the_brush_is_a_per_tool_option_that_presets_keep() {
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 5.0 }, Modifiers::NONE);
 }
 
+/// #23765: the Healing Brush's Pen Pressure size is its own, so a tool first picked after it with
+/// untouched dynamics starts with the generic Shape Dynamics; edited dynamics are passed on.
+#[test]
+fn tools_first_picked_after_the_healing_brush_do_not_inherit_its_pen_pressure_size() {
+    let first_tools = [Tool::SpotHealing, Tool::Remove, Tool::PatternStamp, Tool::Blur, Tool::Sharpen, Tool::MixerBrush];
+    for tool in first_tools {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+        app.ui.tool = Tool::Healing;
+        sync_tool_brush(&mut app);
+        assert!(app.session.tools.brush.shape_dynamics.enabled, "the Healing Brush starts at Pen Pressure");
+        app.ui.tool = tool;
+        sync_tool_brush(&mut app);
+        let generic = BrushSettings::default().shape_dynamics;
+        assert_eq!(app.session.tools.brush.shape_dynamics, generic, "{tool:?} starts with the generic dynamics");
+        assert!(!app.session.tools.brush.shape_dynamics.enabled, "{tool:?} starts with Shape Dynamics off");
+    }
+    // Dynamics the user edited are still passed on.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.5;
+    let edited = app.session.tools.brush.shape_dynamics.clone();
+    app.ui.tool = Tool::SpotHealing;
+    sync_tool_brush(&mut app);
+    assert_eq!(app.session.tools.brush.shape_dynamics, edited, "edited dynamics carry over");
+}
+
 /// #10263: the Art History Brush starts at full opacity the first time it is picked, with its own
 /// tip rather than the old tool's (#12631; other tools still take its opacity).
 #[test]
@@ -631,6 +660,28 @@ fn held_tilde_on_the_background_paints_the_background_colour() {
     let st = app.session.active().unwrap();
     let px = st.doc.layer(bg).unwrap().surface().unwrap().rgba((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32);
     assert!(px[1] > 0.9 && px[0] < 0.1 && px[2] < 0.1, "the background green, not the foreground blue: {px:?}");
+}
+
+#[test]
+fn remove_starts_with_pressure_size_off_then_remembers_its_own_choice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = true;
+    assert!(!app.ui.tool_brushes.iter().any(|(tool, _)| *tool == Tool::Remove));
+
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(!app.session.tools.brush.pressure_size);
+    assert_eq!(app.session.tools.brush.size, REMOVE_TOOL_SIZE);
+
+    app.session.tools.brush.pressure_size = true;
+    app.ui.tool = Tool::Healing;
+    sync_tool_brush(&mut app);
+    app.session.tools.brush.pressure_size = false;
+    app.ui.tool = Tool::Remove;
+    sync_tool_brush(&mut app);
+    assert!(app.session.tools.brush.pressure_size, "returning to Remove keeps its own choice");
 }
 
 /// #9014: each tool keeps the preset its brush was picked from, as in Photoshop's Brushes panel:

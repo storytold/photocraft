@@ -375,6 +375,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for key in ["type.fontPreview", "type.favoriteFonts"] {
         tweak(&mut rules, key, |r| r.group("Font Menu"));
     }
+    // PhotoCraft's own spelling row (#8204), after the font menu rows.
+    tweak(&mut rules, "type.checkSpellingAsYouType", |r| {
+        r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
+    });
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
     // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
     // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
@@ -584,7 +588,7 @@ const TYPE_OPTIONS_GROUP: &str = "Type Options";
 pub(super) const TYPE_ENGINE_NOTE: &str = "type.textEngineNote";
 
 /// The Type page's check boxes (#17392): key, the reference application's label, and our own hover text.
-const TYPE_OPTIONS: [(&str, &str, &str); 7] = [
+const TYPE_OPTIONS: [(&str, &str, &str); 8] = [
     ("smartQuotes", "Use Smart Quotes", "Typed straight quotation marks become curly opening and closing marks."),
     ("missingGlyphProtection", "Enable Missing Glyph Protection", "Characters the chosen font has no shape for are drawn with a font that has them."),
     ("showFontNamesInEnglish", "Show Font Names in English", "Fonts made for other scripts are listed by their English name instead of their own."),
@@ -592,6 +596,11 @@ const TYPE_OPTIONS: [(&str, &str, &str); 7] = [
     ("setDefaultFontSizeAutomatically", "Set default font size automatically", "New type starts at a size that suits the document's resolution and the zoom."),
     ("enableGlyphAlternates", "Enable Type layer glyph alternates", "Selecting one character of a type layer offers its other forms in a flyout."),
     ("fillNewTypeLayersWithPlaceholder", "Fill new type layers with placeholder text", "A new type layer starts with sample words you can type over."),
+    (
+        "autoListDetection",
+        "Automatic detection of Bulleted and Numbered lists while typing",
+        "Typing 1., a), * or - and a space at the start of a paragraph turns it into a numbered, lettered or bulleted list item.",
+    ),
 ];
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,

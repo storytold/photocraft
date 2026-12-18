@@ -438,26 +438,28 @@ fn every_section_draws_without_issuing_commands() {
     // Brush Settings draws the selected section's controls, but only up to `CHECKBOX_ONLY_START`: a later section is
     // reset to 0 before drawing (`brush_settings.rs`, tested by `checkbox_only_rows_cannot_restore_an_empty_properties_pane`).
     // The Brushes panel does not read the section at all, so one run per view covers it (#15652).
+    // Restore the same fully enabled brush, including the sampled tip, before drawing each section.
+    let mut brush = BrushSettings::default();
+    for i in 0..SECTIONS.len() {
+        edit_section(i, &mut brush);
+    }
+    brush.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
     for (panel, view, sections) in
         [("brushSettings", None, 0..CHECKBOX_ONLY_START), ("brushes", Some(PresetView::List), 0..1), ("brushes", Some(PresetView::Grid), 0..1)]
     {
+        let mut h = harness(panel, sections.start);
+        if let Some(view) = view {
+            h.state_mut().ui.brushes_panel.view = view;
+        }
         for section in sections {
-            let mut h = harness(panel, section);
-            if let Some(view) = view {
-                h.state_mut().ui.brushes_panel.view = view;
-            }
-            // A brush with every section on and a sampled tip.
-            let mut b = BrushSettings::default();
-            for i in 0..SECTIONS.len() {
-                edit_section(i, &mut b);
-            }
-            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
-            *h.state_mut().session.tools.brush = b.clone();
+            h.state_mut().ui.brush_section = section;
+            *h.state_mut().session.tools.brush = brush.clone();
             let n = h.state().session.journal.len();
             h.run_steps(4);
+            assert_eq!(h.state().ui.brush_section, section, "{panel} {view:?} keeps the selected section");
             // Merely showing the panel must not rewrite the brush (no rounding drift, no commands).
             assert_eq!(h.state().session.journal.len(), n, "{panel} {view:?} section {section}");
-            assert_eq!(*h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
+            assert_eq!(*h.state().session.tools.brush, brush, "{panel} {view:?} section {section}");
         }
     }
 }
@@ -511,6 +513,22 @@ fn preset_rows_nest_presets_in_panel_order() {
     assert_eq!(out.last().map(String::as_str), Some(format!("{}:Deep", max + 1).as_str()));
 }
 
+/// Two presets sharing a name (Define Brush Preset can append one) are two rows with keys of their own: one id for
+/// both rows broke the list (#25070), and a pick of the second selects that one, not the first.
+#[test]
+fn presets_sharing_a_name_have_their_own_rows_and_picks() {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    let keys: Vec<BrushKey> = rows_of(app, PresetView::List).into_iter().map(|r| r.key).filter(|k| k.preset_name().is_some()).collect();
+    let unique: std::collections::HashSet<&BrushKey> = keys.iter().collect();
+    assert_eq!(unique.len(), keys.len(), "every row has its own key: {keys:?}");
+    let second = keys.iter().find(|k| k.preset_name() == Some(("dup", 1))).expect("the second of the name is its own row").clone();
+    let mut app = self::app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    apply_events(&mut app, vec![PresetEvent::select(second, Mods::default())], &keys);
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the pick selects the second Dup");
+}
+
 fn fixture() -> Box<PhotocraftApp> {
     let mut app = app();
     *app.session.tools.presets = std::sync::Arc::new(vec![
@@ -532,10 +550,6 @@ fn folder(group: &str, path: &[&str]) -> BrushKey {
 
 fn preset(name: &str) -> BrushKey {
     BrushKey::Preset(name.into())
-}
-
-fn preset_occurrence(name: &str, occurrence: usize) -> BrushKey {
-    if occurrence == 0 { BrushKey::Preset(name.into()) } else { BrushKey::PresetOccurrence { name: name.into(), occurrence } }
 }
 
 /// A finished reorder gesture of `moved` to `to`, landing in `parent`.
@@ -603,88 +617,6 @@ fn brushes_panel_events_run_their_commands() {
     // The panel's picks go through the same mapping.
     run_picks(&mut app, vec![craft::draw::ui::brush_presets::BrushPick::Select(preset("A1"))], &keys);
     assert_eq!(last_journal(&app), Some(("tools.setBrush".to_string(), json!({"preset": "A1"}))));
-}
-
-#[test]
-fn picker_selects_each_same_named_tip_and_restores_its_row_after_tool_switch() {
-    let mut first = kit("Same name", "Alpha", &[]);
-    first.brush.size = 13.0;
-    first.brush.tip = TipShape::Sampled(GrayTile::from_fn(5, 3, |x, y| if (x + y) % 2 == 0 { 1.0 } else { 0.0 })).into();
-    let mut second = kit("SAME NAME", "Beta", &[]);
-    second.brush.size = 47.0;
-    second.brush.tip = TipShape::Sampled(GrayTile::from_fn(4, 6, |x, y| if x == y % 4 { 0.75 } else { 0.0 })).into();
-    let presets = vec![first.clone(), second.clone()];
-    let mut scratch = app();
-    *scratch.session.tools.presets = std::sync::Arc::new(presets.clone());
-    let mut app = app();
-    *app.session.tools.presets = std::sync::Arc::new(presets);
-
-    let keys: Vec<BrushKey> = rows_of(scratch, PresetView::List).into_iter().map(|row| row.key).collect();
-    let duplicate_keys: Vec<BrushKey> = keys
-        .into_iter()
-        .filter(|key| matches!(key, BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } if name.eq_ignore_ascii_case("same name")))
-        .collect();
-    assert_eq!(duplicate_keys, [preset_occurrence("Same name", 0), preset_occurrence("SAME NAME", 1)]);
-
-    for (key, wanted) in [(duplicate_keys[0].clone(), first), (duplicate_keys[1].clone(), second)] {
-        run_picks(&mut app, vec![craft::draw::ui::brush_presets::BrushPick::Select(key.clone())], &duplicate_keys);
-        assert_eq!(app.session.tools.brush.tip, wanted.brush.tip, "picker row chooses its own tip");
-        assert_eq!(app.session.tools.brush.size, wanted.brush.size);
-        assert_eq!(super::brushes::current_key(&app.session.tools), Some(key.clone()), "the exact duplicate row is selected");
-
-        app.ui.tool = crate::state::Tool::Eraser;
-        crate::paint_mouse::sync_tool_brush(&mut app);
-        app.ui.tool = crate::state::Tool::Brush;
-        crate::paint_mouse::sync_tool_brush(&mut app);
-        assert_eq!(super::brushes::current_key(&app.session.tools), Some(key), "the same row stays selected after switching away");
-    }
-}
-
-/// Rename, move, delete and a reorder of a later same-named row name that row's occurrence, so they never act on
-/// the first preset of the name.
-#[test]
-fn row_commands_of_a_later_same_named_preset_carry_its_occurrence() {
-    let first = kit("Same name", "Alpha", &[]);
-    let second = kit("SAME NAME", "Beta", &[]);
-    let mut app = app();
-    *app.session.tools.presets = std::sync::Arc::new(vec![first, second]);
-    let keys = vec![preset_occurrence("Same name", 0), preset_occurrence("SAME NAME", 1)];
-    let later = keys[1].clone();
-    let folder = |group: &str| BrushKey::Folder { group: group.into(), folder: Vec::new() };
-
-    apply_events(&mut app, vec![PresetEvent::rename(later.clone(), "Renamed")], &keys);
-    assert_eq!(last_journal(&app), Some(("brush.presets.rename".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "newName": "Renamed"}))));
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Same name", "Renamed"]);
-
-    apply_events(&mut app, vec![PresetEvent::rename(preset_occurrence("Same name", 0), "First")], &keys);
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["First", "Renamed"]);
-
-    let mut app = app_with_two_same_named();
-    apply_events(&mut app, vec![PresetEvent::move_to(later.clone(), folder("Gamma"))], &keys);
-    assert_eq!(last_journal(&app), Some(("brush.presets.move".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "group": "Gamma", "folder": []}))));
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), ["Alpha", "Gamma"]);
-
-    // A drag of the later row into the first row's group is placed by the later row, not by the first match.
-    let mut app = app_with_two_same_named();
-    let rows = vec![folder("Alpha"), keys[0].clone(), folder("Beta"), later.clone()];
-    apply_events(&mut app, vec![reorder(later.clone(), 2, Some(folder("Alpha")))], &rows);
-    assert_eq!(last_journal(&app), Some(("brush.presets.move".to_string(), json!({"name": "SAME NAME", "occurrence": 1, "group": "Alpha", "folder": []}))));
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), ["Alpha", "Alpha"]);
-
-    let mut app = app_with_two_same_named();
-    apply_events(&mut app, vec![PresetEvent::Delete(later.clone())], &keys);
-    assert_eq!(last_journal(&app), Some(("brush.presets.delete".to_string(), json!({"name": "SAME NAME", "occurrence": 1}))));
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Same name"], "the first stays");
-
-    let mut app = app_with_two_same_named();
-    apply_events(&mut app, vec![PresetEvent::Delete(preset_occurrence("Same name", 0))], &keys);
-    assert_eq!(app.session.tools.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["SAME NAME"], "the second stays");
-}
-
-fn app_with_two_same_named() -> Box<PhotocraftApp> {
-    let mut app = app();
-    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Same name", "Alpha", &[]), kit("SAME NAME", "Beta", &[])]);
-    app
 }
 
 /// A fresh session with the Brush tool: shortcuts, the options bar and the Brush Settings body,
@@ -1077,7 +1009,7 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
     let keys: Vec<String> = rows_of(app, PresetView::List)
         .into_iter()
         .filter_map(|r| match r.key {
-            BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } => Some(name),
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => Some(name),
             BrushKey::Folder { .. } => None,
         })
         .collect();

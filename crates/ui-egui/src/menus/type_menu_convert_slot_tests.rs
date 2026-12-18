@@ -123,7 +123,13 @@ fn no_document_reads_convert_to_paragraph_greyed() {
 const CONVERT_IDS: [&str; 3] = ["type.convertTextShape", "type.convertToParagraphText", "type.convertToPointText"];
 
 fn listed_convert_ids(a: &PhotocraftApp) -> Vec<String> {
-    crate::prefs_ui::shortcuts::dialog_keymap(a).catalog().iter().map(|def| def.command.id.clone()).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect()
+    crate::prefs_ui::shortcuts::dialog_keymap(a)
+        .catalog()
+        .iter()
+        .filter(|def| crate::prefs_ui::shortcuts::listed_in_dialog(def))
+        .map(|def| def.command.id.clone())
+        .filter(|id| CONVERT_IDS.contains(&id.as_str()))
+        .collect()
 }
 
 /// The Keyboard Shortcuts dialog lists one convert entry, the toggle, while no key is saved on the engine commands; the
@@ -135,7 +141,7 @@ fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
     let runtime: Vec<String> =
         crate::shortcut_dispatch::command_rows(&a).into_iter().map(|def| def.command.id).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect();
     assert!(runtime.contains(&"type.convertToParagraphText".to_owned()) && runtime.contains(&"type.convertToPointText".to_owned()), "{runtime:?}");
-    // The `.kys` imports plan over the draft keymap, not the dialog's list: a set naming either command still binds it.
+    // The startup offer's import plans over the draft keymap, which keeps both.
     let draft: Vec<String> = crate::prefs_ui::shortcuts::draft_keymap(&a)
         .catalog()
         .iter()
@@ -143,6 +149,23 @@ fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
         .filter(|id| CONVERT_IDS.contains(&id.as_str()))
         .collect();
     assert!(draft.contains(&"type.convertToParagraphText".to_owned()) && draft.contains(&"type.convertToPointText".to_owned()), "{draft:?}");
+}
+
+/// A `.kys` set reviewed in the open dialog binds its keys for the engine convert commands the list hides (#25224).
+#[test]
+fn the_dialogs_import_binds_the_hidden_engine_convert_commands() {
+    use craft::keymap::import::kys;
+    let mut a = app(true);
+    crate::prefs_ui::open_shortcuts(&mut a, 0);
+    let set = "<photoshop-keyboard-shortcuts version=\"4\">\
+        <command kind=\"static\" name=\"Convert to Paragraph Text\"><shortcut>Ctrl+Shift+F9</shortcut></command>\
+        <command kind=\"static\" name=\"Convert to Point Text\"><shortcut>Ctrl+Shift+F10</shortcut></command>\
+        </photoshop-keyboard-shortcuts>";
+    // The keymap the dialog's Import reviews the set over.
+    let keymap = &a.prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap;
+    let plan = craft::keymap::plan(&kys::read(set).unwrap(), keymap, &crate::prefs_ui::shortcuts::import_options(&Default::default()));
+    let bound: Vec<&str> = plan.commands.iter().filter(|p| !p.bindings.is_empty()).map(|p| p.command.id.as_str()).collect();
+    assert!(bound.contains(&"type.convertToParagraphText") && bound.contains(&"type.convertToPointText"), "{bound:?} / {:?}", plan.report.unmatched);
 }
 
 /// An empty saved entry (a key another command took over) is no key: the engine convert command stays out of the list.

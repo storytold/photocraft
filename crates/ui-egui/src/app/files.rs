@@ -268,8 +268,9 @@ impl PhotocraftApp {
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
-            self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            return Ok(serde_json::json!({"path": "smart object", "warnings": []}));
+            let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
+            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -281,9 +282,10 @@ impl PhotocraftApp {
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
         let flat = plain_raster(&st.doc).is_some();
-        let ext = st.path.as_deref().and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
+        let source_name = st.path.as_deref().or(st.source_filename.as_deref());
+        let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
-        let holds_ora = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
@@ -293,12 +295,14 @@ impl PhotocraftApp {
                 || (e == "ora" && holds_ora)
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
-        let suggested = match &st.path {
-            Some(p) if mockup_export_loses_editability(&st.doc, p) => std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned(),
+        let suggested = match source_name {
+            Some(p) if st.path.is_some() && mockup_export_loses_editability(&st.doc, p) => {
+                std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned()
+            }
             Some(p) if transparent_jpeg => std::path::Path::new(p).with_extension("png").to_string_lossy().into_owned(),
-            Some(p) if writable => p.clone(),
+            Some(p) if writable => p.to_string(),
             p => {
-                let source = p.as_deref().unwrap_or(&st.doc.name);
+                let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
                     Some("kra" | "krz") => "ora",
@@ -462,7 +466,7 @@ impl PhotocraftApp {
     /// or its own for a document never saved ("Untitled" for one with no name).
     fn own_file_stem(&self) -> Option<String> {
         let st = self.session.active()?;
-        let source = st.path.as_deref().unwrap_or(&st.doc.name);
+        let source = st.path.as_deref().or(st.source_filename.as_deref()).unwrap_or(&st.doc.name);
         let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
         Some(stem.unwrap_or_else(|| "Untitled".into()))
     }
@@ -665,6 +669,9 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
+        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            crate::dialogs::save_all::writes_copy(self, doc);
+        }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
@@ -676,7 +683,7 @@ impl PhotocraftApp {
             self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&st.doc, &path)?;
+        ensure_memory_to_save(&st.doc, &path, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
@@ -873,6 +880,7 @@ impl PhotocraftApp {
         }
         match written {
             Err(e) => {
+                crate::dialogs::save_all::failed(self, doc, &e);
                 self.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &e)]);
                 self.ui.status_error = true;
             }
@@ -954,7 +962,8 @@ impl PhotocraftApp {
             };
         }
         let state = self.session.active().ok_or_else(no_document)?;
-        ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
+        ensure_memory_to_save(&state.doc, &target, &settings)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
         let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
         let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
@@ -997,17 +1006,18 @@ impl PhotocraftApp {
     }
 }
 
-/// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
-/// failed allocation aborts the module and the unsaved document is lost with it. The document
-/// stays open and unchanged, and the message says how to free memory.
 fn mockup_export_loses_editability(doc: &photocraft_engine::doc::Document, path: &str) -> bool {
     photocraft_engine::file_cmds::mockup_export_loses_editability(doc, photocraft_engine::file_cmds::extension(path).as_deref())
 }
 
-pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str) -> Result<(), String> {
+/// Refuses a save that won't fit in memory, before any encoding starts (#10024): on the web a
+/// failed allocation aborts the module and the unsaved document is lost with it. The document
+/// stays open and unchanged, and the message says how to free memory. `settings` are the ones the
+/// save writes with: a TIFF saved without its layers is charged as the flat file it is (#17243).
+pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path: &str, settings: &ExportSettings) -> Result<(), String> {
     let name = file_open::display_name(path);
-    photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), photocraft_io::estimate_export_bytes(doc, path))
-        .map_err(|e| e.to_string())
+    let need = photocraft_io::estimate_export_bytes_with(doc, path, settings.tiff_layers);
+    photocraft_engine::memory_gate::ensure_for_save(&format!("save \u{201c}{name}\u{201d}"), need).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
