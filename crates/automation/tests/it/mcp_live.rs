@@ -200,16 +200,21 @@ async fn agent_folders_names_the_default_agent_folder_of_a_headless_session() {
 }
 
 /// Calls going to the open window: `agent_folders` names the window's folders, its saved ones
-/// with the default for an empty setting, as its agent link opens them.
+/// with the default for an empty setting, as its agent link opens them. The command's roots hold
+/// them, so the window is used.
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_folders_names_the_open_windows_folders() {
     let dir = settings_dir("folders-window");
     let default = dir.join("Agents").join("PhotoCraft");
     let own = dir.join("in");
+    for d in [&default, &own] {
+        std::fs::create_dir_all(d).unwrap();
+    }
     prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": own.to_string_lossy()}));
     let app = fake_app(&dir, "window");
     let mut config = live(&dir, None);
     config.default_folder = Some(default.clone());
+    (config.read_roots, config.write_root) = (vec![dir.clone()], Some(dir.clone()));
     let client = connect(PhotocraftMcp::live(config)).await;
     let a = answer(&call(&client, "agent_folders", json!({})).await);
     assert_eq!(a, json!({"read_folder": shown(&own), "write_folder": shown(&default)}));
@@ -235,6 +240,65 @@ async fn agent_folders_names_the_root_flags_of_a_headless_session() {
     let client = connect(PhotocraftMcp::headless_with_workspace(photocraft_automation::AuthorizedWorkspace::default())).await;
     assert_eq!(answer(&call(&client, "agent_folders", json!({})).await), json!({"read_folder": null, "write_folder": null}));
     client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #26173, AGENTS.md rule 18: the command's roots bound the open window too. It is used only while
+/// its read folder lies inside a read root and its write folder inside the write root; otherwise
+/// the session works headless inside the roots, says why when a tool needs the window, and stays
+/// headless when the folders move back inside.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_is_used_only_inside_the_commands_roots() {
+    let dir = settings_dir("window-roots");
+    let (roots, inner, elsewhere) = (dir.join("roots"), dir.join("roots").join("agents"), dir.join("elsewhere"));
+    for d in [&inner, &elsewhere] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let folders = |read: &Path, write: &Path| {
+        prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": read.to_string_lossy(), "writeRoot": write.to_string_lossy()}));
+    };
+    let config = || {
+        let mut c = live(&dir, None);
+        (c.read_roots, c.write_root) = (vec![roots.clone()], Some(roots.clone()));
+        c
+    };
+    let app = fake_app(&dir, "window");
+
+    // Both folders inside the roots: the window.
+    folders(&inner, &inner);
+    let client = connect(PhotocraftMcp::live(config())).await;
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    assert!(text(&r).contains("window"), "{}", text(&r));
+    // The write folder moves out: headless inside the roots from the next call on.
+    folders(&inner, &elsewhere);
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+    assert_eq!(call(&client, "doc_new", json!({"width": 4, "height": 4})).await.is_error, Some(false));
+    let r = call(&client, "doc_save", json!({"path": "out.png"})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    assert!(roots.join("out.png").is_file(), "saved inside the command's write root");
+    assert!(!elsewhere.join("out.png").exists());
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a["write_folder"], shown(&roots), "{a}");
+    // Back inside: the session stays headless, so documents don't move under the agent.
+    folders(&inner, &inner);
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    client.cancel().await.unwrap();
+
+    // The read folder outside a read root is enough to keep the window out, and so is a folder
+    // that doesn't exist, whose place can't be checked.
+    for (read, write) in [(&elsewhere, &inner), (&roots.join("missing"), &inner)] {
+        folders(read, write);
+        let client = connect(PhotocraftMcp::live(config())).await;
+        let r = call(&client, "ui_inspect", json!({})).await;
+        assert_eq!(r.is_error, Some(true), "{read:?}: {}", text(&r));
+        assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+        client.cancel().await.unwrap();
+    }
+    quit(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
