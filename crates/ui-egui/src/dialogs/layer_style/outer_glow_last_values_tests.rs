@@ -122,20 +122,28 @@ fn the_next_rgb_outer_glow_uses_the_swatch_confirmed_in_another_mode() {
 }
 
 #[test]
-fn unchanged_mode_converted_glow_confirmation_does_not_replace_the_remembered_swatch() {
+fn equivalent_grayscale_glow_swatch_does_not_replace_the_remembered_swatch() {
     let mut app = app_with_layer(32);
     app.run("file.new", json!({"width": 32, "height": 32, "mode": "grayscale"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     let first = open_glow(&mut app);
     let glow = first_of(&app, first, EffectKind::OuterGlow);
-    edit(&mut app, first, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+    edit(&mut app, first, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([1.0, 0.0, 0.0]))));
     let remembered = values(&app, first)["color"].clone();
     confirm(&mut app, first);
 
-    // Confirm the already-applied grayscale effect without edits. Its normalized color differs
-    // from the remembered RGB swatch, but it must not replace that intentional swatch.
-    let unchanged = open_glow(&mut app);
-    confirm(&mut app, unchanged);
+    // These two RGB swatches both display as #4c4c4c once applied to grayscale.
+    let second = open_glow(&mut app);
+    let before = values(&app, second);
+    assert_eq!(before["color"], "#4c4c4c");
+    let glow = first_of(&app, second, EffectKind::OuterGlow);
+    edit(&mut app, second, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 130.0 / 255.0, 0.0]))));
+    assert_ne!(values(&app, second)["color"], remembered);
+    confirm(&mut app, second);
+    let applied = open_glow(&mut app);
+    assert_eq!(values(&app, applied), before, "the two swatches apply the same visible grayscale values");
+    cancel(&mut app, applied);
+
     other_document(&mut app);
     let next = open_glow(&mut app);
     assert_eq!(values(&app, next)["color"], remembered);
