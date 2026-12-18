@@ -217,9 +217,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
-    // A recorded step with both sides is a fixed size, also on an image that already has it.
-    let fixed_size = params.get("width").is_some() && params.get("height").is_some();
     let params = &recorded_pixels(command, params, &app.session.active()?.doc);
+    // A recorded step with both sides, also one resolved to both sides, is a fixed size, also on an image that
+    // already has it.
+    let fixed_size = params.get("width").is_some() && params.get("height").is_some();
     let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
     let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
     // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
