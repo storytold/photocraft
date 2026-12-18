@@ -941,6 +941,24 @@ fn replace_color_params(cmd: &str, p: &Value, default_color: [f32; 4]) -> Result
     Ok((c, fuzz, h, sat, l))
 }
 
+/// Validates replacement params for an `image.adjustments.replaceColor` smart filter: applies the
+/// same smart-object restrictions and colour parsing as a fresh `replaceColor` run.
+pub(crate) fn validate_replace_color_smart(p: &Value) -> Result<()> {
+    const CMD: &str = "image.adjustments.replaceColor";
+    if p.get("labMinimum").is_some() || p.get("labMaximum").is_some() {
+        return Err(bad(CMD, "Lab bounds require a pixel layer, not a smart object"));
+    }
+    if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(bad(CMD, "Localized Color Clusters are not available as a smart filter yet"));
+    }
+    let multi = p.get("points").and_then(Value::as_array).is_some_and(|a| a.len() > 1);
+    let subtracted = p.get("subtractPoints").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    if multi || subtracted {
+        return Err(bad(CMD, "Add/Subtract from Sample are not available as a smart filter yet"));
+    }
+    replace_color_params(CMD, p, [0.0, 0.0, 0.0, 1.0]).map(drop)
+}
+
 fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.adjustments.replaceColor";
     let localized_requested = p.get("localized").and_then(Value::as_bool).unwrap_or(false);

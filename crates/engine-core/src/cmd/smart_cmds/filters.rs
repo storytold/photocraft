@@ -330,7 +330,14 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
 /// read the new ones (a filter we can't read at all is kept as is, so it isn't judged).
 fn validate_replacement(cmd: &str, command: &str, old: &Value, new: &Value, mode: photocraft_doc::ColorMode) -> Result<()> {
     if let Some(kind) = command.strip_prefix("image.adjustments.") {
-        return crate::adjust_params::from_params(kind, new, None, mode).map(drop);
+        return match kind {
+            "shadowsHighlights" | "desaturate" | "equalize" => crate::filters::validate_params(command, new),
+            "replaceColor" => {
+                crate::filters::validate_params(command, new)?;
+                crate::adjust_cmds::validate_replace_color_smart(new)
+            }
+            _ => crate::adjust_params::from_params(kind, new, None, mode).map(drop),
+        };
     }
     // The same range and type checks a fresh run of the filter gets: `params_for` defaults or clamps
     // a bad value (a text `radius`, 5000), which would commit settings other than the ones rendered.

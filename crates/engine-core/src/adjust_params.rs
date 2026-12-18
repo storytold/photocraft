@@ -401,7 +401,10 @@ pub fn to_params(adj: &Adjustment) -> Value {
                 v[*key] = row(r);
             }
             if *monochrome {
+                // Monochrome renders from `rows[0]` as the gray row; `cyan` stays the identity row
+                // so turning Monochrome off later doesn't leave the gray mix behind as the cyan row.
                 v["gray"] = row(&rows[0]);
+                v["cyan"] = row(&photocraft_doc::adjust::CMYK_MIXER_IDENTITY[0]);
             }
             v
         }

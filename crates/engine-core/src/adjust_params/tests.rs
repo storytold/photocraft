@@ -492,6 +492,31 @@ fn monochrome_channel_mixer_keeps_red_as_the_identity_row() {
     assert!(matches!(off, Adjustment::ChannelMixer { matrix, monochrome: false, .. } if matrix[0] == [1.0, 0.0, 0.0, 0.0]));
 }
 
+/// Mirror of `monochrome_channel_mixer_keeps_red_as_the_identity_row` for an imported monochrome
+/// CMYK Channel Mixer: `cyan` stays the identity row in `to_params`, so turning Monochrome off
+/// and removing `gray` restores an identity cyan row instead of leaving the gray mix behind.
+#[test]
+fn monochrome_cmyk_channel_mixer_keeps_cyan_as_the_identity_row() {
+    let imported = Adjustment::ChannelMixer {
+        matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        monochrome: true,
+        cmyk: Some([[0.3, 0.3, 0.3, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0]]),
+    };
+    let mut p = to_params(&imported);
+    assert_eq!(p["gray"], json!([30.0, 30.0, 30.0, 100.0, 0.0]));
+    assert_eq!(p["cyan"], json!([100.0, 0.0, 0.0, 0.0, 0.0]));
+    // Monochrome on in CMYK is still refused as unsupported.
+    assert!(from_params("channelMixer", &p, None, ColorMode::Cmyk).is_err());
+    // Monochrome off with `gray` removed: the cyan row is the identity, not the gray mix.
+    p["monochrome"] = json!(false);
+    p.as_object_mut().unwrap().remove("gray");
+    let off = from_params("channelMixer", &p, None, ColorMode::Cmyk).unwrap();
+    assert!(
+        matches!(off, Adjustment::ChannelMixer { cmyk: Some(rows), monochrome: false, .. } if rows == photocraft_doc::adjust::CMYK_MIXER_IDENTITY),
+        "{off:?}"
+    );
+}
+
 /// #8351: a Gradient Map's Photoshop gradient goes through the params: kept (with the stops
 /// already baked) while unchanged, baked again when edited, dropped by plain stops or null,
 /// and refused when malformed.
