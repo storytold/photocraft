@@ -764,20 +764,28 @@ fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) ->
     // The protected update profile has its own authority to use the metadata
     // it committed. Normal recovery still reads those private entries as legacy.
     let info = if let Some(metadata) = committed_recovery.filter(|info| updated_profile || info.get("update_file").is_none()) {
-        serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(fallback)
+        let info = serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(fallback);
+        if updated_profile && info.update_file.is_none() { detached_recovery_info(info) } else { info }
     } else if let Some(bytes) = read_sidecar_bounded(&sidecar, 1 << 20) {
-        let Some(mut info) = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key) else { return Ok(None) };
+        let Some(info) = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key) else { return Ok(None) };
         if updated_profile {
-            // A legacy sidecar never authorizes attaching a later protected file revision.
-            info.update_file = None;
+            // Only metadata committed with this snapshot can authorize its protected file path.
+            detached_recovery_info(info)
+        } else {
+            info
         }
-        info
     } else if metadata_if_present(&sidecar)?.is_none() {
         fallback()
     } else {
         return Ok(None);
     };
     Ok(Some(RecoveryEntry { info, bundle, committed_manifest }))
+}
+
+fn detached_recovery_info(mut info: RecoveryInfo) -> RecoveryInfo {
+    info.original_path = None;
+    info.update_file = Some(UpdateRecoveryFile::Detached);
+    info
 }
 fn committed_manifest(bundle: &Path, key: &str) -> Result<Option<(crate::Manifest, u64, Hash)>> {
     if key.is_empty() || sanitize(key) != key || !metadata_if_present(bundle)?.is_some_and(|m| m.is_dir()) {
