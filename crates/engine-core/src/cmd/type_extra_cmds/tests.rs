@@ -773,7 +773,7 @@ fn an_edited_type_path_keeps_the_knot_cap() {
     let id = text_layer(&mut s, "Hi");
     let knots: Vec<(f64, f64)> = (0..=MAX_TYPE_PATH_KNOTS).map(|i| (i as f64 * 0.001, 50.0)).collect();
     let mut t = text(&s, id).clone();
-    t.shape = TextShape::Path { path: Subpath::polyline(&knots[..2]), start: 0.0, end: None, flip: false };
+    t.shape = TextShape::Path { path: Subpath::polyline(&knots[..2]), start: 0.0, end: None, flip: false, lower_half: false };
     assert!(set_type_path(&mut t, &Path::new(vec![Subpath::polyline(&knots[..MAX_TYPE_PATH_KNOTS])])).is_ok());
     assert!(set_type_path(&mut t, &Path::new(vec![Subpath::polyline(&knots)])).is_err());
 }
@@ -1021,7 +1021,7 @@ fn path_placement_availability_and_legacy_ranges() {
     assert!(s.execute("type.setPathPlacement", json!({"start": 0})).is_err());
     s.execute("type.detachFromPath", json!({})).unwrap();
     with_text(&mut s, &json!({}), "path", |t, _| {
-        t.shape = TextShape::Path { path: line.clone(), start: -5.0, end: Some(10.0), flip: false };
+        t.shape = TextShape::Path { path: line.clone(), start: -5.0, end: Some(10.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1029,7 +1029,7 @@ fn path_placement_availability_and_legacy_ranges() {
     s.execute("type.setPathPlacement", json!({"end": null})).unwrap();
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: -5.0, end: None, .. }));
     with_text(&mut s, &json!({}), "degenerate", |t, _| {
-        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1039,7 +1039,7 @@ fn path_placement_availability_and_legacy_ranges() {
     with_text(&mut s, &json!({}), "closed", |t, _| {
         let mut path = line.clone();
         path.closed = true;
-        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1048,7 +1048,7 @@ fn path_placement_availability_and_legacy_ranges() {
 
     // Degenerate closed path is rejected on explicit range.
     with_text(&mut s, &json!({}), "degenerate_closed", |t, _| {
-        t.shape = TextShape::Path { path: Subpath::polygon(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: Subpath::polygon(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1058,7 +1058,7 @@ fn path_placement_availability_and_legacy_ranges() {
     with_text(&mut s, &json!({}), "closed_ranges", |t, _| {
         let mut path = line.clone();
         path.closed = true;
-        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1069,7 +1069,7 @@ fn path_placement_availability_and_legacy_ranges() {
 
     // Explicit start on open legacy end:null validated against bounds and canonical normalized.
     with_text(&mut s, &json!({}), "open_start_null_end", |t, _| {
-        t.shape = TextShape::Path { path: line.clone(), start: 10.0, end: Some(50.0), flip: false };
+        t.shape = TextShape::Path { path: line.clone(), start: 10.0, end: Some(50.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1104,7 +1104,7 @@ fn path_placement_noninteger_line_rounding_upward_and_zero_capacity() {
     assert!(f64::from(canonical) <= length, "canonical f32 must never exceed geometry");
 
     with_text(&mut s, &json!({}), "attach", |t, _| {
-        t.shape = TextShape::Path { path: path.clone(), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: path.clone(), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1133,7 +1133,7 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
     let id = text_layer(&mut s, "Path");
     let line100 = Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]);
     with_text(&mut s, &json!({}), "attach", |t, _| {
-        t.shape = TextShape::Path { path: line100, start: 10.0, end: Some(80.0), flip: false };
+        t.shape = TextShape::Path { path: line100, start: 10.0, end: Some(80.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1147,12 +1147,12 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
 
     // Flip-only call must succeed and preserve the stored range.
     let r = s.execute("type.setPathPlacement", json!({"flip": true})).unwrap();
-    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": true}));
+    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": true, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 10.0, end: Some(80.0), flip: true, .. }));
 
     // Flip back without supplying endpoints also succeeds.
     let r = s.execute("type.setPathPlacement", json!({"flip": false})).unwrap();
-    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": false}));
+    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": false, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 10.0, end: Some(80.0), flip: false, .. }));
 
     // Supplying out-of-bounds start or end on the shortened path must be rejected.
@@ -1166,8 +1166,101 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
 
     // Supplying a valid range on the shortened path succeeds and updates the range.
     let r = s.execute("type.setPathPlacement", json!({"start": 5.0, "end": 45.0, "flip": true})).unwrap();
-    assert_eq!(r, json!({"start": 5.0, "end": 45.0, "flip": true}));
+    assert_eq!(r, json!({"start": 5.0, "end": 45.0, "flip": true, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 5.0, end: Some(45.0), flip: true, .. }));
+}
+
+/// A circle of radius `r` about (`cx`, `cy`) as four cubic knots, clockwise on screen from its top.
+fn circle(cx: f64, cy: f64, r: f64) -> Subpath {
+    let k = 0.552_284_749_830_793_4 * r;
+    let knot = |x: f64, y: f64, dx: f64, dy: f64| Knot::smooth(Point::new(x, y), Point::new(x - dx, y - dy), Point::new(x + dx, y + dy));
+    Subpath {
+        closed: true,
+        knots: vec![knot(cx, cy - r, k, 0.0), knot(cx + r, cy, 0.0, k), knot(cx, cy + r, -k, 0.0), knot(cx - r, cy, 0.0, -k)],
+        op: PathOp::Combine,
+    }
+}
+
+/// The document-space centre of each drawn glyph of layer `id`, with the byte its text starts at.
+fn glyph_centres(s: &Session, id: LayerId) -> Vec<(usize, (f64, f64))> {
+    let doc = &s.active().unwrap().doc;
+    let t = text(s, id);
+    let l = layout(doc, t);
+    let warp = photocraft_text::render::layout_deform(&l, t);
+    photocraft_text::render::glyph_outlines(&l, &t.transform, warp.as_ref())
+        .into_iter()
+        .map(|g| {
+            let pts: Vec<[f64; 2]> = g
+                .elements
+                .iter()
+                .filter_map(|e| match e {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(*p),
+                    PathEl::Close => None,
+                })
+                .collect();
+            let n = pts.len().max(1) as f64;
+            let centre = pts.iter().fold((0.0, 0.0), |c, p| (c.0 + p[0] / n, c.1 + p[1] / n));
+            (l.glyph_ranges[g.glyph_index].start, centre)
+        })
+        .collect()
+}
+
+/// #19136: `type.setPathPlacement` with `lowerHalf` puts the second line of type on a closed path
+/// on the lower half, reading left to right on screen, as one undoable step; turning it off puts
+/// it back round the top, and on an open path it changes nothing.
+#[test]
+fn path_placement_lower_half_reads_the_second_line_left_to_right_below() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 400, "depth": 8, "resolution": 72, "background": "white"})).unwrap();
+    let r = s.execute("type.create", json!({"x": 200, "y": 200, "text": "TOP\nBOTTOM", "size": 24, "align": "center", "color": "#000000"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.edit("path", |doc, _| {
+        doc.work_path = Some(Path::new(vec![circle(200.0, 200.0, 120.0)]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("type.attachToPath", json!({"start": 0})).unwrap();
+    assert_eq!(layout(&s.active().unwrap().doc, text(&s, id)).lines.len(), 2);
+    let second = "TOP\n".len();
+    let lines = |s: &Session| {
+        let all = glyph_centres(s, id);
+        let (top, bottom): (Vec<_>, Vec<_>) = all.into_iter().partition(|(byte, _)| *byte < second);
+        (top.into_iter().map(|(_, c)| c).collect::<Vec<_>>(), bottom.into_iter().map(|(_, c)| c).collect::<Vec<_>>())
+    };
+    let (top, bottom) = lines(&s);
+    assert_eq!((top.len(), bottom.len()), (3, 6), "every glyph is drawn");
+    assert!(bottom.iter().all(|c| c.1 < 200.0), "by default the second line runs round the top too: {bottom:?}");
+
+    let r = s.execute("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    assert_eq!(r["lowerHalf"], json!(true));
+    let (top_on, bottom_on) = lines(&s);
+    assert_eq!(top_on, top, "the first line keeps its place");
+    assert_eq!(bottom_on.len(), 6, "every glyph of the second line is drawn");
+    assert!(bottom_on.iter().all(|c| c.1 > 200.0), "the second line is on the lower half: {bottom_on:?}");
+    assert!(bottom_on.windows(2).all(|w| w[0].0 < w[1].0), "and reads left to right on screen: {bottom_on:?}");
+    assert!(top_on.windows(2).all(|w| w[0].0 < w[1].0), "as the first line does on top: {top_on:?}");
+    let middle = (bottom_on[2].0 + bottom_on[3].0) / 2.0;
+    assert!((middle - 200.0).abs() < 12.0, "centred opposite the start: {bottom_on:?}");
+
+    assert!(s.undo());
+    assert_eq!(lines(&s).1, bottom, "one undoable step");
+    assert!(s.redo());
+    s.execute("type.setPathPlacement", json!({"lowerHalf": false})).unwrap();
+    assert_eq!(lines(&s).1, bottom, "turned off, the second line follows the first again");
+    assert!(s.execute("type.setPathPlacement", json!({"lowerHalf": 1})).is_err());
+
+    // An open path has no lower half to use.
+    with_text(&mut s, &json!({}), "open", |t, _| {
+        if let TextShape::Path { path, .. } = &mut t.shape {
+            path.closed = false;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let open = lines(&s);
+    let r = s.execute("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    assert_eq!(lines(&s), open);
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("open path")), "the result says it has no effect: {r}");
 }
 
 /// The missing font of a layer with no characters is its one zero-length run: Replace needs the range `(0, 0)` to

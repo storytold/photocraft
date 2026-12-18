@@ -41,6 +41,8 @@ pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choi
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+/// The Radius Round Corners' dialog opens at, in px.
+const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -48,6 +50,17 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+
+/// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
+/// range's 1 px minimum the first preview would show almost no rounding (#9820).
+fn round_corners_default(command: &str, p: &mut Param) {
+    if command == "shape.roundCorners"
+        && p.key == "radius"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = ROUND_CORNERS_RADIUS;
+    }
+}
 
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
@@ -269,6 +282,8 @@ pub const PREVIEWED: &[&str] = &[
     "edit.convertToProfile",
     // Previewed from the session's history (`canvas::filter_preview`), at full size (#8230).
     "edit.fade",
+    // Layer › Round Corners… (#9820): the rounded path, rendered at full size like Warp Text.
+    "shape.roundCorners",
 ];
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
@@ -505,6 +520,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            round_corners_default(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -2145,9 +2161,16 @@ pub(crate) fn preview_document_for_target(
 ) -> Option<Document> {
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
-    let (run_k, reduce_k) = if command == "type.warpText" { (1, k) } else { (k, 1) };
+    // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
+    let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
     let mut p = params.clone();
+    // Round Corners' preview names the layers OK rounds (`layers`, set by the canvas preview).
+    let round_corner_layers: Option<Vec<u64>> = if command == "shape.roundCorners" && p.get("layer").is_none_or(Value::is_null) {
+        p.as_object_mut().and_then(|o| o.remove("layers")).and_then(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()))
+    } else {
+        None
+    };
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -2193,6 +2216,16 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    if let Some(ids) = round_corner_layers {
+        // The session above selects the active layer alone: select the layers OK sees, so the one run below
+        // refuses (a locked layer among them) or rounds all of them, as OK does. The active layer stays
+        // selected, whatever its kind, or restoring would collapse the selection to it alone.
+        let mut ids: Vec<photocraft_doc::LayerId> = ids.into_iter().map(photocraft_doc::LayerId).collect();
+        if let Some(id) = active.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+        s.restore_layer_selection(active, &ids, active).ok()?;
+    }
     s.execute(command, p).ok()?;
     let result = &s.active()?.doc;
     // Calculations ran as its New Document result: show that channel's values as grey (#14530).
