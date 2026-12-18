@@ -219,6 +219,10 @@ impl PhotocraftApp {
     }
 
     fn run_command_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        if id == "file.scripts.browse" {
+            let ctx = self.ctx().clone();
+            crate::tool_memory::persist_accepted_profiles(self, &ctx);
+        }
         // View › Snap To belongs to the document active now, also between commands of one batch
         // with no frame in between, so a document this command creates starts with its targets (#19610).
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
@@ -229,6 +233,9 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if id == "tools.swapColors" && r.is_ok() {
+            crate::tool_memory::colors_swapped(self);
+        }
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }

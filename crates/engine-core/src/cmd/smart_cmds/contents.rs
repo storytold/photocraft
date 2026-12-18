@@ -543,12 +543,28 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
+    let opened_size = child.size;
     let index = s.add_document(child, None);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
-    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id });
+    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
     Ok(json!({"document": index, "parentLayer": id.0}))
+}
+
+/// The source box the parent currently places. A PSD's stored size already defines that
+/// box, so fit the saved child directly to it. For native contents only the manifest is
+/// needed, and a link's recorded size avoids rereading a file that may have changed.
+fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::Size) -> Option<[f64; 4]> {
+    if let Some(frame) = placed_frame(sm) {
+        return Some(frame);
+    }
+    let size = match &sm.source {
+        SmartSource::Linked { .. } => sm.source_size.unwrap_or(opened_size),
+        SmartSource::Embedded { bytes, .. } if photocraft_format::is_pcraft(bytes) => photocraft_format::read_manifest(bytes).ok()?.document.size,
+        SmartSource::Embedded { .. } => return source_box(doc, sm),
+    };
+    Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
 }
 
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
@@ -568,11 +584,18 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
         }
+        let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
         let mut warnings = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
-            restate_psd_placement(doc, id)?;
+            let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
+                && !already_fitted(&m)
+                && m.inverse().is_some()
+            {
+                compose_fit(sm, &m, None, new);
+            }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
                 SmartSource::Linked { .. } => child.name.as_str(),

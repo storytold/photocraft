@@ -238,13 +238,19 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
     if crate::option_cells::action(ui, Label::from(tl!("Clear All")), IconId::new("eraser"), !doc.notes.is_empty(), compact).clicked() {
         note_alerts::ask_clear_notes(app);
     }
-    let shown = panel_docking::is_shown(app, "notes");
+    let shown = notes_toggle_pressed(app);
     let toggle = ToggleButton::new(Label::from(tl!("Show or hide the Notes panel")), Bind::given(shown)).icon(IconId::new("note")).icon_only().show(ui);
     if toggle.response.clicked()
         && let Err(error) = panel_docking::show_panel(app, "notes", None)
     {
         report(app, error);
     }
+}
+
+/// Whether the Notes toggle reads pressed: the panel is visible, not merely in the layout. In a column collapsed to icons
+/// that means its flyout is open, as the Window menu row has it.
+pub(super) fn notes_toggle_pressed(app: &PhotocraftApp) -> bool {
+    panel_docking::is_checked(app, "notes")
 }
 
 fn sampler(app: &mut PhotocraftApp, ui: &mut egui::Ui) {

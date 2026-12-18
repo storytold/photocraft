@@ -76,6 +76,27 @@ pub(crate) struct OpenBatch {
     base: usize,
     /// The `seq` of every member whose document is in place.
     opened: Vec<usize>,
+    /// Failure messages of members that did not open, in the order they failed: shown as one
+    /// grouped alert when the set is done, not one modal per file (#23908).
+    failures: Vec<String>,
+}
+
+/// A file whose background open was refused at the job limit, waiting for a slot: started by
+/// [`PhotocraftApp::drain_pending_opens`] as running jobs end, in the order given (#23908).
+#[derive(Clone, Debug)]
+pub(crate) struct PendingOpen {
+    pub(crate) path: String,
+    pub(crate) order: Option<OpenOrder>,
+}
+
+/// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
+/// a queued batch open waits on instead of failing (#23908).
+const TOO_MANY_JOBS: &str = "too many background jobs";
+
+/// Whether `error` is the engine's background-job-limit refusal.
+pub(crate) fn is_job_limit_error(error: &str) -> bool {
+    // The refusal starts the message: a path-prefixed read error naming such a file is not it.
+    error.starts_with(TOO_MANY_JOBS)
 }
 
 /// A file being placed in the background (File › Place, or a file dropped on the canvas): Free
@@ -176,6 +197,9 @@ pub struct JobsUi {
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
+    /// Batch file opens refused at the background job limit, in the order given: started as
+    /// running jobs end instead of failing (#23908).
+    pub(crate) pending_opens: std::collections::VecDeque<PendingOpen>,
     /// The id of the next set.
     next_batch: u64,
     /// Identity of the next per-file failure alert (never a document/save identity).
@@ -396,8 +420,16 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
     id
+}
+
+/// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
+/// False when the set is no longer tracked (its alert has already shown or needs none).
+pub(crate) fn note_batch_failure(app: &mut PhotocraftApp, order: OpenOrder, msg: String) -> bool {
+    let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == order.batch) else { return false };
+    batch.failures.push(msg);
+    true
 }
 
 /// A member of a set opened at once (not in the background): its document is in place at the
@@ -410,12 +442,20 @@ pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
 }
 
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
-/// their prompt (memory, profile or damage), or waiting for a prompt to clear.
+/// their prompt (memory, profile or damage), waiting for a prompt to clear, or queued behind the
+/// background job limit. A finished set's failures show as one grouped alert, not one modal per
+/// file (#23908).
 pub(crate) fn end_batch(app: &mut PhotocraftApp) {
     let waiting: Vec<u64> =
         app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
-    let JobsUi { opens, batches, .. } = &mut app.jobs;
-    batches.retain(|b| opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id));
+    let queued: Vec<u64> = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch)).collect();
+    let (keep, done): (Vec<OpenBatch>, Vec<OpenBatch>) = std::mem::take(&mut app.jobs.batches)
+        .into_iter()
+        .partition(|b| app.jobs.opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id) || queued.contains(&b.id));
+    app.jobs.batches = keep;
+    for batch in done {
+        app.show_open_failure_alerts(batch.failures);
+    }
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
@@ -619,6 +659,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
+    // Jobs that just ended freed slots: queued batch opens start now (#23908).
+    app.drain_pending_opens();
     app.poll_os_clipboard_export(ctx);
     // A focused open tab that ended (or was cancelled elsewhere) gives way to the documents.
     if app.jobs.focus.is_some_and(|j| !app.jobs.opens.iter().any(|o| o.job == j)) {
@@ -654,6 +696,11 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// unapplied on an otherwise idle event loop (notably Wayland): its document would remain locked,
 /// making Undo and Redo appear unavailable.
 pub fn keep_polling(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    if !app.jobs.pending_opens.is_empty() {
+        // Queued opens wait for a free job slot; keep checking while they wait (#23908).
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return true;
+    }
     if !app.session.has_jobs() {
         // A clip converting for the OS clipboard, started after `tick` (an inline Cut), would
         // otherwise wait for the next input to be handed over.
@@ -798,14 +845,14 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         match e.outcome {
             JobOutcome::Done(v) => {
                 if let Err(err) = finish_open_tab_with(app, &tab, &v, kept) {
-                    app.open_failed(source, &err);
+                    app.open_failed_in_batch(source, &err, tab.order);
                 }
             }
             JobOutcome::Failed(err) => {
                 // A template's worker name is Untitled-N, while its alert names the read source.
                 let reason =
                     if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
-                app.open_failed(source, reason);
+                app.open_failed_in_batch(source, reason, tab.order);
             }
             JobOutcome::Cancelled => {
                 app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
@@ -999,6 +1046,20 @@ pub(crate) fn after_open(
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
     app.session.set_active(index);
+    // A browser or host-opened byte document has no filesystem path, but its admitted source
+    // filename still guides Save/Save As. Keep this transient and out of document/history data.
+    let source_filename = std::path::Path::new(name)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| std::path::Path::new(name).extension().is_some_and(|ext| !ext.is_empty()));
+    if path.is_none()
+        && !photocraft_engine::file_cmds::is_template(name)
+        && let Some(source_filename) = source_filename
+        && let Some(st) = app.session.document_mut(document)
+        && !st.source_read_only
+    {
+        st.source_filename = Some(source_filename);
+    }
     if let Some(p) = path {
         app.opened_from(p);
     }

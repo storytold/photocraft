@@ -709,8 +709,12 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     }
     if extends {
         drop_fill_caches(&mut doc.layers);
+        // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+    } else {
+        // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes);
     }
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     Ok(())
 }
 
@@ -1893,6 +1897,10 @@ mod crop_indexed_palette_tests;
 #[cfg(test)]
 #[path = "crop_bitmap_turn_tests.rs"]
 mod crop_bitmap_turn_tests;
+
+#[cfg(test)]
+#[path = "crop_imported_shape_cache_tests.rs"]
+mod crop_imported_shape_cache_tests;
 
 #[cfg(test)]
 #[path = "image_size_layer_edge_tests.rs"]
