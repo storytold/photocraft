@@ -6,7 +6,7 @@
 
 use craft::behavior::{Anchor9, PixelSize};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
     TypedSide,
@@ -401,6 +401,7 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
 /// the first as a percentage of rounded pixels. Keep the original input while it
 /// still explains that readout, including a zero or negative input clamped to 1 px.
 pub(crate) fn remember_canvas_fields(app: &mut PhotocraftApp, id: DialogId, edited: Option<(&str, f64)>) {
+    use craft::ui::dialog::StackDialog as _;
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id) else { return };
     // Reset puts the opening values back without typing, so their percentages apply again.
     let previous = match &app.canvas_size_record.opening {

@@ -1,4 +1,4 @@
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedImageSize;
 use craft::ui::runtime::env::UnitKind;
 use photocraft_engine::actions_cmds::ActionsExt;
