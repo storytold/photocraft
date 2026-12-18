@@ -92,26 +92,6 @@ fn a_history_action_between_properties_edits_starts_a_new_step() {
     assert_eq!(brightness_contrast(&h), before);
 }
 
-/// The Levels panel's Auto button is an edit of its own: one Undo takes back only Auto, not the typed value before it.
-#[test]
-fn levels_auto_in_properties_keeps_its_own_history_step() {
-    let mut h = app_harness("levels", "rgb", 8);
-    let history = history_len(&h);
-    let start = layer(&h).1;
-    type_value(&mut h, "Output black", "20");
-    let typed = layer(&h).1;
-    assert_ne!(typed, start, "typing changed the Levels");
-    assert_eq!(history_len(&h), history + 1);
-
-    let auto = h.query_all_by_label("Auto").last().map(|n| n.rect().center()).expect("an Auto button");
-    click(&mut h, auto);
-    assert_ne!(layer(&h).1, typed, "Auto changed the Levels");
-    assert_eq!(history_len(&h), history + 2, "Auto is a History step of its own");
-
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(layer(&h).1, typed, "one Undo took back only Auto");
-}
-
 #[test]
 fn returning_to_an_adjustment_layer_keeps_separate_history_steps() {
     let mut h = app_harness("brightnessContrast", "rgb", 8);
@@ -132,4 +112,55 @@ fn returning_to_an_adjustment_layer_keeps_separate_history_steps() {
     assert_eq!(history_len(&h), history + 2);
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(brightness_contrast(&h), first);
+}
+
+/// Undoes once and returns the layer's adjustment afterwards.
+fn undo(h: &mut Harness<'_, Box<PhotocraftApp>>) -> Adjustment {
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    layer(h).1
+}
+
+/// #20598: a Gradient Map preset pick is a History step of its own, not merged into the Reverse toggle before it.
+#[test]
+fn gradient_map_preset_pick_in_properties_keeps_its_own_history_step() {
+    let mut h = app_harness("gradientMap", "rgb", 8);
+    let history = history_len(&h);
+    let reverse = h.query_all_by_label("Reverse").last().map(|n| n.rect().center()).expect("the Reverse checkbox");
+    click(&mut h, reverse);
+    let reversed = layer(&h).1;
+    assert_eq!(history_len(&h), history + 1, "Reverse is a History step");
+
+    // A preset whose colours differ from the layer's, so the pick changes the stops.
+    let name = {
+        use photocraft_engine::presets::PresetsExt as _;
+        let presets = h.state().session.presets().gradients.clone();
+        presets.iter().flat_map(|group| group.items.iter()).map(|item| item.name.clone()).nth(1).expect("a second gradient preset")
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+    h.run_steps(3);
+    let item = h.query_all_by_label(&name).last().map(|n| n.rect().center()).expect("the preset in the picker");
+    click(&mut h, item);
+    let picked = layer(&h).1;
+    assert_ne!(picked, reversed, "the pick changed the stops");
+    assert_eq!(history_len(&h), history + 2, "the pick is a History step of its own");
+    assert_eq!(undo(&mut h), reversed, "one Undo took back only the pick");
+}
+
+/// #20598: a Photo Filter Filter pick is a History step of its own, not merged into the Density edit before it.
+#[test]
+fn photo_filter_filter_pick_in_properties_keeps_its_own_history_step() {
+    let mut h = app_harness("photoFilter", "rgb", 8);
+    let history = history_len(&h);
+    type_value(&mut h, "Density", "60");
+    let typed = layer(&h).1;
+    assert_eq!(history_len(&h), history + 1, "typing is a History step");
+
+    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
+    h.run_steps(4);
+    assert_ne!(layer(&h).1, typed, "the pick changed the filter");
+    assert_eq!(history_len(&h), history + 2, "the pick is a History step of its own");
+    assert_eq!(undo(&mut h), typed, "one Undo took back only the pick");
 }

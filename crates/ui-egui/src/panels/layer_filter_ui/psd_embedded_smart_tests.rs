@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft::layers::ui::filter::{FilterBy, SmartKind};
+use craft::layers::ui::filter::{FilterBy, FilterObject, SmartKind};
 use photocraft_doc::{Document, LayerContent, SmartSource};
 use serde_json::json;
 
@@ -73,6 +73,20 @@ fn a_smart_object_linked_to_a_file_in_an_opened_psd_lists_as_linked() {
     assert_eq!(by_smart(&mut app, &[SmartKind::Embedded]), ["Embedded art"]);
     assert_eq!(by_smart(&mut app, &[SmartKind::Linked]), ["Linked art"]);
     assert_eq!(by_smart(&mut app, &[SmartKind::Linked, SmartKind::Embedded]), ["Linked art", "Embedded art"]);
+}
+
+/// Objects > Linked Files agrees with the Smart Object filter: a file embedded in the PSD is not a
+/// linked file (#23667).
+#[test]
+fn objects_linked_files_skips_smart_objects_embedded_in_an_opened_psd() {
+    let objects = |app: &mut PhotocraftApp| {
+        app.ui.layer_filter = filter(FilterBy::Objects, |f| f.objects = vec![FilterObject::LinkedFiles]);
+        listed_app(app)
+    };
+    assert!(objects(&mut app_with(reopened_psd())).is_empty(), "nothing is linked to a file");
+    let mut doc = reopened_psd();
+    make_external(&mut doc, "Linked art");
+    assert_eq!(objects(&mut app_with(doc)), ["Linked art"]);
 }
 
 /// The panel keeps its model across a filter change: a model built under the Kind filter still

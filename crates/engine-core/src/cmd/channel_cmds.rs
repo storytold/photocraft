@@ -33,6 +33,9 @@ mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod calculations_new_document_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
@@ -154,16 +157,18 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
+pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
+pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{FILL_KEY_IDS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, read_target_surface};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub(crate) use targeting::{
-    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, invert_region, is_spot_target, mask_target_enabled, routed,
-    targeted_channel,
+    channel_surface_for_filter, clear_channel, clear_color_channel, filter_mask_layer, filters_target_a_channel, invert_region, is_spot_target,
+    mask_target_enabled, routed, targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
@@ -286,7 +291,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", has_doc, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,

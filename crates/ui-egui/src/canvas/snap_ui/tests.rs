@@ -103,7 +103,7 @@ fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
         let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
         app.run("layer.select", json!({"layer": target.0})).unwrap();
         app.ui.tool = Tool::RotateView;
-        app.ui.tool_options.move_auto_select = false;
+        app.ui.tool_options.move_auto_select = true; // ⌘ takes Auto-Select as set (#9619): on, the press picks
         app.ui.extras.snap = true;
         app.ui.view.show.smart_guides = true;
 
