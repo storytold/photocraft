@@ -1006,6 +1006,11 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
+fn scratch_disk_may_untick(disks: &[Value]) -> bool {
+    disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
+}
+
 /// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -1016,7 +1021,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         Row::new().show(ui, |ui, _| {
             let mut next = on;
             Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on {
+            if next != on && (next || scratch_disk_may_untick(&disks)) {
                 draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
             }
             // The system's temporary folder is named, not browsed for.
@@ -1348,6 +1353,10 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
     }
     image
 }
+
+#[cfg(test)]
+#[path = "../scratch_disks_last_active_tests.rs"]
+mod scratch_disks_last_active_tests;
 
 #[cfg(test)]
 #[path = "cursors_preview_tests.rs"]
