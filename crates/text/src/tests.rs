@@ -5659,3 +5659,166 @@ fn fresh_txt2_paragraph_sheet_ref_stays_in_bounds() {
         assert_eq!(added_run.path(&["0", "0", "6"]).and_then(E::as_i64), Some(want), "sheets={sheets}");
     }
 }
+
+/// #23731: a paragraph-only edit preserves each character run's unmodeled keys (instead of
+/// cloning the first run via `txt2_style_runs`) and succeeds without `Txt2Error::FillColourDropped`
+/// even when a character run holds an oversized fill-colour dictionary.
+#[test]
+fn paragraph_only_edit_preserves_multi_run_char_styles_and_large_fill() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    // Two paragraphs ("Hi\rBy\r") merged into one file paragraph run (/1 6), with two distinct
+    // character runs carrying different unmodeled keys (/99 101 vs /99 202).
+    let prev = format!(
+        "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /5 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /5 << /0 0 /24 1 >> >> >> /1 6 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 /99 101 >> >> >> /1 3 >> << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 /99 202 >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> /21 << /1 [ 1.0 2.0 ] >> >> ] >>",
+        utf16("Inter-Regular"),
+        utf16("Hi\rBy\r"),
+    );
+    let prev: Vec<u8> = prev.chars().map(|c| c as u32 as u8).collect();
+    let style = CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() };
+    let mut edited = styled("Hi\nBy", style);
+    edited.paragraphs = vec![
+        ParagraphRun { len: 3, style: ParagraphStyle::default() },
+        ParagraphRun { len: 2, style: ParagraphStyle { align: TextAlign::Right, ..Default::default() } },
+    ];
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &edited)], Some(&prev), 72.0).unwrap()).unwrap();
+    let obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert!(obj.get("21").is_none(), "stale pen positions dropped on paragraph-only edit");
+    let para_runs = obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert_eq!(para_runs.len(), 2, "merged paragraph run split to carry second paragraph edit");
+    assert_eq!(para_runs[0].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(0));
+    assert_eq!(para_runs[1].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(1));
+    assert_eq!(para_runs[1].path(&["0", "0", "5", "24"]).and_then(E::as_i64), Some(1), "unmodeled paragraph key kept");
+    let style_runs = obj.path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+    assert_eq!(style_runs.len(), 2, "distinct file character runs survive a paragraph-only edit");
+    assert_eq!(style_runs[0].path(&["0", "0", "6", "99"]).and_then(E::as_i64), Some(101));
+    assert_eq!(style_runs[1].path(&["0", "0", "6", "99"]).and_then(E::as_i64), Some(202));
+
+    // Oversized fill-colour dict across 100 character runs: a paragraph-only edit must not enter
+    // `txt2_style_runs` and fail with `Txt2Error::FillColourDropped`.
+    let paint = E::Dict(vec![("0".into(), E::Dict(vec![("99".into(), E::String("x".repeat(1 << 20)))]))]);
+    let big_run = |size: f64, len: i64| {
+        let style = E::Dict(vec![("1".into(), E::Real(size)), ("11".into(), E::Int(1)), ("53".into(), paint.clone())]);
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("6".into(), style)]))])), ("1".into(), E::Int(len))])
+    };
+    let text = "ab".repeat(50);
+    let mut big_runs: Vec<E> = (0..99).map(|i| big_run(if i % 2 == 0 { 30.0 } else { 40.0 }, 1)).collect();
+    big_runs.push(big_run(40.0, 2)); // last char + trailing \r
+    let para_run = E::Dict(vec![
+        ("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), E::Dict(vec![("0".into(), E::Int(0))]))]))])),
+        ("1".into(), E::Int(101)),
+    ]);
+    let big_obj = E::Dict(vec![
+        (
+            "0".into(),
+            E::Dict(vec![
+                ("0".into(), E::String(format!("{text}\r"))),
+                ("5".into(), E::Dict(vec![("0".into(), E::Array(vec![para_run]))])),
+                ("6".into(), E::Dict(vec![("0".into(), E::Array(big_runs))])),
+            ]),
+        ),
+        ("1".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(0))])]))])),
+        ("21".into(), E::Dict(vec![("1".into(), E::Array(vec![E::Real(1.0)]))])),
+    ]);
+    let big_prev = crate::engine_data::write_bare(&[
+        ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+        ("0".into(), E::dict()),
+        ("1".into(), E::Dict(vec![("1".into(), E::Array(vec![big_obj]))])),
+    ]);
+    let layer_runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
+    let big_layer = with_para(TextLayer { text, runs: layer_runs, ..Default::default() }, ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &big_layer)], Some(&big_prev), 72.0).expect("para-only edit must not refuse")).unwrap();
+    let obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert!(obj.get("21").is_none());
+    assert_eq!(obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(2));
+}
+
+/// #23731: a legacy-only `Txt2` block (`/DocumentObjects /TextObjects`, no `/1 /1`) compares and
+/// refits `Model /ParagraphRun /RunArray` on paragraph-only edits instead of leaving `older_only`
+/// true and silently dropping the edit.
+#[test]
+fn legacy_only_txt2_paragraph_only_edit_updates_model_paragraph_run() {
+    use crate::engine_data::Value as E;
+    let para_sheet_res = E::Dict(vec![(
+        "Resource".into(),
+        E::Dict(vec![
+            ("Name".into(), E::String("Normal RGB".into())),
+            ("Features".into(), E::Dict(vec![("Justification".into(), E::Int(0)), ("AutoHyphenate".into(), E::Bool(true))])),
+        ]),
+    )]);
+    let para_run = E::Dict(vec![
+        (
+            "RunData".into(),
+            E::Dict(vec![(
+                "ParagraphSheet".into(),
+                E::Dict(vec![
+                    ("Name".into(), E::String(String::new())),
+                    ("Parent".into(), E::Int(0)),
+                    ("Features".into(), E::Dict(vec![("DropCaps".into(), E::Int(1))])),
+                ]),
+            )]),
+        ),
+        ("Length".into(), E::Int(6)),
+    ]);
+    let mut prev_tree = crate::psd::parse_txt2(&styled_era_txt2("Hello", "ArialMT", 12.0, 1)).unwrap();
+    prev_tree.get_mut("DocumentResources").unwrap().set("ParagraphSheetSet", E::Dict(vec![("Resources".into(), E::Array(vec![para_sheet_res]))]));
+    let entries = prev_tree.get_mut("DocumentObjects").unwrap().get_mut("TextObjects").unwrap();
+    if let E::Array(arr) = entries {
+        arr[0].get_mut("Model").unwrap().set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![para_run]))]));
+    }
+    let E::Dict(items) = prev_tree else { panic!("expected dict") };
+    let prev = crate::engine_data::write_bare(&items);
+
+    let style = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() };
+    let unedited = with_para(styled("Hello", style.clone()), ParagraphStyle { hyphenate: true, ..Default::default() });
+    assert_eq!(crate::psd::build_txt2(&[(0, &unedited)], Some(&prev)), prev, "unedited inherited legacy paragraph stays byte-identical");
+
+    let edited =
+        with_para(styled("Hello", style), ParagraphStyle { align: TextAlign::Center, first_line_indent_pt: 12.0, hyphenate: false, ..Default::default() });
+    let out_bytes = crate::psd::build_txt2(&[(0, &edited)], Some(&prev));
+    assert_ne!(out_bytes, prev, "paragraph-only edit must not be dropped");
+    let out = crate::psd::parse_txt2(&out_bytes).unwrap();
+    let features = out.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).unwrap()[0]
+        .path(&["Model", "ParagraphRun", "RunArray"])
+        .and_then(E::as_array)
+        .unwrap()[0]
+        .path(&["RunData", "ParagraphSheet", "Features"])
+        .unwrap();
+    assert_eq!(features.get("Justification").and_then(E::as_i64), Some(2));
+    assert_eq!(features.get("FirstLineIndent").and_then(E::as_f64), Some(12.0));
+    assert_eq!(features.get("AutoHyphenate").and_then(E::as_bool), Some(false));
+    assert_eq!(features.get("DropCaps").and_then(E::as_i64), Some(1), "unmodeled legacy paragraph key kept");
+
+    // A legacy-only block whose ParagraphRun cannot be updated in place (no ParagraphSheet dict)
+    // falls back to writing numbered `/1 /1` objects rather than silently dropping the edit.
+    let placeholder_prev = photoshop_era_txt2(&["Hello"]);
+    let centered = with_para(styled("Hello", CharStyle::default()), ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &centered)], Some(&placeholder_prev))).unwrap();
+    assert!(out.path(&["1", "1"]).is_some(), "uneditable legacy ParagraphRun writes numbered objects");
+}
+
+/// #23731: paragraph comparison tolerance does not swallow an intentional 0.1 pt indent edit at
+/// large values (e.g. 144 pt at 72 DPI, where `1e-3 * 144 = 0.144`).
+#[test]
+fn paragraph_only_edit_detects_subpoint_indent_change_at_large_values() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let prev = format!(
+        "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /5 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /5 << /0 0 /1 144.0 >> >> >> /1 6 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 >> >> >> /1 6 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> /21 << /1 [ 1.0 2.0 ] >> >> ] >>",
+        utf16("Inter-Regular"),
+        utf16("Hello\r"),
+    );
+    let prev: Vec<u8> = prev.chars().map(|c| c as u32 as u8).collect();
+    let base = styled("Hello", CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() });
+    let same = with_para(base.clone(), ParagraphStyle { first_line_indent_pt: 144.0, ..Default::default() });
+    assert_eq!(crate::psd::build_txt2(&[(0, &same)], Some(&prev)), prev, "unchanged 144 pt indent stays byte-identical");
+
+    let nudged = with_para(base, ParagraphStyle { first_line_indent_pt: 144.1, ..Default::default() });
+    let out_bytes = crate::psd::build_txt2(&[(0, &nudged)], Some(&prev));
+    assert_ne!(out_bytes, prev, "0.1 pt indent edit at 144 pt must not be swallowed");
+    let out = crate::psd::parse_txt2(&out_bytes).unwrap();
+    let obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert!(obj.get("21").is_none(), "stale pen positions dropped on 0.1 pt indent edit");
+    let indent = obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "1"]).and_then(E::as_f64).unwrap();
+    assert!((indent - 144.1).abs() < 1e-4, "expected 144.1, got {indent}");
+}

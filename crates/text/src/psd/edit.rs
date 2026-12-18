@@ -251,6 +251,46 @@ fn runs_per(runs: &[E], lens: &[usize], len_key: &str, nodes: &mut usize, bytes:
         .collect()
 }
 
+/// Refits `runs` (each `<< … /<len_key> length >>`) to one run per paragraph length in `lens`,
+/// copying the run covering each paragraph's starting UTF-16 offset (or the last run once past the
+/// end of `runs`), bounded by [`MAX_REFIT_RUN_NODES`] and [`MAX_REFIT_RUN_BYTES`]. `None` when
+/// `runs` is empty, a selected run is not a dictionary, or the copy budget is exceeded.
+pub(super) fn refit_para_runs(runs: &[E], lens: &[usize], len_key: &str) -> Option<Vec<E>> {
+    let last = runs.last()?;
+    let run_len = |i: usize| runs.get(i).and_then(|r| r.get(len_key)).and_then(E::as_i64).unwrap_or(0).max(0) as usize;
+    let (mut nodes, mut bytes) = (MAX_REFIT_RUN_NODES, MAX_REFIT_RUN_BYTES);
+    let (mut fi, mut left) = (0usize, run_len(0));
+    let mut out = Vec::with_capacity(lens.len());
+    for &len in lens {
+        while left == 0 && fi + 1 < runs.len() {
+            fi += 1;
+            left = run_len(fi);
+        }
+        let src = runs.get(fi).unwrap_or(last);
+        if !matches!(src, E::Dict(_)) || !fits_budget(src, &mut nodes, &mut bytes) {
+            return None;
+        }
+        let mut r = src.clone();
+        r.set(len_key, E::Int(i64::try_from(len).ok()?));
+        out.push(r);
+        let mut advance = len;
+        while advance > 0 {
+            if left == 0 {
+                if fi + 1 < runs.len() {
+                    fi += 1;
+                    left = run_len(fi);
+                } else {
+                    break;
+                }
+            }
+            let take = advance.min(left);
+            advance -= take;
+            left -= take;
+        }
+    }
+    Some(out)
+}
+
 /// `runs` (`<< … /1 length >>`, the length key named `len_key`) covering `total` UTF-16 units:
 /// the leading runs as they were, cut where `total` ends, the last kept run extended when `total`
 /// is longer. Empty runs are dropped. `None` when `runs` is empty, a length isn't a count, or the

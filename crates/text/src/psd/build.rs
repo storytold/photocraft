@@ -1,6 +1,6 @@
 use super::edit::{
-    TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
-    with_modes,
+    TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, refit_para_runs,
+    td_edited_object, with_modes,
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
@@ -390,16 +390,32 @@ fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, is_fresh: boo
             entries.retain(|(k, _)| k != "9");
         }
     } else if is_edited {
-        update_txt2_para_runs(model, layer, dpi);
+        update_txt2_para_runs(model, layer, dpi, para_sheet_ref);
     }
 }
 
 /// Updates the modeled paragraph properties in an edited `Txt2` object's `/5 /0` runs while
-/// keeping that object's own unmodeled keys.
-fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32) {
+/// keeping that object's own unmodeled keys. Refits `/5 /0` when the file merged multiple
+/// paragraphs into one run so per-paragraph edits reach every paragraph.
+fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, para_sheet_ref: Option<i64>) {
+    let spans = txt2_paragraph_spans(layer);
     let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
+    if runs.len() != spans.len() || runs.iter().zip(&spans).any(|(r, &(_, len))| r.get("1").and_then(E::as_i64) != Some(len)) {
+        let lens: Vec<usize> = spans.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
+        if lens.len() == spans.len()
+            && let Some(refitted) = refit_para_runs(runs, &lens, "1")
+        {
+            *runs = refitted;
+        } else {
+            *runs = fresh_txt2_para_runs(layer, dpi, para_sheet_ref);
+            return;
+        }
+    }
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    for (run, (p, _)) in runs.iter_mut().zip(txt2_paragraph_spans(layer)) {
+    for (run, (p, _)) in runs.iter_mut().zip(spans) {
+        if !matches!(run.get("0"), Some(E::Dict(_))) {
+            run.set("0", E::dict());
+        }
         let Some(outer @ E::Dict(_)) = run.get_mut("0") else { continue };
         if !matches!(outer.get("0"), Some(E::Dict(_))) {
             outer.set("0", E::Dict(vec![("0".into(), E::String(String::new()))]));
@@ -420,22 +436,11 @@ fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32) {
     }
 }
 
-/// Extracts the inner paragraph sheet dictionary from a `/0 /6 /0` `ParagraphSheetSet` entry
-/// (Photoshop wraps each resource as `<< /0 << /0 name /5 props /6 parent >> >>`; unwrapped
-/// dictionaries are accepted too).
-fn txt2_sheet_dict(entry: &E) -> Option<&E> {
-    match entry.get("0") {
-        Some(inner @ E::Dict(_)) => Some(inner),
-        _ if matches!(entry, E::Dict(_)) => Some(entry),
-        _ => None,
-    }
-}
-
-/// Looks up paragraph property `key` on a `Txt2` paragraph run (`/0 /0 /5`), falling back through
-/// its `/0 /0 /6` parent sheet chain in `para_sheets` (`/0 /6 /0`) and finally sheet `0` (Normal)
-/// if not yet visited. Guarded against cycles and deep chains.
-fn txt2_para_prop<'a>(run: &'a E, para_sheets: &'a [E], key: &str) -> Option<&'a E> {
-    if let Some(v) = run.path(&["0", "0", "5"]).and_then(|p| p.get(key)) {
+/// Resolves paragraph property `key` on `sheet`, falling back through its `parent_key` chain in
+/// `para_sheets` (entries optionally wrapped under `wrap_key`) and finally sheet `0` (Normal) if
+/// not yet visited. Guarded against cycles and deep chains.
+fn para_sheet_prop<'a>(sheet: Option<&'a E>, para_sheets: &'a [E], wrap_key: &str, props_key: &str, parent_key: &str, key: &str) -> Option<&'a E> {
+    if let Some(v) = sheet.and_then(|s| s.get(props_key)).and_then(|p| p.get(key)) {
         return Some(v);
     }
     if para_sheets.is_empty() {
@@ -443,7 +448,8 @@ fn txt2_para_prop<'a>(run: &'a E, para_sheets: &'a [E], key: &str) -> Option<&'a
     }
     const MAX_CHAIN: usize = 16;
     let mut visited = Vec::with_capacity(MAX_CHAIN);
-    let mut next = run.path(&["0", "0", "6"]).and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).filter(|&i| i < para_sheets.len());
+    let parent_idx = |s: &E| s.get(parent_key).and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).filter(|&i| i < para_sheets.len());
+    let mut next = sheet.and_then(parent_idx);
     let mut tried_normal = false;
     loop {
         let Some(idx) = next else {
@@ -458,12 +464,23 @@ fn txt2_para_prop<'a>(run: &'a E, para_sheets: &'a [E], key: &str) -> Option<&'a
             return None;
         }
         visited.push(idx);
-        let sheet = para_sheets.get(idx).and_then(txt2_sheet_dict)?;
-        if let Some(v) = sheet.get("5").and_then(|p| p.get(key)) {
+        let entry = para_sheets.get(idx)?;
+        let s = match entry.get(wrap_key) {
+            Some(inner @ E::Dict(_)) => inner,
+            _ if matches!(entry, E::Dict(_)) => entry,
+            _ => return None,
+        };
+        if let Some(v) = s.get(props_key).and_then(|p| p.get(key)) {
             return Some(v);
         }
-        next = sheet.get("6").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).filter(|&i| i < para_sheets.len());
+        next = parent_idx(s);
     }
+}
+
+/// Float tolerance for paragraph metrics: absorbs `f32` / DPI round-trip noise without swallowing
+/// intentional sub-point edits (e.g. 0.1 pt at large indents such as 144 pt).
+fn para_close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-4_f64.max(1e-6 * a.abs().max(b.abs()))
 }
 
 /// Whether one `Txt2` paragraph run agrees with `p` after resolving omitted properties through its
@@ -473,30 +490,47 @@ fn txt2_para_prop<'a>(run: &'a E, para_sheets: &'a [E], key: &str) -> Option<&'a
 /// or `hyphenate` (`/9`) alone — invalidate the kept path and drop stale `/21` pen positions.
 fn txt2_para_agrees(p: &ParagraphStyle, run: &E, para_sheets: &[E], k: f32) -> bool {
     let default = ParagraphStyle::default();
-    let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
-    let num = |key: &str, fallback: f64| txt2_para_prop(run, para_sheets, key).and_then(E::as_f64).unwrap_or(fallback);
-    let just = txt2_para_prop(run, para_sheets, "0").and_then(E::as_i64).unwrap_or(0);
-    let hyphenate = txt2_para_prop(run, para_sheets, "9").and_then(E::as_bool).unwrap_or(default.hyphenate);
+    let prop = |key: &str| para_sheet_prop(run.path(&["0", "0"]), para_sheets, "0", "5", "6", key);
+    let num = |key: &str, fallback: f64| prop(key).and_then(E::as_f64).unwrap_or(fallback);
+    let just = prop("0").and_then(E::as_i64).unwrap_or(0);
+    let hyphenate = prop("9").and_then(E::as_bool).unwrap_or(default.hyphenate);
     just == paragraph_justification(p.align)
-        && close(num("1", 0.0), f64::from(p.first_line_indent_pt * k))
-        && close(num("2", 0.0), f64::from(p.start_indent_pt * k))
-        && close(num("3", 0.0), f64::from(p.end_indent_pt * k))
-        && close(num("4", 0.0), f64::from(p.space_before_pt * k))
-        && close(num("5", 0.0), f64::from(p.space_after_pt * k))
-        && close(num("7", f64::from(default.auto_leading)), f64::from(p.auto_leading))
+        && para_close(num("1", 0.0), f64::from(p.first_line_indent_pt * k))
+        && para_close(num("2", 0.0), f64::from(p.start_indent_pt * k))
+        && para_close(num("3", 0.0), f64::from(p.end_indent_pt * k))
+        && para_close(num("4", 0.0), f64::from(p.space_before_pt * k))
+        && para_close(num("5", 0.0), f64::from(p.space_after_pt * k))
+        && para_close(num("7", f64::from(default.auto_leading)), f64::from(p.auto_leading))
         && hyphenate == p.hyphenate
 }
 
-/// Whether the paragraph runs of a `Txt2` text model (`/5 /0`) agree with `layer`'s paragraph
-/// styles.
-fn txt2_para_matches(layer: &TextLayer, model: &E, para_sheets: &[E], dpi: f32) -> bool {
-    let Some(file_runs) = model.path(&["5", "0"]).and_then(E::as_array) else { return true };
+/// Whether one legacy `Model /ParagraphRun` entry agrees with `p` after resolving omitted
+/// properties through `DocumentResources /ParagraphSheetSet /Resources` (`para_sheets`) and
+/// falling back to [`ParagraphStyle::default`].
+fn td_para_agrees(p: &ParagraphStyle, run: &E, para_sheets: &[E], k: f32) -> bool {
+    let default = ParagraphStyle::default();
+    let prop = |key: &str| para_sheet_prop(run.path(&["RunData", "ParagraphSheet"]), para_sheets, "Resource", "Features", "Parent", key);
+    let num = |key: &str, fallback: f64| prop(key).and_then(E::as_f64).unwrap_or(fallback);
+    let just = prop("Justification").and_then(E::as_i64).unwrap_or(0);
+    let hyphenate = prop("AutoHyphenate").and_then(E::as_bool).unwrap_or(default.hyphenate);
+    just == paragraph_justification(p.align)
+        && para_close(num("FirstLineIndent", 0.0), f64::from(p.first_line_indent_pt * k))
+        && para_close(num("StartIndent", 0.0), f64::from(p.start_indent_pt * k))
+        && para_close(num("EndIndent", 0.0), f64::from(p.end_indent_pt * k))
+        && para_close(num("SpaceBefore", 0.0), f64::from(p.space_before_pt * k))
+        && para_close(num("SpaceAfter", 0.0), f64::from(p.space_after_pt * k))
+        && para_close(num("AutoLeading", f64::from(default.auto_leading)), f64::from(p.auto_leading))
+        && hyphenate == p.hyphenate
+}
+
+/// Whether paragraph runs `file_runs` (with UTF-16 lengths under `len_key`) agree with `layer`'s
+/// paragraph styles by `agrees`.
+fn para_runs_match(layer: &TextLayer, file_runs: &[E], len_key: &str, agrees: impl Fn(&ParagraphStyle, &E) -> bool) -> bool {
     if file_runs.is_empty() {
         return true;
     }
-    let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
     let spans = txt2_paragraph_spans(layer);
-    let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get("1")).and_then(E::as_i64).unwrap_or(0);
+    let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get(len_key)).and_then(E::as_i64).unwrap_or(0);
     let (mut fi, mut left) = (0usize, run_len(0));
     for (p, mut need) in spans {
         while need > 0 {
@@ -505,7 +539,7 @@ fn txt2_para_matches(layer: &TextLayer, model: &E, para_sheets: &[E], dpi: f32) 
                 left = run_len(fi);
             }
             if let Some(run) = file_runs.get(fi)
-                && !txt2_para_agrees(&p, run, para_sheets, k)
+                && !agrees(&p, run)
             {
                 return false;
             }
@@ -518,6 +552,61 @@ fn txt2_para_matches(layer: &TextLayer, model: &E, para_sheets: &[E], dpi: f32) 
         }
     }
     true
+}
+
+/// Whether the paragraph runs of a `Txt2` text model (`/5 /0`) agree with `layer`'s paragraph
+/// styles.
+fn txt2_para_matches(layer: &TextLayer, model: &E, para_sheets: &[E], dpi: f32) -> bool {
+    let Some(file_runs) = model.path(&["5", "0"]).and_then(E::as_array) else { return true };
+    let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
+    para_runs_match(layer, file_runs, "1", |p, run| txt2_para_agrees(p, run, para_sheets, k))
+}
+
+/// [`txt2_para_matches`] for the older Photoshop's object at `/DocumentObjects /TextObjects`
+/// (`entry`): its `Model /ParagraphRun /RunArray` runs hold named keys under `RunData
+/// /ParagraphSheet /Features`, with the run length under `Length`.
+fn td_para_matches(layer: &TextLayer, entry: &E, para_sheets: &[E], dpi: f32) -> bool {
+    let Some(file_runs) = entry.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array) else { return true };
+    let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
+    para_runs_match(layer, file_runs, "Length", |p, run| td_para_agrees(p, run, para_sheets, k))
+}
+
+/// `entry` (an object at `/DocumentObjects /TextObjects`) with its `Model /ParagraphRun` runs
+/// updated from `layer`'s paragraph styles while keeping each run's unmodeled keys. `None` when
+/// the runs cannot be refitted or lack a `RunData /ParagraphSheet` dictionary.
+fn td_restyled_para(entry: &E, layer: &TextLayer, dpi: f32) -> Option<E> {
+    let file_runs = entry.path(&["Model", "ParagraphRun", "RunArray"])?.as_array()?;
+    let spans = txt2_paragraph_spans(layer);
+    let mut out = if file_runs.len() == spans.len() && file_runs.iter().zip(&spans).all(|(r, &(_, len))| r.get("Length").and_then(E::as_i64) == Some(len)) {
+        file_runs.to_vec()
+    } else {
+        let lens: Vec<usize> = spans.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
+        if lens.len() != spans.len() {
+            return None;
+        }
+        refit_para_runs(file_runs, &lens, "Length")?
+    };
+    let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
+    for (run, (p, _)) in out.iter_mut().zip(spans) {
+        let sheet = run.get_mut("RunData")?.get_mut("ParagraphSheet").filter(|s| matches!(s, E::Dict(_)))?;
+        match sheet.get("Features") {
+            Some(E::Dict(_)) => {}
+            None => sheet.set("Features", E::dict()),
+            Some(_) => return None,
+        }
+        let features = sheet.get_mut("Features")?;
+        features.set("Justification", E::Int(paragraph_justification(p.align)));
+        features.set("FirstLineIndent", real(p.first_line_indent_pt * k));
+        features.set("StartIndent", real(p.start_indent_pt * k));
+        features.set("EndIndent", real(p.end_indent_pt * k));
+        features.set("SpaceBefore", real(p.space_before_pt * k));
+        features.set("SpaceAfter", real(p.space_after_pt * k));
+        features.set("AutoLeading", real(p.auto_leading));
+        features.set("AutoHyphenate", E::Bool(p.hyphenate));
+    }
+    let mut entry = entry.clone();
+    entry.get_mut("Model")?.get_mut("ParagraphRun")?.set("RunArray", E::Array(out));
+    Some(entry)
 }
 
 /// Whether the style runs of a `Txt2` text model (`/6 /0`) agree with `layer`'s character runs
@@ -926,10 +1015,10 @@ fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
 }
 
 /// The older Photoshop's entry `at` (#6971) refitted in place to the engine text `text` and to
-/// `layer`'s character style, when it no longer says them. Returns whether the entry changed,
-/// and whether it now says everything about the layer (#23443): a mismatch it can't take, or a
-/// `Txt2`-only setting it can't give back, needs the numbered objects.
-fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, fonts: &mut Vec<E>, dpi: f32) -> (bool, bool) {
+/// `layer`'s character and paragraph styles, when it no longer says them. Returns whether the
+/// entry changed, and whether it now says everything about the layer (#23443): a mismatch it can't
+/// take, or a `Txt2`-only setting it can't give back, needs the numbered objects.
+fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, fonts: &mut Vec<E>, para_sheets: &[E], dpi: f32) -> (bool, bool) {
     let (mut changed, mut matches) = (false, true);
     // The entry's own text is the check, so a file a previous save left with a stale copy beside
     // a current `/1 /1` object is repaired here too.
@@ -951,6 +1040,19 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
         && !td_style_matches(layer, entry, fonts, dpi)
     {
         match td_restyled(entry, layer, fonts, dpi) {
+            Some(restyled) => {
+                *entry = restyled;
+                changed = true;
+            }
+            None => matches = false,
+        }
+    }
+    // And its paragraph style, when a paragraph-only (or combined) edit changed alignment,
+    // indents, spacing, auto-leading or hyphenation.
+    if let Some(entry) = entries.get_mut(at)
+        && !td_para_matches(layer, entry, para_sheets, dpi)
+    {
+        match td_restyled_para(entry, layer, dpi) {
             Some(restyled) => {
                 *entry = restyled;
                 changed = true;
@@ -1047,6 +1149,8 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let all_stubs = prev_objects.iter().all(is_stub);
     // A template is copied once per new layer, so a large one is skipped (the stub is written).
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
+    let td_para_sheets: &[E] =
+        prev.as_ref().and_then(|p| p.path(&["DocumentResources", "ParagraphSheetSet", "Resources"])).and_then(E::as_array).unwrap_or(&[]);
     let para_sheets: &[E] = prev.as_ref().and_then(|p| p.path(&["0", "6", "0"])).and_then(E::as_array).unwrap_or(&[]);
     let para_sheet_ref = fresh_para_sheet_ref(prev.as_ref(), template);
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
@@ -1078,7 +1182,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         all_in_td &= td.as_ref().is_some_and(|entries| entries.get(at).is_some());
         // The older Photoshop's copy of this object (#6971), refitted like the numbered one below.
         if let Some(entries) = td.as_mut() {
-            let (changed, matches) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, dpi);
+            let (changed, matches) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, td_para_sheets, dpi);
             td_changed |= changed;
             td_all_match &= matches;
         }
@@ -1086,25 +1190,29 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         // it is replaced like a missing one (below) and re-saving such a file repairs it, whether
         // or not the layer's text changed.
         let slot = prev_objects.get(at).filter(|o| !is_stub(o) || all_stubs);
+        let text_matches = slot.and_then(|o| o.path(&["0", "0"])).and_then(E::as_str) == Some(text.as_str());
+        let style_matches = text_matches && slot.and_then(|o| o.get("0")).is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi));
+        let para_matches = text_matches && slot.and_then(|o| o.get("0")).is_some_and(|m| txt2_para_matches(layer, m, para_sheets, dpi));
         // Kept only while its style runs still say what the layer says (#8415): Photoshop reads
         // the character style from them, so a style-only edit (font, faux bold, size, …) must
         // restyle the object the way an edited one is, or the file's old style shows on reopen.
-        let kept = slot.filter(|o| {
-            let model = o.get("0");
-            model.and_then(|m| m.get("0")).and_then(E::as_str) == Some(text.as_str())
-                && model.is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi) && txt2_para_matches(layer, m, para_sheets, dpi))
-        });
+        // A paragraph-only edit (text and character style unchanged, paragraph changed) keeps the
+        // object and its character style runs intact via `with_modes`, only stripping stale `/21`
+        // pen positions and syncing paragraph runs so unmodeled keys in later character runs
+        // survive and an oversized fill-colour dict is never restyled.
+        let kept = (style_matches && para_matches).then_some(()).and(slot);
+        let para_only = (style_matches && !para_matches).then_some(()).and(slot);
         // An edited object (#6968): the file's object at this slot with its text changed. It keeps
         // the file's structure — paragraph runs, the view naming its frame, the rest — with every
         // run array refitted to the new text. A bare `<< /0 << /0 text /6 runs >> >>` stub in
         // Photoshop's block (no paragraph runs, no view) made Photoshop quit while opening the file.
-        let edited = kept.is_none().then(|| slot.and_then(|o| edited_object(o, &text))).flatten();
+        let edited = (kept.is_none() && para_only.is_none()).then(|| slot.and_then(|o| edited_object(o, &text))).flatten();
         // A new object (#7698): a layer the file's block has no object for (a type layer added
         // here) takes the shape of one of the file's own objects, refitted the same way, with its
         // view naming its own frame. A bare stub beside Photoshop's objects, its slot without a
         // frame in `/0 /8 /0`, made Photoshop and Photopea refuse the file. A slot whose object
         // can't be refitted keeps the frame that object was drawn in.
-        let fresh = (kept.is_none() && edited.is_none())
+        let fresh = (kept.is_none() && para_only.is_none() && edited.is_none())
             .then(|| {
                 // Without a template, only a PhotoCraft-native block gets a fresh object; a file's
                 // block keeps the stub it always got.
@@ -1133,18 +1241,23 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 Some(object)
             })
             .flatten();
-        let reuse = kept.is_some() || edited.is_some();
-        let unchanged = kept.is_some();
-        let is_edited = edited.is_some();
+        let reuse = kept.is_some() || para_only.is_some() || edited.is_some();
+        let keep_style_runs = kept.is_some() || para_only.is_some();
+        let is_edited = edited.is_some() || para_only.is_some();
         let is_fresh = fresh.is_some();
-        let mut object = kept.cloned().or(edited).or(fresh).unwrap_or_else(E::dict);
+        let mut object = kept.or(para_only).cloned().or(edited).or(fresh).unwrap_or_else(E::dict);
+        if para_only.is_some()
+            && let E::Dict(items) = &mut object
+        {
+            items.retain(|(k, _)| k != "21");
+        }
         let mut model = object.get("0").cloned().filter(|m| matches!(m, E::Dict(_))).unwrap_or_else(E::dict);
         sync_txt2_para_runs(&mut model, layer, dpi, is_fresh, is_edited, para_sheet_ref);
         // A new or edited object takes the layer's own style: Photoshop reads the character style
         // from these runs, so the template's (or the old text's) would show, and come back on
         // reopen. They are built on one of the object's own runs, every key Photoshop wrote kept;
         // without a template run, a minimal base is filled the same way (#10308).
-        let styled = if unchanged {
+        let styled = if keep_style_runs {
             None
         } else {
             let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
