@@ -122,7 +122,7 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
     let fmt = s.format();
-    if selection.is_none() && fmt == photocraft_color::PixelFormat::RGBA8 && mode == fmt.mode && s.default_bytes()[3] == 0 && map_rgba8(s, adj) {
+    if selection.is_none() && fmt == photocraft_color::PixelFormat::RGBA8 && mode == fmt.mode && s.default_bytes()[3] == 0 && map_rgba8(s, adj)? {
         return Ok(());
     }
     let gray = (selection.is_none() && fmt.mode == mode && matches!(fmt, photocraft_color::PixelFormat::GRAY8 | photocraft_color::PixelFormat::GRAYA8))
@@ -132,7 +132,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         && fmt.alpha
         && s.default_bytes()[1] == 0
     {
-        map_transparent_tiles(s, |[v, a]| [if a == 0 { v } else { table[v as usize] }, a]);
+        map_transparent_tiles(s, |[v, a]| [if a == 0 { v } else { table[v as usize] }, a])?;
         return Ok(());
     }
     let r = s.content_bounds();
@@ -208,11 +208,11 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
 /// Dense storage can be mapped without finding exact bounds. For a sparse surface
 /// retain the bounded path's tile layout: small gaps inside the old bounds acquire
 /// a shared default tile, while large gaps stay absent. Neither needs a pixel pass.
-fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
+fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> Result<bool, String> {
     map_transparent_tiles_with(surface, |s| s.map_stored_pixels(&map))
 }
 
-fn map_transparent_tiles_with(surface: &mut Surface, map: impl FnOnce(&mut Surface) -> bool) -> bool {
+fn map_transparent_tiles_with(surface: &mut Surface, map: impl FnOnce(&mut Surface) -> Result<bool, String>) -> Result<bool, String> {
     let mut missing = Vec::new();
     if surface.tile_bounds().tile_count() != surface.tile_count() as u64 {
         let r = surface.content_bounds();
@@ -221,19 +221,19 @@ fn map_transparent_tiles_with(surface: &mut Surface, map: impl FnOnce(&mut Surfa
             missing.extend(r.tiles().filter(|coord| surface.tile(*coord).is_none()));
         }
     }
-    if !map(surface) {
-        return false;
+    if !map(surface)? {
+        return Ok(false);
     }
     if !missing.is_empty() {
         let blank = surface.solid_tile(&surface.default_pixel());
         surface.put_tiles(missing.into_iter().map(|coord| (coord, blank.clone())));
     }
-    true
+    Ok(true)
 }
 
 /// All supported maps preserve a transparent pixel's hidden RGB, including the
 /// surface default and every pixel outside the exact content bounds.
-fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> bool {
+fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> Result<bool, String> {
     match adj {
         Adjustment::Invert => map_transparent_tiles(surface, |[r, g, b, a]| {
             let mask = if a == 0 { 0 } else { u8::MAX };
@@ -251,11 +251,11 @@ fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> bool {
             })
         }
         Adjustment::HueSaturation { .. } => {
-            let Some(hue) = adjust::ByteHue::prepare(adj) else { return false };
+            let Some(hue) = adjust::ByteHue::prepare(adj) else { return Ok(false) };
             map_transparent_tiles_with(surface, |s| s.map_stored_pixels_adaptive(adjust::ByteHue::use_palette, || hue.mapper(), |p| hue.pixel(p)))
         }
         _ => {
-            let Some([red, green, blue]) = byte_channel_table(adj) else { return false };
+            let Some([red, green, blue]) = byte_channel_table(adj) else { return Ok(false) };
             map_transparent_tiles(surface, |[r, g, b, a]| if a == 0 { [r, g, b, a] } else { [red[r as usize], green[g as usize], blue[b as usize], a] })
         }
     }

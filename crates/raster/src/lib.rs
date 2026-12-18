@@ -1007,15 +1007,16 @@ impl Surface {
     }
 
     /// Apply a pointwise byte operation to every stored pixel, including tile padding.
-    /// Missing tiles and the default pixel are untouched. Returns false for the wrong
-    /// pixel width. Callers mapping an unbounded surface must preserve its default.
-    pub fn map_stored_pixels<const N: usize>(&mut self, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
+    /// Missing tiles and the default pixel are untouched. Returns `Ok(false)` for the wrong
+    /// pixel width, or `Err` if a stored tile could not be read from scratch storage. Callers
+    /// mapping an unbounded surface must preserve its default.
+    pub fn map_stored_pixels<const N: usize>(&mut self, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> Result<bool, String> {
         self.map_stored_pixels_with(|| &map)
     }
 
     /// As [`Self::map_stored_pixels`], with private scratch state per distinct tile.
     /// State may cache computations; the result must still depend only on the input pixel.
-    pub fn map_stored_pixels_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(&mut self, init: impl Fn() -> F + Sync) -> bool {
+    pub fn map_stored_pixels_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(&mut self, init: impl Fn() -> F + Sync) -> Result<bool, String> {
         self.map_stored_pixels_adaptive(|_| true, init, |p| p)
     }
 
@@ -1026,9 +1027,9 @@ impl Surface {
         use_cache: impl Fn(&[[u8; N]]) -> bool + Sync,
         init: impl Fn() -> F + Sync,
         direct: impl Fn([u8; N]) -> [u8; N] + Sync,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if N == 0 || self.format.bytes_per_pixel() != N {
-            return false;
+            return Ok(false);
         }
         self.note_mutation();
         // The same full tile can back many coordinates (solid fills in particular).
@@ -1045,7 +1046,7 @@ impl Surface {
             }
             true
         });
-        let visit = |tile: &mut Arc<Tile>| {
+        let visit = |tile: &mut Arc<Tile>| -> Result<(), String> {
             let mut cached = None;
             let mut apply = |block: PixelBlock<'_, N>| {
                 if use_cache(block.source()) {
@@ -1058,9 +1059,10 @@ impl Surface {
                 for block in unique.bytes_mut().as_chunks_mut::<N>().0.chunks_mut(4096) {
                     apply(PixelBlock::InPlace(block));
                 }
+                unique.scratch_health()
             } else {
                 // Like Tile::clone, retain an unreadable backing so the transaction detects it.
-                let Ok(source) = tile.try_bytes() else { return };
+                let source = tile.try_bytes()?;
                 let mut bytes = scratch::overwrite_buffer(source.len());
                 let (pixels, trailing_bytes) = source.as_chunks::<N>();
                 if bytes.len() == source.len() {
@@ -1078,23 +1080,24 @@ impl Surface {
                 }
                 drop(source);
                 *tile = Arc::new(Tile::from_vec(bytes));
+                Ok(())
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        if self.tiles.len() > 1 {
+        let result = if self.tiles.len() > 1 {
             use rayon::prelude::*;
-            self.tiles.par_iter_mut().for_each(|(_, tile)| visit(tile));
+            self.tiles.par_iter_mut().try_for_each(|(_, tile)| visit(tile))
         } else {
-            self.tiles.values_mut().for_each(visit);
-        }
+            self.tiles.values_mut().try_for_each(visit)
+        };
         #[cfg(target_arch = "wasm32")]
-        self.tiles.values_mut().for_each(visit);
+        let result = self.tiles.values_mut().try_for_each(visit);
         for (coord, canonical) in aliases {
             if let Some(tile) = self.tiles.get(&canonical).cloned() {
                 self.tiles.insert(coord, tile);
             }
         }
-        true
+        result.map(|()| true)
     }
 
     /// Coarse bounds: union of allocated tile rects.

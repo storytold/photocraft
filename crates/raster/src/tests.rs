@@ -1760,14 +1760,14 @@ fn stored_pixel_map_preserves_shared_tiles_and_missing_space() {
     surface.put_tiles([(first, shared.clone()), (second, shared)]);
     let original = surface.clone();
     let swap = |[r, g, b, a]: [u8; 4]| [b, g, r, a];
-    assert!(!surface.map_stored_pixels(|p: [u8; 2]| p));
+    assert_eq!(surface.map_stored_pixels(|p: [u8; 2]| p), Ok(false));
     assert_eq!(surface, original);
-    assert!(surface.map_stored_pixels(swap));
+    assert_eq!(surface.map_stored_pixels(swap), Ok(true));
     let a = surface.tile(first).unwrap();
     assert!(std::sync::Arc::ptr_eq(a, surface.tile(second).unwrap()));
     assert!(!std::sync::Arc::ptr_eq(a, original.tile(first).unwrap()));
     assert!(surface.tile(TileCoord::new(0, 0)).is_none());
     assert_ne!(surface, original);
-    assert!(surface.map_stored_pixels(swap));
+    assert_eq!(surface.map_stored_pixels(swap), Ok(true));
     assert_eq!(surface, original);
 }
