@@ -513,13 +513,18 @@ pub(crate) fn run_step(app: &mut PhotocraftApp, params: &Value, token: u64) -> R
 
 /// What a run of the script `params` names needs, checked as a run's start checks it.
 fn resolve(app: &PhotocraftApp, params: &Value) -> Result<ScriptStart, String> {
+    resolve_typed(app, params).map_err(|e| e.to_string())
+}
+
+/// [`resolve`] keeping the engine's own error, so a refusal reaches automation with its code.
+fn resolve_typed(app: &PhotocraftApp, params: &Value) -> Result<ScriptStart, EngineError> {
     if app.scripts.running() {
-        return Err(tl!(ALREADY_RUNNING).into());
+        return Err(EngineError::Other(tl!(ALREADY_RUNNING).into()));
     }
     if app.services.scripts.is_none() {
-        return Err(tl!(NO_SCRIPTS).into());
+        return Err(EngineError::Other(tl!(NO_SCRIPTS).into()));
     }
-    let (name, source) = photocraft_engine::script_cmds::resolve(params).map_err(|e| e.to_string())?;
+    let (name, source) = photocraft_engine::script_cmds::resolve(params)?;
     Ok(ScriptStart { name, source, app_name: None })
 }
 
@@ -527,8 +532,13 @@ fn resolve(app: &PhotocraftApp, params: &Value) -> Result<ScriptStart, String> {
 /// started is journaled, so an action being recorded keeps it as a step; one whose text is too
 /// large to keep in an action isn't, and says so.
 fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    resolve_and_start_typed(app, params).map_err(|e| e.to_string())
+}
+
+/// [`resolve_and_start`] keeping the engine's own error.
+fn resolve_and_start_typed(app: &mut PhotocraftApp, params: &Value) -> Result<Value, EngineError> {
     let large = params.get("source").and_then(Value::as_str).is_some_and(|t| t.len() > photocraft_engine::script_cmds::MAX_RECORDED_SOURCE);
-    let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
+    let started = resolve_typed(app, params).and_then(|start_with| start(app, start_with).map_err(EngineError::Other))?;
     if large {
         if app.session.recording.target.is_some() {
             app.scripts.notice(tl!("This script's text is too large to keep in an action: it is not recorded."));
@@ -559,7 +569,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
         return Some(Err(e));
     }
     match id {
-        "file.scripts.run" => Some(resolve_and_start(app, params).map_err(EngineError::Other)),
+        "file.scripts.run" => Some(resolve_and_start_typed(app, params)),
         // A JavaScript file Browse names runs as a script here (or is refused with its reason when
         // it is one PhotoCraft can't run); without a script service the engine refuses it.
         "file.scripts.browse" if can_run(app) => {

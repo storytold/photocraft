@@ -556,6 +556,18 @@ fn a_refused_browse_keeps_the_refusals_code() {
     assert!(log.starts.borrow().is_empty());
 }
 
+/// A run request the engine refuses as badly formed reaches automation as invalid parameters, not
+/// as an internal error.
+#[test]
+fn a_bad_run_request_keeps_the_engines_error_code() {
+    use photocraft_engine::error::AutomationErrorCode;
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    let refused = app.run_command_typed("file.scripts.run", json!({})).unwrap_err();
+    assert_eq!(refused.automation_code(), AutomationErrorCode::InvalidParameters, "{refused}");
+    assert!(log.starts.borrow().is_empty());
+}
+
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
 #[test]
 fn a_named_browse_of_a_script_is_judged_as_running_it() {
