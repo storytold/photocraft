@@ -207,6 +207,10 @@ pub(crate) trait BufferAlloc {
     fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
         None
     }
+    /// Native CMYK/Lab → working Gray pattern projection for scoped brush capture (#21405).
+    fn native_pattern_gray(&self) -> Option<pattern::NativePatternGray<'_>> {
+        None
+    }
     /// Override only source surface reads; intermediate compositor buffers retain their values.
     fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
         Ok(None)
@@ -216,12 +220,25 @@ pub(crate) trait BufferAlloc {
     fn surface_with_coverage(&self, surface: &Surface, rect: Rect, _coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
         self.surface(surface, rect)
     }
+    /// Source read used when building a layer's effect silhouette: pixels outside the active
+    /// selection can still cast shadows, glows or strokes into the selection.
+    fn surface_for_effect_shape(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
+        self.surface_with_coverage(surface, rect, coverage)
+    }
     /// Project fill metadata before validating its cached pixels, matching Mode conversion.
     fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
         None
     }
     /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
     fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
+    /// Borrow Mode-converted layer effects prepared once for a particular layer.
+    fn effects(&self, _layer: photocraft_doc::LayerId) -> Option<&photocraft_doc::Effects> {
+        None
+    }
+    /// Borrow Mode-converted stroked shape fill and stroke paint prepared once for a particular layer.
+    fn shape(&self, _layer: photocraft_doc::LayerId) -> Option<(Option<&photocraft_doc::Fill>, Option<&photocraft_doc::vector::ShapeStroke>)> {
         None
     }
     /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the

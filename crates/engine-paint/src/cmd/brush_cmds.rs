@@ -1815,30 +1815,41 @@ enum BrushSampleStop {
 type BrushBandResult = std::result::Result<(), BrushSampleStop>;
 type BrushRenderResult = std::result::Result<(), RenderBandsError<BrushSampleStop>>;
 
-fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
+fn prepare_native_gray(s: &Session) -> Result<Option<native_gradient_projection::Prepared>> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let native = if matches!(tip_source(d), TipSource::Composite) {
-        let doc = &d.doc;
-        let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
-        let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
-        let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
-        native_gradient_projection::prepare(s, remaining)?
+    if !matches!(tip_source(d), TipSource::Composite) {
+        return Ok(None);
+    }
+    let doc = &d.doc;
+    let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+    let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+    let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+    native_gradient_projection::prepare(s, remaining)
+}
+
+fn render_brush_bands(
+    native: Option<&native_gradient_projection::Prepared>,
+    doc: &Document,
+    area: Rect,
+    sink: &mut dyn FnMut(Buffer) -> BrushBandResult,
+) -> BrushRenderResult {
+    if let Some(prepared) = native {
+        let styles = prepared.styles();
+        photocraft_compose::gray_bands::render_with_styles(doc, area, 0, &prepared.transform, &styles, sink).map_err(|e| match e {
+            photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
+            photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
+            photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
+        })
     } else {
-        None
-    };
+        photocraft_compose::try_render_bands(doc, area, 0, sink)
+    }
+}
+
+fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    let native = prepare_native_gray(s)?;
     let native_gray = native.is_some();
     let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
-    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
-        if let Some(prepared) = &native {
-            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
-                photocraft_compose::gray_bands::Error::Allocation(e) => RenderBandsError::Allocation(e),
-                photocraft_compose::gray_bands::Error::Sink(e) => RenderBandsError::Sink(e),
-                photocraft_compose::gray_bands::Error::Source(e) => RenderBandsError::Sink(BrushSampleStop::Error(bad("brush.defineFromSelection", e))),
-            })
-        } else {
-            photocraft_compose::try_render_bands(doc, area, 0, sink)
-        }
-    })
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| render_brush_bands(native.as_ref(), doc, area, sink))
 }
 
 fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
@@ -1864,7 +1875,11 @@ fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, nativ
 /// Reads the trimmed tip Define Brush Preset would store.
 pub fn sample_selection_brush(s: &Session) -> Result<BrushSettings> {
     has_selection_and_pixels(s).map_err(|msg| bad("brush.defineFromSelection", msg))?;
-    sample_selection_brush_with_renderer(s, false, 0, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
+    let native = prepare_native_gray(s)?;
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    sample_selection_brush_with_renderer(s, native_gray, preparation_bytes, |doc, area, sink| render_brush_bands(native.as_ref(), doc, area, sink))
+        .map(|(brush, _, _)| brush)
 }
 
 #[cfg(test)]
@@ -2107,9 +2122,9 @@ fn read_brush_densities(
                         // selection scales the resulting density once; alpha is already in it.
                         let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
                         // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
-                        // numeric too, but RGB metadata (such as a coloured artboard) can still
-                        // contribute chromatic pixels to a Grayscale document's composite.
-                        let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                        // numeric too, but unconverted RGB metadata (such as a coloured artboard,
+                        // foreign solid, or frame stroke) can still contribute chromatic pixels.
+                        let numeric_gray = (native_gray || gray_document) && c[0] == c[1] && c[1] == c[2];
                         let value = if numeric_gray {
                             over_white[0]
                         } else {
@@ -2784,6 +2799,9 @@ mod define_brush_native_style_gray_tests;
 
 #[cfg(test)]
 mod define_brush_native_gradient_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_remaining_gray_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]

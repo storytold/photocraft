@@ -311,7 +311,11 @@ pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
         return Ok(());
     }
     // Keep prepared pixels and compiled vector masks across bands without retaining any rendered band.
-    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let patterns = match alloc.native_pattern_gray() {
+        Some(proj) => patterns.in_native_gray(proj),
+        None => patterns.in_doc(doc),
+    };
     let mut cx = Ctx::for_doc(doc, &patterns);
     if let Some(mode) = alloc.render_mode() {
         cx.mode = mode;
@@ -470,6 +474,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             depth: photocraft_color::SampleType::F32,
             vector_masks: RenderVectorMasks::default(),
             cmyk_shapes: Default::default(),
+            projected_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             fx_over_budget: false,

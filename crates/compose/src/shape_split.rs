@@ -7,11 +7,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::vector::ShapeLayer;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::vector::{ShapeLayer, ShapeStroke};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::Surface;
 use photocraft_vector::{CompiledShape, DEFAULT_TOLERANCE};
+
+use crate::content::{surface_to_buffer_with, surface_to_scratch_with};
+use crate::{Buffer, BufferAlloc};
 
 /// (fill, stroke), last use, and the shape's pixels the stroke was fitted to (kept alive so
 /// their tile addresses, part of the key, can't be reused).
@@ -117,6 +120,73 @@ impl RenderCmykShapes {
     }
 }
 
+/// Prepared Mode-converted stroked shapes shared across tiles and bands of one projected render.
+#[derive(Default)]
+pub(crate) struct RenderProjectedShapes(Mutex<HashMap<LayerId, CmykShapeSlot>>);
+
+impl RenderProjectedShapes {
+    /// Split a stroked shape over `rect` using its Mode-converted fill and stroke metadata,
+    /// rasterizing only `rect ∩ canvas` so huge sparse canvases stay selection-bounded.
+    pub(crate) fn split_with<A: BufferAlloc>(
+        &self,
+        id: LayerId,
+        sh: &ShapeLayer,
+        converted: (Option<&Fill>, Option<&ShapeStroke>),
+        (canvas, rect, depth): (Rect, Rect, SampleType),
+        mask: Option<&[f32]>,
+        alloc: &A,
+    ) -> Result<(Buffer, Buffer), A::Error> {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(id).or_default().clone();
+        let compiled = slot.get_or_init(|| {
+            let projected = ShapeLayer {
+                path: sh.path.clone(),
+                fill: converted.0.cloned(),
+                stroke: converted.1.cloned(),
+                live: sh.live.clone(),
+                cache: None,
+                psd_raw: None,
+                use_aligned_rendering: sh.use_aligned_rendering,
+                density: sh.density,
+                feather: sh.feather,
+            };
+            CompiledSplit::new(&projected, canvas)
+        });
+        let mut fill_buf = alloc.filled(rect, [0.0; 4])?;
+        let mut stroke_buf = alloc.filled(rect, [0.0; 4])?;
+        let clip = rect.intersect(&canvas);
+        if clip.is_empty() {
+            return Ok((fill_buf, stroke_buf));
+        }
+        let fmt = PixelFormat::RGBA8.with_sample(depth);
+        let (fill_surf, stroke_surf) = compiled.render(fmt, clip);
+        fill_surf.read_rgba_into(rect, &mut fill_buf.px);
+        stroke_surf.read_rgba_into(rect, &mut stroke_buf.px);
+        if let Some(cache) = &sh.cache {
+            let hdr = depth == SampleType::F32;
+            if clip == rect {
+                let cache_buf = surface_to_scratch_with(cache, rect, mask, alloc)?;
+                fit_samples(&mut fill_buf.px, &mut stroke_buf.px, &cache_buf.px, hdr, compiled.cached_pattern);
+            } else {
+                let mut f_clip = alloc.filled(clip, [0.0; 4])?;
+                let mut s_clip = alloc.filled(clip, [0.0; 4])?;
+                fill_surf.read_rgba_into(clip, &mut f_clip.px);
+                stroke_surf.read_rgba_into(clip, &mut s_clip.px);
+                let cache_buf = surface_to_buffer_with(cache, clip, alloc)?;
+                fit_samples(&mut f_clip.px, &mut s_clip.px, &cache_buf.px, hdr, compiled.cached_pattern);
+                let rw = rect.width() as usize;
+                let cw = clip.width() as usize;
+                for y in clip.y0..clip.y1 {
+                    let dst = ((y - rect.y0) as usize) * rw + (clip.x0 - rect.x0) as usize;
+                    let src = ((y - clip.y0) as usize) * cw;
+                    fill_buf.px[dst..dst + cw].copy_from_slice(&f_clip.px[src..src + cw]);
+                    stroke_buf.px[dst..dst + cw].copy_from_slice(&s_clip.px[src..src + cw]);
+                }
+            }
+        }
+        Ok((fill_buf, stroke_buf))
+    }
+}
+
 struct CompiledSplit {
     fill: CompiledShape,
     stroke: CompiledShape,
@@ -199,6 +269,31 @@ pub fn frame_shape(layer: &Layer) -> Option<ShapeLayer> {
 /// the same cache as the shape strokes. It goes above the frame's (masked) content.
 pub fn frame_stroke(layer: &Layer, canvas: Rect, depth: SampleType) -> Option<Surface> {
     split(&frame_shape(layer)?, canvas, depth).map(|(_, stroke)| stroke)
+}
+
+/// Frame stroke read into a buffer over `rect`. Projected renders rasterize only `rect ∩ canvas`
+/// directly into an RGBA buffer without invoking `alloc.surface` (which converts document sources).
+pub(crate) fn frame_stroke_buffer_with<A: BufferAlloc>(
+    layer: &Layer,
+    canvas: Rect,
+    rect: Rect,
+    depth: SampleType,
+    alloc: &A,
+) -> Result<Option<Buffer>, A::Error> {
+    if alloc.render_mode().is_some() {
+        let Some(shape) = frame_shape(layer) else { return Ok(None) };
+        let clip = rect.intersect(&canvas);
+        if clip.is_empty() {
+            return Ok(None);
+        }
+        let fmt = PixelFormat::RGBA8.with_sample(depth);
+        let stroke = CompiledShape::new(&shape, DEFAULT_TOLERANCE, canvas).render(fmt, clip);
+        let mut buf = alloc.filled(rect, [0.0; 4])?;
+        stroke.read_rgba_into(rect, &mut buf.px);
+        return Ok(Some(buf));
+    }
+    let Some(stroke) = frame_stroke(layer, canvas, depth) else { return Ok(None) };
+    Ok(Some(surface_to_buffer_with(&stroke, rect, alloc)?))
 }
 
 /// Fits the stroke part to the shape's own pixels: where they reach past the fill, the stroke
