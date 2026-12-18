@@ -81,16 +81,19 @@ fn retargeting_the_composite_in_quick_mask_keeps_quick_mask_active_and_restores_
 fn retargeting_composite_in_quick_mask_restores_single_ink_eye_state() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
-    s.execute("channel.setVisible", json!({"channel": "Cyan", "visible": false})).unwrap();
     let before = view(&s);
     assert_eq!(before.alpha_visible, [false, true, false]);
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("channel.target.composite", json!({})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Cyan", "visible": true})).unwrap();
+    let edited_eyes = view(&s).alpha_visible;
+    assert_eq!(edited_eyes, [true, true, false]);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert_eq!(view(&s).alpha_visible, edited_eyes);
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert_eq!(view(&s).target, before.target);
     assert!(!view(&s).all_inks);
-    assert_eq!(view(&s).alpha_visible, before.alpha_visible);
+    assert_eq!(view(&s).alpha_visible, edited_eyes);
 }
 
 #[test]

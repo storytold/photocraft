@@ -591,6 +591,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let first_ink = (t == ChannelTarget::Composite && st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_none())
             .then(|| st.doc.channels.iter().position(|channel| channel.spot.is_some()))
             .flatten();
+        let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some() && st.channel_view.before_quick_mask.is_some();
         let ink_visibility = if first_ink.is_some() { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
         let v = &mut st.channel_view;
@@ -603,7 +604,10 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
             ChannelTarget::Composite => {
                 v.layer_mask = None;
                 v.color_hidden.clear();
-                v.alpha_visible = ink_visibility;
+                // A Quick Mask row uses Composite without replacing the suspended ink view.
+                if !keep_ink_visibility {
+                    v.alpha_visible = ink_visibility;
+                }
             }
             ChannelTarget::LayerMask | ChannelTarget::VectorMask => v.color_hidden.clear(),
             ChannelTarget::Color(k) => {

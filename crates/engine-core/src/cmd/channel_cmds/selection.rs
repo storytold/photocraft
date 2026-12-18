@@ -355,7 +355,6 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
             v.all_inks_before_quick_mask = ink && v.all_inks;
-            v.alpha_visible_before_quick_mask = ink.then(|| v.alpha_visible.clone());
             v.all_inks = false;
             changed = ink;
             v.target = ChannelTarget::Composite;
@@ -371,13 +370,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // selected"; the reply says so for the UI's warning (#17492).
         let before = super::view_before_step(s);
         // Taken before the edit: `fix_view` drops it once Quick Mask is off.
-        let (ink, every_ink, alpha_visible) = s.active_mut().map_or((None, false, None), |st| {
-            (
-                st.channel_view.before_quick_mask.take(),
-                std::mem::take(&mut st.channel_view.all_inks_before_quick_mask),
-                st.channel_view.alpha_visible_before_quick_mask.take(),
-            )
-        });
+        let (ink, every_ink) = s
+            .active_mut()
+            .map_or((None, false), |st| (st.channel_view.before_quick_mask.take(), std::mem::take(&mut st.channel_view.all_inks_before_quick_mask)));
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
@@ -388,7 +383,6 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
                     st.channel_view.all_inks_before_quick_mask = every_ink;
-                    st.channel_view.alpha_visible_before_quick_mask = alpha_visible;
                 }
                 return Err(e);
             }
@@ -405,11 +399,6 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             {
                 st.channel_view.target = ink;
                 st.channel_view.all_inks = every_ink;
-                if let Some(mut saved) = alpha_visible {
-                    saved.truncate(st.doc.channels.len());
-                    saved.resize(st.doc.channels.len(), false);
-                    st.channel_view.alpha_visible = saved;
-                }
                 super::fix_view(st);
             }
             super::keep_view_for_undo_and_redo(s, before);
