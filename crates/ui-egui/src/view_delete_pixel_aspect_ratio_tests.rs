@@ -5,7 +5,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -177,6 +177,15 @@ fn the_dialog_opens_on_the_first_deletable_entry_and_deletes_the_pick() {
     for button in ["Delete", "Cancel"] {
         assert!(h.query_by_role_and_label(Role::Button, button).is_some(), "the {button} button");
     }
+    let preset = h
+        .query_all_by_role(Role::ComboBox)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Preset"))
+        .expect("the Preset dropdown")
+        .rect();
+    let delete = h.get_by_role_and_label(Role::Button, "Delete").rect();
+    let cancel = h.get_by_role_and_label(Role::Button, "Cancel").rect();
+    assert!(delete.left() >= preset.right(), "Delete is right of the dropdown");
+    assert!(cancel.top() >= delete.bottom(), "Cancel is below Delete");
     assert_eq!(picked(&h, dialog), json!("d1DvNtsc"), "the first deletable entry, not the ratio in use");
     assert!(pick(&mut h, dialog, "square").is_err(), "Square Pixels can't be picked");
     pick(&mut h, dialog, "saved.Cinema").expect("a saved ratio is listed");
