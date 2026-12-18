@@ -156,8 +156,10 @@ fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -
     // under 3 points across shows at its own size inside the framework's small-tip arms (#13602).
     let radius = size / 2.0;
     let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    // The 3 px ring stroke made the small-brush fit too tight for big tips: at 2000 px the reference ring is 0.781 r soft
-    // and 0.998 r hard (#25362). The extra share grows with the log of the size, from none at 40 px to all at 2000 px.
+    // The 3 px ring stroke made the small-brush fit too tight for big tips, so the Normal ring gets an extra share that
+    // grows with the log of the size: none up to 40 px, all of it at 2000 px (#25362). Only the two ends were checked
+    // against the reference; sizes and hardness values in between follow the interpolation, and its scope awaits the
+    // issue owner's confirmation.
     let large = ((size.max(40.0) / 40.0).ln() / 50.0_f64.ln()).clamp(0.0, 1.0);
     let normal = radius * (0.68 + 0.30 * hardness + large * (0.101 - 0.083 * hardness));
     let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
