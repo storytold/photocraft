@@ -20,6 +20,7 @@ pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod psd_merged;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -46,6 +47,7 @@ pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use psd_merged::{CompositeState, PsdMergedImage};
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
@@ -1110,6 +1112,9 @@ pub struct Metadata {
     /// its layers last read it, by stored path. Saved with the document, so a file that changed
     /// while the document was closed makes its layers out of date when it is opened (#18180).
     pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
+    /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
+    /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
+    pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1183,6 +1188,10 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
+    /// artboard. The render still lays their effects out as inside one (see
+    /// [`Document::in_artboard`]). Empty in a document being edited.
+    pub from_artboard: Vec<LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1260,6 +1269,7 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            from_artboard: Vec::new(),
         }
     }
 

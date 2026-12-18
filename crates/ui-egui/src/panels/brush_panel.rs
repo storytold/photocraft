@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod brushes;
+pub(crate) mod export;
 
 pub use crate::brush_preview::{preview_pixels, preview_sig};
 pub use photocraft_engine::brush_cmds::brush_patch;

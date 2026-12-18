@@ -501,7 +501,9 @@ pub(crate) fn set_blending_fields(b: &mut Blending, layer: &Layer, mode: photocr
     b.blend_if = (first..=n)
         .map(|i| {
             let [this, under] = layer.blend_if.get(i);
-            BlendIf { channel: i, this_layer: BlendIfRange::ordered(this.to_bytes()), underlying: BlendIfRange::ordered(under.to_bytes()) }
+            // Each pair is already ordered within itself; the black pair may run past the white
+            // pair (#23998), so the dialog shows the stored values as they are.
+            BlendIf { channel: i, this_layer: BlendIfRange(this.to_bytes()), underlying: BlendIfRange(under.to_bytes()) }
         })
         .collect();
 }
@@ -1020,18 +1022,19 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
     ("layer-style-swatch", draft.render_hash(), crate::scratch_reads::generation())
 }
 
+/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`.
+fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
+    match pending_style(patterns, style) {
+        Some(preset) => crate::panels::preset_browser::preview_style_image(patterns, &preset),
+        None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
+    }
+}
+
 /// Paints the preview swatch: the draft's style on a sample square, rebuilt when its render hash changes.
 fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static {
     let patterns = app.session.patterns.clone();
     move |cx, rect, draft| {
-        paint_picture(cx, rect, swatch_key(draft), || {
-            let mut scratch = Session::new();
-            scratch.patterns = patterns.clone();
-            match pending_style(&patterns, &draft.style) {
-                Some(preset) => crate::panels::preset_browser::style_image(&scratch, &preset),
-                None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
-            }
-        });
+        paint_picture(cx, rect, swatch_key(draft), || preview_swatch_image(&patterns, &draft.style));
     }
 }
 
@@ -1247,8 +1250,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.style_preview = None;
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
-        if let DialogResult::Ok(style) = result {
-            finish(app, doc, layer, &style, &loaded);
+        // The dialog shows no Name field here (`HostedLayerStyle::name`), so the answer's name stays `None`.
+        if let DialogResult::Ok(answer) = result {
+            finish(app, doc, layer, &answer.style, &loaded);
         }
         return;
     }
@@ -1643,7 +1647,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 /// the real one (instance snapshots, blending options and patterns all apply).
 pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Option<StylePreset> {
     let mut s = Session::new();
-    s.patterns = patterns.clone();
+    s.patterns = crate::panels::preset_browser::preview_patterns(patterns);
     s.execute("file.new", json!({"width": 8, "height": 8})).ok()?;
     let layer = LayerId(s.execute("layer.new.layer", json!({})).ok()?.get("layer")?.as_u64()?);
     apply(style, layer, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).ok()?;
@@ -1767,3 +1771,5 @@ mod satin_last_values_tests {
 
 #[cfg(test)]
 mod inner_glow_last_values_tests;
+#[cfg(test)]
+mod style_thumbnail_saved_pattern_tests;

@@ -231,6 +231,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // An Outline Fill on a new layer paints only that layer, so the target needn't be paintable: a type or Smart
+        // Object layer can sit under it. In place, the usual check stands.
+        if spec.id == "paint.outlineFill" && params.get("newLayer").and_then(Value::as_bool) == Some(true) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
         // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
         if spec.id == "select.refineEdge" && makes_selection(params) {
@@ -245,6 +250,11 @@ impl Session {
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
+        }
+        // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
+        // no longer lists also while no layer is active; the menu (no params) still needs an active layer (#10882).
+        if spec.id == "select.isolateLayers" && params.get("on").and_then(Value::as_bool) == Some(false) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same

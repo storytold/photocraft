@@ -270,6 +270,7 @@ impl PhotocraftApp {
             // The grip floats the bar and only the band under the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
+            .fixed_floating_options_bar(1100, 14, 34)
             .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
@@ -299,6 +300,9 @@ impl PhotocraftApp {
         }
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
+        }
+        if home || !crate::type_font_preview::owner_shown(self) {
+            crate::type_font_preview::clear(self);
         }
         // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
         if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
@@ -334,6 +338,8 @@ impl PhotocraftApp {
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
+        // And the Color panel's options (#9592, #22756).
+        crate::color_panel_ui::persist(self);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
     }
