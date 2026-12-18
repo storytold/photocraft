@@ -694,17 +694,8 @@ fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
 }
 
-/// Canonical commands from the registered panel flyouts, before menu customization.
-pub(crate) fn panel_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
-    flyout_commands(app, false)
-}
-
 /// The shortcut catalog includes commands from every selection state.
-pub(crate) fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
-    flyout_commands(app, true)
-}
-
-fn flyout_commands(app: &PhotocraftApp, all: bool) -> Vec<(String, String, String, CommandRef)> {
+fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
     fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, String, CommandRef)>) {
         for row in rows {
             match row {
@@ -725,14 +716,14 @@ fn flyout_commands(app: &PhotocraftApp, all: bool) -> Vec<(String, String, Strin
     }
     let mut rows = Vec::new();
     for entry in registry::PANELS {
-        let items = match (all, entry.id) {
-            (true, "properties") => super::properties::masks_flyout::shortcut_rows(),
-            (true, "layers") => super::layers_panel_ui::shortcut_rows(app),
+        let items = match entry.id {
+            "properties" => super::properties::masks_flyout::shortcut_rows(),
+            "layers" => super::layers_panel_ui::shortcut_rows(app),
             _ => (entry.rows)(app),
         };
         let first = rows.len();
         walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
-        if all && entry.id == super::preset_browser::TOOL_PRESETS.id {
+        if entry.id == super::preset_browser::TOOL_PRESETS.id {
             // SavedSet is a file-specific UI action that opens a replace prompt,
             // not an engine command. Keep it in the live flyout and Menus tab.
             use super::preset_browser::ToolPresetsCommand;
