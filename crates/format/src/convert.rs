@@ -766,6 +766,7 @@ impl Loader<'_> {
             psd_resources: Vec::new(),
             psd_global_blocks: Vec::new(),
             linked_stamps: m.metadata.linked_stamps.iter().map(|l| (l.path.clone(), linked_stamp(l))).collect(),
+            psd_merged: None,
         };
         for (id, n, h) in &m.metadata.psd_resources {
             md.psd_resources.push((*id, n.clone(), self.fetch.blob(h)?));
