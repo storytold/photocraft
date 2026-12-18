@@ -895,6 +895,7 @@ pub struct RecoveryStore {
     dir: PathBuf,
     session: String,
     savers: HashMap<u64, Autosaver>,
+    completed: Vec<(u64, u64, std::result::Result<(), String>)>,
     adopted: HashMap<u64, RecoveryLease>,
     cleanup: HashMap<u64, Vec<RecoveryLease>>,
     pending_discards: HashMap<u64, Vec<RecoveryLease>>,
@@ -930,6 +931,7 @@ impl RecoveryStore {
             dir,
             session,
             savers: HashMap::new(),
+            completed: Vec::new(),
             adopted: HashMap::new(),
             cleanup: HashMap::new(),
             pending_discards: HashMap::new(),
@@ -962,6 +964,7 @@ impl RecoveryStore {
         }
         if let Some(mut saver) = self.savers.remove(&doc_id) {
             saver.shutdown();
+            self.completed.extend(saver.take_completed().into_iter().map(|(revision, result)| (doc_id, revision, result)));
             self.cleanup.entry(doc_id).or_default().push(saver.lease.clone());
         }
         let fallback = format!("doc-{}-{doc_id}", self.session);
@@ -1019,7 +1022,9 @@ impl RecoveryStore {
     /// Return completed write outcomes as (document id, revision, outcome), without blocking.
     pub fn take_completed(&mut self) -> Vec<(u64, u64, std::result::Result<(), String>)> {
         self.poll_discard_retries();
-        self.savers.iter().flat_map(|(&id, saver)| saver.take_completed().into_iter().map(move |(revision, result)| (id, revision, result))).collect()
+        let mut completed = std::mem::take(&mut self.completed);
+        completed.extend(self.savers.iter().flat_map(|(&id, saver)| saver.take_completed().into_iter().map(move |(revision, result)| (id, revision, result))));
+        completed
     }
 
     /// Finish every queued autosave and wait for it, then return the outcomes as
@@ -1380,6 +1385,24 @@ mod tests {
         assert!(recover_latest(&dir, current.clone()).is_err());
         assert!(current.bundle.is_dir());
         drop(saver);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn adoption_keeps_the_previous_savers_undrained_outcome() {
+        let dir = std::env::temp_dir().join(format!("pcraft-recovery-adopt-completion-{}", new_recovery_token()));
+        let doc = recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb);
+        let donor = Autosaver::new(&dir, "adopted");
+        donor.request(doc.clone(), 1, None, SaveOptions::default());
+        assert!(donor.flush().is_some_and(|result| result.is_ok()));
+        let entry = recovery_entry(&dir, "adopted").unwrap();
+
+        let mut store = RecoveryStore::new(&dir);
+        store.autosave_checked(&doc, 7, None).unwrap();
+        store.adopt(doc.id.0, &entry).unwrap();
+        assert_eq!(store.take_completed(), [(doc.id.0, 7, Ok(()))]);
+        assert!(store.take_completed().is_empty());
+        assert!(entry.bundle.is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
