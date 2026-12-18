@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn harness() -> Harness<'static, PhotocraftApp> {
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
@@ -17,12 +17,12 @@ fn harness() -> Harness<'static, PhotocraftApp> {
     app.ui.tool = Tool::PolygonLasso;
     // 60 fps, so a double-click's two clicks fall inside egui's 0.3 s window.
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
+        |ui, app: &mut Box<PhotocraftApp>| {
             let ctx = ui.ctx().clone();
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -38,17 +38,17 @@ fn harness() -> Harness<'static, PhotocraftApp> {
 }
 
 /// Where the canvas shows document point `(x, y)`.
-fn screen(h: &Harness<'static, PhotocraftApp>, x: f32, y: f32) -> Pos2 {
+fn screen(h: &Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
     crate::canvas::testing::to_screen(h.state(), [f64::from(x), f64::from(y)])
 }
 
-fn button(h: &mut Harness<'static, PhotocraftApp>, p: Pos2, down: bool, m: Modifiers) {
+fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2, down: bool, m: Modifiers) {
     h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: down, modifiers: m });
     h.run_steps(1);
 }
 
 /// A click at document point `(x, y)`, the pointer still between press and release.
-fn click(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32, m: Modifiers) {
+fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32, m: Modifiers) {
     let p = screen(h, x, y);
     h.event(egui::Event::PointerMoved(p));
     h.run_steps(1);
@@ -56,7 +56,7 @@ fn click(h: &mut Harness<'static, PhotocraftApp>, x: f32, y: f32, m: Modifiers) 
     button(h, p, false, m);
 }
 
-fn polygon_app() -> PhotocraftApp {
+fn polygon_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "transparent"})).unwrap();
     app.sync_views();
@@ -89,7 +89,7 @@ fn switched(app: &mut PhotocraftApp) {
 }
 
 /// ⌘-drag inside a selection with the Polygonal Lasso cuts and floats the pixels, as with the
-/// marquee; a plain press there still places a point.
+/// marquee; a plain click there deselects (#18116) and floats nothing.
 #[test]
 fn cmd_drag_inside_the_selection_floats_it_with_the_polygonal_lasso() {
     let mut app = polygon_app();
@@ -108,10 +108,12 @@ fn cmd_drag_inside_the_selection_floats_it_with_the_polygonal_lasso() {
     assert_eq!(f, Some((20, 0)));
     assert!(!app.canvas_tools.selection.outline_open(), "no polygon point was placed");
     app.run("select.drop", json!({})).unwrap();
-    // A plain press inside the selection starts a polygon.
+    // A plain click inside the selection deselects (#18116).
     ev(&mut app, "down", 35.0, 20.0, Modifiers::NONE);
     ev(&mut app, "up", 35.0, 20.0, Modifiers::NONE);
-    assert!(app.canvas_tools.selection.outline_open());
+    assert!(!app.canvas_tools.selection.outline_open(), "no polygon point was placed");
+    assert_eq!(bounds(&app), None, "the click deselected");
+    assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_none(), "nothing floats");
 }
 
 /// An open outline hides the selection it would replace. Every other tool, and another document, drops it with no
@@ -166,7 +168,7 @@ fn polygon_outline_lifecycle() {
 }
 
 /// Two vertices placed with the Polygonal Lasso, well apart in time so they aren't a double-click.
-fn two_vertices(h: &mut Harness<'static, PhotocraftApp>) {
+fn two_vertices(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     click(h, 50.0, 50.0, Modifiers::NONE);
     h.run_steps(30);
     click(h, 150.0, 50.0, Modifiers::NONE);

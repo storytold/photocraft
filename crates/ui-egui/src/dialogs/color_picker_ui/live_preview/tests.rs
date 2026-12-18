@@ -1,4 +1,5 @@
 use craft::ui::canvas::ShieldColor;
+use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use craft::ui::runtime::requests::ColorRequest;
 use serde_json::{Value, json};
@@ -6,7 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::color_picker_ui::{PickWindow, answer_for, hex, open_for_request, open_for_target, open_for_window, target, testing};
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 16, "height": 12})).unwrap();
     app
@@ -121,7 +122,7 @@ fn ok_keeps_the_colour_and_the_dialog_makes_one_history_step() {
     assert_eq!((answered_key.as_str(), rgb_hex(color).as_str()), (key.as_str(), "#336699"));
     assert!(answer_for(&mut app, fill).is_none(), "an answer is taken once");
     // The dialog takes the answer into its values as its pass does.
-    app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(fill).expect("Fill is open").answer_color(key.clone(), color);
+    app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(fill).expect("Fill is open").answer_color(&key, color);
     host_pass(&mut app);
     assert_eq!(held_color(&app, fill, &key).as_deref(), Some("#336699"));
 
@@ -216,6 +217,17 @@ fn shield(app: &PhotocraftApp) -> (ShieldColor, [u8; 3]) {
 fn shield_picker(app: &mut PhotocraftApp) -> DialogId {
     let custom = app.ui.tool_options.crop.shield.custom_color.map(|v| f32::from(v) / 255.0);
     open_for_target(app, "cropShield", "Color Picker (Shield Color)", custom).expect("the shield picker opens")
+}
+
+/// OK in the Pen's Path Options colour picker stores the colour in the gear's options (#25230).
+#[test]
+fn the_path_options_colour_picker_sets_the_gears_colour() {
+    let mut app = app();
+    assert!(app.ui.tool_options.path_options.color.is_none());
+    let picker = open_for_target(&mut app, "pathOptionsColor", "Color Picker (Path Color)", [0.0; 3]).expect("the picker opens");
+    pick(&mut app, picker, "#336699");
+    crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+    assert_eq!(app.ui.tool_options.path_options.color, Some([0x33, 0x66, 0x99]));
 }
 
 /// A shield colour set elsewhere (`ui.set cropShield`) while its picker is open is what Cancel restores.

@@ -96,11 +96,18 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         _ => return None,
     };
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
-    let stem = std::path::Path::new(name)
+    let mut stem = std::path::Path::new(name)
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
+    // A brush import cuts the group name to this many bytes, so the clash check must too.
+    // A library made before that cut can hold a group under the full name: keep the full name
+    // then, so the question still opens and Replace drops that group (the engine stores the cut).
+    if what == "brushes" && !app.session.tools.presets.iter().any(|x| !x.builtin && x.group == stem) {
+        stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+        stem.truncate(stem.trim_end().len());
+    }
     let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {
@@ -162,6 +169,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
 
 #[cfg(test)]
 mod tests {
+    use photocraft_engine::presets::PresetsExt;
     use std::sync::Arc;
 
     use craft::host::{PickKind, Picked, ScriptedFiles};
@@ -211,7 +219,7 @@ mod tests {
         assert!(prompt(&app).is_none(), "a new group imports without asking");
         assert!(app.ui.status.ends_with("brushes from Kit"), "{}", app.ui.status);
         // The user edits one of its brushes.
-        let edited = app.session.tools.presets.iter_mut().find(|p| p.group == "Kit").unwrap();
+        let edited = std::sync::Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.group == "Kit").unwrap();
         edited.brush.size = 77.0;
         let edited = edited.name.clone();
 
@@ -255,7 +263,7 @@ mod tests {
             GrdGradient { name: "Ember".into(), stops: vec![stop(0.0, GrdColor::Foreground), stop(1.0, GrdColor::Rgb([1.0, 0.0, 0.0]))], ..Default::default() };
         let grd = write(&[ember]);
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let groups = |app: &PhotocraftApp, g: &str| app.session.presets.gradients.iter().filter(|x| x.name == g).count();
+        let groups = |app: &PhotocraftApp, g: &str| app.session.presets().gradients.iter().filter(|x| x.name == g).count();
         open(&mut app, "Fire.grd", &grd).unwrap().unwrap();
         assert_eq!(groups(&app, "Fire"), 1);
         assert!(prompt(&app).is_none(), "a new group imports without asking");
@@ -299,7 +307,7 @@ mod tests {
         }
         assert!(!app.ui.status_error, "{}", app.ui.status);
         assert_eq!(app.session.tools.current_preset.as_deref(), Some("Leaf"));
-        let TipShape::Sampled(tip) = &app.session.tools.brush.tip else { panic!("sampled tip expected") };
+        let TipShape::Sampled(tip) = &*app.session.tools.brush.tip else { panic!("sampled tip expected") };
         assert_eq!((tip.width, tip.height), (3, 8));
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }

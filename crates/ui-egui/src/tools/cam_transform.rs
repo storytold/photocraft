@@ -42,7 +42,7 @@ pub(crate) fn begin(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     else {
         return false;
     };
-    let b = app.cached_bounds(u64::MAX - document, &sel).intersect(&canvas);
+    let b = crate::retouch_ui::cam_area(app, &sel, canvas, u64::MAX - document);
     if b.is_empty() {
         return false;
     }
@@ -133,8 +133,7 @@ pub(crate) fn commit(app: &mut PhotocraftApp) {
     }
     let p = params(app, &place);
     if let Err(e) = app.run("paint.contentAwareMove", p) {
-        app.ui.status = e;
-        app.ui.status_error = true;
+        crate::retouch_ui::content_aware_move_failed(app, e);
     }
 }
 
@@ -159,7 +158,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect)
             && let Some(selection) = st.doc.selection.as_ref()
             && let Some(h) = t.session.homography()
         {
-            let mask = SurfaceMask::new(selection, crate::app::surface_fingerprint(selection), [st.doc.size.width, st.doc.size.height]);
+            let mask = SurfaceMask::new(selection, selection.generation(), [st.doc.size.width, st.doc.size.height]);
             // A scale and rotate box has no horizon: the map always answers.
             SelectionOverlay::new(tl!("Content-Aware Move").to_owned(), &mask)
                 .offset(t.offset)

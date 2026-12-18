@@ -1,6 +1,7 @@
 //! #12200: Reset Tool, Reset All Tools and a fresh first pick give the Pencil a 1 px hard round
-//! tip (size 1, hardness 100 %, angle 0, roundness 100 %, spacing 25 %, both pressure overrides
-//! off, options-bar chip "1"), and a default click at 100.2,100.2 paints only pixel 100,100.
+//! tip (size 1, hardness 100 %, angle 0, roundness 100 %, spacing 25 %, options-bar chip "1"),
+//! and a default click at 100.2,100.2 paints only pixel 100,100. Reset All Tools and a first pick
+//! turn both pressure overrides off; Reset Tool keeps them as they were (#17768).
 
 use egui::Modifiers;
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use crate::control::{ControlRequest, handle};
 use crate::state::Tool;
 
 /// Creates a test app with a 200x200 document.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
@@ -40,11 +41,17 @@ fn scramble(app: &mut PhotocraftApp) {
     (b.pressure_size, b.pressure_opacity) = (true, true);
 }
 
-/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip.
-fn assert_pencil_tip(app: &mut PhotocraftApp) {
+/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip geometry.
+fn assert_pencil_tip_geometry(app: &mut PhotocraftApp) -> Value {
     let b = app.run("brush.get", json!({})).unwrap();
     let tip = ["size", "hardness", "angle", "roundness", "spacing"].map(|k| (b[k].as_f64().unwrap() * 1e4).round() / 1e4);
     assert_eq!(tip, [1.0, 1.0, 0.0, 1.0, 0.25], "{b}");
+    b
+}
+
+/// Asserts that `brush.get` reports the Pencil's 1 px hard round default tip with both pressure overrides off.
+fn assert_pencil_tip(app: &mut PhotocraftApp) {
+    let b = assert_pencil_tip_geometry(app);
     assert_eq!(b["pressureSize"], json!(false), "{b}");
     assert_eq!(b["pressureOpacity"], json!(false), "{b}");
 }
@@ -62,7 +69,10 @@ fn reset_tool_and_reset_all_give_the_pencil_a_one_pixel_hard_tip() {
     scramble(&mut a);
     a.session.tools.brush.opacity = 0.4;
     control(&mut a, "ui.menu.invoke", json!({"id": "tool.reset"}));
-    assert_pencil_tip(&mut a);
+    // Reset Tool resets the tip and opacity while keeping the Pencil's pressure toggles (#17768).
+    let b = assert_pencil_tip_geometry(&mut a);
+    assert_eq!(b["pressureSize"], json!(true), "{b}");
+    assert_eq!(b["pressureOpacity"], json!(true), "{b}");
     assert_eq!(a.session.tools.brush.opacity, 1.0);
     assert!(chip_shows_one(&a));
 

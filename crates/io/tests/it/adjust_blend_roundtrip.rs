@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::*;
 use craft_psd::PsdFile;
-use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::adjust::{CurvePoint, LevelsChannel};
 use photocraft_doc::adjust::{HueRange, ToneSpace};
 use photocraft_doc::*;
@@ -66,9 +66,32 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             true,
         ),
         (Adjustment::Exposure { exposure: 0.75, offset: -0.0125, gamma: 0.9 }, true),
-        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0 }, true),
-        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults() }, true),
-        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults() }, true),
+        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0, temperature: 40.0, tint: -15.0, use_legacy: true }, true),
+        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults(), inactive: None }, true),
+        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults(), inactive: None }, true),
+        // Master and Colorize keep their own values through `hue2` (#14747).
+        (
+            Adjustment::HueSaturation {
+                hue: 20.0,
+                saturation: 10.0,
+                lightness: -5.0,
+                colorize: false,
+                ranges: HueRange::defaults(),
+                inactive: Some([100.0, 50.0, 0.0]),
+            },
+            true,
+        ),
+        (
+            Adjustment::HueSaturation {
+                hue: 100.0,
+                saturation: 50.0,
+                lightness: 0.0,
+                colorize: true,
+                ranges: HueRange::defaults(),
+                inactive: Some([20.0, 10.0, -5.0]),
+            },
+            true,
+        ),
         (
             Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -20.0], preserve_luminosity: true },
             true,
@@ -78,13 +101,18 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         (Adjustment::BlackWhite { weights: [70.0, 20.0, 50.0, -10.0, 90.0, 130.0], tint: Some([0.9, 0.7, 0.5]) }, true),
         (Adjustment::PhotoFilter { color: [q16(60620), q16(35455), q16(0)], density: 0.4, preserve_luminosity: true }, true),
         (Adjustment::PhotoFilter { color: [q16(0), q16(39321), q16(65535)], density: 0.3, preserve_luminosity: false }, true),
-        (Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false }, true),
-        (Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: true }, true),
+        (Adjustment::ChannelMixer { matrix: [[0.5, 0.3, 0.2, 0.0], [0.1, 0.8, 0.1, 0.05], [0.0, 0.2, 0.9, -0.05]], monochrome: false, cmyk: None }, true),
+        (Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: true, cmyk: None }, true),
         // The LUT file is embedded as loaded (here a .cube), so it reads back with its source.
         (
             Adjustment::ColorLookup {
                 name: "Look.cube".into(),
-                source: Some(adjust::LutSource { format: adjust::LutFormat::Cube, bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()) }),
+                source: Some(adjust::LutSource {
+                    format: adjust::LutFormat::Cube,
+                    bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()),
+                    data_order_bgr: false,
+                    table_order_rgb: false,
+                }),
                 lut: Some(Arc::new(lut.data)),
                 size: 5,
                 tetrahedral: false,
@@ -135,26 +163,56 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             | Adjustment::GradientMap { .. }
             | Adjustment::SelectiveColor { .. }
             | Adjustment::Unsupported { .. } => {}
+            // No measured PSD layout yet (#1755): a PSD save warns, see
+            // `raw_develop_layers_are_reported_not_written_to_psd`.
+            Adjustment::RawDevelop { .. } => {}
         }
     }
     all
 }
 
+/// A RAW Develop layer has no PSD encoding yet (#1755): the save says so instead of dropping it silently.
+#[test]
+fn raw_develop_layers_are_reported_not_written_to_psd() {
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let d = adjustment_doc(&Adjustment::RawDevelop { settings: Box::new(settings) }, SampleType::U8, &adjustment_fixtures(SampleType::U8));
+    let (_, warnings, _) = export_import(&d);
+    assert!(warnings.iter().any(|w| w.contains("RAW Develop") && w.contains("not yet written to PSD")), "{warnings:?}");
+}
+
+/// Pixel inputs shared by the adjustment-kind sweep at one sample depth.
+/// `Surface::clone` shares immutable tile storage, so each case can keep an independent document
+/// while avoiding regeneration of the same patterned pixels and mask.
+struct AdjustmentFixtures {
+    background: Layer,
+    mask: photocraft_raster::Surface,
+    clip_base: Layer,
+}
+
+fn adjustment_fixtures(depth: SampleType) -> AdjustmentFixtures {
+    let fmt = PixelFormat::new(ColorMode::Rgb, depth, true);
+    AdjustmentFixtures {
+        background: raster("Background", fmt, Rect::new(0, 0, 32, 20), 1, false),
+        mask: mask_surface(depth, Rect::new(4, 3, 20, 15), 1.0, 3),
+        clip_base: raster("clip base", fmt, Rect::new(10, 2, 28, 18), 9, true),
+    }
+}
+
 /// A colourful base, a clipping base, and `adj` three times: plain; at half opacity with a mask
 /// and a blend mode; clipped to a pixel layer.
-fn adjustment_doc(adj: &Adjustment, depth: SampleType) -> Document {
+fn adjustment_doc(adj: &Adjustment, depth: SampleType, fixtures: &AdjustmentFixtures) -> Document {
     let mut d = Document::new("adj", photocraft_geom::Size::new(32, 20), ColorMode::Rgb, depth);
-    let fmt = d.pixel_format();
-    d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
+    d.layers.push(fixtures.background.clone());
     let mut plain = Layer::new("plain", LayerContent::Adjustment(adj.clone()));
     plain.opacity = 1.0;
     d.layers.push(plain);
     let mut masked = Layer::new("masked", LayerContent::Adjustment(adj.clone()));
     masked.opacity = g(128);
     masked.blend = BlendMode::Multiply;
-    masked.mask = Some(LayerMask { surface: mask_surface(depth, Rect::new(4, 3, 20, 15), 1.0, 3), enabled: true, linked: true, density: 1.0, feather: 0.0 });
+    masked.mask = Some(LayerMask { surface: fixtures.mask.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 });
     d.layers.push(masked);
-    d.layers.push(raster("clip base", fmt, Rect::new(10, 2, 28, 18), 9, true));
+    d.layers.push(fixtures.clip_base.clone());
     let mut clipped = Layer::new("clipped", LayerContent::Adjustment(adj.clone()));
     clipped.clipped = true;
     clipped.fill_opacity = g(200);
@@ -162,9 +220,9 @@ fn adjustment_doc(adj: &Adjustment, depth: SampleType) -> Document {
     d
 }
 
-fn check_adjustment(adj: &Adjustment, lossless: bool, depth: SampleType) {
+fn check_adjustment(adj: &Adjustment, lossless: bool, depth: SampleType, fixtures: &AdjustmentFixtures) {
     let ctx = format!("{adj:?} @ {depth:?}");
-    let d = adjustment_doc(adj, depth);
+    let d = adjustment_doc(adj, depth, fixtures);
     let (back, warnings, file) = export_import(&d);
     assert!(!warnings.iter().any(|w| w.contains("adjustment")), "{ctx}: export warned {warnings:?}");
     // The adjustment layers carry an adjustment block, never an empty pixel layer.
@@ -201,15 +259,17 @@ fn check_adjustment(adj: &Adjustment, lossless: bool, depth: SampleType) {
 
 #[test]
 fn every_adjustment_kind_round_trips_8bit() {
+    let fixtures = adjustment_fixtures(SampleType::U8);
     for (adj, lossless) in adjustments() {
-        check_adjustment(&adj, lossless, SampleType::U8);
+        check_adjustment(&adj, lossless, SampleType::U8, &fixtures);
     }
 }
 
 #[test]
 fn every_adjustment_kind_round_trips_16bit() {
+    let fixtures = adjustment_fixtures(SampleType::U16);
     for (adj, lossless) in adjustments() {
-        check_adjustment(&adj, lossless, SampleType::U16);
+        check_adjustment(&adj, lossless, SampleType::U16, &fixtures);
     }
 }
 
@@ -236,27 +296,50 @@ fn color_lookup_tetrahedral_warns_on_psd_save() {
     }
 }
 
+/// Pixel inputs shared by the blend-mode sweep. Cloning these layers shares their immutable
+/// surface tiles, while each generated document retains independent layer metadata.
+struct BlendFixtures {
+    background: Layer,
+    layer: Layer,
+    clipped: Layer,
+    inner: Layer,
+    group_child: Layer,
+    pass_through_pixel: Layer,
+}
+
+fn blend_fixtures() -> BlendFixtures {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mut layer = raster("layer", fmt, Rect::new(2, 1, 20, 12), 2, true);
+    layer.fill_opacity = g(150);
+    layer.opacity = g(220);
+    layer.mask =
+        Some(LayerMask { surface: mask_surface(SampleType::U8, Rect::new(3, 2, 15, 10), 1.0, 4), enabled: true, linked: true, density: 1.0, feather: 0.0 });
+    BlendFixtures {
+        background: raster("Background", fmt, Rect::new(0, 0, 24, 16), 1, false),
+        layer,
+        clipped: raster("clipped", fmt, Rect::new(0, 0, 12, 16), 3, true),
+        inner: raster("in pass-through", fmt, Rect::new(8, 4, 24, 16), 4, true),
+        group_child: raster("group child", fmt, Rect::new(4, 6, 18, 14), 5, true),
+        pass_through_pixel: raster("px", fmt, Rect::new(0, 0, 6, 6), 6, true),
+    }
+}
+
 /// One document per blend mode: the mode on a pixel layer (with fill opacity and a mask), on a
 /// clipped layer, on a group, inside a pass-through group, and on an adjustment layer.
-fn blend_doc(mode: BlendMode) -> Document {
+fn blend_doc(mode: BlendMode, fixtures: &BlendFixtures) -> Document {
     let mut d = Document::new("blend", photocraft_geom::Size::new(24, 16), ColorMode::Rgb, SampleType::U8);
-    let fmt = d.pixel_format();
-    d.layers.push(raster("Background", fmt, d.bounds(), 1, false));
-    let mut l = raster("layer", fmt, Rect::new(2, 1, 20, 12), 2, true);
+    d.layers.push(fixtures.background.clone());
+    let mut l = fixtures.layer.clone();
     l.blend = mode;
-    l.fill_opacity = g(150);
-    l.opacity = g(220);
-    l.mask =
-        Some(LayerMask { surface: mask_surface(SampleType::U8, Rect::new(3, 2, 15, 10), 1.0, 4), enabled: true, linked: true, density: 1.0, feather: 0.0 });
     d.layers.push(l);
-    let mut clipped = raster("clipped", fmt, Rect::new(0, 0, 12, 16), 3, true);
+    let mut clipped = fixtures.clipped.clone();
     clipped.clipped = true;
     clipped.blend = mode;
     d.layers.push(clipped);
-    let mut inner = raster("in pass-through", fmt, Rect::new(8, 4, 24, 16), 4, true);
+    let mut inner = fixtures.inner.clone();
     inner.blend = mode;
     d.layers.push(Layer::group("pass-through", vec![inner]));
-    let mut grp = Layer::group("group", vec![raster("group child", fmt, Rect::new(4, 6, 18, 14), 5, true)]);
+    let mut grp = Layer::group("group", vec![fixtures.group_child.clone()]);
     grp.blend = mode;
     grp.opacity = g(200);
     d.layers.push(grp);
@@ -269,23 +352,23 @@ fn blend_doc(mode: BlendMode) -> Document {
 
 #[test]
 fn every_blend_mode_round_trips() {
+    let fixtures = blend_fixtures();
     let mut modes = BlendMode::LAYER_MODES.to_vec();
     modes.push(BlendMode::PassThrough);
     for mode in modes {
         if mode == BlendMode::PassThrough {
             // Pass-through is a group-only mode; blend_doc's "pass-through" group covers it,
             // and a pass-through group with an adjustment inside checks it affects the backdrop.
-            let mut d = blend_doc(BlendMode::Normal);
-            let fmt = d.pixel_format();
+            let mut d = blend_doc(BlendMode::Normal, &fixtures);
             let adj = Layer::new("inside", LayerContent::Adjustment(Adjustment::Invert));
-            d.layers.push(Layer::group("pass-through adj", vec![raster("px", fmt, Rect::new(0, 0, 6, 6), 6, true), adj]));
+            d.layers.push(Layer::group("pass-through adj", vec![fixtures.pass_through_pixel.clone(), adj]));
             let (back, _, file) = export_import(&d);
             assert!(file.layers().iter().any(|l| l.blend_mode == craft_psd::BlendMode::PassThrough), "pass key written");
             assert_docs_eq(&d, &back);
             assert_composite_eq(&d, &back, "pass-through");
             continue;
         }
-        let d = blend_doc(mode);
+        let d = blend_doc(mode, &fixtures);
         let (back, _, _) = export_import(&d);
         assert_docs_eq(&d, &back);
         assert_composite_eq(&d, &back, mode.label());
