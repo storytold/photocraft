@@ -259,8 +259,15 @@ pub fn open_bytes_as_with_options(
     // source path must not stay attached: Revert would reload by the original name and
     // refuse the same bytes, and Save would write a Targa over the `.bin`. Like
     // Photoshop Raw, the document keeps no path, so Save asks where to save.
+    // Same basename-and-stem rule as io's `named_targa`: a bare `tga` or `.tga` names
+    // no file, so it does not count as a Targa name here either.
+    let named_targa = name
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|base| base.rsplit_once('.'))
+        .is_some_and(|(stem, ext)| !stem.is_empty() && photocraft_codecs::from_extension(ext) == Some(photocraft_codecs::Format::Tga));
     let path = if as_ext.is_some_and(|ext| photocraft_codecs::from_extension(ext) == Some(photocraft_codecs::Format::Tga))
-        && photocraft_codecs::from_extension(name.rsplit('.').next().unwrap_or_default()) != Some(photocraft_codecs::Format::Tga)
+        && !named_targa
         && photocraft_codecs::detect(bytes).is_none()
     {
         None

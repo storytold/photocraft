@@ -90,4 +90,11 @@ fn open_as_targa_from_a_non_targa_name_keeps_no_source_path() {
     let mut s = Session::new();
     open_bytes_as(&mut s, "palette.tga", &unrecognised_targa(), Some("tga"), Some("/tmp/palette.tga".into())).unwrap();
     assert_eq!(s.active().unwrap().path.as_deref(), Some("/tmp/palette.tga"));
+    // A bare `tga` / `.tga` names no file (io's `named_targa` needs a stem), so
+    // ordinary import would refuse the same bytes: no path either.
+    for name in ["tga", ".tga"] {
+        let mut s = Session::new();
+        open_bytes_as(&mut s, name, &unrecognised_targa(), Some("tga"), Some(format!("/tmp/{name}").into())).unwrap();
+        assert_eq!(s.active().unwrap().path, None, "{name}: no ordinarily revertible source");
+    }
 }
