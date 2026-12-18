@@ -21,8 +21,6 @@ testgen = []
 pdf-editable = ["dep:kurbo"]
 
 [dependencies]
-# Photoshop image-resource Pascal names use MacRoman; retaining them must not pass through UTF-8.
-encoding_rs = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
@@ -52,6 +50,9 @@ craft-metadata = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
+# The PSD decode gate never makes a rayon worker wait (psd_gate.rs). The rayon that
+# photocraft-raster already links; naming it adds no crate to the graph.
+rayon = { workspace = true }
 ttf-parser = "0.25.1"
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }

@@ -816,6 +816,10 @@ fn import_psd(
 ) -> Result<ImportResult, IoError> {
     let preflight_error = std::cell::RefCell::new(None);
     let admission_guard: std::cell::RefCell<Option<psd_gate::AdmissionGuard>> = std::cell::RefCell::new(None);
+    // A file read while another import holds admission (a file embedded in the one being opened)
+    // keeps no merged image (#4089): the copy is optional, and the enclosing import's allowance
+    // is left for the pixels it has to read.
+    let nested = std::cell::Cell::new(false);
 
     let parsed = parse(
         &|file| {
@@ -825,13 +829,14 @@ fn import_psd(
                 depth?;
                 let est = psd_budget::estimate(file)?;
 
-                if psd_gate::is_holding_admission() {
+                if psd_gate::in_enclosing_attempt() {
                     // Nested import: it spends the enclosing attempt's remaining allowance and
                     // never resets or re-charges the parent. Cancellation is checked before the
                     // charge, and admission is reentrant here, so a cancelled or refused nested
                     // import leaves the parent's allowance untouched. The caller's explicit
                     // bounds (a lower allowance and a one-shot estimate) still apply before the
                     // parent is charged.
+                    nested.set(true);
                     ctl.check().map_err(|_| IoError::Cancelled)?;
                     memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
                     let guard = psd_gate::acquire_decode_admission(ctl)?;
@@ -898,6 +903,8 @@ fn import_psd(
 
     // Read before the conversion, which moves the global blocks into the document.
     let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
+    // Charged to what this import's allowance has left, while its admission is still held.
+    let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
     let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
     // Source reads and allocation failures fail the entire open; partial layers are discarded.
     if let Some(e) = fatal_error {
@@ -906,6 +913,11 @@ fn import_psd(
     *damaged = psd_damaged;
     document.name = name.to_string();
     text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
+    // The file's merged image shows its layers as they were read; a file whose layers were not
+    // all read shows something the document does not have.
+    if let Some(keep) = keep_merged.filter(|_| !psd_damaged) {
+        document.metadata.psd_merged = Some(std::sync::Arc::new(keep(&document)));
+    }
     Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -996,7 +1008,7 @@ fn import_verified_file(
         && !has_extension(name, photocraft_format::EXTENSION)
         && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
         && is_psd(&magic);
-    let result = if let Some(content_digest) = content_digest {
+    let mut result = if let Some(content_digest) = content_digest {
         let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
         *content_digest = Some(blake3::hash(&bytes).to_hex().to_string());
         import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
@@ -1043,8 +1055,14 @@ fn import_verified_file(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
-    } else if result.is_ok() {
+    } else if let Ok((imported, _)) = &mut result {
         *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
+        // A file that changed while it was read may have given its merged image and its layers
+        // from different versions, so the kept merged image may not show the document's layers
+        // (#4089): keep none, and a save renders it from the layers.
+        if identity_out.is_none() {
+            imported.document.metadata.psd_merged = None;
+        }
     }
     result
 }

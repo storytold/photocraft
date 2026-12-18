@@ -1483,6 +1483,9 @@ pub struct TypePrefs {
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
     pub fill_new_type_layers_with_placeholder: bool,
+    /// Typing "1. ", "a) ", "* " or "- " at a paragraph start makes the paragraph a numbered, lettered or bulleted list
+    /// item instead of keeping the characters (#17396). On by default, as in the reference application.
+    pub auto_list_detection: bool,
     pub recent_fonts: u32,
     pub text_engine: TextEngine,
     pub font_preview: FontPreview,
@@ -1508,6 +1511,7 @@ impl Default for TypePrefs {
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
             enable_glyph_alternates: false,
+            auto_list_detection: true,
             check_spelling_as_you_type: true,
         }
     }
