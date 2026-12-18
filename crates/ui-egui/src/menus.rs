@@ -134,7 +134,7 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
-    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, Grain…, #17622): the
+    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, #17622): the
     // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
     if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
         return false;
