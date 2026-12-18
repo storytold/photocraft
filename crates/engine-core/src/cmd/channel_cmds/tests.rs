@@ -748,6 +748,20 @@ fn clear_with_an_alpha_channel_or_quick_mask_targeted_fills_it_not_the_layer() {
 }
 
 #[test]
+fn multichannel_composite_does_not_turn_clear_or_transform_into_first_ink_edits() {
+    let mut s = session();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let view = &s.active().unwrap().channel_view;
+    assert!(view.all_inks, "the composite selects all Multichannel inks");
+    assert_eq!(targeted_channel(&s), None, "ordinary Clear keeps composite/layer semantics");
+
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    assert!(!s.active().unwrap().channel_view.all_inks, "selecting one ink exits composite targeting");
+    assert_eq!(targeted_channel(&s), Some(json!({"target": {"channel": 1}})));
+}
+
+#[test]
 fn command_backslash_targets_the_layer_mask_and_command_2_the_composite() {
     let mut s = session();
     s.execute("layer.new.layer", json!({})).unwrap();

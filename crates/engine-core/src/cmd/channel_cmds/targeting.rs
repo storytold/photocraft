@@ -532,6 +532,11 @@ pub(crate) fn clear_color_channel(doc: &mut Document, id: LayerId, k: usize, bac
 /// (Delete) fills it instead of the layer (#2734).
 pub(crate) fn targeted_channel(s: &Session) -> Option<Value> {
     let st = s.active()?;
+    // In Multichannel, the composite is represented by the first ink plus `all_inks`.
+    // Clear and transform callers must keep their ordinary composite/layer semantics here.
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel {
+        return None;
+    }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
