@@ -108,12 +108,16 @@ impl ScriptWindow {
     /// A click of the window's default button while the run waits, for automation's confirm.
     ///
     /// # Errors
-    /// The script is busy, or the window has no enabled default button.
+    /// The script is busy, the window has no enabled default button, or it already has an event
+    /// for the script (the click would be dropped).
     pub(crate) fn click_default(&mut self) -> Result<(), String> {
         if !self.live {
             return Err("the script is busy: its window takes input once it waits again".into());
         }
         let d = find_flag(&self.tree, "default", 0).ok_or("the script window has no enabled default button: click one with `ui.dialog.set` and `click`")?;
+        if !self.can_fire("click") {
+            return Err("the window already has an event for the script: try again once it waits again".into());
+        }
         self.fire("click", d);
         Ok(())
     }

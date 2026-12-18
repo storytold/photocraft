@@ -288,7 +288,10 @@ impl Session {
     /// Replace Contents, Rasterize or Merge Down a layer without selecting it first. `None` for
     /// other commands, or without such a layer.
     pub(crate) fn explicit_layer_enabled(&mut self, spec: &commands::CommandSpec, params: &Value) -> Result<Option<std::result::Result<(), String>>> {
-        if !spec.params.contains("\"layer\":id") {
+        // `document.inspect` only reports the layer it names, and needs just a document: swapping
+        // the active layer in and out would move the document's revision, which a caller keeps
+        // its reading by (`unlessRevision`).
+        if !spec.params.contains("\"layer\":id") || spec.id == "document.inspect" {
             return Ok(None);
         }
         // An ATN group-end index is a valid no-op only for Select. Let that command validate

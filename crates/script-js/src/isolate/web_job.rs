@@ -54,12 +54,15 @@ const INBOX_BYTES: usize = 6 * MAX_OUTPUT_BYTES + MAX_WINDOW_BYTES + 2 * MAX_FRO
 
 /// What a Worker sent that the page hasn't read yet. The browser hands the page each message
 /// as it arrives, whether or not the page polls the run, so this is where a Worker that floods
-/// the page is stopped: past [`INBOX_MESSAGES`] or [`INBOX_BYTES`] it holds only
-/// [`Incoming::Flood`], and the transport must stop the Worker.
+/// the page is stopped: past [`INBOX_MESSAGES`] in all (a read doesn't start the count again: a
+/// run sends no more than that however the page reads them) or [`INBOX_BYTES`] held, it holds
+/// only [`Incoming::Flood`], and the transport must stop the Worker.
 #[derive(Debug, Default)]
 pub struct Inbox {
     items: Vec<Incoming>,
     bytes: usize,
+    /// Everything the Worker sent, read or not.
+    received: usize,
     flooded: bool,
 }
 
@@ -78,7 +81,8 @@ impl Inbox {
             return false;
         }
         self.bytes = self.bytes.saturating_add(incoming_len(&incoming));
-        if self.items.len() >= INBOX_MESSAGES || self.bytes > INBOX_BYTES {
+        self.received = self.received.saturating_add(1);
+        if self.received > INBOX_MESSAGES || self.bytes > INBOX_BYTES {
             self.flooded = true;
             self.items = vec![Incoming::Flood];
             self.bytes = 0;
@@ -88,7 +92,8 @@ impl Inbox {
         true
     }
 
-    /// Everything held, oldest first.
+    /// Everything held, oldest first. The bytes read are the page's to bound from here on; the
+    /// messages still count.
     pub fn take(&mut self) -> Vec<Incoming> {
         self.bytes = 0;
         std::mem::take(&mut self.items)
@@ -284,6 +289,27 @@ impl<T: Transport> WebJob<T> {
         if self.finished {
             return None;
         }
+        self.watch();
+        if let Some(event) = self.events.pop_front() {
+            // The page sees the request now: its time to answer starts now.
+            if let (WebEvent::Execute { .. } | WebEvent::Dialog(_), Some((since, _))) = (&event, self.waiting.as_mut()) {
+                *since = Instant::now();
+            }
+            return Some(event);
+        }
+        self.ending.as_ref()?;
+        self.finished = true;
+        self.ending.take().map(WebEvent::Finished)
+    }
+
+    /// Check what the Worker sent and the run's limits, handing nothing out: what [`Self::poll`]
+    /// does first. The page calls it on a timer too, so a run past its time limit, or whose
+    /// dialog went unanswered past its own, is stopped in a hidden tab, which draws no frames and
+    /// so doesn't poll; its end is handed out when the page polls again.
+    pub fn watch(&mut self) {
+        if self.finished {
+            return;
+        }
         // What arrived is taken first: a request that came in time stopped the clock when it
         // came, however late this poll is.
         if self.ending.is_none() {
@@ -332,16 +358,6 @@ impl<T: Transport> WebJob<T> {
             self.clear_backlog();
             self.over_time();
         }
-        if let Some(event) = self.events.pop_front() {
-            // The page sees the request now: its time to answer starts now.
-            if let (WebEvent::Execute { .. } | WebEvent::Dialog(_), Some((since, _))) = (&event, self.waiting.as_mut()) {
-                *since = Instant::now();
-            }
-            return Some(event);
-        }
-        self.ending.as_ref()?;
-        self.finished = true;
-        self.ending.take().map(WebEvent::Finished)
     }
 
     /// A request taken from the Worker but not handed out to the page yet. Nothing is queued
@@ -825,6 +841,36 @@ mod tests {
         assert!(polls <= CHECKS_PER_POLL + 2, "ended after {polls} polls, not after the whole backlog");
     }
 
+    /// A watch (the page's timer, which runs in a hidden tab) stops a run past its time limit, or
+    /// one whose dialog went unanswered past its own, though nothing polls; the end is handed out
+    /// at the next poll, and nothing else is handed out by the watch.
+    #[test]
+    fn a_watch_stops_a_run_past_its_limits_without_a_poll() {
+        let fake = Fake::default();
+        let mut o = options();
+        o.time_limit = Duration::from_millis(100);
+        let mut j = job(&fake, o);
+        fake.send(&FromHost::Output { line: "working".into() });
+        j.watch();
+        assert!(!*fake.terminated.borrow(), "within its limit");
+        std::thread::sleep(Duration::from_millis(150));
+        j.watch();
+        assert!(*fake.terminated.borrow(), "stopped by the watch");
+        assert_eq!(j.poll(), Some(WebEvent::Output("working".into())), "what it said before still shows");
+        assert!(matches!(j.poll(), Some(WebEvent::Finished(Err(m))) if m.contains("time limit")));
+
+        let fake = Fake::default();
+        let mut o = options();
+        o.reply_limits = (Duration::from_millis(50), Duration::from_millis(50));
+        let mut j = job(&fake, o);
+        fake.send(&FromHost::Dialog { kind: ModalKind::Alert.into(), args: json!(["wait"]) });
+        assert!(matches!(j.poll(), Some(WebEvent::Dialog(_))));
+        std::thread::sleep(Duration::from_millis(80));
+        j.watch();
+        assert!(*fake.terminated.borrow(), "the unanswered dialog's limit");
+        assert!(matches!(j.poll(), Some(WebEvent::Finished(Err(m))) if m.contains("got no answer")));
+    }
+
     /// What arrives after the time limit passed does not count, even when the page polls late.
     #[test]
     fn an_end_that_arrives_past_the_time_limit_is_not_a_success() {
@@ -1051,6 +1097,19 @@ mod tests {
         let mut j = job(&fake, options());
         fake.inbox.borrow_mut().extend(held);
         assert!(matches!(until_end(&mut j), Err(m) if m.contains("may not make")));
+    }
+
+    /// Reading the inbox doesn't start its count again: a Worker that sends more messages than a
+    /// run may is stopped however the page spreads its reads.
+    #[test]
+    fn reading_the_inbox_does_not_reset_its_bound() {
+        let mut inbox = Inbox::default();
+        for n in 0..INBOX_MESSAGES {
+            assert!(inbox.push(Incoming::Message(String::new(), Instant::now())), "message {n}");
+            assert_eq!(inbox.take().len(), 1, "read as it comes");
+        }
+        assert!(!inbox.push(Incoming::Message(String::new(), Instant::now())), "past what a run may send in all");
+        assert_eq!(inbox.take(), [Incoming::Flood]);
     }
 
     /// Output checked before the run is stopped still shows before its end, as on the desktop;

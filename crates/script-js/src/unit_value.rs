@@ -141,8 +141,16 @@ fn convert_num(value: f64, from: &str, to: &str, base: &(f64, String)) -> Option
     from_inches(inches, to, base)
 }
 
+/// `v` as a script's number prints: `Infinity` and `-Infinity` for the infinities, and `0` for
+/// negative zero.
 fn format_num(v: f64) -> String {
-    if v.is_finite() && v == v.trunc() && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v}") }
+    if v.is_infinite() {
+        return if v > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    if v == 0.0 {
+        return "0".to_owned();
+    }
+    if v == v.trunc() && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v}") }
 }
 
 fn stringify(data: &UnitValueData) -> String {

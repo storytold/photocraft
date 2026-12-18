@@ -1752,6 +1752,21 @@ fn inspect_answers_briefly_while_the_document_is_unchanged() {
     assert_ne!(after["stateRevision"], revision);
 }
 
+/// Reading one layer with `document.inspect` changes nothing about the document, so its revision
+/// stays and a reading kept by that revision is still current.
+#[test]
+fn inspecting_a_layer_leaves_the_revision() {
+    let mut s = session_with_doc();
+    let other = s.execute("layer.new.layer", json!({"name": "Other"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.new.layer", json!({"name": "Active"})).unwrap();
+    let revision = s.execute("document.inspect", json!({})).unwrap()["stateRevision"].clone();
+    let read = s.execute("document.inspect", json!({"layer": other})).unwrap();
+    assert_eq!(read["layer"]["id"], other, "{read}");
+    assert_eq!(read["stateRevision"], revision, "the read moved the revision");
+    let again = s.execute("document.inspect", json!({"unlessRevision": revision})).unwrap();
+    assert_eq!(again["unchanged"], true, "{again}");
+}
+
 /// `document.inspect` with `layer` reports that layer, what it holds and its group, without the
 /// document's whole tree; a layer that is gone reads as null.
 #[test]

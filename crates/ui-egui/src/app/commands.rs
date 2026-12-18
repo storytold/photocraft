@@ -173,7 +173,7 @@ impl PhotocraftApp {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
-    fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+    pub(crate) fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         // View › Snap To belongs to the document active now, also between commands of one batch
         // with no frame in between, so a document this command creates starts with its targets (#19610).
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
@@ -223,7 +223,7 @@ impl PhotocraftApp {
         crate::type_tool::end_empty_mask_before(self, id, &params);
         // The engine alone can't run a script: however it is reached, the app runs it.
         if let Some(result) = crate::scripts::intercept(self, id, &params) {
-            return result.map_err(EngineError::Other);
+            return result;
         }
         // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
         if id == "layer.duplicate" {

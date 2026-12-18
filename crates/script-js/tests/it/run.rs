@@ -1060,6 +1060,32 @@ fn a_document_read_answered_for_another_document_is_refused() {
     }
 }
 
+/// A host that lists a document but refuses to read it, for a reason of its own.
+struct Unreadable;
+
+impl Host for Unreadable {
+    fn execute(&mut self, id: &str, _: Value) -> Result<Value, HostError> {
+        match id {
+            "session.inspect" => Ok(json!({"active": 0, "documents": [{"index": 0, "id": 1, "serial": 5, "name": "Mine", "dirty": false}]})),
+            _ => Err(HostError("the result is too large to pass to the script".into())),
+        }
+    }
+
+    fn write_line(&mut self, _: &str) {}
+
+    fn modal(&mut self, _: ModalKind, args: &Value) -> Result<Value, HostError> {
+        Err(HostError(args.to_string()))
+    }
+}
+
+#[test]
+fn a_document_read_refused_for_another_reason_keeps_it() {
+    let src = "try { alert(app.activeDocument.name) } catch (e) { alert(e.message) }";
+    // The host refuses the dialog with its arguments: the run ends with them.
+    let result = Runner::new(src, Box::new(Unreadable), Box::new(Unlimited), RunOptions::default()).unwrap().run();
+    assert_eq!(result, Err(json!(["the result is too large to pass to the script"]).to_string()));
+}
+
 /// A search that read the whole chain is complete: an Error whose chain ends right at the bound
 /// keeps the engine's text, with its position; one longer than the bound gets the fixed text.
 #[test]

@@ -310,12 +310,28 @@ pub(crate) fn inspect_brief(id: DocKey, ctx: &mut Context) -> JsResult<Value> {
 }
 
 fn query_document(id: DocKey, params: Value, ctx: &mut Context) -> JsResult<Value> {
-    let d = command(ctx, "document.inspect", params).map_err(|e| host_failure(ctx, e, "the document is no longer open"))?;
+    let d = match command(ctx, "document.inspect", params) {
+        Ok(d) => d,
+        Err(e) => return Err(read_failure(id, e, ctx)),
+    };
     // Checked against a host that answers for another document, or names none.
     if d.get("id").and_then(Value::as_u64) != Some(id.id) || d.get("serial").and_then(Value::as_u64) != Some(id.serial) {
         return Err(error("the document is no longer open"));
     }
     Ok(d)
+}
+
+/// Why the read of document `id` failed with `e`: a stop stays a stop, a document that is gone says
+/// so, and any other refusal (a result too large for the host to pass, the session's policy) keeps
+/// its own reason.
+fn read_failure(id: DocKey, e: JsError, ctx: &mut Context) -> JsError {
+    if !matches!(shared(ctx), Ok(s) if s.borrow().stop.is_none()) {
+        return e;
+    }
+    match resolve(id, ctx) {
+        Ok(_) => e,
+        Err(gone) => gone,
+    }
 }
 
 pub(crate) fn field(doc: &Value, key: &str, ctx: &mut Context) -> JsResult<JsValue> {

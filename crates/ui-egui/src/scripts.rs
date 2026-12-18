@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::dialogs::params::{self, ParamFamily};
 use craft::host::{PickRequest, Picked};
+use photocraft_engine::EngineError;
 
 use crate::file_dialog::last_used_dir;
 
@@ -545,8 +546,9 @@ pub(crate) fn can_run(app: &PhotocraftApp) -> bool {
 
 /// `file.scripts.run`, or `file.scripts.browse` of a JavaScript file, however it is reached (a
 /// menu, a key, `engine.execute`, a nested command), after the app has authorized it: the engine
-/// alone can't run a script. `None` for anything else, which the engine runs.
-pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+/// alone can't run a script. `None` for anything else, which the engine runs. A refusal keeps the
+/// engine's error, so automation gets its code.
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, EngineError>> {
     if !matches!(id, "file.scripts.run" | "file.scripts.browse") {
         return None;
     }
@@ -554,17 +556,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     if let Some(gate) = app.session.authorize
         && let Err(e) = gate(id, params)
     {
-        return Some(Err(e.to_string()));
+        return Some(Err(e));
     }
     match id {
-        "file.scripts.run" => Some(resolve_and_start(app, params)),
+        "file.scripts.run" => Some(resolve_and_start(app, params).map_err(EngineError::Other)),
         // A JavaScript file Browse names runs as a script here (or is refused with its reason when
         // it is one PhotoCraft can't run); without a script service the engine refuses it.
         "file.scripts.browse" if can_run(app) => {
             let path = params.get("path").and_then(Value::as_str).filter(|p| is_js(p))?;
             // It runs a script: judged as `file.scripts.run` (the app's policy, the engine's
             // gate), as the picker's choice is.
-            Some(app.run_command("file.scripts.run", json!({ "path": path })))
+            Some(app.run_command_typed("file.scripts.run", json!({ "path": path })))
         }
         _ => None,
     }
@@ -597,12 +599,24 @@ fn is_js(name: &str) -> bool {
 /// File › Scripts › Browse…: a JavaScript file runs here, anything else goes to the engine's
 /// action scripts as before.
 fn browse(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let request = in_last_dir(app, PickRequest::open("script").filter(tl!("Scripts"), &["jsx", "js", "jsxbin", "psjs", "ccjs", "json", "txt", "pcdroplet"]));
+    // The same picker as without a script service: titled "Load", its one filter named for
+    // scripts (#13846), starting in the folder of the script picked last (#13848).
+    let mut request =
+        PickRequest::open("script").title(tl!("Load")).filter(tl!("Script Files"), &["jsx", "js", "jsxbin", "psjs", "ccjs", "json", "txt", "pcdroplet"]);
+    if let Some(dir) = app.scripts_start_dir() {
+        request = request.directory(dir);
+    }
     // The pick is answered in a later frame: what it runs keeps the gate of the request that
     // opened the picker, or takes the one of the frame that answers it (an agent may answer a
     // picker a person opened).
     let opened = (app.automation_input, app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }));
     app.ask_file(request, move |app, picked| {
+        // The pick is where the user went, remembered before the file is read or judged.
+        if let Picked::Paths(paths) = &picked
+            && let Some(first) = paths.first()
+        {
+            app.remember_scripts_folder(&first.to_string_lossy());
+        }
         let automation = opened.0 || app.automation_input;
         let answering = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
         let gate = joined(opened.1, answering).inspect_err(|e| app.scripts.log_line(e))?;

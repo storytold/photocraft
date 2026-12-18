@@ -401,6 +401,29 @@ fn browse_runs_the_picked_script() {
     assert_eq!((starts[0].name.as_str(), starts[0].source.as_str()), ("hello.jsx", "alert('hi')"));
 }
 
+/// With a script service, Browse… asks for the same picker as without one: titled "Load", its one
+/// filter named "Script Files", and opening again in the folder of the script picked last.
+#[test]
+fn browse_keeps_the_load_picker_and_the_scripts_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tidy.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let services = crate::Services { files: Some(files.clone()), scripts: Some(service(vec![vec![]], &log)), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = egui::Context::default();
+    let _ = crate::menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({}));
+    let request = files.requests().pop().expect("Browse asked for a file");
+    assert_eq!(request.title.as_deref(), Some("Load"));
+    assert_eq!(request.filters.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Script Files"]);
+    files.answer(Picked::Paths(vec![path])).expect("a picker is open");
+    app.poll_file_dialog();
+    let _ = crate::menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({}));
+    let again = files.requests().pop().expect("Browse asked for a file");
+    assert_eq!(again.directory.as_deref(), Some(dir.path()), "the folder of the script picked last");
+}
+
 /// An action file Browse runs whose step fails says so, and that the steps before it ran: not
 /// "Ran script".
 #[test]
@@ -510,6 +533,27 @@ fn a_script_browse_answered_under_another_gate_runs_nothing() {
         let refused = h.state().scripts.log.iter().any(|l| l.contains("answered under another"));
         assert_eq!(refused, !runs, "{label}: {:?}", h.state().scripts.log);
     }
+}
+
+/// A gate's refusal of Browse keeps the refusal's code, so automation reports it as such and not
+/// as an internal error.
+#[test]
+fn a_refused_browse_keeps_the_refusals_code() {
+    use photocraft_engine::error::AutomationErrorCode;
+    fn refuse_browse(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "file.scripts.browse" {
+            Err(photocraft_engine::EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "not this file".into() })
+        } else {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.session.authorize = Some(refuse_browse);
+    let refused = app.run_command_typed("file.scripts.browse", json!({"path": "/scripts/tidy.jsx"})).unwrap_err();
+    app.session.authorize = None;
+    assert_eq!(refused.automation_code(), AutomationErrorCode::PathNotAuthorized, "{refused}");
+    assert!(log.starts.borrow().is_empty());
 }
 
 /// Browse that names a script runs it: judged as running one, whatever Browse itself may do.
@@ -1295,6 +1339,23 @@ fn confirm_clicks_a_scriptui_dialogs_default_button() {
     assert_ne!(reply["ok"], true, "{reply}");
     assert!(log.answers.borrow().is_empty());
     assert_eq!(waits_at(&app), Some(id));
+}
+
+/// Automation's confirm after a click that has not reached the run yet is refused: the run gets
+/// the earlier click, not the default button.
+#[test]
+fn confirm_after_a_pending_click_is_refused() {
+    let log = Log::default();
+    let mut app = app(vec![vec![script_window(4, "0")]], &log);
+    start_named(&mut app, "count.jsx");
+    settle(&mut app);
+    let id = open_id(&app).value().to_string();
+    assert_eq!(call(&mut app, "ui.dialog.set", json!({"dialog": id, "field": "click", "value": 6}))["ok"], true);
+    let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_ne!(reply["ok"], true, "the default button's click would be dropped: {reply}");
+    take(&mut app, &egui::Context::default());
+    assert_eq!(log.answers.borrow().len(), 1);
+    assert_eq!(log.answers.borrow()[0]["id"], 6, "the earlier click");
 }
 
 /// Stop Script on a window under the dialog the run waits at (a handler's alert) stops the run,

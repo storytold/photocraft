@@ -8,6 +8,8 @@
 //! per frame or so, slower than on the desktop, where the app waits for the next command within
 //! the frame's budget.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -27,6 +29,11 @@ const REPLY_LIMITS: (Duration, Duration) = (Duration::from_secs(30 * 60), Durati
 /// The Worker's loader script, next to the page (Trunk's `data-loader-shim`).
 #[cfg(target_arch = "wasm32")]
 const WORKER_URL: &str = "./photocraft-script-worker_loader.js";
+/// How often a run's limits are checked between frames (ms). A hidden tab draws no frames, and
+/// its browser runs this timer less often (once a second, or a minute after a while), which is
+/// still well inside the limits.
+#[cfg(target_arch = "wasm32")]
+const WATCH_EVERY_MS: i32 = 1000;
 
 /// Gives each run its own history step key.
 static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -48,7 +55,7 @@ pub fn service() -> photocraft_ui_egui::StartScriptFn {
 }
 
 /// Start `start` over `transport`.
-fn start_run<T: Transport>(transport: T, start: ScriptStart) -> Result<WebRun<T>, String> {
+fn start_run<T: Transport + 'static>(transport: T, start: ScriptStart) -> Result<WebRun<T>, String> {
     let run = RUNS.fetch_add(1, Ordering::Relaxed);
     let options = WebOptions {
         app_name: start.app_name,
@@ -58,8 +65,51 @@ fn start_run<T: Transport>(transport: T, start: ScriptStart) -> Result<WebRun<T>
         coalesce: format!("script:web:{run}"),
         reply_limits: REPLY_LIMITS,
     };
-    let job = WebJob::spawn(transport, start.source, options)?;
-    Ok(WebRun { job, waiting: None, grants: PathGrants::default() })
+    let job = Rc::new(RefCell::new(WebJob::spawn(transport, start.source, options)?));
+    Ok(WebRun {
+        #[cfg(target_arch = "wasm32")]
+        _watch: Watch::start(&job),
+        job,
+        waiting: None,
+        grants: PathGrants::default(),
+    })
+}
+
+/// The timer that checks a run's limits between frames ([`WebJob::watch`]), so a hidden tab still
+/// stops a run past them. Stopped when the run is dropped.
+#[cfg(target_arch = "wasm32")]
+struct Watch {
+    handle: i32,
+    _tick: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Watch {
+    /// `None` when the page has no window to set a timer on: the run is then checked each frame
+    /// only, as it is anyway.
+    fn start<T: Transport + 'static>(job: &Rc<RefCell<WebJob<T>>>) -> Option<Self> {
+        use wasm_bindgen::JsCast as _;
+        // Weak: the run owns the timer, and the timer must not keep the run.
+        let job = Rc::downgrade(job);
+        let tick = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            if let Some(job) = job.upgrade()
+                && let Ok(mut job) = job.try_borrow_mut()
+            {
+                job.watch();
+            }
+        });
+        let handle = web_sys::window()?.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), WATCH_EVERY_MS).ok()?;
+        Some(Self { handle, _tick: tick })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            window.clear_interval_with_handle(self.handle);
+        }
+    }
 }
 
 fn dialog_kind(kind: ModalKind) -> ScriptDialog {
@@ -76,18 +126,28 @@ fn dialog_kind(kind: ModalKind) -> ScriptDialog {
 
 /// A run in a Worker.
 struct WebRun<T: Transport> {
-    job: WebJob<T>,
+    /// Shared with the run's [`Watch`] on the page.
+    job: Rc<RefCell<WebJob<T>>>,
+    #[cfg(target_arch = "wasm32")]
+    _watch: Option<Watch>,
     /// The dialog it waits at.
     waiting: Option<ModalKind>,
     /// Where the run may write. Kept on the page, not in the Worker: the Worker is not trusted.
     grants: PathGrants,
 }
 
+impl<T: Transport> WebRun<T> {
+    /// The run's next event; the job is not held past the call.
+    fn poll(&self) -> Option<WebEvent> {
+        self.job.borrow_mut().poll()
+    }
+}
+
 impl<T: Transport> ScriptRun for WebRun<T> {
     fn pump(&mut self, commands: &mut dyn ScriptCommands, budget: Duration) -> Vec<ScriptEvent> {
         let start = web_time::Instant::now();
         let mut out = Vec::new();
-        while let Some(event) = self.job.poll() {
+        while let Some(event) = self.poll() {
             match event {
                 WebEvent::Execute { id, params } => {
                     let result = match self.grants.check(&id, &params) {
@@ -99,7 +159,7 @@ impl<T: Transport> ScriptRun for WebRun<T> {
                         self.grants.wrote(&id, &params);
                     }
                     // An answer the Worker can't take ends the run; that comes as `Finished`.
-                    let _ = self.job.reply_executed(result);
+                    let _ = self.job.borrow_mut().reply_executed(result);
                 }
                 WebEvent::Output(line) => out.push(ScriptEvent::Output(line)),
                 WebEvent::Window { id, window } => out.push(ScriptEvent::Window { id, window }),
@@ -125,12 +185,12 @@ impl<T: Transport> ScriptRun for WebRun<T> {
         if let Some(kind) = self.waiting.take() {
             self.grants.record(kind, &answer);
         }
-        self.job.reply_dialog(answer)
+        self.job.borrow_mut().reply_dialog(answer)
     }
 
     fn cancel(&mut self) {
         self.waiting = None;
-        self.job.cancel();
+        self.job.borrow_mut().cancel();
     }
 }
 
@@ -140,8 +200,6 @@ mod tests {
     use photocraft_script_js::isolate::protocol::FromHost;
     use photocraft_script_js::isolate::web_job::Incoming;
     use serde_json::json;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     /// A Worker that has sent `inbox` and records what the page answers.
     #[derive(Clone, Default)]
