@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import init, { PsdDocument } from "./dist/photocraft.js";
+import init, { PsdDocument, wasmUrl } from "./dist/photocraft.js";
 
-const engine = await init({ module_or_path: await readFile(new URL("./dist/photocraft_bg.wasm", import.meta.url)) });
+const engine = await init({ module_or_path: await readFile(wasmUrl) });
 // A 2 by 2 RGB PSD with no layer records and a raw planar composite.
 const pixels = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
 const bytes = Buffer.concat([

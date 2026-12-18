@@ -38,7 +38,8 @@ try {
 In Node.js or Bun, initialize from the package's installed WASM bytes using `readFile` from `node:fs/promises`:
 
 ```js
-const wasm = await readFile(new URL(import.meta.resolve("photocraft-headless/wasm")));
+import { wasmUrl } from "photocraft-headless";
+const wasm = await readFile(wasmUrl);
 const engine = await init({ module_or_path: wasm });
 ```
 

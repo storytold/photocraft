@@ -25,6 +25,12 @@ staging="$(mktemp -d "$package_dir/.dist.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 wasm-bindgen --target web --out-dir "$staging" --out-name photocraft \
   "$target_dir/$target/release/photocraft_headless_wasm.wasm"
+# Give server bundles the same static asset reference that the web loader uses.
+cat >> "$staging/photocraft.js" <<'JS'
+
+export const wasmUrl = new URL("./photocraft_bg.wasm", import.meta.url);
+JS
+printf '\nexport const wasmUrl: URL;\n' >> "$staging/photocraft.d.ts"
 rm "$staging/photocraft_bg.wasm.d.ts"
 wasm-opt -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
   --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue \
