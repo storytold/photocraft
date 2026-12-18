@@ -328,6 +328,37 @@ fn pixel_edits_refresh_cached_masks_at_every_depth() {
     }
 }
 
+/// #11351: a dab painted into a feathered mask after its combined mask was cached (in place, as a
+/// live stroke paints its own copy) gives the same soft result as building it from scratch: the
+/// cache is not what showed the stroke hard-edged. The halo is what a redraw must cover
+/// ([`pixel_feather_reach`]), and it reaches past the dab.
+#[test]
+fn a_dab_into_a_cached_feathered_mask_matches_a_fresh_build() {
+    let canvas = Rect::new(0, 0, 200, 120);
+    let mut layer = Layer::raster("dabbed mask", PixelFormat::RGBA8);
+    layer.mask = Some(LayerMask { feather: 10.0, ..LayerMask::reveal_all() });
+    let warm = combined_mask(&layer, canvas).unwrap();
+    assert!((warm.sample_channel(100, 60, 0) - 1.0).abs() < 1e-6);
+    drop(warm);
+    let dab = Rect::new(90, 50, 110, 70);
+    layer.mask.as_mut().unwrap().surface.fill_rect(dab, &[0.0]);
+    let cached = combined_mask(&layer, canvas).unwrap();
+    let fresh = build_mask(&layer, canvas);
+    assert_eq!(cached.read_region(canvas), fresh.read_region(canvas));
+    // Soft across the dab's edge, and changed past it (where the dab's own rect ends).
+    let edge = cached.sample_channel(dab.x1, 60, 0);
+    assert!(edge > 0.05 && edge < 0.95, "a soft edge at the dab's side: {edge}");
+    assert!(cached.sample_channel(dab.x1 + 8, 60, 0) < 0.99, "the feather reaches past the dab");
+    let reach = pixel_feather_reach(&layer);
+    assert_eq!(reach, photocraft_vector::feather::grow_margin(feather_sigma(10.0)));
+    assert!((cached.sample_channel(dab.x1 + reach, 60, 0) - 1.0).abs() < 1e-4, "nothing changes past the reach");
+    layer.mask.as_mut().unwrap().feather = 0.0;
+    assert_eq!(pixel_feather_reach(&layer), 0);
+    layer.mask.as_mut().unwrap().feather = 10.0;
+    layer.mask.as_mut().unwrap().enabled = false;
+    assert_eq!(pixel_feather_reach(&layer), 0);
+}
+
 #[test]
 fn cache_budget_holds_five_50mp_u8_input_u16_result_masks() {
     // Account for whole 256×256 tiles, as entry_bytes does, rather than just logical pixels.
@@ -380,4 +411,38 @@ fn hostile_path_coordinates_do_not_overflow() {
     path.subpaths.push(Subpath { knots, closed: true, ..Default::default() });
     l.vector_mask = Some(VectorMask::new(path));
     let _ = combined_mask(&l, Rect::new(0, 0, 8, 8));
+}
+
+/// A feathered mask whose area is over the working-set budget is built in blocks, not dropped
+/// for its default colour (#17060: a mostly black reveal-all mask on a 50 MP canvas showed the
+/// layer everywhere). A small budget stands in for the large canvas.
+#[test]
+fn feathered_mask_over_the_working_budget_keeps_its_shape() {
+    let canvas = Rect::new(0, 0, 300, 220);
+    let patch = Rect::new(40, 30, 90, 110);
+    let mut layer = Layer::raster("over budget", PixelFormat::RGBA8);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(canvas, &[0.0]);
+    mask.surface.fill_rect(patch, &[1.0]);
+    mask.feather = 5.0;
+    layer.mask = Some(mask);
+    // Room for a 100×100 block of the three f32 planes: the canvas takes several blocks.
+    let budget = 100 * 100 * 4 * 3;
+    for vector in [false, true] {
+        if vector {
+            let knots = [(20.0, 20.0), (280.0, 20.0), (280.0, 200.0), (20.0, 200.0)].iter().map(|&(x, y)| Knot::corner(x, y)).collect();
+            let mut path = Path::default();
+            path.subpaths.push(Subpath { knots, closed: true, ..Default::default() });
+            let mut vm = VectorMask::new(path);
+            vm.feather = 12.0;
+            layer.vector_mask = Some(vm);
+        }
+        let dense = build_mask_within(&layer, canvas, u64::MAX).read_region(canvas);
+        let blocks = build_mask_within(&layer, canvas, budget).read_region(canvas);
+        let at = |m: &[f32], x: usize, y: usize| m[y * canvas.width() as usize + x];
+        assert!(at(&blocks, 65, 70) > 0.9, "inside the patch the layer shows: {}", at(&blocks, 65, 70));
+        assert!(at(&blocks, 250, 180) < 0.01, "far outside it the layer is hidden: {}", at(&blocks, 250, 180));
+        let worst = dense.iter().zip(&blocks).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        assert!(worst <= 2.0 / f32::from(u16::MAX), "blocks differ from one dense build by {worst} (vector mask: {vector})");
+    }
 }

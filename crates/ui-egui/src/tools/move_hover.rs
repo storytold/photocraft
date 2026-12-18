@@ -10,8 +10,9 @@
 //! the outline shows ([`cycled_layer`]).
 
 use craft::behavior::kurbo;
-use craft::ui::canvas_controls::{HoverOutline, HoverShape};
+use craft::ui::canvas_controls::{HoverOutline, HoverRectLine, HoverShape};
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -233,8 +234,8 @@ fn bounds(doc: &Document, l: &Layer) -> Rect {
     }
 }
 
-/// The document-space bounds to outline: either a layer hovered in the Layers panel, or what a
-/// click at `at` would pick with the Move tool.
+/// The Move tool's document-space outline: either the layer hovered in the Layers panel or
+/// the layer a canvas click at `at` would pick.
 pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<Rect> {
     if !app.session.prefs().tools.show_highlight_on_rollover {
         app.canvas_hover_layer = None;
@@ -242,7 +243,8 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
     }
     // A layer hovered in the Layers panel takes precedence over canvas rollover.
     if let Some(id) = app.hover_layer
-        && (app.ui.tool != Tool::Move || app.ui.tool_options.move_show_layers_hover_bounds)
+        && app.ui.tool == Tool::Move
+        && app.ui.tool_options.move_show_layers_hover_bounds
         && !pressed
         && app.ui.transform.is_none()
         && let Some(st) = app.session.active()
@@ -250,6 +252,14 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
         return outline(&st.doc, id);
     }
     target(app, at, command, pressed)
+}
+
+/// The RGB of Hover layer bounds › Line Color. The saved value is refused at load unless it is
+/// `#rrggbb`, so this fallback only covers a value that bypassed `prefs::set` and the loader; the
+/// `[0x4a, 0x84, 0xff]` mirror of `prefs::HOVER_LINE_DEFAULT` is the whole protection there.
+pub(crate) fn hover_line_rgb(app: &PhotocraftApp) -> [u8; 3] {
+    let saved = &app.session.prefs().guides_grid_and_slices.hover_line_color;
+    photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff])
 }
 
 /// Shows the highlight over the active document's canvas `canvas`; `pointer` is the screen hover
@@ -264,8 +274,32 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         ui.ctx().request_repaint();
     }
     let shape = outline.map(|b| HoverShape::Rect(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))));
-    HoverOutline::new(tl!("Layer rollover"), shape).show_at(ui, canvas);
+    rollover(shape, hover_line_rgb(app)).show_at(ui, canvas);
 }
+
+/// The rollover outline of `shape` in Line Color `rgb`: one pixel wide on the layer's first and last
+/// pixel row and column (#18994), whatever the stored width.
+pub(crate) fn rollover(shape: Option<HoverShape>, [r, g, b]: [u8; 3]) -> HoverOutline {
+    HoverOutline::new(tl!("Layer rollover"), shape).color(DataColor::new(egui::Color32::from_rgb(r, g, b))).rect_line(HoverRectLine::EdgePixels)
+}
+
+/// The share of Panel Color in the hovered Layers row's fill. The reference's Yellow (#FFFF4A) row
+/// reads (148, 148, 76) over its dark panel grey: 40 % of the colour over the row, on all three
+/// channels at once.
+const PANEL_TINT_SHARE: f32 = 0.4;
+
+/// Hover layer bounds › Panel Color as the tint of the hovered Layers row, from the row and from the
+/// canvas rollover: the colour at [`PANEL_TINT_SHARE`] over the row. The saved value is refused at
+/// load unless it is `#rrggbb`; the Light Blue fallback mirrors `prefs::HOVER_LINE_DEFAULT`.
+pub(crate) fn hover_panel_tint(app: &PhotocraftApp) -> egui::Color32 {
+    let saved = &app.session.prefs().guides_grid_and_slices.hover_panel_color;
+    let [r, g, b] = photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff]);
+    egui::Color32::from_rgba_unmultiplied(r, g, b, (PANEL_TINT_SHARE * 255.0).round() as u8)
+}
+
+#[cfg(test)]
+#[path = "move_hover/hover_bounds_prefs_tests.rs"]
+mod hover_bounds_prefs_tests;
 
 #[cfg(test)]
 #[path = "../move_hover_auto_select_off_tests.rs"]
@@ -323,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn layer_panel_hover_outlines_layer_on_canvas() {
+    fn layer_panel_hover_outlines_layer_on_canvas_only_with_move() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
         app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -336,10 +370,16 @@ mod tests {
         let target_layer = app.session.active().unwrap().active_layer.unwrap();
         let a = Rect::new(8, 8, 24, 24);
 
-        // Even with a different tool (e.g. Brush) and no canvas hover, hovering the layer in the panel outlines it:
-        app.ui.tool = Tool::Brush;
+        app.ui.tool = Tool::Move;
         assert_eq!(active_outline(&mut app, None, false, false), None);
         app.hover_layer = Some(target_layer);
+        assert_eq!(active_outline(&mut app, None, false, false), Some(a));
+
+        for tool in [Tool::Brush, Tool::Dodge, Tool::Eraser] {
+            app.ui.tool = tool;
+            assert_eq!(active_outline(&mut app, None, false, false), None, "{tool:?}");
+        }
+        app.ui.tool = Tool::Move;
         assert_eq!(active_outline(&mut app, None, false, false), Some(a));
 
         // While a button is down (a drag), no outline:

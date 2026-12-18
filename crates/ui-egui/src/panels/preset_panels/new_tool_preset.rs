@@ -1,8 +1,9 @@
 //! The Tool Presets panel's New button (#17816): a name dialog instead of an immediate preset.
 //!
-//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <n>` for the brush tools; `n` is
-//! the first free number), and, for the tools that stroke with a brush, Include Color, ticked. OK runs `tool.presets.new`
-//! with that name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
+//! The dialog has a Name field, filled with `<tool name> <n>` (`<tool name> <brush tip> <size> <n>` for the brush tools; `n` is
+//! the first free number), and, for the tools that stroke with a brush, Include Color, initially ticked. The Brush
+//! dialog remembers the last successfully saved choice for this app session. OK runs `tool.presets.new` with the
+//! chosen name; Cancel adds nothing. The Brush tool first asks whether to make a brush preset instead: Yes opens the
 //! New Brush dialog, No goes on to this one, Cancel stops. A ticked "Don't show again" is kept on No and from then on
 //! the question is skipped as if answered No.
 //!
@@ -12,6 +13,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::paint::brush::TipShape;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -19,6 +21,16 @@ use super::{run, tool_presets};
 use crate::PhotocraftApp;
 use crate::dialogs::{alerts, params};
 use crate::state::Tool;
+
+// Temporary egui data belongs to the app context and is never serialized.
+// A fixed salt under the null id: the same key on every call, so the stored value is found again.
+fn include_color_id() -> egui::Id {
+    egui::Id::NULL.with("new_tool_preset.include_color")
+}
+
+fn include_color(app: &PhotocraftApp) -> bool {
+    app.ctx().data(|data| data.get_temp::<bool>(include_color_id())).unwrap_or(true)
+}
 
 /// The key of the dialog.
 pub const KEY: &str = "toolPresets.new";
@@ -39,22 +51,20 @@ fn brush_tool(tool: Tool) -> bool {
     tool.is_brushlike()
 }
 
-/// The name the dialog starts with: `<tool name> <tip> <n>` when `tip` is given, else `<tool name> <n>`, with the first
-/// `n` from 1 that no name in `taken` has (the dialog compares names without regard to case, which is stricter than the
-/// engine, whose tool presets compare names exactly).
-pub fn suggested_name(taken: &[String], tool: &str, tip: Option<&str>) -> String {
-    let base = match tip {
-        Some(tip) => format!("{tool} {tip}"),
-        None => tool.to_string(),
+/// The name the dialog starts with, including a saved brush's tip and diameter when present.
+/// The number is the first free one under the dialog's case-insensitive name comparison.
+pub fn suggested_name(taken: &[String], tool: &str, tip: Option<(&str, f32)>) -> String {
+    let (base, size) = match tip {
+        Some((tip, size)) => (format!("{tool} {tip}"), format!(" {size}")),
+        None => (tool.to_string(), String::new()),
     };
-    // The name stays within the presets' limit: the tip's name gives way to the number, and the number is picked on
-    // the name as shortened.
+    // Trim the base before the size and number so a long tip name cannot hide either.
     let limit = photocraft_engine::brush_preset_cmds::MAX_NAME;
     let named = |n: usize| {
-        let number = format!(" {n}");
-        let room = limit.saturating_sub(number.chars().count());
+        let suffix = format!("{size} {n}");
+        let room = limit.saturating_sub(suffix.chars().count());
         let kept: String = base.chars().take(room).collect();
-        format!("{}{number}", kept.trim_end())
+        format!("{}{suffix}", kept.trim_end())
     };
     (1..).map(named).find(|name| !taken.iter().any(|t| t.eq_ignore_ascii_case(name))).unwrap_or_else(|| base.chars().take(limit).collect())
 }
@@ -65,20 +75,26 @@ fn keeps_brush(tool: Tool) -> bool {
     brush_tool(tool) && !matches!(tool, Tool::PatternStamp | Tool::Remove | Tool::AdjustmentBrush)
 }
 
-/// The name of the brush tip a new preset of `tool` is named after: the current brush preset's, when it still exists.
-/// None for a tool whose preset keeps no brush, since the name would name a tip the preset does not have.
-fn tip_name(app: &PhotocraftApp, tool: Tool) -> Option<String> {
-    if !keeps_brush(tool) {
-        return None;
+/// Use the selected preset's name, or describe the current tip when there is no named preset.
+fn tip_name(app: &PhotocraftApp) -> &str {
+    let tools = &app.session.tools;
+    if let Some(preset) = tools.current_preset.as_deref().and_then(|name| tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name))) {
+        return &preset.name;
     }
-    let current = app.session.tools.current_preset.as_deref()?;
-    app.session.tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(current)).map(|p| p.name.clone())
+    let brush = &tools.brush;
+    match &*brush.tip {
+        TipShape::Round if brush.hardness <= 0.0 => tl!("Soft Round"),
+        TipShape::Round if brush.hardness >= 1.0 => tl!("Hard Round"),
+        TipShape::Round => tl!("Round"),
+        TipShape::Sampled(_) | TipShape::Stored(_) => tl!("Sampled Brush"),
+    }
 }
 
 /// The name the dialog suggests for a new preset of `tool` now.
 pub(crate) fn default_name(app: &PhotocraftApp, tool: Tool) -> String {
     let taken: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
-    suggested_name(&taken, tool.label(), tip_name(app, tool).as_deref())
+    let tip = keeps_brush(tool).then(|| (tip_name(app), app.session.tools.brush.size));
+    suggested_name(&taken, tool.label(), tip)
 }
 
 /// The New button: the Brush tool is asked about a brush preset first (unless that was dismissed), every tool then gets
@@ -141,13 +157,14 @@ pub(crate) fn open(app: &mut PhotocraftApp, tool: Tool) -> Result<DialogId, Stri
     let suggested = default_name(app, tool);
     let names: Vec<String> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     let with_color = brush_tool(tool);
+    let initial_color = tool != Tool::Brush || include_color(app);
     Ok(params::open_param_unsaved(app, KEY, DialogFields::new(), json!({"tool": tool.id()}), move |fields: &mut DialogFields| {
         // Before the first pass opens the values the name is the suggestion.
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.clone() };
         let why = problem(&names, &typed);
         let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_chars(photocraft_engine::brush_preset_cmds::MAX_NAME)];
         if with_color {
-            rows.push(Param::new("includeColor", tl!("Include Color"), ParamKind::bool(true)));
+            rows.push(Param::new("includeColor", tl!("Include Color"), ParamKind::bool(initial_color)));
         }
         let mut dialog = ParamDialog::command(KEY, tl!("New Tool Preset"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
@@ -196,11 +213,19 @@ pub(crate) fn run_ok(app: &mut PhotocraftApp, _ctx: &egui::Context, result: Para
     let Some(tool) = params::captured(app, KEY)["tool"].as_str().and_then(Tool::from_id) else { return };
     let mut p = tool_presets::new_params(app, tool);
     p["name"] = json!(name(f));
-    if brush_tool(tool) {
-        p["includeColor"] = Value::Bool(f.bool("includeColor").unwrap_or(false));
+    let color = brush_tool(tool).then(|| f.bool("includeColor").unwrap_or(false));
+    if let Some(color) = color {
+        p["includeColor"] = Value::Bool(color);
     }
     if let Some(reply) = run(app, "tool.presets.new", p) {
+        if let Some(color) = color.filter(|_| tool == Tool::Brush) {
+            app.ctx().data_mut(|data| data.insert_temp(include_color_id(), color));
+        }
         let added = reply.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
         app.ui.presets_ui.selected.insert(super::super::preset_browser::TOOL_PRESETS.id.into(), added);
     }
 }
+
+#[cfg(test)]
+#[path = "new_tool_preset_include_color_tests.rs"]
+mod include_color_tests;

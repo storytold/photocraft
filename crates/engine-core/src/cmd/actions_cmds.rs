@@ -136,6 +136,16 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    if id == "actions.play" {
+        // Deletion markers belong to saved calls. Honor the refusal here, then keep the internal
+        // marker out of actions.play's strict public parameter schema.
+        refuse_deleted(&p, "action", id)?;
+        if let Some(params) = p.as_object_mut() {
+            params.remove(&deleted_key("action"));
+            // Legacy Batch and droplet steps can store a note alongside the action selector.
+            params.remove("note");
+        }
+    }
     forget_attached_indices(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
@@ -239,6 +249,11 @@ fn skipped_steps(action: &Action, from: usize) -> u64 {
     let disabled = action.disabled.range(from..len).count();
     u64::try_from(from.saturating_add(disabled)).unwrap_or(u64::MAX)
 }
+/// Check the command schema for shell playback, which bypasses engine command dispatch.
+pub fn check_playback_params(params: &Value) -> Result<()> {
+    crate::param_check::check(crate::registry::spec("actions.play")?, params)
+}
+
 /// Shared validation for headless and shell playback. Does not start playback. Returns the
 /// action's index in [`ActionState::playable`], the action and the step playback starts at.
 pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
@@ -701,6 +716,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("actions.record", "already recording; stop first"));
     }
     let idx = if p.get("action").is_some() {
+        if ["name", "set"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
+            return Err(bad("actions.record", "non-null `name` and `set` are only allowed when creating a new action"));
+        }
         resolve(s.actions().list.actions(), p, "actions.record")?
     } else {
         let name = match p.get("name") {
@@ -723,6 +741,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.recording.target = Some((s.journal.len(), idx));
     s.recording.script_files.clear();
+    crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();
@@ -765,6 +784,7 @@ pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
     }
     let steps = fold_recorded_nudges(pending_steps(s, idx).cloned());
     s.recording.target = Some((s.journal.len(), idx));
+    crate::type_edit_steps::forget(s);
     if !steps.is_empty() {
         let first = s.actions().list.step_count(idx);
         let with_dialog: Vec<usize> =
@@ -891,6 +911,12 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 "errorCode": AutomationErrorCode::BudgetExceeded, "limit": true
             }));
             break;
+        }
+        // A Save in a smart object's contents document commits the contents (`saves_smart_contents`), so it
+        // still runs; the file saves are the processor's to make.
+        if s.recording.skip_saves && crate::file_cmds::batch_save_point(id) && !saves_smart_contents(s, id) {
+            ran += 1;
+            continue;
         }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
@@ -1201,13 +1227,19 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                     "actions.conditional" => &["then", "else"],
                     _ => return,
                 };
-                let set = matches!(id, "file.automate.batch" | "file.automate.createDroplet").then(|| params.get("set").filter(|set| !set.is_null())).flatten();
-                let deleted_name_in_scope = match set {
-                    None => !name_survives,
-                    Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
-                };
-                let unqualified = set.is_none();
+                let unqualified = !matches!(id, "file.automate.batch" | "file.automate.createDroplet") || params.get("set").is_none_or(Value::is_null);
                 for &key in keys {
+                    // Each call names its own set: a Conditional branch its `thenSet`/`elseSet` (or the
+                    // older shared `set`), every other call `set`. Only a call into the deleted
+                    // action's set, or one by name alone, reached the deleted action.
+                    let scope = match id {
+                        "actions.conditional" => super::actions_edit_cmds::conditional_scope(params, key),
+                        _ => params.get("set").filter(|set| !set.is_null()),
+                    };
+                    let deleted_name_in_scope = match scope {
+                        None => !name_survives,
+                        Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                    };
                     let Some(target) = params.get(key) else { continue };
                     if deleted_flag(params, key) {
                         continue;
@@ -1574,7 +1606,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Record Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str? (new action, default "Action N"),"set":name? (the set it goes in, as New Action records into the selected set)} or {"action":name|index} (append) → {action, index}"##,
+            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index with no non-null creation options)} → {action, index}"##,
             enabled: always,
             run: record,
             journal: false,
@@ -1594,7 +1626,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Play Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "set":name?, "from":step?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
+            params: r##"{"action":name|index, "set":name?, "from":step?, "actionDeleted":bool?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Legacy saved steps may carry a note beside the action selector; playback discards it before dispatch. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
             enabled: always,
             run: play,
             journal: false,
@@ -1647,6 +1679,9 @@ mod tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod delete_scoped_calls_tests;
 
 #[cfg(test)]
 mod security_tests {

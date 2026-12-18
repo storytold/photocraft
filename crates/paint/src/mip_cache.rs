@@ -53,7 +53,8 @@ impl MipCache {
         self.entries.retain(|e| e.samples.strong_count() > 0);
         self.bytes = self.entries.iter().fold(0usize, |n, e| n.saturating_add(e.bytes));
         let source_bytes = tip.data.len().saturating_mul(size_of::<u16>());
-        let bytes = mips.levels.iter().fold(source_bytes, |n, (_, _, values)| n.saturating_add(values.capacity().saturating_mul(size_of::<f32>())));
+        let bytes =
+            mips.levels.iter().chain(&mips.half).fold(source_bytes, |n, (_, _, values)| n.saturating_add(values.capacity().saturating_mul(size_of::<f32>())));
         // An oversized tip still renders normally, without evicting useful cached tips or
         // extending the retention budget. Invalid tips retain Mips::new's ordinary fallback.
         if bytes > self.max_bytes || self.max_entries == 0 || !tip.is_valid() {
@@ -86,6 +87,11 @@ fn cached(cache: &Mutex<MipCache>, tip: &GrayTile) -> Arc<Mips> {
 
 pub(crate) fn tip_mips(tip: &GrayTile) -> Arc<Mips> {
     cached(CACHE.get_or_init(|| Mutex::new(MipCache::new(MAX_BYTES, MAX_ENTRIES))), tip)
+}
+
+/// Reuse a prepared source's classification without preparing its pixels for a cursor.
+pub(crate) fn cached_tip_binary(tip: &GrayTile) -> Option<bool> {
+    CACHE.get()?.lock().unwrap_or_else(PoisonError::into_inner).get(tip).map(|mips| mips.binary)
 }
 
 /// Sample and mip buffer bytes retained by the prepared-tip cache, including weak-key storage.

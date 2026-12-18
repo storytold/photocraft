@@ -335,8 +335,13 @@ fn remembering_keeps_only_the_dialog_settings() {
 
 /// A red/blue checkerboard at `depth`, one pixel per square.
 fn checker_doc(depth: photocraft_doc::SampleType) -> Document {
+    checker_doc_sized(depth, 5, 3)
+}
+
+/// [`checker_doc`] at `width` × `height`.
+fn checker_doc_sized(depth: photocraft_doc::SampleType, width: u32, height: u32) -> Document {
     use photocraft_doc::{Color, ColorMode, Size};
-    let mut doc = Document::with_background("checker", Size::new(5, 3), ColorMode::Rgb, depth, Color::WHITE);
+    let mut doc = Document::with_background("checker", Size::new(width, height), ColorMode::Rgb, depth, Color::WHITE);
     let b = doc.bounds();
     let surf = doc.layers[0].surface_mut().unwrap();
     let fmt = surf.format();
@@ -392,6 +397,25 @@ fn nearest_neighbor_doubles_each_pixel_into_an_exact_block() {
         assert!(blended, "{depth:?}: Bicubic Automatic blends neighbouring squares");
         assert!(!nearest(&f));
     }
+}
+
+/// Export As › Resample › Nearest Neighbor: the preview shows the export's own pixels, so a
+/// one-pixel checkerboard stays pure red and blue instead of greying where squares average (#23168).
+#[test]
+fn nearest_neighbor_preview_keeps_pixels_unblended() {
+    let doc = checker_doc_sized(photocraft_doc::SampleType::U8, 512, 512);
+    let mut f = Map::new();
+    f.insert("format".into(), json!("png"));
+    f.insert("scale".into(), json!(100));
+    let blended = |f: &Map<String, Value>| {
+        let proxy = default_preview_proxy(&doc, f).unwrap();
+        let pixels = preview_pixels(&proxy, f, None);
+        pixels.rgba.as_chunks::<4>().0.iter().any(|p| p[0] > 0 && p[2] > 0)
+    };
+    f.insert("resample".into(), json!("nearest"));
+    assert!(!blended(&f), "Nearest Neighbor's preview keeps hard pixels");
+    f.insert("resample".into(), json!("bilinear"));
+    assert!(blended(&f), "a smoothing method's preview is reduced by averaging");
 }
 
 /// Resample is remembered with the other settings: OK with Nearest Neighbor, and the next dialog
@@ -485,7 +509,7 @@ fn the_estimate_is_the_exported_files_size() {
         Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100)), ("quality".into(), json!(32)), ("embedProfile".into(), json!(false))]);
     let actual = photocraft_io::export(&default_export_document(&doc, &f, None).unwrap(), "x.jpg", &settings(&f).io_options()).unwrap().bytes.len() as u64;
     let proxy = default_preview_proxy(&doc, &f).unwrap();
-    let old = estimate_native(&doc, &proxy, &f).unwrap();
+    let old = preview_from_proxy(&doc, &proxy, &f, encode_preview_native).unwrap().estimate.unwrap();
     assert!((old as f64 / actual as f64 - 1.0).abs() > 0.1, "the proxy estimate was off: {old} vs {actual}");
 
     let ctx = egui::Context::default();
@@ -779,7 +803,46 @@ fn layered_preview_runs_outside_the_ui_frame() {
     let proxy = default_preview_proxy(&doc, &tiff_fields).unwrap();
     let options = photocraft_io::ExportOptions { tiff_layers: true, xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
     let actual_bytes = photocraft_io::export(&proxy, "estimate.tif", &options).unwrap().bytes.len();
-    assert_eq!(estimate_native(&doc, &proxy, &tiff_fields), Some(scaled_estimate(actual_bytes, &doc, &proxy, &tiff_fields)));
+    let preview = preview_from_proxy(&doc, &proxy, &tiff_fields, encode_preview_native).unwrap();
+    assert_eq!(preview.estimate, Some(scaled_estimate(actual_bytes, &doc, &proxy, &tiff_fields)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn lossy_webp_preview_displays_the_decoded_estimate_once_per_quality() {
+    let mut doc =
+        Document::with_background("detail", photocraft_doc::Size::new(48, 32), ColorMode::Rgb, photocraft_doc::SampleType::U8, photocraft_doc::Color::WHITE);
+    let id = doc.layers[0].id;
+    let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+    for y in 0..32 {
+        for x in 0..48 {
+            let red = ((x * 23 + y * 13) % 32) as f32 / 31.0;
+            let green = ((x * 5 + y * 17) % 16) as f32 / 15.0;
+            surface.fill_rect(photocraft_geom::Rect::new(x, y, x + 1, y + 1), &[red, green, 1.0 - red, 1.0]);
+        }
+    }
+    let mut previous = None;
+    for quality in [40, 80] {
+        let fields = json!({"format": "webp", "quality": quality, "lossless": false}).as_object().unwrap().clone();
+        let proxy = default_preview_proxy(&doc, &fields).unwrap();
+        let mut encoded = Vec::new();
+        let preview = preview_from_proxy(&doc, &proxy, &fields, |proxy, name, settings| {
+            assert_eq!(settings.webp_quality, Some(quality));
+            encoded = encode_preview_native(proxy, name, settings)?;
+            Ok(encoded.clone())
+        })
+        .unwrap();
+        let decoded = photocraft_codecs::decode_with(&encoded, &Default::default())
+            .unwrap()
+            .convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+        assert_eq!((preview.width, preview.height), (48, 32));
+        assert_eq!(preview.rgba, decoded.data(), "the picture uses the encoded pixels");
+        assert_eq!(preview.estimate, Some(encoded.len() as u64));
+        if let Some(low) = previous.take() {
+            assert_ne!(low, preview.rgba, "quality changes the preview pixels");
+        }
+        previous = Some(preview.rgba);
+    }
 }
 
 /// Picking a format in the dialog's list gives it the quality its Export preference holds, JPEG
@@ -1140,7 +1203,7 @@ fn a_panorama_previews_at_its_own_proportions_with_no_transparent_bands() {
         photocraft_doc::Color::WHITE,
     );
     let f = Map::from_iter([("format".into(), json!("jpg")), ("scale".into(), json!(100))]);
-    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), None);
+    let pixels = super::preview_pixels(&default_preview_proxy(&doc, &f).unwrap(), &f, None);
     assert_eq!(pixels.rgba.len(), pixels.width * pixels.height * 4);
     assert!(pixels.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255), "every preview pixel of an opaque image is opaque");
 }

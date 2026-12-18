@@ -143,7 +143,7 @@ fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
 
 /// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
 pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
-    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(|i| shown_label(app, i)).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.
@@ -163,7 +163,8 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 
 /// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
 /// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
-/// ([`painting_enabled`]).
+/// ([`painting_enabled`]). The Classic gradient also greys Behind on Lock All, locked transparent/image pixels, and a
+/// solid colour fill (#18633).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
         && let Some(st) = app.session.active()
@@ -190,6 +191,7 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
+        Item::Behind if app.ui.tool == Tool::Gradient => gradient_behind_enabled(app),
         Item::Behind | Item::Clear | Item::Blend(_) if painting => painting_enabled(app, item),
         Item::Behind | Item::Clear => !on_background(app),
         _ => true,
@@ -216,13 +218,35 @@ fn gradient_context_layer(app: &PhotocraftApp, tool: Tool) -> Option<(&Document,
     Some((doc, doc.layer(st.active_layer?)?))
 }
 
+/// Whether the Classic gradient's Behind mode can paint into the active layer's transparent areas.
+pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else {
+        return true;
+    };
+    let Some(id) = st.active_layer else {
+        return true;
+    };
+    let Some(l) = st.doc.layer(id) else {
+        return true;
+    };
+    if crate::doc_props_ui::is_background(&st.doc, l) {
+        return false;
+    }
+    // A lock on an enclosing group counts too, as in the canvas menu's rule (`context_enabled`).
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.transparency || locks.pixels {
+        return false;
+    }
+    !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))
+}
+
 fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool != Tool::Gradient || item != Item::Behind {
         return enabled(app, item);
     }
     let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
     let locks = doc.effective_locks(layer.id);
-    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+    !locks.all && !locks.transparency && !locks.pixels && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
@@ -313,7 +337,7 @@ pub(crate) fn threshold_label(app: &PhotocraftApp) -> bool {
 
 /// A row's label as the menu shows it: Normal reads Threshold for the Brush and Pencil in an
 /// Indexed or Bitmap document.
-fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
+pub(crate) fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
     if item == Item::Blend(BlendMode::Normal) && matches!(app.ui.tool, Tool::Brush | Tool::Pencil) && threshold_label(app) {
         return Some("Threshold");
     }
@@ -416,7 +440,9 @@ pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option
     Some(("tools.setBrush", json!({ "brush": brush })))
 }
 
-/// The row of the open menu whose English label is `label`, if it can be chosen now.
+/// The row of the open menu whose English label is `label`, if it can be chosen now. The label is the one the
+/// menu shows, so Threshold names the Normal row of the Brush and Pencil in an Indexed or Bitmap document (#13167);
+/// Normal still picks it.
 pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     if !app.ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::BrushMode { .. }) && m.tool == app.ui.tool) {
         return Err("no Shift+right-click menu is open".into());
@@ -424,7 +450,7 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     let tool = app.ui.tool;
     let item = context_items(tool, gradient_context_layer(app, tool).is_some())
         .into_iter()
-        .find(|i| i.label() == Some(label))
+        .find(|i| shown_label(app, *i) == Some(label) || i.label() == Some(label))
         .ok_or_else(|| format!("the menu has no row `{label}`"))?;
     if !context_enabled(app, item) {
         return Err(format!("`{label}` is unavailable"));
@@ -501,10 +527,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         .into_iter()
         .map(|item| match item.label() {
             Some(label) => {
-                // The id stays the English label; the Brush and Pencil show Normal as Threshold in
-                // an Indexed or Bitmap document (#11815).
+                // The id is the English label as shown, so `ui.context.choose` takes what the menu reads: the
+                // Brush and Pencil show Normal as Threshold in an Indexed or Bitmap document (#11815, #13167).
                 let shown = shown_label(app, item).unwrap_or(label);
-                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
+                Entry::new(shown.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
             }
             None => Entry::separator(),
         })

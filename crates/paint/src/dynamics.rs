@@ -97,6 +97,9 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        // Resolve legacy presence from the original endpoint, before numeric interpolation
+        // can turn an unknown zero into a nonzero residue.
+        rotation_present: Some(if f <= 0.0 { a.rotation_present.unwrap_or(a.rotation != 0.0) } else { b.rotation_present.unwrap_or(b.rotation != 0.0) }),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -123,6 +126,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)),
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }
@@ -282,6 +287,24 @@ impl Smoother {
             (self.target, self.moved_at, self.catch_up_steps) = (Some(p), p.time, 0.0);
         }
         self.pos = Some(cur);
+    }
+
+    /// Advance a held airbrush without letting its repeat timestamps switch
+    /// the rest of the path to timed smoothing.
+    fn hold_airbrush(&mut self, point: StrokePoint, steps: f64) -> StrokePoint {
+        let point = StrokePoint { time: 0.0, ..point };
+        self.last_input = Some(point);
+        let Some(brush) = &mut self.pos else { return point };
+        let per_step = smoothing_pull(f64::from(self.cfg.amount));
+        let fraction = 1.0 - (1.0 - per_step).powf(steps.min(MAX_CATCH_UP_STEPS));
+        if self.cfg.catch_up && !self.cfg.pulled_string {
+            *brush = pull(brush, &point, fraction);
+        } else {
+            // A parked tip can still respond to changes in pen pressure.
+            brush.pressure += (point.pressure - brush.pressure) * fraction as f32;
+            brush.pressure_present |= point.pressure_present;
+        }
+        *brush
     }
 
     /// Is Stroke Catch-Up still pulling the brush towards a pointer that has stopped? Then the
@@ -906,6 +929,16 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
     v.max(min)
 }
 
+/// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
+/// fallback at those two controls: opacity, flow and other dynamics have independent rules.
+fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
+        scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
+    } else {
+        scalar(d, s, r)
+    }
+}
+
 fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -1142,7 +1175,7 @@ impl DabBuilder {
                 };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if tr.enabled { (mixer_scalar(&tr.wetness, s, r(stream::WET)), mixer_scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
@@ -1320,6 +1353,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation || (no_pen && p.rotation == 0.0) {
             p.rotation = pose.rotation;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || no_pen {
             p.pressure = pose.pressure;
@@ -1339,6 +1373,8 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
         tilt_x: posed.tilt_x,
         tilt_y: posed.tilt_y,
         rotation: posed.rotation,
+        // The pose's rotation stands in for the pen's: Mix and Wetness read it (#17755).
+        rotation_present: posed.rotation_present,
         ..p
     }
 }
@@ -1361,7 +1397,16 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
+    stationary_airbrush: Option<StationaryAirbrush>,
     background_spacing: Option<BackgroundEraserSpacing>,
+}
+
+/// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
+#[derive(Clone, Debug, Default)]
+struct StationaryAirbrush {
+    previous: Option<StrokePoint>,
+    elapsed: f64,
+    held_ms: f64,
 }
 
 /// The stroke position and tip of the last stamped Background Eraser step.
@@ -1590,7 +1635,60 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
+            stationary_airbrush: None,
             background_spacing: None,
+        }
+    }
+
+    pub(crate) fn use_stationary_airbrush(&mut self) {
+        self.stationary_airbrush = Some(StationaryAirbrush::default());
+    }
+
+    fn smooth_point(&mut self, point: StrokePoint, pen: bool, out: &mut Vec<StrokePoint>) {
+        let Some(clock) = &mut self.stationary_airbrush else {
+            self.smooth(point, pen, out);
+            return;
+        };
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return;
+        }
+        let start = out.len();
+        if let Some(previous) = clock.previous.replace(point)
+            && (point.x, point.y) == (previous.x, previous.y)
+        {
+            let delta = point.time - previous.time;
+            let elapsed = clock.elapsed + delta;
+            if delta > 0.0 && elapsed.is_finite() {
+                clock.elapsed = elapsed;
+                // Count only complete catch-up steps during this hold. A new move starts a
+                // fresh hold without changing the airbrush clock or timing the drag.
+                let held = clock.held_ms + delta;
+                let steps = (held / CATCH_UP_STEP_MS).floor();
+                clock.held_ms = held % CATCH_UP_STEP_MS;
+                let brush = self.smoother.hold_airbrush(point, steps);
+                if let Some(curve) = &mut self.curve {
+                    // Draw the waiting arc before the first timed dab at its end.
+                    curve.finish(out);
+                    for p in &mut out[start..] {
+                        p.time = elapsed - delta;
+                    }
+                    let start = out.len();
+                    curve.push(brush, out);
+                    curve.finish(out);
+                    for p in &mut out[start..] {
+                        p.time = elapsed;
+                    }
+                } else {
+                    out.push(StrokePoint { time: elapsed, ..brush });
+                }
+                return;
+            }
+        }
+        clock.held_ms = 0.0;
+        let elapsed = clock.elapsed;
+        self.smooth(StrokePoint { time: 0.0, ..point }, pen, out);
+        for p in &mut out[start..] {
+            p.time = elapsed;
         }
     }
 
@@ -1664,11 +1762,13 @@ impl DabGenerator {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
             let before = sm.len();
-            self.smooth(p, pen, &mut sm);
+            self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
-            // it is, and the time still elapses there.
-            if sm.len() == before
+            // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
+            // lays its own held dabs in `smooth_point`.
+            if self.stationary_airbrush.is_none()
+                && sm.len() == before
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()
@@ -1686,6 +1786,11 @@ impl DabGenerator {
     pub fn finish(&mut self, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = Vec::new();
         self.finish_smoothing(&mut sm);
+        if let Some(clock) = &self.stationary_airbrush {
+            for p in &mut sm {
+                p.time = clock.elapsed;
+            }
+        }
         self.walk(&sm, dabs, dual);
         if let Some(spacing) = &mut self.background_spacing {
             spacing.finish(&mut self.walker, &mut self.builder, dabs);
@@ -2002,6 +2107,28 @@ mod smoothing_long_stroke_lag_tests;
 #[cfg(test)]
 #[path = "pen_tilt_angle_tests.rs"]
 mod pen_tilt_angle_tests;
+
+#[cfg(test)]
+mod rotation_presence_interpolation_tests {
+    use super::*;
+
+    #[test]
+    fn incoming_rotation_presence_is_resolved_before_interpolation() {
+        let previous = StrokePoint { rotation: 90.0, rotation_present: Some(true), ..Default::default() };
+        for (rotation, rotation_present, expected) in [(0.0, None, false), (90.0, None, true), (90.0, Some(false), false), (0.0, Some(true), true)] {
+            let input = StrokePoint { rotation, rotation_present, ..Default::default() };
+            for point in [pull(&previous, &input, 0.5), lerp_pt(&previous, &input, 0.5)] {
+                assert_eq!(point.rotation, (90.0 + rotation) * 0.5, "numeric rotation is unchanged for other controls");
+                assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "presence belongs to the original input");
+            }
+        }
+        let unknown_zero = StrokePoint { rotation: 0.0, rotation_present: None, ..Default::default() };
+        for (f, expected) in [(0.0, false), (1.0, true)] {
+            let point = lerp_pt(&unknown_zero, &previous, f);
+            assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "interpolation endpoints keep their own presence");
+        }
+    }
+}
 
 #[cfg(test)]
 mod corner_curve_tests {
