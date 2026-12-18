@@ -147,7 +147,15 @@ fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
     let blur = |values: &[f32], sigma| photocraft_algo::matting::gaussian_blur(values, w, h, sigma);
     let medium = blur(luma, 6.0);
     let broad = blur(&medium, 15.0);
-    let folds: Vec<_> = luma.iter().zip(&medium).zip(&broad).map(|((&fine, &medium), &broad)| 0.55 * (fine - medium) + 0.8 * (medium - broad)).collect();
+    // Retain broad folds while rejecting a smooth illumination ramp.
+    let ambient = blur(&broad, 25.0);
+    let folds: Vec<_> = luma
+        .iter()
+        .zip(&medium)
+        .zip(&broad)
+        .zip(&ambient)
+        .map(|(((&fine, &medium), &broad), &ambient)| 0.55 * (fine - medium) + 0.8 * (medium - broad) + 0.45 * (broad - ambient))
+        .collect();
     let mut xx = vec![0.0; folds.len()];
     let mut xy = vec![0.0; folds.len()];
     let mut yy = vec![0.0; folds.len()];
@@ -184,9 +192,12 @@ fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
             row(top) * (1.0 - v.fract()) + row(bottom) * v.fract()
         };
         let arc = |direction: i32| {
+            let mut previous = height[i];
             (1..=radius)
                 .map(|t| {
-                    let slope = (sample(t * direction) - sample((t - 1) * direction)) * 20.0;
+                    let current = sample(t * direction);
+                    let slope = (current - previous) * 20.0;
+                    previous = current;
                     (1.0 + slope * slope).sqrt() - 1.0
                 })
                 .sum::<f32>()
@@ -603,9 +614,11 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
     let halo = if normals > 0.0 { 33 } else { 12 };
     let channels = art.channels();
     let frame = sampling_frame(params, doc.bounds());
-    for y in (area.y0..area.y1).step_by(96) {
+    // Reduce duplicate halo work on narrow artwork without growing wide strips.
+    let rows = (262_144 / area.width()).clamp(96, 384) as usize;
+    for y in (area.y0..area.y1).step_by(rows) {
         ctx.check()?;
-        let strip = Rect::new(area.x0, y, area.x1, (y + 96).min(area.y1));
+        let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(rows as i32).min(area.y1));
         let mut pixels = art.read_region(strip);
         if channels == 4 && pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0.0) {
             continue;
@@ -618,19 +631,33 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
         let w = sample.width() as usize;
         let h = sample.height() as usize;
         let luma: Vec<f32> = background.px.iter().map(|p| if p[3] < 0.01 { 0.5 } else { luminance(p) }).collect();
-        let soft = photocraft_algo::matting::gaussian_blur(&luma, w, h, SIGMA);
-        let relief = (normals > 0.0).then(|| {
-            let depth = depth_layer.as_ref().map(|layer| photocraft_compose::render_layer_in(doc, layer, sample));
-            if let Some(depth) = depth.filter(|depth| depth.rect == sample) {
-                let heights: Vec<_> = depth.px.iter().map(luminance).collect();
-                photocraft_algo::matting::gaussian_blur(&heights, w, h, 8.0)
+        let soften = || {
+            if light == 0.0 && texture == 0.0 && accent == 0.0 && normals == 0.0 {
+                luma.clone()
             } else {
-                photocraft_algo::matting::gaussian_blur(&luma, w, h, 8.0)
+                photocraft_algo::matting::gaussian_blur(&luma, w, h, SIGMA)
             }
-        });
-        for (i, p) in pixels.chunks_exact_mut(channels).enumerate() {
-            let px = strip.x0 + (i % strip.width() as usize) as i32;
-            let py = strip.y0 + (i / strip.width() as usize) as i32;
+        };
+        let relief = || {
+            (normals > 0.0).then(|| {
+                let depth = depth_layer.as_ref().map(|layer| photocraft_compose::render_layer_in(doc, layer, sample));
+                if let Some(depth) = depth.filter(|depth| depth.rect == sample) {
+                    let heights: Vec<_> = depth.px.iter().map(luminance).collect();
+                    photocraft_algo::matting::gaussian_blur(&heights, w, h, 8.0)
+                } else {
+                    photocraft_algo::matting::gaussian_blur(&luma, w, h, 8.0)
+                }
+            })
+        };
+        let (soft, relief) = if normals > 0.0 && w * h >= 16384 { rayon::join(soften, relief) } else { (soften(), relief()) };
+        use rayon::prelude::*;
+        let width = strip.width() as usize;
+        pixels.par_chunks_exact_mut(channels).with_min_len(8192).enumerate().for_each(|(i, p)| {
+            if channels == 4 && p[3] == 0.0 {
+                return;
+            }
+            let px = strip.x0 + (i % width) as i32;
+            let py = strip.y0 + (i / width) as i32;
             let x = (px - sample.x0) as usize;
             let y = (py - sample.y0) as usize;
             let j = y * w + x;
@@ -662,7 +689,7 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
                     p[3] *= 1.0 - color_mask * (1.0 - coverage * (1.0 - edge * edge * (3.0 - 2.0 * edge)));
                 }
             }
-        }
+        });
         art.write_region(strip, &pixels);
     }
     Ok(())
