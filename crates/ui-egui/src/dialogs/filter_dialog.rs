@@ -40,6 +40,9 @@ pub(crate) use color_settings_presets::{
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
+const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
+const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
+const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
@@ -1187,7 +1190,12 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         Value::Null
     };
-    let reset = reset_values(&params, &fields);
+    let mut reset = reset_values(&params, &fields);
+    if command == MATCH_COLOR {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            set_match_color_selection_checkbox(&mut reset, key, false);
+        }
+    }
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
         && let Some(profile) = craft::ui::runtime::memory::saved_value::<Option<String>>(app.ctx(), key)
@@ -1391,6 +1399,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            let (enabled, checked) = match_color_selection_checkbox(fields, key);
+            map.insert(key.into(), json!(enabled && checked));
+        }
+    }
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1573,6 +1587,32 @@ fn source_index(fields: &Map<String, Value>) -> Option<usize> {
     source.as_u64().or_else(|| source.as_str()?.parse().ok()).and_then(|i| usize::try_from(i).ok())
 }
 
+pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key: &str, checked: bool) {
+    fields.set(key, checked);
+    fields.set(format!("__{key}Edited"), true);
+}
+
+/// Whether the checkbox can be edited and what it shows. A disabled box can display a checkmark
+/// without sending a selection flag to the command.
+pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -> (bool, bool) {
+    let Some(FieldValue::Json(Value::Array(selections))) = fields.get(MATCH_COLOR_SELECTIONS) else {
+        return (true, fields.bool(key).unwrap_or(false));
+    };
+    let target_selected = fields.bool(MATCH_COLOR_TARGET_SELECTED).unwrap_or(false);
+    let source = fields.text("source").and_then(|v| v.parse::<usize>().ok()).or_else(|| fields.int("source").and_then(|v| usize::try_from(v).ok()));
+    let Some(source_selected) = source.and_then(|index| selections.get(index)).and_then(Value::as_bool) else {
+        return (false, target_selected);
+    };
+    if !selections.iter().any(|selected| selected.as_bool() == Some(true)) {
+        return (false, false);
+    }
+    // In the measured two-selection case both start checked, unless edited in this dialog.
+    // Mixed-selection cases keep the existing field value.
+    let default_checked = target_selected && source_selected && fields.bool(&format!("__{key}Edited")) != Some(true);
+    let checked = default_checked || fields.bool(key).unwrap_or(false);
+    (true, checked)
+}
+
 /// Runs [`refresh_match_color_sources`] on the open Match Color dialog and writes back what it changed: the source
 /// index after a document closed, a source layer that was deleted, and the identities it compares the next frame with.
 pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
@@ -1606,6 +1646,8 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
+    fields.insert(MATCH_COLOR_SELECTIONS.into(), json!(documents.iter().map(|st| st.doc.selection.is_some()).collect::<Vec<_>>()));
+    fields.insert(MATCH_COLOR_TARGET_SELECTED.into(), json!(session.active().is_some_and(|st| st.doc.selection.is_some())));
     let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
     if fields.get("__sourceState") == Some(&state) {
         return;
@@ -2544,3 +2586,7 @@ mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "match_color_use_selection_state_tests.rs"]
+mod match_color_use_selection_state_tests;
