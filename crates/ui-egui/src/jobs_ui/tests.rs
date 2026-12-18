@@ -1599,8 +1599,13 @@ fn splash_shortcuts_unblocked_when_job_fails_with_notice_during_tick() {
     assert!(!h.state().ui.notices.is_empty() || !crate::notices::shown(h.state(), &ctx).is_empty(), "failed background job must post a notice");
 
     // Subsequent key press ('B' for Brush tool) executes normally.
+    // Give the two key events the same input time: this is a tap, even in the slow job harness.
+    let tap_time = h.ctx.input(|i| i.time) + 1.0 / 60.0;
+    h.input_mut().time = Some(tap_time);
     h.key_press(egui::Key::B);
-    h.run_steps(2);
+    for _ in 0..2 {
+        h.step();
+    }
     assert_eq!(h.state().ui.tool, crate::Tool::Brush, "shortcuts::handle must execute once splash dismisses on notice");
 }
 
