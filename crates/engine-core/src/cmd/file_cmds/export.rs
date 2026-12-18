@@ -620,8 +620,8 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
         // The shared writer puts the creator on the first line. A CUBE comment leaves its
         // TITLE and LUT data untouched, and works for both returned and saved exports.
         if let Some(creator_end) = cube.find('\n') {
-            let year = chrono::Utc::now().format("%Y");
-            cube.insert_str(creator_end + 1, &format!("# Copyright (c) {year} {copyright}\n"));
+            let year = chrono::Local::now().format("%Y");
+            cube.insert_str(creator_end + 1, &format!("#Copyright: (C) Copyright {year} {copyright}\n"));
         }
     }
     match p.get("path").and_then(Value::as_str) {

@@ -128,15 +128,15 @@ fn optional_copyright_adds_only_one_cube_comment() {
     }
     let mut p = base;
     p["copyright"] = json!("  Studio & Co. \"Éditions\"  ");
-    let year_before = chrono::Utc::now().format("%Y").to_string();
+    let year_before = chrono::Local::now().format("%Y").to_string();
     let tagged = export(&mut s, p);
-    let year_after = chrono::Utc::now().format("%Y").to_string();
+    let year_after = chrono::Local::now().format("%Y").to_string();
     let (creator, payload) = plain.split_once('\n').unwrap();
     let (tagged_creator, rest) = tagged.split_once('\n').unwrap();
     let (comment, tagged_payload) = rest.split_once('\n').unwrap();
     assert_eq!(tagged_creator, creator);
     assert_eq!(tagged_payload, payload);
-    assert!([year_before, year_after].iter().any(|year| comment == format!("# Copyright (c) {year} Studio & Co. \"Éditions\"")), "{comment:?}");
+    assert!([year_before, year_after].iter().any(|year| comment == format!("#Copyright: (C) Copyright {year} Studio & Co. \"Éditions\"")), "{comment:?}");
     assert_eq!(craft_cms::lutfile::parse_cube(&tagged).unwrap().title, "My Look");
 }
 
