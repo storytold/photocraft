@@ -1150,6 +1150,15 @@ const MAX_EFFECTS: usize = 256;
 /// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
 pub(crate) const MAX_STROKES: usize = 10;
 
+/// A user style edit supersedes preserved Photoshop style payloads. Keep unrelated layer blocks.
+fn discard_preserved_style_blocks(layer: &mut photocraft_doc::Layer) {
+    if layer.is_group() {
+        return;
+    }
+    layer.effects.psd_raw = None;
+    layer.psd_blocks.retain(|(key, _)| !matches!(key, b"lrFX" | b"lmfx"));
+}
+
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
 /// (`fx`: the effect JSON as the dialog loaded it, kept verbatim for everything the
@@ -1293,6 +1302,9 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
         // last), which also puts an older file's list back in order on the first style edit.
         photocraft_doc::sort_effects_canonical(&mut items);
+        if !l.is_group() && !l.effects.items.is_empty() && items.is_empty() {
+            discard_preserved_style_blocks(l);
+        }
         l.effects.items = items;
         if let Some(visible) = visible {
             l.effects.enabled = visible;
@@ -1504,6 +1516,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+                        discard_preserved_style_blocks(l);
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
                     }
                     Ok(())
@@ -1531,8 +1544,12 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
     }
     s.edit("Delete Effect", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if index < l.effects.items.len() {
+        let removed = index < l.effects.items.len();
+        if removed {
             l.effects.items.remove(index);
+        }
+        if removed && l.effects.items.is_empty() {
+            discard_preserved_style_blocks(l);
         }
         Ok(())
     })?;

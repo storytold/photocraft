@@ -256,6 +256,75 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+#[test]
+fn style_mutations_discard_only_preserved_effect_blocks_and_undo_restores_them() {
+    for action in ["clear", "delete", "replace", "add-delete"] {
+        let mut s = session();
+        if action != "add-delete" {
+            s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+        }
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("seed opaque PSD style", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+            l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+            l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+            l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+            Ok(())
+        })
+        .unwrap();
+        match action {
+            "clear" => {
+                s.execute("layer.layerStyle.clear", json!({})).unwrap();
+            }
+            "delete" => {
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            "add-delete" => {
+                s.execute("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+                s.execute("layer.layerStyle.clear", json!({"effect": 0})).unwrap();
+            }
+            _ => {
+                s.execute("layer.layerStyle.replace", json!({"layer": id.0, "effects": []})).unwrap();
+            }
+        }
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_none(), "{action}");
+        assert!(!l.psd_blocks.iter().any(|(k, _)| matches!(k, b"lrFX" | b"lmfx")), "{action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "unrelated metadata survives {action}");
+        s.execute("edit.undo", json!({})).unwrap();
+        if action == "add-delete" {
+            assert!(s.active().unwrap().doc.layer(id).unwrap().effects.psd_raw.is_some(), "undo of last deletion restores the preserved raw style");
+        }
+        let l = s.active().unwrap().doc.layer(id).unwrap();
+        assert!(l.effects.psd_raw.is_some(), "undo restores opaque modern style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"), "undo restores legacy style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"), "undo restores multiple style for {action}");
+        assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"), "undo retains unrelated metadata for {action}");
+    }
+}
+
+#[test]
+fn unchanged_empty_replace_preserves_opaque_style_blocks() {
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("seed opaque PSD style", |doc, _| {
+        let l = doc.layer_mut(id).unwrap();
+        l.effects.psd_raw = Some(std::sync::Arc::new(vec![0, 0, 0, 1]));
+        l.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![1, 2, 3])));
+        l.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![4, 5, 6])));
+        l.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![7, 8, 9])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.replace", json!({"layer": id.0, "blendingOptions": {}, "effects": []})).unwrap();
+    let l = s.active().unwrap().doc.layer(id).unwrap();
+    assert!(l.effects.psd_raw.is_some());
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lmfx"));
+    assert!(l.psd_blocks.iter().any(|(k, _)| k == b"lyvr"));
+}
+
 /// #3102: an effect row dropped on the Delete button deletes only that effect, in one step.
 #[test]
 fn clear_one_effect_by_index() {
