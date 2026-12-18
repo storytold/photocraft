@@ -59,23 +59,29 @@ impl Compositor {
             && !region.is_empty()
         {
             // Moved by whole pixels: maps are computed relative to the region, so if the shape
-            // moved unchanged with it, every map is still exact. A group's key holds its
-            // children's tiles by position, so a moved group always misses it (#8334); the shape
-            // check decides whether the kept maps are reused. Programs that sample a pattern by
-            // document position are re-run below (`anchored`).
-            let v = fx::shape(doc, layer, region);
-            match self.fx.get_mut(&key) {
-                Some(e) if v == e.shape_cpu => {
-                    e.region = region;
-                    if is_group {
+            // moved unchanged with it, every map is still exact. Groups often change
+            // shape as children move. Keep their full comparison for reuse on a miss.
+            // Other layers compare one band at a time without a second full map.
+            if let Some(e) = self.fx.get_mut(&key) {
+                let same_shape = if is_group {
+                    let v = fx::shape(doc, layer, region);
+                    if v == e.shape_cpu {
+                        photocraft_raster::scratch::give(v);
                         e._pin = fx::group_pins(layer, &doc.global_light);
                         e.shape_key = shape_key;
+                        true
+                    } else {
+                        fresh = Some(v);
+                        false
                     }
+                } else {
+                    fx::shape_matches(doc, layer, region, &e.shape_cpu)
+                };
+                if same_shape {
+                    e.region = region;
                     rebuild = false;
                     moved = true;
-                    photocraft_raster::scratch::give(v);
                 }
-                _ => fresh = Some(v),
             }
         }
         if rebuild {
