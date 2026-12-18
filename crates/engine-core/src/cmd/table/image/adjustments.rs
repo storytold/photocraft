@@ -97,9 +97,12 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "New Adjustment Layer"],
             shortcut: None,
             params: with_new_layer_options(params),
-            enabled: has_doc,
+            enabled: if kind == "invert" { invert_layer_enabled } else { has_doc },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "invert" {
+                    invert_layer_enabled(s).map_err(|why| crate::EngineError::Disabled("layer.newAdjustmentLayer.invert".into(), why))?;
+                }
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -293,3 +296,17 @@ fn lookup_defaults(p: &Value) -> Value {
     }
     p
 }
+
+/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../invert_layer_mode_refusal_tests.rs"]
+mod invert_layer_mode_refusal_tests;
