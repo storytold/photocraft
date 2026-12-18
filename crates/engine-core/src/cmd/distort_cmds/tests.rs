@@ -314,13 +314,11 @@ fn perspective_identity_known_homography_and_mask() {
 }
 
 #[test]
-fn perspective_with_a_selection_moves_only_the_selected_part_of_a_linked_mask() {
-    // #3083: the mask hides a stripe inside the selection (x 12..16) and one outside it (x 40..44).
-    let mask_at = |s: &Session, x, y| {
-        let st = s.active().unwrap();
-        st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0)
-    };
-    for selected in [true, false] {
+fn perspective_warps_the_whole_layer_and_its_mask_whatever_the_selection() {
+    // #25055: the preview shows the whole layer warped, and the reference application ignores the
+    // selection on a pixel layer and keeps it, so a selection changes nothing in the result. The
+    // linked mask hides a stripe inside the selection (x 12..16) and one outside it (x 40..44).
+    let warp = |selected: bool| {
         let mut s = session(8);
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.edit("mask", |doc, active| {
@@ -336,17 +334,46 @@ fn perspective_with_a_selection_moves_only_the_selected_part_of_a_linked_mask() 
         let q = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
         let d = q.map(|p| [p[0] + 4.0, p[1]]);
         s.execute(PERSPECTIVE, json!({"planes": [{"src": q, "dst": d}], "interpolation": "bilinear"})).unwrap();
-        // The selected stripe moves with the pixels either way.
-        assert!(mask_at(&s, 17, 25) < 0.01 && mask_at(&s, 13, 25) > 0.99, "selected={selected}");
-        if selected {
-            // The unselected stripe stays over the unselected pixels.
-            assert!(mask_at(&s, 43, 25) < 0.01 && mask_at(&s, 47, 25) > 0.99);
-            assert_eq!(active_surface(&s).pixel(43, 25)[3], 1.0);
-        } else {
-            // Without a selection the whole mask moves with the layer.
-            assert!(mask_at(&s, 47, 25) < 0.01 && mask_at(&s, 43, 25) > 0.99);
-        }
+        let st = s.active().unwrap();
+        let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.clone();
+        (active_surface(&s), mask, st.doc.selection.is_some())
+    };
+    let (pixels, mask, kept) = warp(true);
+    let (whole_pixels, whole_mask, _) = warp(false);
+    assert!(kept, "the selection stays");
+    let all = Rect::new(-10, -10, 100, 70);
+    assert_eq!(pixels.read_region(all), whole_pixels.read_region(all), "the pixels outside the selection warp too");
+    assert_eq!(mask.read_region(all), whole_mask.read_region(all), "the whole linked mask warps");
+    assert!(mask.sample_channel(47, 25, 0) < 0.01 && mask.sample_channel(43, 25, 0) > 0.99, "the unselected stripe moved");
+}
+
+#[test]
+fn perspective_warp_is_unavailable_on_a_smart_object_with_a_selection() {
+    // #25055: the reference application greys Perspective Warp on a smart object while there is a
+    // selection, rather than warping only the selected part.
+    let q = [[10.0, 10.0], [60.0, 10.0], [60.0, 40.0], [10.0, 40.0]];
+    let planes = json!([{"src": q, "dst": [[12.0, 10.0], [58.0, 10.0], [60.0, 40.0], [10.0, 40.0]]}]);
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    assert!(s.is_enabled(PERSPECTIVE), "a pixel layer warps whatever the selection");
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    assert!(!s.is_enabled(PERSPECTIVE) && !s.is_enabled(PERSPECTIVE_SMART));
+    let steps = s.active().unwrap().history.past_len();
+    for (cmd, p) in [
+        (PERSPECTIVE, json!({"planes": planes, "layer": layer.0})),
+        (PERSPECTIVE_SMART, json!({"planes": planes})),
+        (PERSPECTIVE_SMART, json!({"planes": planes, "layer": layer.0})),
+    ] {
+        assert!(s.execute(cmd, p.clone()).is_err(), "{cmd} {p}");
     }
+    assert!(smart(&s).smart_filters.is_empty());
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+    s.execute("select.deselect", json!({})).unwrap();
+    assert!(s.is_enabled(PERSPECTIVE) && s.is_enabled(PERSPECTIVE_SMART));
+    s.execute(PERSPECTIVE_SMART, json!({"planes": planes})).unwrap();
+    assert_eq!(smart(&s).smart_filters.len(), 1);
 }
 
 #[test]
@@ -624,38 +651,320 @@ fn liquify_that_displaces_nothing_leaves_no_history_step() {
 }
 
 #[test]
-fn perspective_and_puppet_refuse_a_selection_with_nothing_in_it() {
+fn liquify_selection_blend_stops_when_cancelled() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let old = active_surface(&session(8));
+    let mut new = old.clone();
+    new.fill_rect(Rect::new(10, 10, 60, 40), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(Rect::new(0, 0, 35, 60), &[1.0]);
+    // Already cancelled: the blend stops at its first check, before it reads or allocates any
+    // pixels, and asks nothing more.
+    let calls = AtomicUsize::new(0);
+    let yes = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        true
+    };
+    assert!(matches!(mix_by_selection(&old, &new, &sel, &Interrupt::cancel_only(&yes)), Err(EngineError::Cancelled)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "stopped before the first band");
+    let mixed = mix_by_selection(&old, &new, &sel, &Interrupt::NONE).unwrap();
+    assert_eq!(mixed.read_region(Rect::new(10, 10, 35, 40)), new.read_region(Rect::new(10, 10, 35, 40)), "selected pixels take the result");
+    assert_eq!(mixed.read_region(Rect::new(35, 10, 60, 40)), old.read_region(Rect::new(35, 10, 60, 40)), "unselected pixels stay");
+}
+
+#[test]
+fn liquify_selection_blend_stops_mid_blend_when_cancelled() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // A selected area 400 rows tall: seven bands.
+    let area = Rect::new(0, 0, 50, 400);
+    let mut old = Surface::new(PixelFormat::RGBA8);
+    old.fill_rect(Rect::new(0, 0, 100, 400), &[0.2, 0.4, 0.6, 1.0]);
+    let mut new = Surface::new(PixelFormat::RGBA8);
+    new.fill_rect(Rect::new(0, 0, 100, 400), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(area, &[1.0]);
+    let bands = 400usize.div_ceil(MIX_BAND_ROWS as usize);
+    // Not cancelled: one check before any pixel is read, one per band and one per prune batch
+    // (two tiles: one batch).
+    let calls = AtomicUsize::new(0);
+    let never = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let mixed = mix_by_selection(&old, &new, &sel, &Interrupt::cancel_only(&never)).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1 + bands + 1);
+    assert_eq!(mixed.read_region(area), new.read_region(area), "selected pixels take the result");
+    assert_eq!(mixed.read_region(Rect::new(50, 0, 100, 400)), old.read_region(Rect::new(50, 0, 100, 400)), "unselected pixels stay");
+    // Cancelled as the third band is about to start: the first two were blended, the rest are
+    // never read, blended or written, and nothing more is asked.
+    let calls = AtomicUsize::new(0);
+    let at_third_band = || calls.fetch_add(1, Ordering::SeqCst) + 1 >= 4;
+    assert!(matches!(mix_by_selection(&old, &new, &sel, &Interrupt::cancel_only(&at_third_band)), Err(EngineError::Cancelled)));
+    assert_eq!(calls.load(Ordering::SeqCst), 4, "no band after the cancel was processed");
+}
+
+/// Runs `cmd` inline under `ctx` (as a live preview does), so a test can count and trip its
+/// cancel checks.
+fn run_inline(s: &mut Session, ctx: &crate::jobs::JobCtx, cmd: &str, p: Value) -> Result<Value> {
+    s.set_inline_job_ctx(Some(ctx.clone()));
+    let r = s.execute(cmd, p);
+    s.set_inline_job_ctx(None);
+    r
+}
+
+/// 64×1024 document whose new layer is painted all over and wholly selected: Liquify's selection
+/// blend there takes 16 bands.
+fn tall_selected_session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 1024, "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 0..1024 {
+            for x in 0..64 {
+                let v = ((x / 3 + y / 3) % 2) as f32;
+                surf.write_pixel(x, y, &[v, 1.0 - v, 0.5, 1.0]);
+            }
+        }
+        let mut sel = Surface::new(PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(0, 0, 64, 1024), &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn liquify_cancelled_mid_blend_leaves_the_document_and_history() {
+    // A brush taller than the canvas, dragged 200 px: the warp touches all four of its 64×256
+    // tiles. (Dabs fall a twentieth of the radius apart, so the drag must be longer than that or
+    // the stroke lays no dab and warps nothing.)
+    let stroke = |pressure: u32| json!({"strokes": [{"tool": "forwardWarp", "size": 2400, "pressure": pressure, "points": [[32, 400], [32, 600]]}]});
+    let (tiles, bands) = (4, 1024 / MIX_BAND_ROWS as usize);
+    let checks = |selected: bool, p: Value| {
+        let mut s = tall_selected_session();
+        if !selected {
+            s.edit("deselect", |doc, _| {
+                doc.selection = None;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let ctx = crate::jobs::JobCtx::new();
+        run_inline(&mut s, &ctx, LIQUIFY, p).unwrap();
+        ctx.checks()
+    };
+    // Before the warp: zero pressure warps nothing and returns before its first check.
+    let before = checks(false, stroke(0));
+    // Without a selection: those, the warp's (one per tile and one per batch of tiles) and the
+    // ones after the warp, which also follow the blend.
+    let unblended = checks(false, stroke(100));
+    assert!(unblended > before + tiles, "unblended {unblended} <= before {before} + tiles {tiles}: the stroke warps nothing");
+    let after = unblended.saturating_sub(before + tiles + 1);
+    assert!(after < bands / 2, "after {after} >= bands {bands} / 2 (before {before}, unblended {unblended})");
+    // With it, the selection path's own checks: the blend's (one before its first band, one per
+    // band, one per prune batch), all between the warp and the `after` checks.
+    let selected = checks(true, stroke(100));
+    let span = selected.saturating_sub(unblended);
+    assert!(span > bands, "span {span} <= bands {bands} (selected {selected}, unblended {unblended}, before {before}, after {after})");
+    // The warp ends at check `unblended - after`; halfway through the selection path's checks is
+    // a band's: at least a few bands in, with as many still to come, whether the selection path's
+    // checks besides the bands come before them or after.
+    let trip = unblended - after + span / 2;
+    let mut s = tall_selected_session();
+    let doc = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.cancel_at_check(trip);
+    let r = run_inline(&mut s, &ctx, LIQUIFY, stroke(100));
+    assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+    let made = ctx.checks();
+    assert!(made == trip, "made {made} != trip {trip}: no band after the cancel was read, blended or written (span {span}, after {after})");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "the document is unchanged");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+}
+
+#[test]
+fn liquify_cancelled_while_replaying_its_strokes_leaves_the_document_and_history() {
+    // #210: `n` strokes of a 30 px brush, each dragged 25 px (dabs 0.75 px apart: over thirty
+    // per stroke, so none is an identity at full pressure).
+    let strokes = |n: usize, pressure: u32| {
+        let s: Vec<Value> =
+            (0..n).map(|i| json!({"tool": "forwardWarp", "size": 30, "pressure": pressure, "points": [[20, 12 + 3 * i], [45, 14 + 3 * i]]})).collect();
+        json!({"strokes": s})
+    };
+    let n = 8;
+    let checks = |p: Value| {
+        let mut s = session(8);
+        let ctx = crate::jobs::JobCtx::new();
+        let r = run_inline(&mut s, &ctx, LIQUIFY, p).unwrap();
+        (ctx.checks(), r["changed"] == true)
+    };
+    // At zero pressure the field stays an identity and the job returns right after the replay:
+    // the job's first check, one before the field is allocated and one between strokes.
+    let (one, _) = checks(strokes(1, 0));
+    let (idle, _) = checks(strokes(n, 0));
+    assert!(one == 2 && idle == one + n - 1, "{one} {idle}: expected 2 and {} (n {n})", 1 + n);
+    // At full pressure the warp's own checks follow: the first is check `idle + 1`.
+    let (full, changed) = checks(strokes(n, 100));
+    assert!(changed && full > idle + 2, "{full} {idle} {changed}: the warp checks after the replay");
+    // Cancelled at the check before stroke n / 2: half the strokes replayed, half never were,
+    // and the warp never started.
+    let trip = one + n / 2;
+    assert!(trip < idle, "{trip} {idle}: the trip lands in the replay");
+    let mut s = session(8);
+    let doc = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.cancel_at_check(trip);
+    let r = run_inline(&mut s, &ctx, LIQUIFY, strokes(n, 100));
+    let made = ctx.checks();
+    assert!(made == trip, "{made} {trip}: no check after the cancel (idle {idle}, full {full})");
+    assert!(matches!(r, Err(EngineError::Cancelled)), "{r:?}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "the document is unchanged");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+}
+
+/// 600×600 document whose new layer holds a pattern over (20, 20)–(580, 580): its warps draw
+/// into several of the canvas's nine 256 px tiles. `tint` makes the pixels (and so a smart
+/// object made of them, which the smart filter stage cache keys by) the caller's own.
+fn big_session(tint: f32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 600, "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", move |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 20..580 {
+            for x in 20..580 {
+                let v = ((x / 7 + y / 7) % 2) as f32;
+                surf.write_pixel(x, y, &[v, 1.0 - v, tint, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn smart_filter_replay_stops_mid_warp_when_cancelled() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Content over several destination tiles, so a cancel halfway lands after tiles were drawn.
+    let surf = active_surface(&big_session(0.31));
+    let canvas = Rect::new(0, 0, 600, 600);
+    let pins = json!([{"src": [300, 300], "dst": [320, 310]}]);
+    let verts = [[18.0, 18.0], [582.0, 18.0], [582.0, 582.0], [18.0, 582.0]];
+    let moved: Vec<[f64; 2]> = verts.iter().map(|v| [v[0] + 2.0, v[1] + 1.0]).collect();
+    let mesh = json!({"pins": pins, "verts": verts, "deformed": moved, "tris": [[0, 1, 2], [0, 2, 3]]});
+    let q = [[20.0, 20.0], [580.0, 20.0], [580.0, 580.0], [20.0, 580.0]];
+    let cases = [
+        ("liquify", LIQUIFY, json!({"strokes": [{"tool": "forwardWarp", "size": 400, "points": [[200, 300], [400, 300]]}]})),
+        ("puppet, solved", PUPPET_SMART, json!({"pins": pins, "mode": "rigid"})),
+        ("puppet, stored mesh", PUPPET_SMART, json!({"pins": pins, "mesh": mesh})),
+        ("perspective", PERSPECTIVE_SMART, json!({"planes": [{"src": q, "dst": [[30.0, 20.0], [570.0, 25.0], [580.0, 580.0], [20.0, 575.0]]}]})),
+    ];
+    for (name, id, p) in cases {
+        let calls = AtomicUsize::new(0);
+        let count = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            false
+        };
+        let out = apply_to_surface_with(id, &p, &surf, canvas, &Interrupt::cancel_only(&count)).unwrap().unwrap();
+        assert_eq!(out, apply_to_surface(id, &p, &surf, canvas).unwrap(), "{name}: the same pixels as the replay nothing cancels");
+        assert_ne!(out, surf, "{name}: warped");
+        let total = calls.load(Ordering::SeqCst);
+        assert!(total >= 4, "{name}: the warp checks per destination tile ({total})");
+        // Cancelled halfway through its checks: the replay gives up instead of finishing.
+        let calls = AtomicUsize::new(0);
+        let halfway = || calls.fetch_add(1, Ordering::SeqCst) + 1 >= total.div_ceil(2);
+        let r = apply_to_surface_with(id, &p, &surf, canvas, &Interrupt::cancel_only(&halfway));
+        assert!(matches!(r, Some(Err(EngineError::Cancelled))), "{name}: {r:?}");
+    }
+}
+
+#[test]
+fn smart_object_warp_cancelled_while_running_leaves_the_document() {
+    // Each warp as an identity (its params checked the same way, nothing to draw), as it is
+    // (with a default spelled out, so its rendered stage isn't cached for the cancelled run), and
+    // the warp to cancel. The smart object's source is this test's own (`big_session`'s tint), so
+    // no other test can have cached its stages. Each warp draws into several 256 px tiles.
+    let q = [[20.0, 20.0], [580.0, 20.0], [580.0, 580.0], [20.0, 580.0]];
+    let r = [[30.0, 22.0], [570.0, 20.0], [580.0, 580.0], [20.0, 570.0]];
+    let stroke = |pressure: u32| json!([{"tool": "forwardWarp", "size": 400, "pressure": pressure, "points": [[200, 300], [400, 300]]}]);
+    let pins = json!([{"src": [300, 300], "dst": [320, 310]}]);
+    let cases = [
+        (LIQUIFY, json!({"strokes": stroke(0)}), json!({"strokes": stroke(100), "meshSize": 2}), json!({"strokes": stroke(100)})),
+        (
+            PUPPET_SMART,
+            json!({"pins": [], "mode": "rigid"}),
+            json!({"pins": pins, "mode": "rigid", "interpolation": "bicubic"}),
+            json!({"pins": pins, "mode": "rigid"}),
+        ),
+        (
+            PERSPECTIVE_SMART,
+            json!({"planes": [{"src": q, "dst": q}]}),
+            json!({"planes": [{"src": q, "dst": r}], "interpolation": "bicubic"}),
+            json!({"planes": [{"src": q, "dst": r}]}),
+        ),
+    ];
+    let smart_session = || {
+        let mut s = big_session(0.43);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s
+    };
+    for (cmd, identity, spelled_out, warp) in cases {
+        let checks = |p: &Value| {
+            let ctx = crate::jobs::JobCtx::new();
+            run_inline(&mut smart_session(), &ctx, cmd, p.clone()).unwrap();
+            ctx.checks()
+        };
+        // The checks before the warp starts (and after it ends), and the warp's own.
+        let around = checks(&identity);
+        let during = checks(&spelled_out).saturating_sub(around);
+        assert!(during >= 4, "{cmd}: the smart object's warp checks per destination tile ({during})");
+        let mut s = smart_session();
+        let doc = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let ctx = crate::jobs::JobCtx::new();
+        // Halfway through the warp's checks: after its first tiles, before its last.
+        ctx.cancel_at_check(around + during.div_ceil(2));
+        let out = run_inline(&mut s, &ctx, cmd, warp);
+        assert!(matches!(out, Err(EngineError::Cancelled)), "{cmd}: {out:?}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "{cmd}: the document is unchanged");
+        assert!(smart(&s).smart_filters.is_empty(), "{cmd}: no smart filter recorded");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd}: no history step");
+    }
+}
+
+#[test]
+fn puppet_refuses_a_selection_with_nothing_in_it() {
     // The block sits at (10, 10)..(60, 40); the selection is clear pixels away from it. The warp
     // would move nothing, so the command is refused instead of recording an empty step.
-    let q = [[62.0, 45.0], [78.0, 45.0], [78.0, 58.0], [62.0, 58.0]];
-    let d = q.map(|p| [p[0] - 3.0, p[1] - 2.0]);
-    let cases = [
-        (PERSPECTIVE, "Perspective Warp", json!({"planes": [{"src": q, "dst": d}], "interpolation": "bilinear"})),
-        (PUPPET, "Puppet Warp", json!({"pins": [{"src": [70, 50], "dst": [66, 48]}], "mode": "rigid"})),
-    ];
-    for (cmd, label, params) in cases {
-        let mut s = session(8);
-        s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
-        let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
-        let err = s.execute(cmd, params.clone()).expect_err(cmd).to_string();
-        let outcome = job_outcome(&mut s, cmd, params.clone());
-        let crate::jobs::JobOutcome::Failed(background_error) = outcome else { panic!("{cmd}: {outcome:?}") };
-        assert_eq!(background_error, err);
-        assert!(err.contains(&format!("Could not use {label} because the selected area is empty.")), "{cmd}: {err}");
-        assert_eq!(s.active().unwrap().history.past_len(), past, "{cmd}: no history step");
-        assert_eq!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)), 0.0, "{cmd}: layer untouched");
-        // A selection that does cover the block still warps.
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
-        let q2 = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
-        let params = if cmd == PERSPECTIVE {
-            json!({"planes": [{"src": q2, "dst": q2.map(|p| [p[0] + 4.0, p[1]])}], "interpolation": "bilinear"})
-        } else {
-            json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid"})
-        };
-        let past = s.active().unwrap().history.past_len();
-        s.execute(cmd, params).unwrap();
-        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{cmd}: a covered selection records one step");
-    }
+    let (cmd, params) = (PUPPET, json!({"pins": [{"src": [70, 50], "dst": [66, 48]}], "mode": "rigid"}));
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
+    let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+    let err = s.execute(cmd, params.clone()).expect_err(cmd).to_string();
+    let outcome = job_outcome(&mut s, cmd, params.clone());
+    let crate::jobs::JobOutcome::Failed(background_error) = outcome else { panic!("{cmd}: {outcome:?}") };
+    assert_eq!(background_error, err);
+    assert!(err.contains("Could not use Puppet Warp because the selected area is empty."), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "no history step");
+    assert_eq!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)), 0.0, "layer untouched");
+    // A selection that does cover the block still warps.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 30, "height": 60})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    s.execute(cmd, json!({"pins": [{"src": [20, 25], "dst": [26, 29]}], "mode": "rigid"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "a covered selection records one step");
+    // Perspective Warp ignores the selection (#25055): the same empty one leaves the block to warp.
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 62, "y": 45, "width": 16, "height": 13})).unwrap();
+    let (before, past) = (active_surface(&s), s.active().unwrap().history.past_len());
+    let q = [[0.0, 0.0], [30.0, 0.0], [30.0, 60.0], [0.0, 60.0]];
+    s.execute(PERSPECTIVE, json!({"planes": [{"src": q, "dst": q.map(|p| [p[0] + 4.0, p[1]])}], "interpolation": "bilinear"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+    assert!(worst(&active_surface(&s), &before, Rect::new(0, 0, 80, 60)) > 0.0, "the block warped");
 }
 
 /// #10457: with a layer mask (or the Quick Mask) targeted, Photoshop applies Liquify, Filter
@@ -1020,4 +1329,46 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         let commands: Vec<String> = smart(&s).smart_filters.iter().map(|f| f.command.clone()).collect();
         assert_eq!(commands, ["filter.blur.gaussianBlur", id], "{id}: added as a smart filter, as from the menu");
     }
+}
+
+#[test]
+fn linked_mask_refusal_discards_the_successful_pixel_step() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut s = masked_session(8, &[(20, 24)]);
+    let state = s.active().unwrap();
+    let id = state.active_layer.unwrap();
+    assert!(state.doc.layer(id).unwrap().mask.as_ref().unwrap().linked);
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+    let pixels_done = Arc::new(AtomicBool::new(false));
+    let mask_called = Arc::new(AtomicBool::new(false));
+    let (pixel_step, mask_step) = (pixels_done.clone(), pixels_done.clone());
+    let mask_seen = mask_called.clone();
+    let result = run_on_layer(
+        &mut s,
+        PERSPECTIVE,
+        "Perspective Warp",
+        &json!({}),
+        true,
+        Box::new(move |surf, _, _, _| {
+            let mut changed = surf.clone();
+            changed.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+            assert_ne!(changed.pixel(0, 0), surf.pixel(0, 0));
+            pixel_step.store(true, Ordering::Relaxed);
+            Ok(Some(changed))
+        }),
+        Some(Box::new(move |_, _, _| {
+            assert!(mask_step.load(Ordering::Relaxed));
+            mask_seen.store(true, Ordering::Relaxed);
+            Err(photocraft_raster::AllocationError::SizeOverflow.into())
+        })),
+        None,
+        |v| v,
+    );
+    assert!(matches!(result, Err(EngineError::Other(ref message)) if message.contains("not enough memory")));
+    assert!(mask_called.load(Ordering::Relaxed));
+    let after = s.active().unwrap();
+    assert!(after.doc == before);
+    assert_eq!(after.history.past_len(), history);
 }

@@ -178,7 +178,12 @@ mod render_tests {
                             let st = s.active().unwrap();
                             st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
                         };
-                        assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                        if matches!(*id, "filter.render.clouds" | "filter.render.differenceClouds") {
+                            // An empty Clouds step draws new clouds on every run, as Photoshop's does (#11338).
+                            assert_ne!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                        } else {
+                            assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                        }
                         let after_doc = action.active().unwrap().doc.clone();
                         let changed = after_doc.as_ref() != before_doc.as_ref();
                         let added = usize::from(!single_state || changed);
