@@ -398,18 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn color_sampler_rounds_a_clipped_average_to_the_even_level() {
-        let mut s = Session::new();
-        let d = doc(2, 3, ColorMode::Rgb, SampleType::U8, |x, _| {
-            let level = if x == 0 { 100.0 } else { 105.0 } / 255.0;
-            [level, level, level, 1.0]
-        });
-        s.add_document(d, None);
-        let result = s.execute("view.colorSamplers.add", json!({"x": 0, "y": 1, "size": 3})).unwrap();
-        assert_eq!(result["point"]["rgb"], json!([102, 102, 102]));
-    }
-
-    #[test]
     fn average_is_taken_in_the_document_colour_model() {
         // Gray: the mean of the gray values.
         let a = average(&[[0.2, 0.2, 0.2, 1.0], [0.6, 0.6, 0.6, 1.0]], ColorMode::Grayscale, SampleType::F32);

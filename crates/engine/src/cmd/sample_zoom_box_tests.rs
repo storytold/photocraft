@@ -95,6 +95,21 @@ fn without_a_zoom_the_box_stays_the_centred_square() {
 }
 
 #[test]
+fn color_sampler_rounds_a_clipped_average_to_the_even_level() {
+    // The Color Sampler's 3 by 3 box at the left edge keeps a 2 by 3 part: columns of 100 and 105
+    // average to 102.5, which rounds to the even level 102.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 2, "height": 3, "background": "white"})).unwrap();
+    for (x, level) in [(0, "#646464"), (1, "#696969")] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 1, "height": 3})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": level})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    let result = s.execute("view.colorSamplers.add", json!({"x": 0, "y": 1, "size": 3})).unwrap();
+    assert_eq!(result["point"]["rgb"], json!([102, 102, 102]));
+}
+
+#[test]
 fn the_probe_at_100_percent_reads_16_for_3_by_3_and_7_for_5_by_5() {
     let mut s = probe();
     // 3 by 3 is 4 × 4 from x−1 to x+2: clicks at 198–201 (both axes) catch the white pixel.
