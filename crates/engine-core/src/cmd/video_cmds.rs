@@ -4,6 +4,8 @@
 //! writes it back into the playhead's frame before anything re-syncs. Headless and scriptable. Frame persistence in `.pcraft` is a
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
+use std::sync::Arc;
+
 use photocraft_doc::{Document, Layer, LayerContent, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -185,10 +187,10 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 /// existing 1:1 file mapping when reshaped.
 fn ensure_source_frames(v: &mut VideoData) -> Option<&mut Vec<Option<usize>>> {
     if !matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
-        return v.source_frames.as_mut();
+        return v.source_frames.as_mut().map(Arc::make_mut);
     }
     let n = v.frames.len();
-    Some(v.source_frames.get_or_insert_with(|| (0..n).map(Some).collect()))
+    Some(Arc::make_mut(v.source_frames.get_or_insert_with(|| Arc::new((0..n).map(Some).collect()))))
 }
 
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -557,7 +559,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         let mut l = Layer::raster(name, fmt);
         let mut v = VideoData::new(frames, fps);
         v.original_frames = Some(v.frames.clone());
-        v.source_frames = Some((0..n).map(Some).collect());
+        v.source_frames = Some(Arc::new((0..n).map(Some).collect()));
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         // The first frame is the layer's content before it is placed: an active artboard takes
         // the layer only when its content is on the board, as `frames_to_layers` does.
@@ -583,7 +585,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     let mut out = edit_video(s, "Replace Footage", move |v, _| {
         v.original_frames = Some(frames.clone());
-        v.source_frames = Some((0..frames.len()).map(Some).collect());
+        v.source_frames = Some(Arc::new((0..frames.len()).map(Some).collect()));
         v.frames = frames;
         v.source = photocraft_doc::VideoSource::File { path: path.clone() };
         Ok(())

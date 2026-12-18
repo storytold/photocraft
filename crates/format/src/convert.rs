@@ -139,7 +139,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
         original_frames: v.original_frames.as_ref().map(|frames| frames.iter().map(|f| surface_m(f, sink)).collect()),
-        source_frames: v.source_frames.clone(),
+        source_frames: v.source_frames.as_deref().cloned(),
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
@@ -426,7 +426,7 @@ impl Loader<'_> {
         Ok(photocraft_doc::VideoData {
             frames,
             original_frames,
-            source_frames: m.source_frames.clone(),
+            source_frames: m.source_frames.clone().map(Arc::new),
             source: m.source.clone(),
             fps: m.fps,
             show_altered: m.show_altered,

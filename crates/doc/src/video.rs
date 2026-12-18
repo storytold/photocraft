@@ -2,6 +2,8 @@
 //! Video layers (Layer › Video Layers) show their content for the current frame; this type is the
 //! shared clock. Frame-animation and video-timeline modes both reduce to "which frame is current".
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use photocraft_raster::Surface;
@@ -31,7 +33,7 @@ pub struct VideoData {
     /// Per-frame 0-based index into the file source (`None` for an inserted blank frame).
     /// Absent on blank video layers and documents saved before source indices were tracked
     /// (on a file-backed layer without it, slot `i` maps to source frame `i`).
-    pub source_frames: Option<Vec<Option<usize>>>,
+    pub source_frames: Option<Arc<Vec<Option<usize>>>>,
     pub source: VideoSource,
     pub fps: f32,
     /// Show the altered (painted) frames rather than the original footage.
