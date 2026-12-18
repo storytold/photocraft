@@ -310,6 +310,7 @@ fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_an
     let decoded = s.active().unwrap().active_layer.unwrap();
     let opaque = s.execute("layer.new.layer", json!({"name": "Opaque style"})).unwrap()["layer"].as_u64().unwrap();
     let legacy = s.execute("layer.new.layer", json!({"name": "Legacy-only style"})).unwrap()["layer"].as_u64().unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "Opaque group"})).unwrap()["layer"].as_u64().unwrap();
     let untouched = s.execute("layer.new.layer", json!({"name": "Untouched"})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.layerStyle.stroke", json!({"layer": decoded.0, "size": 3})).unwrap();
     s.edit("seed opaque PSD style", |doc, _| {
@@ -318,6 +319,7 @@ fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_an
         layer.psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![4, 5])));
         layer.psd_blocks.push((*b"lyvr", std::sync::Arc::new(vec![6, 7])));
         doc.layer_mut(photocraft_doc::LayerId(legacy)).unwrap().psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![10, 11])));
+        doc.layer_mut(photocraft_doc::LayerId(group)).unwrap().effects.psd_raw = Some(std::sync::Arc::new(vec![12, 13]));
         let other = doc.layer_mut(photocraft_doc::LayerId(untouched)).unwrap();
         other.psd_blocks.push((*b"lmfx", std::sync::Arc::new(vec![8, 9])));
         Ok(())
@@ -326,6 +328,7 @@ fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_an
     s.execute("layer.select", json!({"layer": decoded.0, "mode": "replace"})).unwrap();
     s.execute("layer.select", json!({"layer": opaque, "mode": "add"})).unwrap();
     s.execute("layer.select", json!({"layer": legacy, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": group, "mode": "add"})).unwrap();
 
     s.execute("layer.layerStyle.clear", json!({})).unwrap();
 
@@ -338,6 +341,8 @@ fn clear_selected_layers_includes_opaque_style_and_preserves_unrelated_layers_an
     assert!(opaque_after.psd_blocks.iter().any(|(key, bytes)| key == b"lyvr" && bytes.as_ref() == &[6, 7]));
     let legacy_after = doc.layer(photocraft_doc::LayerId(legacy)).unwrap();
     assert!(!legacy_after.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx")));
+    let group_after = doc.layer(photocraft_doc::LayerId(group)).unwrap();
+    assert_eq!(group_after.effects.psd_raw.as_deref().map(|bytes| bytes.as_slice()), Some(&[12, 13][..]), "group style data remains unchanged");
     let untouched_after = doc.layer(photocraft_doc::LayerId(untouched)).unwrap();
     assert!(untouched_after.psd_blocks.iter().any(|(key, bytes)| key == b"lmfx" && bytes.as_ref() == &[8, 9]));
 }

@@ -1513,7 +1513,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     return delete_effect(s, p, effect);
                 }
                 let ids = crate::extra_cmds::style_targets(s, p, |l| {
-                    !l.effects.items.is_empty() || l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))
+                    !l.effects.items.is_empty()
+                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
                 })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
