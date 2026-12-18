@@ -13,7 +13,9 @@ use photocraft_engine::adjust_params;
 use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
-use super::{AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, swatches};
+use super::{
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
@@ -33,6 +35,11 @@ pub(crate) struct PropertiesAdjust {
     pub tone: Option<ColorBalanceTone>,
     /// The Color Picker a colour well opened, while it is open.
     pub pick: Option<ColorPick>,
+    /// The editor's last proposed value and the preview params it was sent as. While the preview is still those
+    /// params, the editor is given back its own value: read back from the params, a value finer than the layer stores
+    /// (a Levels gamma of 0.89 comes back as 0.8899999856948853) differs from what the editor set, and the editor
+    /// takes that for a change from elsewhere and ends the drag (#21931).
+    proposed: Option<(Value, AdjustValue)>,
 }
 
 /// A colour well's open Color Picker.
@@ -49,7 +56,7 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None }
+        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
 }
 
@@ -131,6 +138,11 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    // Hue/Saturation's defaults name only the master set, and the command keeps a hidden Colorize set it isn't given
+    // (#14747): Reset forgets that one too (`null`), so Colorize afterwards starts as on a new layer.
+    if matches!(adj, Adjustment::HueSaturation { .. }) {
+        params["colorizeValues"] = Value::Null;
+    }
     // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
     // layer has to go back to point curves too, as in `commit`.
     if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
@@ -196,6 +208,15 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             ui.label(egui::RichText::new(tl!("Invert has no settings.")).color(t.text_faint));
             return;
         }
+        Adjustment::RawDevelop { .. } => {
+            ui.label(
+                egui::RichText::new(tl!(
+                    "This RAW Develop layer can't be edited in the RAW Develop window yet. Its settings can be changed through automation (layer.setAdjustment)."
+                ))
+                .color(t.text_dim),
+            );
+            return;
+        }
         Adjustment::Unsupported { psd_key, .. } => {
             let template = "This adjustment ({key}) is kept as imported and can't be edited yet.";
             ui.label(egui::RichText::new(crate::i18n::fmt(tl!(template), &[("key", psd_key)])).color(t.text_faint));
@@ -240,7 +261,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     }
     follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
-        Some((layer, params)) if *layer == id => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        Some((layer, params)) if *layer == id => match &record.proposed {
+            // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
+            // `layer.replaceAdjustment`) keeps its id and the preview, and the new kind's editor can't show the old value.
+            Some((sent, proposed)) if sent == params && values::kind_name(proposed) == kind => proposed.clone(),
+            _ => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        },
         _ => committed.clone(),
     };
 
@@ -277,14 +303,18 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
     for event in out.edit {
         match &event {
-            EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
+            EditEvent::Update { value: proposed, .. } => {
+                let params = values::to_params(proposed, &vcx, true);
+                record.proposed = Some((params.clone(), proposed.clone()));
+                app.live_adjust = Some((id, params));
+            }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named Black & White preset, or an editor's Auto button (the Levels
-                // panel sends it as a `Set` labelled "Auto"), is a separate History action, just
-                // like accepting a colour picker.
-                let preset = kind == "blackWhite" && matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == tl!("Preset"));
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`) is a separate
+                // History action, just like accepting a colour picker. Levels Auto joins the current
+                // adjustment edit so the automatic result and the edit it follows undo together.
+                let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
+                let key = (!(preset || (auto && kind != "levels"))).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,

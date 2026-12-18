@@ -59,6 +59,41 @@ fn pencil_curves_read_and_write_the_map_form() {
     assert_eq!(write(&a)[0].1, block);
 }
 
+#[test]
+fn point_curves_write_the_extra_section_photoshop_does() {
+    // `curv` of the corpus file photoshop/adjustments/rgb16/curves-per-channel.psd: red and blue
+    // curves in the legacy lists, repeated after `Crv ` (version 4) with their channel index.
+    let reference: &[u8] = &[
+        0, 0, 1, 0, 0, 0, 10, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255, 67, 114, 118, 32, 0, 4, 0,
+        0, 0, 2, 0, 1, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255,
+    ];
+    let extra_at = |d: &[u8]| d.windows(4).position(|w| w == b"Crv ");
+    // Channel index -> point record (count and points) of the extra section.
+    let records = |d: &[u8]| {
+        let mut at = extra_at(d).expect("no `Crv ` section") + 4;
+        assert_eq!(&d[at..at + 2], [0, 4], "extra section version");
+        let n = u32::from_be_bytes(d[at + 2..at + 6].try_into().unwrap());
+        at += 6;
+        let mut out = std::collections::BTreeMap::new();
+        for _ in 0..n {
+            let channel = u16::from_be_bytes([d[at], d[at + 1]]);
+            let len = 2 + 4 * usize::from(u16::from_be_bytes([d[at + 2], d[at + 3]]));
+            out.insert(channel, d[at + 2..at + 2 + len].to_vec());
+            at += 2 + len;
+        }
+        out
+    };
+    let ours = &write(&parse(b"curv", reference, None, Channels::Rgb))[0].1;
+    let (theirs, ours_records) = (records(reference), records(ours));
+    for (channel, record) in &theirs {
+        assert_eq!(ours_records.get(channel), Some(record), "channel {channel}");
+    }
+    // Every curve in the legacy lists is in the extra section too, and the block still reads back.
+    let legacy = u32::from_be_bytes(ours[3..7].try_into().unwrap());
+    assert_eq!(ours_records.keys().map(|&c| 1u32 << c).sum::<u32>(), legacy);
+    assert_eq!(write(&parse(b"curv", ours, None, Channels::Rgb))[0].1, *ours);
+}
+
 /// A two-stop `grdm` (version 1) whose stops are the colour structures `a` and `b`.
 fn grdm_with(a: (u16, [u16; 4]), b: (u16, [u16; 4])) -> Vec<u8> {
     let mut v = write_gradient_map(&[(0.0, [0.0; 3]), (1.0, [1.0; 3])], false, false);
@@ -924,6 +959,42 @@ fn gray_curves_reads_first_channel_record_into_master() {
 fn legacy_brit_without_cged() {
     let a = parse(b"brit", &[0, 10, 0xff, 0xf6, 0, 127, 0], None, Channels::Rgb);
     assert_eq!(a, Adjustment::BrightnessContrast { brightness: 10.0, contrast: -10.0, legacy: true });
+}
+
+/// Photoshop 27.11 with the issue's F(r,g,b) = (r, 0.25 + 0.5g, 0.125 + 0.25b): BGR data
+/// swaps the output red and blue, RGB table order the input axes (#9126).
+#[test]
+fn color_lookup_data_and_table_order_are_baked_in() {
+    let f = |r: f32, g: f32, b: f32| [r, 0.25 + 0.5 * g, 0.125 + 0.25 * b];
+    let mut cube = String::from("LUT_3D_SIZE 2\n");
+    for i in 0..8 {
+        let [r, g, b] = f((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32);
+        cube.push_str(&format!("{r} {g} {b}\n"));
+    }
+    let en = |t: &str, val: &str| Value::Enumerated { type_id: craft_psd::descriptor::Id::new(t), value: craft_psd::descriptor::Id::new(val) };
+    // The node at input (1, 0, 0) for each order.
+    let cases = [
+        ("rgbOrder", "bgrOrder", f(1.0, 0.0, 0.0)),
+        ("bgrOrder", "bgrOrder", [0.125, 0.25, 1.0]),
+        ("rgbOrder", "rgbOrder", f(0.0, 0.0, 1.0)),
+        ("bgrOrder", "rgbOrder", [0.375, 0.25, 0.0]),
+    ];
+    for (data, table, want) in cases {
+        let desc = Descriptor::new("null")
+            .with("LUTFormat", en("LUTFormatType", "LUTFormatCUBE"))
+            .with("dataOrder", en("colorLookupOrder", data))
+            .with("tableOrder", en("colorLookupOrder", table))
+            .with("LUT3DFileData", Value::RawData(cube.clone().into_bytes()));
+        let mut block = vec![0, 1];
+        block.extend(VersionedDescriptor::new(desc).to_bytes());
+        let a = parse(b"clrL", &block, None, Channels::Rgb);
+        let Adjustment::ColorLookup { lut: Some(t), size: 2, .. } = &a else { panic!("{a:?}") };
+        assert_eq!(&t[3..6], &want, "data {data}, table {table}");
+        // Saved with the default orders, the baked table reads back unchanged.
+        let back = parse(b"clrL", &write(&a)[0].1, None, Channels::Rgb);
+        let Adjustment::ColorLookup { lut: Some(b), .. } = &back else { panic!("{back:?}") };
+        assert_eq!(b, t, "data {data}, table {table}");
+    }
 }
 
 /// #8615: an offset at the very end of `usize` reads nothing instead of overflowing `at + 4`

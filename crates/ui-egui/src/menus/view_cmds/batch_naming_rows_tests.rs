@@ -434,7 +434,10 @@ fn assert_colliding_batch_result(source: &str, mode: &str) {
         }
         assert_eq!(h.state().session.documents().len(), 2);
     }
-    let before = (source == "open").then(|| h.state().session.documents()[1].history.past_len());
+    let before = (source == "open").then(|| {
+        let second = &h.state().session.documents()[1];
+        (second.doc.id, second.history.past_len(), std::fs::read(&paths[1]).unwrap())
+    });
     let mut original = json!({"action":"Invert","source":source,"destination":"folder","output":output,"format":"jpg"});
     if source == "folder" {
         original["input"] = json!(input);
@@ -483,6 +486,25 @@ fn assert_colliding_batch_result(source: &str, mode: &str) {
     assert_eq!(p.get("namingComponents").is_none(), native, "{source} {mode}: only the untouched native default is implicit");
     assert_eq!(p["format"], "jpg", "the chosen output format is kept");
     let result = h.state_mut().session.execute(BATCH, p).unwrap();
+    let saved = assert_batch_collision_result(&result, source, mode, native);
+    let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
+    assert_eq!(std::path::Path::new(saved), path);
+    assert_saved_batch_color(&path, native);
+    if let Some((second_id, before_history, before_bytes)) = before {
+        let documents = h.state().session.documents();
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), before_bytes, "Batch must not overwrite the second source");
+        if native {
+            assert!(documents.is_empty(), "both successful Opened Files copies close their source tabs");
+        } else {
+            assert_eq!(documents.len(), 1, "only the successfully written source closes");
+            let second = &documents[0];
+            assert_eq!(second.doc.id, second_id, "the refused second source remains open");
+            assert_eq!(second.history.past_len(), before_history, "structured Opened Files refuses before editing the second source");
+        }
+    }
+}
+
+fn assert_batch_collision_result<'a>(result: &'a Value, source: &str, mode: &str, native: bool) -> &'a str {
     let files = result["files"].as_array().unwrap();
     let errors = result["errors"].as_array().unwrap();
     assert_eq!((files.len(), errors.len()), if native { (2, 0) } else { (1, 1) }, "{source} {mode}: {result}");
@@ -491,17 +513,7 @@ fn assert_colliding_batch_result(source: &str, mode: &str) {
     } else {
         assert!(errors[0]["error"].as_str().unwrap().contains("not written"), "{result}");
     }
-    let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
-    assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), path);
-    assert_saved_batch_color(&path, native);
-    if let Some(before) = before {
-        let after = h.state().session.documents()[1].history.past_len();
-        if native {
-            assert!(after > before, "native Opened Files applies the second action");
-        } else {
-            assert_eq!(after, before, "structured Opened Files refuses before editing the second source");
-        }
-    }
+    files[0].as_str().unwrap()
 }
 
 fn assert_saved_batch_color(path: &std::path::Path, native: bool) {

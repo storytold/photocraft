@@ -15,10 +15,10 @@ use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 /// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
 /// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
-    if !app.ui.view.shows(app.ui.view.show.layer_edges) {
+    let st = app.session.documents().get(idx)?;
+    if !app.ui.view.shows(app.document_show(Some(st.doc.id)).layer_edges) {
         return None;
     }
-    let st = app.session.documents().get(idx)?;
     let mut path = BezPath::new();
     for &id in st.selected_layers() {
         if st.doc.is_background(id) {
@@ -81,6 +81,8 @@ fn controls_visible(app: &PhotocraftApp, pressed: bool) -> bool {
         && app.ui.transform.is_none()
         && !app.canvas_tools.mover.dragging()
         && (pressed || !crate::shape_controls::editing(app))
+        // A Blur Gallery dialog's canvas presses are its pins': the box would sit above them and transform the layer.
+        && !crate::blur_pins::gallery_open(app)
 }
 
 fn quick_mask_frame(app: &PhotocraftApp, idx: usize, layer: Option<&BoxState>) -> Option<kurbo::Rect> {
@@ -107,9 +109,14 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
     if let [l] = layers.as_slice()
         && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+        // An overset paragraph has no pixels but its box moves, unless it is one of a link group `begin` frames whole.
+        && !(crate::type_transform::paragraph_frame_without_ink(l).is_some()
+            && (l.link_group.is_none() || photocraft_engine::transform_cmds::box_targets(&st.doc, &[l.id]) == [l.id]))
     {
         return None;
     }
+    // The box Free Transform opens on them: a lone point type layer's text box, else the
+    // content's frames joined (#20036).
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
     if b.is_empty() {
@@ -259,6 +266,10 @@ fn controls_box(
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, idx: usize, session_box_shown: bool) {
+    let ignore_press = app.transform_controls_ignore_press;
+    if !ui.input(|i| i.pointer.any_down()) {
+        app.transform_controls_ignore_press = false;
+    }
     if session_box_shown {
         return;
     }
@@ -285,7 +296,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
     let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), crate::transform_tool::box_id(ui)).show_at(ui, rect);
-    if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+    if ignore_press || !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
         return;
     }
     if begin_controls(app, ui.ctx()) != ControlsPress::Started {

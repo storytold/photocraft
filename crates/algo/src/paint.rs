@@ -61,9 +61,19 @@ pub fn tool_gradient_t(shape: GradientShape, from: (f32, f32), to: (f32, f32), x
         GradientShape::Radial => (px * px + py * py).sqrt() / len,
         GradientShape::Reflected => along.abs() / len,
         GradientShape::Diamond => (along.abs() + across.abs()) / len,
-        GradientShape::Angle => (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0),
+        GradientShape::Angle => {
+            // Unnormalised, so a point exactly on the start ray gives exactly zero across and
+            // takes the start colour, as the reference application does (#13061).
+            let (along, across) = (px * dx + py * dy, -px * dy + py * dx);
+            if across == 0.0 && along >= 0.0 { 0.0 } else { (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0) }
+        }
     };
     t.clamp(0.0, 1.0)
+}
+
+/// The centre of the pixel `p` falls in.
+fn pixel_centre(p: (f32, f32)) -> (f32, f32) {
+    (p.0.floor() + 0.5, p.1.floor() + 0.5)
 }
 
 /// Samples RGBA stops (sorted by position) at `t`.
@@ -268,7 +278,8 @@ pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
 }
 
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
-/// mode, or Behind, #12011).
+/// mode, or Behind, #12011). With [`FillMode::Clear`] the gradient erases: each pixel's alpha is
+/// multiplied by `1 − opacity × selection × gradient alpha` and its colour is kept (#17532).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -297,6 +308,10 @@ pub fn paint_gradient(
         && dither == GradientDither::Off;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
+    // An Angle drag's points snap to the centre of the pixel they fall in, so its seam lies on
+    // the reference application's row whichever way the drag goes (#13061). The other shapes
+    // were not measured for it and keep the points as given.
+    let (from, to) = if shape == GradientShape::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let color = |x: i32, y: i32| {
         // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
         let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
@@ -319,13 +334,21 @@ pub fn paint_gradient(
     // Dissolve (#17526, #18665): a pixel is painted whole or not at all, by the fixed canvas map
     // Edit > Fill shares, with opacity times the gradient's alpha as the strength.
     let dissolve = mode == FillMode::Blend(BlendMode::Dissolve);
+    let clear = mode == FillMode::Clear;
     composite_area(
         s,
         area,
         mode,
         |x, y| {
             let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
-            if dissolve && k > 0.0 { if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 } } else { k }
+            if dissolve && k > 0.0 {
+                if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 }
+            } else if clear && k > 0.0 {
+                // Clear has no colour to carry the gradient's alpha, so it goes into the strength.
+                k * color(x, y)[3].clamp(0.0, 1.0)
+            } else {
+                k
+            }
         },
         |x, y| {
             let mut c = color(x, y);
@@ -356,7 +379,8 @@ fn rgb(c: [f32; 4]) -> [f32; 3] {
 
 /// The 32-bit RGB gradient's blend (#18661): the plain formulas on the stored floats, nothing clamped. Divide by a source of
 /// exactly 0 gives `b × 2^39` (a base of 0 stays 0); Hue, Saturation, Color and Luminosity are SetLum / SetSat without
-/// ClipColor. `None` for the modes that weren't measured, which keep [`blend::composite`].
+/// ClipColor. Results are bounded to `±f32::MAX`, so repeated draws cannot reach `inf`. `None` for the modes that weren't
+/// measured, which keep [`blend::composite`].
 fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 3]> {
     fn lum(c: [f32; 3]) -> f32 {
         0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
@@ -380,7 +404,7 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         out
     }
     let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
-    match mode {
+    let out = match mode {
         BlendMode::Darken => each(f32::min),
         BlendMode::Lighten => each(f32::max),
         BlendMode::Multiply => each(|b, s| b * s),
@@ -401,7 +425,10 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         BlendMode::Color => Some(set_lum(cs, lum(cb))),
         BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
         _ => None,
-    }
+    };
+    // Like the HDR helpers in `photocraft_color::blend`, keep the result finite: an `inf` stored in a pixel turns into
+    // NaN as soon as a later gradient composites over it (`0 × inf`).
+    out.map(|c| c.map(|v| v.clamp(-f32::MAX, f32::MAX)))
 }
 
 /// [`blend::composite`] (or [`blend::composite_atop`] when `locked`) with the blend result `b` already worked out.
