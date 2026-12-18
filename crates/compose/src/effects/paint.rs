@@ -104,20 +104,26 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// rectangle. Here coverage `v` is also turned into how much of the pixel the reach covers
 /// (`glow_reach_edge`, 0 at and beyond the reach, 1 from a pixel inside it), and the transfer is
 /// `min(contour(u), max(edge, u))`, with `u = min(v / range, 1)` what a Linear contour paints.
-/// The edge is linear in `v` from 0 until it reaches 1 (`glow_edge_per_coverage`), so the
-/// table's linear interpolation follows it, its first step from entry 0 included (the knee is
-/// rounded down to a table entry for both techniques); the coverage where it reaches 1 is per
+/// The edge is linear in `v` from a floor (0 unless noted below) until it reaches 1
+/// (`glow_edge`), so the table's linear interpolation follows it, its first step included (the
+/// floor is rounded up and the knee down to a table entry); the coverage where it reaches 1 is per
 /// technique:
 ///
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer: coverage is a tent blur, and the same coverage means a different distance for a
-///   straight edge and a single pixel, so no coverage-only model gives the distance. The edge
-///   reaches 1 at the coverage one opaque pixel gives one pixel inside its reach along a row
-///   (`softer_full_coverage`): every pixel a row or column inside any opaque feature's reach
-///   paints at full strength, and the soft step is the reach's outermost pixel (or, near a
-///   feature's diagonal corners, where the tent's coverage is lower still).
+/// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
+///   flat one, #15006): a fixed coverage too, [`SOFTER_FULL_COVERAGE`], over the coverage past
+///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
+///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
+///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
+///   its last pixels as the reference application's does at Sizes 2 to 10.
+/// - Every other Softer glow: coverage is a tent blur, and the same coverage means a different
+///   distance for a straight edge and a single pixel, so no coverage-only model gives the
+///   distance. The edge reaches 1 at the coverage one opaque pixel gives one pixel inside its
+///   reach along a row (`softer_full_coverage`): every pixel a row or column inside any opaque
+///   feature's reach paints at full strength, and the soft step is the reach's outermost pixel
+///   (or, near a feature's diagonal corners, where the tent's coverage is lower still).
 ///
 /// So:
 ///
@@ -137,15 +143,18 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
     }
     let lut = lut?;
     let range = if g.range.is_finite() { g.range.clamp(0.01, 1.0) } else { 1.0 };
-    let per_coverage = glow_edge_per_coverage(g);
+    let (per_coverage, floor) = glow_edge(g, &lut);
+    let steps = (GLOW_LUT_LEN - 1) as f32;
     // The GPU samples a 4096-entry table (`compose.wgsl` `lut`), as `ranged_lut` builds.
     Some(
         (0..GLOW_LUT_LEN)
             .map(|k| {
-                let v = k as f32 / (GLOW_LUT_LEN - 1) as f32;
+                let v = k as f32 / steps;
                 let c = lut_at(&lut, v);
-                let linear = (v / range).min(1.0);
-                c.min(glow_reach_edge(per_coverage, v).max(linear))
+                // The coverage past the floor, counted in whole table steps (all of `v` without one).
+                let reached = k.saturating_sub(floor) as f32 / steps;
+                let linear = (reached / range).min(1.0);
+                c.min(glow_reach_edge(per_coverage, reached).max(linear))
             })
             .collect(),
     )
@@ -158,6 +167,40 @@ pub fn glow_paint_lut(g: &Glow, inner: bool) -> Option<Vec<f32>> {
 /// `155, 123, 92`). Other Ranges and Spreads are unmeasured. Tying the knee to the distance
 /// instead (`1 / (2·soft)`, the reach's last pixel) left the pixel at Size px out solid.
 const PRECISE_FULL_COVERAGE: f32 = 0.12;
+
+/// The Softer coverage, past [`softer_edge_floor`], at which a flat contour's reach edge paints in
+/// full (#15006), whatever the Size. Measured on a straight edge with Range 50 %, Spread 0 and the
+/// flat contour, read outwards from the shape (#11651, #15001): Size 2 `255` then nothing, Size 4
+/// `255, 255, 133` then nothing at 4 px out, Size 6 `255 x3, 177, 59`, Size 10
+/// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
+/// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
+/// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
+/// Sizes are measured too (#15001) and deviate from this knee: Size 20's soft pixels paint up to
+/// about 15 levels high (239 for 224), Size 30's about 6. Other Ranges and Spreads are unmeasured.
+/// From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
+const SOFTER_FULL_COVERAGE: f32 = 0.12;
+
+/// [`softer_flat_edge`]'s reach edge: the coverage past the floor at which it paints in full, and
+/// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 1 up to 3. From
+/// Size 1 up to 2 the knee is capped by what one opaque pixel gives the pixel next to it past the
+/// floor (`softer_full_coverage` at the Size), so that pixel paints 255 as it did before the floor.
+/// At Size 2 the reference application paints that pixel at 255 (#11651); at Size 3 (no floor) the
+/// plain knee gives it the reference's 157. In between the cap opens to the plain knee and the floor
+/// fades out: the full last tap would take all of a single pixel's coverage by Size 2.5. The
+/// opening is quadratic, so that pixel dims steadily from 255 to 157.
+fn softer_flat_knee(size: f32) -> (f32, f32) {
+    let floor = softer_edge_floor(size);
+    if (1.0..2.0).contains(&size) {
+        // The pixel next to a single opaque pixel keeps painting in full, as the base did.
+        return (SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor), floor);
+    }
+    if !(2.0..3.0).contains(&size) {
+        return (SOFTER_FULL_COVERAGE, floor);
+    }
+    let cap = SOFTER_FULL_COVERAGE.min(softer_full_coverage(2.0) - softer_edge_floor(2.0));
+    let t = size - 2.0;
+    (cap + (SOFTER_FULL_COVERAGE - cap) * t * t, floor * (1.0 - t))
+}
 
 /// Entries in a glow's transfer table: the GPU's `compose.wgsl` `lut` reads 4096, linearly
 /// interpolated, as the CPU's [`lut_at`] does.
@@ -174,20 +217,38 @@ fn glow_reach_edge(per_coverage: f32, v: f32) -> f32 {
     if edge.is_finite() { edge.clamp(0.0, 1.0) } else { 1.0 }
 }
 
-/// The slope of [`glow_reach_edge`]: `1 / (the coverage at which the edge reaches 1)`, that
-/// coverage rounded down to a whole table step (at least one), so the knee lands on a table entry
-/// and the table interpolates the edge exactly (rounding down only widens what paints in full).
+/// The reach edge of an outer glow with a custom contour whose table is `lut` ([`glow_lut`]):
+/// the slope of [`glow_reach_edge`], `1 / (the coverage at which the edge reaches 1)`, and the
+/// floor, in whole table steps, below which nothing reaches. The knee is rounded down to a whole
+/// table step (at least one) and the floor up, so both land on table entries and the table
+/// interpolates the edge exactly (rounding the knee down only widens what paints in full; rounding
+/// the floor up keeps the coverage at the floor itself at 0).
 ///
-/// - Precise: full at [`PRECISE_FULL_COVERAGE`].
-/// - Softer: full at [`softer_full_coverage`].
-fn glow_edge_per_coverage(g: &Glow) -> f32 {
-    let full = match g.technique {
-        GlowTechnique::Precise => PRECISE_FULL_COVERAGE,
-        GlowTechnique::Softer => softer_full_coverage(spread_split(g.size, g.spread).1),
+/// - Precise: full at [`PRECISE_FULL_COVERAGE`], no floor.
+/// - Softer, measured flat-contour case ([`softer_flat_edge`]): the knee and floor of
+///   [`softer_flat_knee`].
+/// - Every other Softer glow: full at [`softer_full_coverage`], no floor.
+fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
+    let (full, floor) = match g.technique {
+        GlowTechnique::Precise => (PRECISE_FULL_COVERAGE, 0.0),
+        GlowTechnique::Softer if softer_flat_edge(g, lut) => softer_flat_knee(g.size),
+        GlowTechnique::Softer => (softer_full_coverage(spread_split(g.size, g.spread).1), 0.0),
     };
     let steps = (GLOW_LUT_LEN - 1) as f32;
     // `max` also turns a NaN (never expected) into the one-step minimum.
-    steps / (full * steps).floor().max(1.0)
+    let per_coverage = steps / (full * steps).floor().max(1.0);
+    let floor = (floor * steps).ceil();
+    // A floor is a tent tap, below 1; anything else (never expected) means no floor.
+    let floor = if floor.is_finite() && floor > 0.0 && floor < steps { floor as usize } else { 0 };
+    (per_coverage, floor)
+}
+
+/// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a contour
+/// that paints above 0 at coverage 0 (`lut`'s first entry), as the measured flat ones do. A
+/// contour that starts at 0 (Gaussian, Cone, a straight line) keeps [`softer_full_coverage`].
+fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
+    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && lut.first().is_some_and(|c| *c > 0.0)
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives
@@ -491,6 +552,9 @@ impl GradientMapping {
             GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
             GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
             GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
+            // A fill's point on the start ray takes the start colour, as the painted gradient's does (#13061); the
+            // angle's rounding would otherwise put some of them at the far end of the sweep. Overlays weren't measured.
+            GradientStyle::Angle if !self.overlay && along >= 0.0 && across.abs() <= 1e-5 * (dx.abs() + dy.abs()) => 0.0,
             // Clockwise sweep starting at the gradient angle.
             GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
         };
@@ -555,15 +619,30 @@ pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
     (t / 255.0).clamp(0.0, 1.0)
 }
 
-/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
-pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels. `dither` adds
+/// the same noise as [`paint_gradient`]'s (a Shape Burst stroke's Dither, #16766).
+pub(super) fn paint_burst(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Gradient,
+    position: impl Fn(usize) -> f32,
+    dither: Option<Option<f32>>,
+    blend: BlendMode,
+    opacity: f32,
+) {
     let prepared = PreparedGradient::new(g);
+    let big = dst.rect;
+    let w = big.width().max(1) as usize;
     paint(
         dst,
         m,
         |i| {
             let t = position(i);
-            prepared.sample(if g.reverse { 1.0 - t } else { t })
+            let mut c = prepared.sample(if g.reverse { 1.0 - t } else { t });
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, big.x0 + (i % w) as i32, big.y0 + (i / w) as i32, quantum);
+            }
+            c
         },
         blend,
         opacity,
@@ -969,11 +1048,11 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// measured: black to white Source Edge ends on the right stop at the centre). Glows have no
 /// gradient angle, style or Reverse.
 ///
-/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
-/// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
-/// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
-/// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
-/// solid colour and the area beyond the glow's reach do not change (#14949).
+/// The glow's `jitter` (`0..=1`, Outer and Inner Glow's Jitter, in their measured case only:
+/// [`measured_glow_jitter`]) moves each pixel's gradient colour position by up to ± `jitter`
+/// ([`glow_jitter`]) inside the glow's reach; the gradient's opacity stays at the unmoved
+/// position, so the coverage stays the same, and a solid colour, the area beyond an outer glow's
+/// reach and an inner glow's interior (the right stop) do not change (#14949, #14925).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_glow(
     dst: &mut Buffer,
@@ -996,7 +1075,7 @@ pub(super) fn paint_glow(
             Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
         }
     };
-    let jitter = measured_glow_jitter(g);
+    let jitter = measured_glow_jitter(g, whole_shape.is_some());
     let w = m.w.max(1);
     paint(
         dst,
@@ -1013,21 +1092,28 @@ pub(super) fn paint_glow(
     );
 }
 
-/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread, no Noise and
-/// the Linear contour, the only case the reference application was measured in; any other
-/// combination keeps painting without scatter until it is measured (#14949). The GPU planner
-/// sends the same value.
-pub fn measured_glow_jitter(g: &Glow) -> f32 {
-    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread (Choke for an
+/// Inner Glow), no Noise and the Linear contour, and for an `inner` glow also the Softer technique
+/// and the Edge source (Precise and Center were not measured); any other combination keeps
+/// painting without scatter until it is measured (#14949, #14925). The GPU planner sends the same
+/// value.
+pub fn measured_glow_jitter(g: &Glow, inner: bool) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal
+        && g.spread <= 0.0
+        && g.noise <= 0.0
+        && matches!(g.contour, Contour::Linear)
+        && (!inner || (g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge));
     if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
 /// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
 /// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
-/// always moves the same way, so a render repeats. The GPU's `glow_jitter` is the same rule.
+/// always moves the same way, so a render repeats. Nothing moves at the gradient's end
+/// (`t >= 1`, which may lie past the last colour stop), so the interior of a measured inner glow
+/// keeps the right stop (#14925). The GPU's `glow_jitter` is the same rule.
 fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
-    if !amount.is_finite() || amount <= 0.0 {
+    if !amount.is_finite() || amount <= 0.0 || t >= 1.0 {
         return t;
     }
     (t + amount.min(1.0) * (2.0 * hash_noise(y, x) - 1.0)).clamp(0.0, 1.0)

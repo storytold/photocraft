@@ -274,9 +274,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
     let initial_brush = (*h.state().session.tools.brush).clone();
-    // Drag the Opacity field left: many frames, one journal entry.
+    // Drag the Opacity label left: many frames, one journal entry. Only an options bar field's label scrubs; a drag
+    // on its body selects text (#16814, measured, later than this test).
     let label = caption_rect(&h, "Opacity");
-    let start = egui::pos2(label.right() + 40.0, label.center().y);
+    let start = label.center();
     h.hover_at(start);
     h.run();
     h.drag_at(start);
@@ -415,8 +416,9 @@ fn editing_the_options_bar_amount_reenables_smoothing() {
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
+    // The label scrubs; the field's body is the text's (#16814).
     let label = caption_rect(&h, "Smoothing");
-    let at = egui::pos2(label.right() + 25.0, label.center().y);
+    let at = label.center();
     h.hover_at(at);
     h.run_steps(2);
     h.drag_at(at);
@@ -436,26 +438,28 @@ fn every_section_draws_without_issuing_commands() {
     // Brush Settings draws the selected section's controls, but only up to `CHECKBOX_ONLY_START`: a later section is
     // reset to 0 before drawing (`brush_settings.rs`, tested by `checkbox_only_rows_cannot_restore_an_empty_properties_pane`).
     // The Brushes panel does not read the section at all, so one run per view covers it (#15652).
+    // Restore the same fully enabled brush, including the sampled tip, before drawing each section.
+    let mut brush = BrushSettings::default();
+    for i in 0..SECTIONS.len() {
+        edit_section(i, &mut brush);
+    }
+    brush.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
     for (panel, view, sections) in
         [("brushSettings", None, 0..CHECKBOX_ONLY_START), ("brushes", Some(PresetView::List), 0..1), ("brushes", Some(PresetView::Grid), 0..1)]
     {
+        let mut h = harness(panel, sections.start);
+        if let Some(view) = view {
+            h.state_mut().ui.brushes_panel.view = view;
+        }
         for section in sections {
-            let mut h = harness(panel, section);
-            if let Some(view) = view {
-                h.state_mut().ui.brushes_panel.view = view;
-            }
-            // A brush with every section on and a sampled tip.
-            let mut b = BrushSettings::default();
-            for i in 0..SECTIONS.len() {
-                edit_section(i, &mut b);
-            }
-            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
-            *h.state_mut().session.tools.brush = b.clone();
+            h.state_mut().ui.brush_section = section;
+            *h.state_mut().session.tools.brush = brush.clone();
             let n = h.state().session.journal.len();
             h.run_steps(4);
+            assert_eq!(h.state().ui.brush_section, section, "{panel} {view:?} keeps the selected section");
             // Merely showing the panel must not rewrite the brush (no rounding drift, no commands).
             assert_eq!(h.state().session.journal.len(), n, "{panel} {view:?} section {section}");
-            assert_eq!(*h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
+            assert_eq!(*h.state().session.tools.brush, brush, "{panel} {view:?} section {section}");
         }
     }
 }

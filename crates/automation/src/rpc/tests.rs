@@ -597,6 +597,8 @@ fn doc_replace_smart_object_reads_through_the_read_root_and_never_outside_it() {
         (json!({"path": absolute}), "must be inside an automation read root"),
         (json!({"path": "logo.png", "layer": 999_999}), "no such layer"),
         (json!({}), "needs `path`"),
+        // A bad `fit` is refused before the file is read, so a missing file can't hide it (#8065).
+        (json!({"path": "missing.png", "layer": layer, "fit": true}), "`fit` is"),
     ] {
         let refused = h.handle("doc.replaceSmartObject", params).unwrap_err().to_string();
         assert!(refused.contains(reason), "{refused}");

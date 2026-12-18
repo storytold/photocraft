@@ -48,6 +48,14 @@ pub const SECTIONS: [(&str, bool); 13] = [
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
 
+/// Whether Brush Settings page `i` is live for `tool`.
+///
+/// The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges (name dimmed, check box
+/// greyed, not clickable). Other tools keep every page live. Stored flags are unchanged either way.
+pub(super) fn section_usable(tool: crate::state::Tool, i: usize) -> bool {
+    !matches!((tool, i), (crate::state::Tool::MixerBrush, 4 | 5 | 8 | 9))
+}
+
 /// The enable flag behind section `i` (None for Brush Tip Shape).
 pub fn section_flag(b: &mut BrushSettings, i: usize) -> Option<&mut bool> {
     Some(match i {

@@ -119,3 +119,39 @@ fn a_pen_tap_with_the_barrel_button_held_opens_the_brush_picker() {
     assert!(picker_at(&h).is_none(), "a plain tap opens no picker");
     assert!(!strokes(&h).is_empty(), "a plain tap paints");
 }
+
+/// Alt with the pen's barrel button pressed in the air (a driver's Right Click: a contact the tip never pressed) and
+/// dragged right resizes the brush as Alt+right-drag with a mouse does (#24831); without Alt the same press in the
+/// air stays a click and the brush keeps its size.
+#[test]
+fn alt_and_the_barrel_button_dragged_in_the_air_resize_the_brush() {
+    for (mods, resizes) in [(Modifiers::ALT, true), (Modifiers::NONE, false)] {
+        let held = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut h = harness(None);
+        let read = held.clone();
+        let mut was_held = false;
+        h.state_mut().services.pen_barrel = Some(Box::new(move || {
+            let now = read.get();
+            let pressed = now && !was_held;
+            was_held = now;
+            crate::pen_barrel::BarrelInput { held: now, pressed, clicked: false, tipless: now }
+        }));
+        let before = h.state().session.tools.brush.size;
+        let c = h.state().last_canvas_rect.center();
+        h.event(egui::Event::ModifiersChanged(mods));
+        h.event(egui::Event::PointerMoved(c));
+        h.run_steps(1);
+        held.set(true);
+        h.event(egui::Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: mods });
+        h.run_steps(1);
+        let p = move_by(&mut h, c, vec2(80.0, 0.0), 8);
+        h.event(egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: mods });
+        h.run_steps(1);
+        held.set(false);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        let after = h.state().session.tools.brush.size;
+        assert_eq!(after > before, resizes, "{mods:?}: size {before} -> {after}");
+        assert!(strokes(&h).is_empty(), "{mods:?}: nothing paints");
+    }
+}
