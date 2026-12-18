@@ -120,16 +120,56 @@ pub fn token_matches(expected: &str, supplied: &str) -> bool {
     expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
 }
 
+/// Create `path` exclusively with owner-only permissions, holding `token` and a newline.
+/// An error keeps the kind of the one that caused it, with the path in its message.
+fn create_token_file(path: &Path, token: &str) -> std::io::Result<()> {
+    let at = |p: &Path, e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| at(parent, e))?;
+    }
+    // On Windows the file is created with an access list of its user and SYSTEM only, so it never
+    // has its folder's access list, and the token is written through the handle that created it.
+    #[cfg(windows)]
+    {
+        craft::platform::owner_only::create_private_file_for_current_user(path, format!("{token}\n").as_bytes())
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: cannot create the control token file for its owner only: {e}", path.display())))
+    }
+    #[cfg(not(windows))]
+    {
+        use std::fs::OpenOptions;
+        use std::io::Write as _;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path).map_err(|e| at(path, e))?;
+        writeln!(file, "{token}").map_err(|e| at(path, e))
+    }
+}
+
 /// Write a fresh token to `path`, replacing any earlier one (owner-only), and return it.
 /// The desktop app rotates the agent-connection token this way each time it starts listening, so
 /// a token sent to a port another program took over after a crash stops working.
+///
+/// Creation is exclusive: if another process creates `path` after the old file is removed,
+/// replacement fails instead of adopting or overwriting the competing file.
 pub fn replace_token_file(path: &Path) -> Result<String, AutomationError> {
+    replace_token_file_after_remove(path, |_| {})
+}
+
+fn replace_token_file_after_remove(path: &Path, after_remove: impl FnOnce(&Path)) -> Result<String, AutomationError> {
+    let token = generate_token()?;
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(AutomationError::Io(format!("{}: {e}", path.display()))),
     }
-    server_token(None, Some(path))
+    after_remove(path);
+    create_token_file(path, &token).map_err(|e| AutomationError::Io(e.to_string()))?;
+    Ok(token)
 }
 
 /// Resolve a server token. With no supplied token or file, a fresh token is returned.
@@ -322,6 +362,27 @@ mod tests {
     }
 
     #[test]
+    fn replace_token_file_fails_when_a_competing_file_appears_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.token");
+        let _initial = replace_token_file(&path).unwrap();
+        let competitor = generate_token().unwrap();
+
+        // Simulate another process creating a valid owner-only token file in the window between
+        // removing the previous file and creating the replacement.
+        let err = replace_token_file_after_remove(&path, |p| {
+            create_token_file(p, &competitor).unwrap();
+        })
+        .unwrap_err();
+        assert!(matches!(err, AutomationError::Io(_)), "expected I/O collision error, got {err:?}");
+        assert_eq!(client_token(None, Some(&path)).unwrap(), competitor, "the competing token file must be neither adopted nor overwritten");
+
+        let direct_err = create_token_file(&path, &generate_token().unwrap()).unwrap_err();
+        assert_eq!(direct_err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(client_token(None, Some(&path)).unwrap(), competitor);
+    }
+
+    #[test]
     fn generated_tokens_are_valid_and_distinct() {
         let a = generate_token().unwrap();
         let b = generate_token().unwrap();
@@ -406,8 +467,7 @@ mod tests {
     fn an_uppercase_token_file_authenticates_its_exact_contents() {
         let path = std::env::temp_dir().join(format!("photocraft-control-token-upper-{}-{}.txt", std::process::id(), generate_token().unwrap()));
         let contents = generate_token().unwrap().to_ascii_uppercase();
-        let _ = server_token(None, Some(&path)).unwrap();
-        std::fs::write(&path, format!("{contents}\n")).unwrap();
+        create_token_file(&path, &contents).unwrap();
         let expected = server_token(None, Some(&path));
         std::fs::remove_file(&path).unwrap();
         let (reply, authenticated) = authentication_reply(&auth_line(&contents), &expected.unwrap());
