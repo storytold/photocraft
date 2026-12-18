@@ -214,9 +214,10 @@ fn keys_pressed_in_a_floating_document_window_run_photocrafts_shortcuts() {
     let mut desktop = Desktop::new(app);
     let windows = |desktop: &Desktop| desktop.host.borrow().windows.keys().copied().collect::<Vec<_>>();
     assert!(windows(&desktop).is_empty(), "no OS window before the float");
-    let floated = desktop.h.state().session.documents()[0].doc.id;
-    let window = desktop.h.state_mut().ui.document_windows.float(&floated, Rect::from_min_size(pos2(600.0, 200.0), vec2(400.0, 300.0)));
-    assert!(window.is_some(), "the document floats");
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    let floats = crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]}));
+    assert!(floats.is_ok(), "the document floats: {floats:?}");
     desktop.h.state_mut().session.set_active(0);
     desktop.steps(3);
     let [viewport] = windows(&desktop)[..] else { panic!("the floated document has its own OS window: {:?}", windows(&desktop)) };
