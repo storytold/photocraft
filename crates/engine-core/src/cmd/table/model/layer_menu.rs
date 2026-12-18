@@ -36,18 +36,19 @@ fn creation() -> Vec<CommandSpec> {
             "Group…",
             ["Layer", "New"],
             None,
-            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
+            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the active layer, never under the Background)} (above the top selected layer for non-group siblings, otherwise above the active layer or inside an open active group; clipped when it lands inside a clipping mask)"##,
             crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_group_selection_anchor(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
                     opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
-                    let id = crate::layer_place::insert_new(doc, *active, group, place);
+                    let id = crate::layer_place::insert_new(doc, top.or(*active), group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
                     *active = Some(id);
                     Ok(id)
