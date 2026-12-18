@@ -95,7 +95,7 @@ host and again by the app, and its commands go through the app's own command pat
 app's and the engine's) for every command, and every run's commands are programmatic, as `engine.execute`'s are (they answer at once
 and open no dialog).
 
-**Nightly builds** carry only the app, so a script run there says the script host is missing.
+**Nightly builds on macOS and Windows** carry only the app, so a script run there says the script host is missing. The Linux Nightly packages carry it beside the app.
 
 ## Building it yourself
 
