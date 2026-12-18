@@ -477,11 +477,6 @@ pub(super) fn is_tool(id: &str) -> bool {
     crate::shell_commands::tool_default(id).is_some()
 }
 
-/// Whether `id` picks a tool: a toolbar tool, or a tool of a workspace (#25170). Their keys are letters.
-pub(super) fn is_tool_key(id: &str) -> bool {
-    is_tool(id) || super::taskspaces::taskspace_key(id).is_some_and(|k| k.is_tool())
-}
-
 /// Shortcuts bound to more than one command: (shortcut, ids). `bindings` are (id, shortcut).
 pub fn conflicts<'a>(bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(String, Vec<String>)> {
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();

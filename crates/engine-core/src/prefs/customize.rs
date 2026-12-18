@@ -9,10 +9,10 @@ use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
 use super::shortcuts::{
     BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, MAX_ALTERNATES, alternate_keys, bindable, bindable_items, conflicts, default_alternates,
-    drop_invalid_tool_keys, is_default_key, is_menu_command, is_tool, is_tool_key, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
+    drop_invalid_tool_keys, is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
     tool_key_stored,
 };
-use super::taskspaces::{TASKSPACE_KEYS, TASKSPACES, same_tool, taskspace_key, taskspace_name};
+use super::taskspaces::{TASKSPACE_KEYS, same_tool, taskspace_key, taskspace_name};
 use super::{MenuCustomization, PANEL_ITEM_PREFIX, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
 
@@ -169,7 +169,7 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
     let set: serde_json::Map<String, Value> = set
         .iter()
         .map(|(id, v)| {
-            let stored = v.as_str().filter(|_| is_tool_key(id)).and_then(tool_key_stored);
+            let stored = v.as_str().filter(|_| is_tool(id)).and_then(tool_key_stored);
             (id.clone(), stored.map_or_else(|| v.clone(), Value::String))
         })
         .collect();
@@ -244,8 +244,6 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|(_, ids)| !ids.iter().all(|id| is_tool(id)))
         .map(|(sc, ids)| json!({"shortcut": sc, "commands": ids}))
         .collect();
-    // The keys of a workspace clash only with the same workspace's, so each is checked on its own.
-    let conflicts = with_taskspace_conflicts(conflicts, prefs);
     let mut out = json!({"overrides": prefs.shortcuts, "alternateOverrides": prefs.alternate_shortcuts, "commands": list, "conflicts": conflicts});
     if !changed_in_use.is_empty() {
         out["changedInUse"] = json!(changed_in_use);
@@ -301,24 +299,6 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// `found` with the clashes inside each workspace added, each naming its workspace. Tools sharing a key are a cycling
-/// group there too.
-fn with_taskspace_conflicts(mut found: Vec<Value>, prefs: &Preferences) -> Vec<Value> {
-    for (scope, name) in TASKSPACES {
-        let mut bindings: Vec<(&str, String)> = Vec::new();
-        for k in TASKSPACE_KEYS.iter().filter(|k| k.scope == scope) {
-            let main = prefs.shortcut(k.id, k.defaults.first().copied());
-            bindings.extend(main.map(|m| (k.id, m.to_string())));
-            bindings.extend(prefs.alternates(k.id, main).into_iter().map(|key| (k.id, key)));
-        }
-        let clashes = conflicts(bindings.iter().map(|(id, k)| (*id, k.as_str())));
-        for (sc, ids) in clashes.into_iter().filter(|(_, ids)| !ids.iter().all(|id| taskspace_key(id).is_some_and(|k| k.is_tool()))) {
-            found.push(json!({"shortcut": sc, "commands": ids, "taskspace": name}));
-        }
-    }
-    found
-}
-
 /// A menu command given a key with neither Ctrl nor an F-key is refused with the reference application's message
 /// (#14307), unless the key is one of the command's own defaults. The rule reads every key the call itself gives a
 /// command: `set`, `alternates`, and the `shortcuts` / `alternateShortcuts` of each set in `sets`. Keys read from a
@@ -354,7 +334,7 @@ fn refuse_menu_keys(p: &Value, cmd: &str) -> Result<()> {
             let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
             return Err(bad(cmd, INVALID_MENU_KEY.replace("{key}", &shown)));
         }
-        if is_tool_key(id) && !tool_key_allowed(key) {
+        if is_tool(id) && !tool_key_allowed(key) {
             let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
             return Err(bad(cmd, INVALID_TOOL_KEY.replace("{key}", &shown)));
         }

@@ -884,7 +884,6 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             dst.effects = payload;
-            dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         }
         // The received effects sit in Photoshop's canonical kind order, whatever order the source
         // list or the drag held (drop shadow last); same-kind instances keep their relative order.
@@ -897,11 +896,7 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     src.effects.psd_raw = None;
                 }
                 Some(_) => {}
-                None => {
-                    src.effects = Effects::default();
-                    // The legacy block kept beside the modern style would bring the moved style back on export.
-                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
-                }
+                None => src.effects = Effects::default(),
             }
         }
         Ok(())

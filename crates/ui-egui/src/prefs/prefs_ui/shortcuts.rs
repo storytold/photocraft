@@ -804,11 +804,6 @@ fn give_to_taskspaces(keymap: &mut Keymap, command: &CommandRef, before: &Keymap
                 keys.push(key.clone());
             }
         }
-        // A tool keeps one main key and at most MAX_ALTERNATES further ones, as the engine's save takes it: a twin that
-        // would get more stays as it was, so the whole edit is not refused when OK saves it.
-        if keys.len() > 1 + photocraft_engine::prefs::MAX_ALTERNATES {
-            continue;
-        }
         // A key the workspace cannot take leaves that workspace's tool as it was.
         let _ = keymap.set_bindings(twin, keys, craft::keymap::Policy::Steal);
     }

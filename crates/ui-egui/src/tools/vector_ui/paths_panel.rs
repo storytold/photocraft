@@ -274,14 +274,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
-            let saved = key.as_ref().is_some_and(|key| is_saved_layer(&doc, key));
+            app.ui.selected_path_saved = key.as_ref().is_some_and(|key| is_saved_layer(&doc, key));
             let selected = key.and_then(|key| name_of(&doc, &key));
-            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage. A saved
-            // path called like the layer's own path is another target with the same name.
-            if selected != app.ui.selected_path || saved != app.ui.selected_path_saved {
+            // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage.
+            if selected != app.ui.selected_path {
                 app.ui.direct_selection.escape_hidden = None;
             }
-            app.ui.selected_path_saved = saved;
             app.ui.selected_path = selected;
             // A selection made here is no ↩ right after a Freeform Pen stroke (#12833).
             app.ui.freeform_enter_ready = None;

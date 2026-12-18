@@ -1505,8 +1505,6 @@ pub fn specs() -> Vec<CommandSpec> {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
-                        // A legacy block kept beside the modern style would bring a cleared bevel back on export.
-                        l.psd_blocks.retain(|(key, _)| key != b"lrFX");
                     }
                     Ok(())
                 })?;
