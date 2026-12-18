@@ -87,8 +87,8 @@ fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
 }
 
 /// `sm`'s placement restated in source pixels when its PSD record stored another size (#10553).
-fn restated<'a>(doc: &Document, sm: &'a SmartObject) -> std::borrow::Cow<'a, SmartObject> {
-    match super::contents::psd_units_fit(doc, sm) {
+fn restated_with<'a>(sm: &'a SmartObject, fit: Option<(photocraft_geom::Affine, [f64; 4])>) -> std::borrow::Cow<'a, SmartObject> {
+    match fit {
         Some((m, pixels)) => {
             let mut sm = sm.clone();
             super::contents::compose_fit(&mut sm, &m, None, pixels);
@@ -96,6 +96,16 @@ fn restated<'a>(doc: &Document, sm: &'a SmartObject) -> std::borrow::Cow<'a, Sma
         }
         None => std::borrow::Cow::Borrowed(sm),
     }
+}
+
+fn restated<'a>(doc: &Document, sm: &'a SmartObject) -> std::borrow::Cow<'a, SmartObject> {
+    restated_with(sm, super::contents::psd_units_fit(doc, sm))
+}
+
+/// `sm`'s placement restated against the pixel `canvas` of contents already loaded (#10553).
+fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, SmartObject> {
+    let pixels = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
+    restated_with(sm, super::contents::psd_units_fit_for(sm, pixels))
 }
 
 fn warped(sm: &SmartObject) -> bool {
@@ -128,11 +138,11 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], ca
     if warped(sm) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
     }
-    let sm = restated(doc, sm);
+    // Use the canvas of the contents just loaded, not a fresh read of the source: a linked file
+    // replaced or removed meanwhile can't rescale or centre these layers by another file's size.
+    let sm = restated_for(sm, canvas);
     let sm = sm.as_ref();
     if !retain && transformed(sm) {
-        // The canvas of the contents just loaded, not a fresh read of the source: a linked file
-        // replaced meanwhile can't centre these layers by another file's size.
         let [x0, y0, x1, y1] = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
         let h = placement(sm);
         let (mut sx, mut sy) = (0.0, 0.0);

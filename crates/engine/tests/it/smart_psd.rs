@@ -1050,6 +1050,70 @@ fn convert_to_layers_keeps_a_psd_placed_layer_in_its_frame() {
     assert!(same_frame(after_persp, before_persp), "distorted layer lands at {after_persp:?}, the file showed it at {before_persp:?}");
 }
 
+/// Convert to Layers on a linked PSD placed layer whose stored size (`Sz  `) differs from its
+/// contents' pixel size must restate placement from the already-loaded contents without a second
+/// read of the linked file (#25526).
+#[test]
+fn convert_to_layers_restates_linked_psd_placed_layer_without_rereading_source() {
+    use std::cell::Cell;
+    thread_local! {
+        static LINK_READS: Cell<usize> = const { Cell::new(0) };
+    }
+    fn allow_one_read(cmd: &str, _params: &serde_json::Value) -> photocraft_engine::Result<()> {
+        if cmd == "layer.smartObjects.updateModifiedContent" {
+            let reads = LINK_READS.with(|c| {
+                let n = c.get() + 1;
+                c.set(n);
+                n
+            });
+            if reads > 1 {
+                return Err(photocraft_engine::EngineError::Other("unexpected second read of linked file".into()));
+            }
+        }
+        Ok(())
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    let own = shown(&s.active().unwrap().doc, id);
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let mut back = photocraft_io::import("linked-mockup.psd", &with_stored_size_scaled(&s.active().unwrap().doc, 2.0)).unwrap().document;
+    let (bid, sm) = smart(&back);
+    let before = shown(&back, bid);
+    let (name, bytes) = source_bytes(&back.metadata, &sm.source).unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, &*bytes).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    let LayerContent::Smart(sm_mut) = &mut back.layer_mut(photocraft_doc::LayerId(bid)).unwrap().content else { panic!("smart") };
+    sm_mut.source = SmartSource::Linked { path };
+
+    // Keep transform: must read the linked file once and still place unpacked pixels in `before`.
+    LINK_READS.with(|c| c.set(0));
+    let mut s_keep = Session::new();
+    s_keep.authorize = Some(allow_one_read);
+    s_keep.add_document(back.clone(), None);
+    let out = s_keep.execute("layer.smartObjects.convertToLayers", json!({"layer": bid})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(LINK_READS.with(Cell::get), 1, "linked file must be read once when converting to layers");
+    let after = s_keep.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert!(same_frame(after, before), "converted linked layer lands at {after:?}, the file showed it at {before:?}");
+
+    // `retainTransforms: false`: must also read once and centre unscaled contents on `before`.
+    LINK_READS.with(|c| c.set(0));
+    let mut s_drop = Session::new();
+    s_drop.authorize = Some(allow_one_read);
+    s_drop.add_document(back, None);
+    let out = s_drop.execute("layer.smartObjects.convertToLayers", json!({"layer": bid, "retainTransforms": false})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(LINK_READS.with(Cell::get), 1, "linked file must be read once with retainTransforms: false");
+    let dropped = s_drop.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert_eq!((dropped.width(), dropped.height()), (own.width(), own.height()));
+    let centre = |r: Rect| (f64::from(r.x0 + r.x1) / 2.0, f64::from(r.y0 + r.y1) / 2.0);
+    let (cx, cy) = centre(dropped);
+    let (bx, by) = centre(before);
+    assert!((cx - bx).abs() <= 1.0 && (cy - by).abs() <= 1.0, "centred at ({cx}, {cy}), displayed frame centred at ({bx}, {by})");
+}
+
 /// Convert to Layers embeds nested PSD placed layers and drops their `SoLd` records: a nested
 /// placed layer whose stored `Sz  ` differs from its contents' pixel size must have its placement
 /// restated in source pixels before its record is dropped (#25526).
