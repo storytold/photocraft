@@ -56,14 +56,16 @@ fn key_window(ctx: &Context) -> Option<ViewportId> {
 /// without a press. Only the window that took the press is read, in the pass of the press: the other windows'
 /// modifiers can be old (the main window loses the keyboard to the capture windows, perhaps with the Alt of the
 /// pick's own shortcut still down). A window that ran no pass since the last look still holds its last input, so it
-/// is not read again.
+/// is not read again. The Alt is the press event's own: the pass's modifiers are those after its last event, and Alt
+/// can come up in the same pass as the press.
 fn pressed_alt(ctx: &Context, looked: &mut Vec<(ViewportId, u64)>) -> Option<bool> {
     let windows: Vec<ViewportId> = ctx.input(|input| input.raw.viewports.keys().copied().collect());
     let now: Vec<(ViewportId, u64)> = windows.into_iter().map(|window| (window, ctx.cumulative_pass_nr_for(window))).collect();
-    let alt = now
-        .iter()
-        .filter(|at| !looked.contains(at))
-        .find_map(|(window, _)| ctx.input_for(*window, |input| input.pointer.primary_pressed().then_some(input.modifiers.alt)));
+    let press_alt = |event: &egui::Event| match event {
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, modifiers, .. } => Some(modifiers.alt),
+        _ => None,
+    };
+    let alt = now.iter().filter(|at| !looked.contains(at)).find_map(|(window, _)| ctx.input_for(*window, |input| input.events.iter().find_map(press_alt)));
     *looked = now;
     alt
 }

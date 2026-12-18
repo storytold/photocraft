@@ -79,6 +79,30 @@ fn the_alt_held_at_the_press_goes_with_the_pick() {
     }
 }
 
+/// An Alt that comes up in the same pass as the press it was held for still goes with the pick: the pass's
+/// modifiers are those after its last event. (The harness gives each queued event a pass of its own, so this one
+/// runs a bare pass.)
+#[test]
+fn an_alt_released_in_the_pass_of_its_press_goes_with_the_pick() {
+    let at = pos2(100.0, 150.0);
+    let alt = Modifiers { alt: true, ..Modifiers::NONE };
+    for (pressed_with, expected) in [(alt, Some(true)), (Modifiers::NONE, Some(false))] {
+        let ctx = Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(ViewportId::ROOT).or_default();
+        input.events = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::ModifiersChanged(pressed_with),
+            egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: pressed_with },
+            egui::Event::ModifiersChanged(Modifiers::NONE),
+        ];
+        let mut seen = None;
+        let mut out = ctx.run_ui(input, |ui| seen = Some(super::pressed_alt(ui.ctx(), &mut Vec::new())));
+        out.textures_delta.clear(); // the font atlas: no renderer here
+        assert_eq!(seen, Some(expected), "pressed with {pressed_with:?}");
+    }
+}
+
 /// A pick a command asked for goes to its owner alone, once, with the Alt of its click. A pick that ends with no
 /// click of ours (the browser's or the portal's own picker) reports no Alt, whatever the pick before it had.
 #[test]
