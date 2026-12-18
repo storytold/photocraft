@@ -188,20 +188,35 @@ fn the_stream_route_stages_the_display_window_like_the_whole_file_decoder() {
         image.write().to_buffered(&mut bytes).unwrap();
         bytes.into_inner()
     };
-    // A cropped render inside its stage: the canvas is the 4×4 display window and the
-    // bands land at the data window's offset (1, 1).
+    // A cropped render inside its stage: the canvas is the 4×4 display window, the bands
+    // land at the data window's offset (1, 1), and has_alpha is true for the transparent margin.
     let bytes = stage(IntegerBounds::new((0, 0), (4, 4)), (1, 1));
-    let decoder = Decoder::new(Cursor::new(&bytes), &|| false).unwrap();
+    let mut decoder = Decoder::new(Cursor::new(&bytes), &|| false).unwrap();
     let info = decoder.info();
     assert_eq!((info.canvas_width, info.canvas_height), (4, 4));
     assert_eq!((info.offset_x, info.offset_y), (1, 1));
+    assert!(info.has_alpha, "uncovered margin must enable alpha");
+    let band = decoder.next_band(&|| false).unwrap().expect("band");
+    assert_eq!(f32::from_le_bytes(band.data[12..16].try_into().unwrap()), 1.0, "source RGB band pixel must still have alpha 1.0");
     assert_eq!(decode(&bytes).unwrap().dimensions(), (4, 4));
-    // A window the stage cannot hold: the canvas stays the 2×2 data window, no offset.
-    let bytes = stage(IntegerBounds::new((0, 0), (2, 2)), (1, 1));
+
+    // A data window running past the display window (display 4×4 at (0,0), data 2×2 at (3,3)):
+    // the canvas is still the 4×4 display window, offset (3, 3), with transparent margin.
+    let bytes = stage(IntegerBounds::new((0, 0), (4, 4)), (3, 3));
+    let decoder = Decoder::new(Cursor::new(&bytes), &|| false).unwrap();
+    let info = decoder.info();
+    assert_eq!((info.canvas_width, info.canvas_height), (4, 4));
+    assert_eq!((info.offset_x, info.offset_y), (3, 3));
+    assert!(info.has_alpha);
+    assert_eq!(decode(&bytes).unwrap().dimensions(), (4, 4));
+
+    // An exact match (display 2×2 at (1,1), data 2×2 at (1,1)): no margin, no alpha added.
+    let bytes = stage(IntegerBounds::new((1, 1), (2, 2)), (1, 1));
     let decoder = Decoder::new(Cursor::new(&bytes), &|| false).unwrap();
     let info = decoder.info();
     assert_eq!((info.canvas_width, info.canvas_height), (2, 2));
     assert_eq!((info.offset_x, info.offset_y), (0, 0));
+    assert!(!info.has_alpha);
     assert_eq!(decode(&bytes).unwrap().dimensions(), (2, 2));
 }
 

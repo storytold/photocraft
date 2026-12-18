@@ -36,6 +36,9 @@ pub(crate) fn import<R: Read + Seek>(source: R, ctl: &Interrupt<'_>) -> Result<O
     let mut decoder = match photocraft_codecs::exr_stream::Decoder::new(source, &|| ctl.cancelled()) {
         Ok(decoder) => decoder,
         Err(_) if ctl.cancelled() => return Err(IoError::Cancelled),
+        Err(photocraft_codecs::CodecError::LimitExceeded(reason)) if reason.contains("pixels") || reason.contains("EXR pixel count") => {
+            return Err(IoError::OutOfMemory("decoded image tiles exceed the available RAM budget; enable a scratch disk or close other documents".into()));
+        }
         Err(_) => return Ok(None),
     };
     let info = decoder.info();
@@ -45,10 +48,9 @@ pub(crate) fn import<R: Read + Seek>(source: R, ctl: &Interrupt<'_>) -> Result<O
     if !scratch_expected {
         let budget = photocraft_raster::memory::refresh();
         let side = TILE_SIZE as u64;
-        // The document covers the staging canvas (the display window of a cropped render,
-        // the data window otherwise — the same rule as the whole-file decoder), not just
-        // the data window's bands.
-        let tiles = u64::from(info.canvas_width).div_ceil(side).saturating_mul(u64::from(info.canvas_height).div_ceil(side));
+        // The document covers the display-window canvas, and overscan bands may also
+        // allocate tiles past the canvas edge.
+        let tiles = u64::from(info.canvas_width.max(info.width)).div_ceil(side).saturating_mul(u64::from(info.canvas_height.max(info.height)).div_ceil(side));
         ram_tile_capacity(
             photocraft_raster::spill::stats().resident_bytes as u64,
             budget.tile_bytes,
@@ -96,11 +98,14 @@ pub(crate) fn import<R: Read + Seek>(source: R, ctl: &Interrupt<'_>) -> Result<O
     require_scratch(scratch_expected)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let mut document = Document::new("", Size::new(info.canvas_width, info.canvas_height), mode, SampleType::F32);
-    let mut layer = Layer::new("Background", LayerContent::Raster(surface));
-    if !info.has_alpha {
-        layer.locks.transparency = true;
-        layer.locks.position = true;
-    }
+    let layer = if info.has_alpha {
+        Layer::new("Layer 0", LayerContent::Raster(surface))
+    } else {
+        let mut bg = Layer::new("Background", LayerContent::Raster(surface));
+        bg.locks.transparency = true;
+        bg.locks.position = true;
+        bg
+    };
     document.layers.push(layer);
     document.icc_profile =
         Some(if mode == ColorMode::Rgb { photocraft_cms::Builtin::LinearSrgb.profile().to_bytes() } else { photocraft_cms::builtin::linear_gray().to_bytes() });

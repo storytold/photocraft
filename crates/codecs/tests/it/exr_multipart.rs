@@ -283,10 +283,10 @@ fn auto_pick_and_probe_skip_incoherent_rgb_parts() {
     ]);
     let parts = exr_info(&bytes, &Limits::default()).unwrap();
     assert_eq!(parts.iter().map(|part| part.color_rank()).collect::<Vec<_>>(), [0, 2]);
-    assert_eq!(probe_size(&bytes).unwrap(), (4, 4));
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2));
     let img = decode(&bytes).unwrap();
-    assert_eq!((img.width(), img.height(), img.layout()), (4, 4, ChannelLayout::GrayA));
-    assert_eq!(img.to_f32_samples().unwrap(), [0.5, 0.75].repeat(16));
+    assert_eq!((img.width(), img.height(), img.layout()), (2, 2, ChannelLayout::GrayA));
+    assert_eq!(img.to_f32_samples().unwrap(), [0.5, 0.75].repeat(4));
 }
 
 #[test]

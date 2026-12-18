@@ -611,11 +611,14 @@ fn a_dwab_exr_gets_a_looser_file_size_bound() {
     let img = synth(1, 1, ChannelLayout::Rgba, SampleType::U8, 1, 0.1);
     let mut b = encode(&img, Format::OpenExr, &EncodeOptions::default()).unwrap();
     let at = find(&b, b"dataWindow\0box2i\0") + b"dataWindow\0box2i\0".len() + 4;
+    let disp = find(&b, b"displayWindow\0box2i\0") + b"displayWindow\0box2i\0".len() + 4;
     let c = find(&b, b"compression\0compression\0") + b"compression\0compression\0".len() + 4;
     // RGBA as f32: 16 bytes a pixel against a file of a few hundred bytes.
     let size = |b: &mut Vec<u8>, side: i32| {
         b[at + 8..at + 12].copy_from_slice(&(side - 1).to_le_bytes());
         b[at + 12..at + 16].copy_from_slice(&(side - 1).to_le_bytes());
+        b[disp + 8..disp + 12].copy_from_slice(&(side - 1).to_le_bytes());
+        b[disp + 12..disp + 16].copy_from_slice(&(side - 1).to_le_bytes());
     };
     let refused = |b: &[u8]| matches!(exr_info(b, &Limits::default()), Err(CodecError::LimitExceeded(m)) if m.contains("cannot hold"));
     size(&mut b, 2048);

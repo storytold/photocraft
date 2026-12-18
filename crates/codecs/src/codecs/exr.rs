@@ -138,8 +138,8 @@ pub(super) fn read_meta(bytes: &[u8], limits: &Limits) -> Result<MetaData, Codec
 fn part_info(index: usize, header: &exr::meta::header::Header) -> ExrPartInfo {
     // List the canvas the part decodes onto (`part_canvas`), not the raw data window, so
     // a chooser previewing via `exr_info` (io's `entries`) shows the size an import yields.
-    let (w, h) = match part_canvas(header, header.layer_size.0, header.layer_size.1) {
-        Ok((cw, ch, _, _, _)) => (cw, ch),
+    let (w, h) = match part_canvas(header) {
+        Ok(canvas) => (canvas.width, canvas.height),
         // Sizes beyond u32 stay clamped, as the old raw-data-window listing did.
         Err(_) => (u32::try_from(header.layer_size.0).unwrap_or(u32::MAX), u32::try_from(header.layer_size.1).unwrap_or(u32::MAX)),
     };
@@ -209,28 +209,37 @@ pub(super) fn read_layer(bytes: &[u8], index: usize) -> Result<Layer<AnyChannels
     only.first_valid_layer().all_attributes().from_buffered(Cursor::new(bytes)).map(|image| image.layer_data).map_err(map_exr)
 }
 
-/// The canvas a flat part decodes onto, with that canvas's origin: (width, height, x, y,
-/// staged). The display window is the canvas only when the data window lies fully inside it —
-/// a cropped render opens on its full stage. Anything else (a part the stage cannot hold, a
-/// window shifted past its edge, a window disjoint from it) keeps the data window, so no
-/// texel is lost. Positions count, not just sizes: a same-sized window shifted by one is not
-/// contained. `deep_exr` stages by the same rule, so flat and deep files of one shot open alike.
-pub(crate) fn part_canvas(header: &exr::meta::header::Header, w: usize, h: usize) -> Result<(u32, u32, i64, i64, bool), CodecError> {
+/// The display-window canvas a flat part decodes onto, with its origin and whether any
+/// part of that canvas falls outside the data window (requiring transparent margin pixels).
+pub(crate) struct PartCanvas {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) has_margin: bool,
+}
+
+/// The canvas a flat part decodes onto: always the header's `display_window`, with
+/// `has_margin` set whenever the data window does not cover the entire display window.
+pub(crate) fn part_canvas(header: &exr::meta::header::Header) -> Result<PartCanvas, CodecError> {
     let display = header.shared_attributes.display_window;
     let (dw, dh) = (
         u32::try_from(display.size.0).map_err(|_| CodecError::LimitExceeded("EXR display-window width exceeds u32".into()))?,
         u32::try_from(display.size.1).map_err(|_| CodecError::LimitExceeded("EXR display-window height exceeds u32".into()))?,
     );
+    if dw == 0 || dh == 0 {
+        return Err(err("EXR display window is empty"));
+    }
     let (dx, dy) = (i64::from(display.position.0), i64::from(display.position.1));
     let (sx, sy) = (i64::from(header.own_attributes.layer_position.0), i64::from(header.own_attributes.layer_position.1));
-    // Header positions and sizes are i32-bounded, so these i64 sums cannot overflow.
-    let contained = sx >= dx && sy >= dy && sx + w as i64 <= dx + dw as i64 && sy + h as i64 <= dy + dh as i64;
-    if contained {
-        Ok((dw, dh, dx, dy, true))
-    } else {
-        let (cw, ch) = (u32::try_from(w).map_err(|_| err("EXR width exceeds u32"))?, u32::try_from(h).map_err(|_| err("EXR height exceeds u32"))?);
-        Ok((cw, ch, sx, sy, false))
-    }
+    let w = i64::try_from(header.layer_size.0).map_err(|_| err("EXR width exceeds i64"))?;
+    let h = i64::try_from(header.layer_size.1).map_err(|_| err("EXR height exceeds i64"))?;
+    let dex = dx.checked_add(i64::from(dw)).ok_or_else(|| err("EXR display-window x bound overflows"))?;
+    let dey = dy.checked_add(i64::from(dh)).ok_or_else(|| err("EXR display-window y bound overflows"))?;
+    let sex = sx.checked_add(w).ok_or_else(|| err("EXR data-window x bound overflows"))?;
+    let sey = sy.checked_add(h).ok_or_else(|| err("EXR data-window y bound overflows"))?;
+    let covers_canvas = sx <= dx && sy <= dy && sex >= dex && sey >= dey;
+    Ok(PartCanvas { width: dw, height: dh, x: dx, y: dy, has_margin: !covers_canvas })
 }
 
 fn layer_to_image(layer: &Layer<AnyChannels<FlatSamples>>, header: &exr::meta::header::Header) -> Result<Image, CodecError> {
@@ -245,59 +254,83 @@ fn layer_to_image(layer: &Layer<AnyChannels<FlatSamples>>, header: &exr::meta::h
     if color.iter().any(|c| c.sample_data.len() != npx) {
         return Err(err("channel sample count mismatch (subsampled channels are unsupported)"));
     }
-    let nc = color.len();
-    let (canvas_w, canvas_h, canvas_x0, canvas_y0, staged) = part_canvas(header, w, h)?;
-    // With the containment rule the copy region is always the full data window: staged means
-    // the display window holds it whole, and otherwise the canvas is the data window itself.
-    // Its place on the canvas is the (non-negative, i32-bounded) window difference.
-    let data_x0 = i64::from(layer.attributes.layer_position.0);
-    let data_y0 = i64::from(layer.attributes.layer_position.1);
-    let target_x = usize::try_from(data_x0.saturating_sub(canvas_x0)).map_err(|_| err("EXR target x offset"))?;
-    let target_y = usize::try_from(data_y0.saturating_sub(canvas_y0)).map_err(|_| err("EXR target y offset"))?;
-    let display_w = canvas_w;
-    let display_h = canvas_h;
-    let output_pixels = (display_w as usize).checked_mul(display_h as usize).ok_or_else(|| err("EXR display pixel count overflows usize"))?;
-    let out_len = output_pixels.checked_mul(nc).ok_or_else(|| err("EXR display sample count overflows usize"))?;
+    let canvas = part_canvas(header)?;
+    let out_layout = if canvas.has_margin { layout.with_alpha() } else { layout };
+    let out_nc = out_layout.channels();
+    let fill_opaque_alpha = canvas.has_margin && !layout.has_alpha();
+    let sx = i64::from(layer.attributes.layer_position.0);
+    let sy = i64::from(layer.attributes.layer_position.1);
+    let dx = canvas.x;
+    let dy = canvas.y;
+    let dw = canvas.width;
+    let dh = canvas.height;
+    let dex = dx.checked_add(i64::from(dw)).ok_or_else(|| err("EXR display-window x bound overflows"))?;
+    let dey = dy.checked_add(i64::from(dh)).ok_or_else(|| err("EXR display-window y bound overflows"))?;
+    let sex = sx.checked_add(i64::try_from(w).map_err(|_| err("EXR width exceeds i64"))?).ok_or_else(|| err("EXR data-window x bound overflows"))?;
+    let sey = sy.checked_add(i64::try_from(h).map_err(|_| err("EXR height exceeds i64"))?).ok_or_else(|| err("EXR data-window y bound overflows"))?;
+    let ix = dx.max(sx);
+    let iy = dy.max(sy);
+    let iw = usize::try_from((dex.min(sex) - ix).max(0)).map_err(|_| err("EXR clipped width"))?;
+    let ih = usize::try_from((dey.min(sey) - iy).max(0)).map_err(|_| err("EXR clipped height"))?;
+    let src_x = usize::try_from(ix.saturating_sub(sx)).map_err(|_| err("EXR source x offset"))?;
+    let src_y = usize::try_from(iy.saturating_sub(sy)).map_err(|_| err("EXR source y offset"))?;
+    let dst_x = usize::try_from(ix.saturating_sub(dx)).map_err(|_| err("EXR target x offset"))?;
+    let dst_y = usize::try_from(iy.saturating_sub(dy)).map_err(|_| err("EXR target y offset"))?;
+    let output_pixels = (dw as usize).checked_mul(dh as usize).ok_or_else(|| err("EXR display pixel count overflows usize"))?;
+    let out_len = output_pixels.checked_mul(out_nc).ok_or_else(|| err("EXR display sample count overflows usize"))?;
     let mut warnings = Vec::new();
-    if staged && ((canvas_w as usize, canvas_h as usize) != (w, h) || (target_x, target_y) != (0, 0)) {
-        let origin_x = i32::try_from(target_x).map_err(|_| err("EXR data-window x origin overflows"))?;
-        let origin_y = i32::try_from(target_y).map_err(|_| err("EXR data-window y origin overflows"))?;
-        warnings.push(DecodeWarning::DisplayWindowStage { stage: (canvas_w, canvas_h), origin: (origin_x, origin_y) });
+    if (dw as usize, dh as usize) != (w, h) || sx != dx || sy != dy {
+        let origin_x = i32::try_from(sx - dx).map_err(|_| err("EXR data-window x origin overflows"))?;
+        let origin_y = i32::try_from(sy - dy).map_err(|_| err("EXR data-window y origin overflows"))?;
+        warnings.push(DecodeWarning::DisplayWindowStage { stage: (dw, dh), origin: (origin_x, origin_y) });
     }
     let img = if all_f16 {
         let mut out = Vec::new();
         out.try_reserve_exact(out_len).map_err(|_| CodecError::LimitExceeded("EXR display image allocation".into()))?;
         out.resize(out_len, f16::ZERO);
-        // Row-wise staging: the target offset advances once per row and the per-sample work
-        // is a copy, never a division (this loop is the whole 24-36 MP copy in the common
-        // no-staging case, where the canvas is the data window itself).
         for (ci, c) in color.iter().enumerate() {
             let samples = match &c.sample_data {
                 FlatSamples::F16(v) => v,
                 _ => return Err(err("EXR channel sample count mismatch")),
             };
-            for y in 0..h {
-                let row = (target_y + y)
-                    .checked_mul(display_w as usize)
-                    .and_then(|r| r.checked_add(target_x))
-                    .and_then(|r| r.checked_mul(nc))
+            for y in 0..ih {
+                let row = (dst_y + y)
+                    .checked_mul(dw as usize)
+                    .and_then(|r| r.checked_add(dst_x))
+                    .and_then(|r| r.checked_mul(out_nc))
                     .and_then(|r| r.checked_add(ci))
                     .ok_or_else(|| err("EXR target sample offset"))?;
-                for x in 0..w {
-                    let dst =
-                        row.checked_add(x.checked_mul(nc).ok_or_else(|| err("EXR target sample offset"))?).ok_or_else(|| err("EXR target sample offset"))?;
-                    let sample = samples.get(y * w + x).ok_or_else(|| err("EXR source sample is missing"))?;
+                for x in 0..iw {
+                    let dst = row
+                        .checked_add(x.checked_mul(out_nc).ok_or_else(|| err("EXR target sample offset"))?)
+                        .ok_or_else(|| err("EXR target sample offset"))?;
+                    let sample = samples.get((src_y + y) * w + (src_x + x)).ok_or_else(|| err("EXR source sample is missing"))?;
                     *out.get_mut(dst).ok_or_else(|| err("EXR target sample is out of bounds"))? = *sample;
                 }
             }
         }
-        Image::from_f16(display_w, display_h, layout, &out)?
+        if fill_opaque_alpha {
+            let alpha_ci = out_nc - 1;
+            for y in 0..ih {
+                let row = (dst_y + y)
+                    .checked_mul(dw as usize)
+                    .and_then(|r| r.checked_add(dst_x))
+                    .and_then(|r| r.checked_mul(out_nc))
+                    .and_then(|r| r.checked_add(alpha_ci))
+                    .ok_or_else(|| err("EXR target alpha offset"))?;
+                for x in 0..iw {
+                    let dst = row
+                        .checked_add(x.checked_mul(out_nc).ok_or_else(|| err("EXR target alpha offset"))?)
+                        .ok_or_else(|| err("EXR target alpha offset"))?;
+                    *out.get_mut(dst).ok_or_else(|| err("EXR target alpha is out of bounds"))? = f16::ONE;
+                }
+            }
+        }
+        Image::from_f16(dw, dh, out_layout, &out)?
     } else {
         let mut out = Vec::new();
         out.try_reserve_exact(out_len).map_err(|_| CodecError::LimitExceeded("EXR display image allocation".into()))?;
         out.resize(out_len, 0f32);
-        // The same row-wise walk as the f16 branch; samples may be f32, u32 (ID buffers,
-        // exact up to 2^24) or f16 leftovers of a mixed file, read per sample.
         let sample_at = |c: &AnyChannel<FlatSamples>, i: usize| -> Option<f32> {
             match &c.sample_data {
                 FlatSamples::F32(v) => v.get(i).copied(),
@@ -306,22 +339,40 @@ fn layer_to_image(layer: &Layer<AnyChannels<FlatSamples>>, header: &exr::meta::h
             }
         };
         for (ci, c) in color.iter().enumerate() {
-            for y in 0..h {
-                let row = (target_y + y)
-                    .checked_mul(display_w as usize)
-                    .and_then(|r| r.checked_add(target_x))
-                    .and_then(|r| r.checked_mul(nc))
+            for y in 0..ih {
+                let row = (dst_y + y)
+                    .checked_mul(dw as usize)
+                    .and_then(|r| r.checked_add(dst_x))
+                    .and_then(|r| r.checked_mul(out_nc))
                     .and_then(|r| r.checked_add(ci))
                     .ok_or_else(|| err("EXR target sample offset"))?;
-                for x in 0..w {
-                    let dst =
-                        row.checked_add(x.checked_mul(nc).ok_or_else(|| err("EXR target sample offset"))?).ok_or_else(|| err("EXR target sample offset"))?;
-                    let sample = sample_at(c, y * w + x).ok_or_else(|| err("EXR channel sample count mismatch"))?;
+                for x in 0..iw {
+                    let dst = row
+                        .checked_add(x.checked_mul(out_nc).ok_or_else(|| err("EXR target sample offset"))?)
+                        .ok_or_else(|| err("EXR target sample offset"))?;
+                    let sample = sample_at(c, (src_y + y) * w + (src_x + x)).ok_or_else(|| err("EXR channel sample count mismatch"))?;
                     *out.get_mut(dst).ok_or_else(|| err("EXR target sample is out of bounds"))? = sample;
                 }
             }
         }
-        Image::from_f32(display_w, display_h, layout, &out)?
+        if fill_opaque_alpha {
+            let alpha_ci = out_nc - 1;
+            for y in 0..ih {
+                let row = (dst_y + y)
+                    .checked_mul(dw as usize)
+                    .and_then(|r| r.checked_add(dst_x))
+                    .and_then(|r| r.checked_mul(out_nc))
+                    .and_then(|r| r.checked_add(alpha_ci))
+                    .ok_or_else(|| err("EXR target alpha offset"))?;
+                for x in 0..iw {
+                    let dst = row
+                        .checked_add(x.checked_mul(out_nc).ok_or_else(|| err("EXR target alpha offset"))?)
+                        .ok_or_else(|| err("EXR target alpha offset"))?;
+                    *out.get_mut(dst).ok_or_else(|| err("EXR target alpha is out of bounds"))? = 1.0f32;
+                }
+            }
+        }
+        Image::from_f32(dw, dh, out_layout, &out)?
     };
     debug_assert_eq!(img.sample_type(), sample);
     let mut img = img;
@@ -333,13 +384,11 @@ fn layer_to_image(layer: &Layer<AnyChannels<FlatSamples>>, header: &exr::meta::h
 /// named-channel path, whose channel selection happens after the source layer is decoded.
 fn stage_image(mut image: Image, header: &exr::meta::header::Header) -> Result<Image, CodecError> {
     let (w, h) = image.dimensions();
-    // The same canvas rule as the whole-file decoder: only a data window fully inside the
-    // display window is staged onto it; anything else stays on its own data-window canvas,
-    // so `decode`, `decode_exr_part`, `probe` and this named-channel path agree on size.
-    let (dw, dh, dx, dy, staged) = part_canvas(header, w as usize, h as usize)?;
+    let canvas = part_canvas(header)?;
+    let (dw, dh, dx, dy) = (canvas.width, canvas.height, canvas.x, canvas.y);
     let sx = i64::from(header.own_attributes.layer_position.0);
     let sy = i64::from(header.own_attributes.layer_position.1);
-    if !staged || (dw == w && dh == h && sx == dx && sy == dy) {
+    if !canvas.has_margin && dw == w && dh == h && sx == dx && sy == dy {
         return Ok(image);
     }
     let ex = dx.checked_add(i64::from(dw)).ok_or_else(|| err("EXR display-window x bound overflows"))?;
@@ -354,32 +403,68 @@ fn stage_image(mut image: Image, header: &exr::meta::header::Header) -> Result<I
     let src_y = usize::try_from(iy.saturating_sub(sy)).map_err(|_| err("EXR source y offset"))?;
     let dst_x = usize::try_from(ix.saturating_sub(dx)).map_err(|_| err("EXR target x offset"))?;
     let dst_y = usize::try_from(iy.saturating_sub(dy)).map_err(|_| err("EXR target y offset"))?;
-    let channels = image.layout().channels();
-    let pixel_bytes = channels.checked_mul(image.sample_type().bytes()).ok_or_else(|| err("EXR pixel stride overflows"))?;
-    let dst_len = (dw as usize).checked_mul(dh as usize).and_then(|n| n.checked_mul(pixel_bytes)).ok_or_else(|| err("EXR staged buffer size overflows"))?;
+    let src_layout = image.layout();
+    let out_layout = if canvas.has_margin { src_layout.with_alpha() } else { src_layout };
+    let fill_opaque_alpha = canvas.has_margin && !src_layout.has_alpha();
+    let sample_bytes = image.sample_type().bytes();
+    let src_pixel_bytes = src_layout.channels().checked_mul(sample_bytes).ok_or_else(|| err("EXR source pixel stride overflows"))?;
+    let dst_pixel_bytes = out_layout.channels().checked_mul(sample_bytes).ok_or_else(|| err("EXR target pixel stride overflows"))?;
+    let dst_len = (dw as usize).checked_mul(dh as usize).and_then(|n| n.checked_mul(dst_pixel_bytes)).ok_or_else(|| err("EXR staged buffer size overflows"))?;
     let mut data = Vec::new();
     data.try_reserve_exact(dst_len).map_err(|_| CodecError::LimitExceeded("EXR display image allocation".into()))?;
     data.resize(dst_len, 0);
     let src = image.data();
-    let src_stride = (w as usize).checked_mul(pixel_bytes).ok_or_else(|| err("EXR source row size overflows"))?;
-    let dst_stride = (dw as usize).checked_mul(pixel_bytes).ok_or_else(|| err("EXR target row size overflows"))?;
-    let copy_bytes = iw.checked_mul(pixel_bytes).ok_or_else(|| err("EXR copy row size overflows"))?;
-    for row in 0..ih {
-        let src_start = (src_y + row)
-            .checked_mul(src_stride)
-            .and_then(|v| src_x.checked_mul(pixel_bytes).and_then(|x| v.checked_add(x)))
-            .ok_or_else(|| err("EXR source row offset"))?;
-        let dst_start = (dst_y + row)
-            .checked_mul(dst_stride)
-            .and_then(|v| dst_x.checked_mul(pixel_bytes).and_then(|x| v.checked_add(x)))
-            .ok_or_else(|| err("EXR target row offset"))?;
-        let src_end = src_start.checked_add(copy_bytes).ok_or_else(|| err("EXR source row end overflows"))?;
-        let dst_end = dst_start.checked_add(copy_bytes).ok_or_else(|| err("EXR target row end overflows"))?;
-        let source = src.get(src_start..src_end).ok_or_else(|| err("EXR source row is truncated"))?;
-        let target = data.get_mut(dst_start..dst_end).ok_or_else(|| err("EXR target row is out of bounds"))?;
-        target.copy_from_slice(source);
+    let src_stride = (w as usize).checked_mul(src_pixel_bytes).ok_or_else(|| err("EXR source row size overflows"))?;
+    let dst_stride = (dw as usize).checked_mul(dst_pixel_bytes).ok_or_else(|| err("EXR target row size overflows"))?;
+    if !fill_opaque_alpha {
+        let copy_bytes = iw.checked_mul(src_pixel_bytes).ok_or_else(|| err("EXR copy row size overflows"))?;
+        for row in 0..ih {
+            let src_start = (src_y + row)
+                .checked_mul(src_stride)
+                .and_then(|v| src_x.checked_mul(src_pixel_bytes).and_then(|x| v.checked_add(x)))
+                .ok_or_else(|| err("EXR source row offset"))?;
+            let dst_start = (dst_y + row)
+                .checked_mul(dst_stride)
+                .and_then(|v| dst_x.checked_mul(dst_pixel_bytes).and_then(|x| v.checked_add(x)))
+                .ok_or_else(|| err("EXR target row offset"))?;
+            let src_end = src_start.checked_add(copy_bytes).ok_or_else(|| err("EXR source row end overflows"))?;
+            let dst_end = dst_start.checked_add(copy_bytes).ok_or_else(|| err("EXR target row end overflows"))?;
+            let source = src.get(src_start..src_end).ok_or_else(|| err("EXR source row is truncated"))?;
+            let target = data.get_mut(dst_start..dst_end).ok_or_else(|| err("EXR target row is out of bounds"))?;
+            target.copy_from_slice(source);
+        }
+    } else {
+        let f16_one = f16::ONE.to_ne_bytes();
+        let f32_one = 1.0f32.to_ne_bytes();
+        let u16_one = u16::MAX.to_ne_bytes();
+        let alpha_bytes: &[u8] = match image.sample_type() {
+            SampleType::U8 => &[u8::MAX],
+            SampleType::U16 => &u16_one,
+            SampleType::F16 => &f16_one,
+            SampleType::F32 => &f32_one,
+        };
+        for row in 0..ih {
+            let src_row = (src_y + row)
+                .checked_mul(src_stride)
+                .and_then(|v| src_x.checked_mul(src_pixel_bytes).and_then(|x| v.checked_add(x)))
+                .ok_or_else(|| err("EXR source row offset"))?;
+            let dst_row = (dst_y + row)
+                .checked_mul(dst_stride)
+                .and_then(|v| dst_x.checked_mul(dst_pixel_bytes).and_then(|x| v.checked_add(x)))
+                .ok_or_else(|| err("EXR target row offset"))?;
+            for col in 0..iw {
+                let s0 = src_row.checked_add(col * src_pixel_bytes).ok_or_else(|| err("EXR source pixel offset"))?;
+                let s1 = s0.checked_add(src_pixel_bytes).ok_or_else(|| err("EXR source pixel end"))?;
+                let d0 = dst_row.checked_add(col * dst_pixel_bytes).ok_or_else(|| err("EXR target pixel offset"))?;
+                let d1 = d0.checked_add(src_pixel_bytes).ok_or_else(|| err("EXR target pixel mid"))?;
+                let d2 = d1.checked_add(sample_bytes).ok_or_else(|| err("EXR target pixel end"))?;
+                let source = src.get(s0..s1).ok_or_else(|| err("EXR source pixel is truncated"))?;
+                data.get_mut(d0..d1).ok_or_else(|| err("EXR target pixel is out of bounds"))?.copy_from_slice(source);
+                data.get_mut(d1..d2).ok_or_else(|| err("EXR target alpha is out of bounds"))?.copy_from_slice(alpha_bytes);
+            }
+        }
     }
-    let mut staged = Image::from_raw(dw, dh, image.layout(), image.sample_type(), data)?;
+    let mut staged = Image::from_raw(dw, dh, out_layout, image.sample_type(), data)?;
     staged.icc = image.icc.take();
     staged.meta = image.meta;
     staged.warnings = std::mem::take(&mut image.warnings);
@@ -425,11 +510,8 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32), CodecEr
         return Err(CodecError::unsupported(F, "no R/G/B or Y channels"));
     }
     let header = meta.headers.get(pick).ok_or_else(|| err("no parts"))?;
-    // The canvas is what decode would open (see `part_canvas`): the display window when
-    // the part's data window lies fully inside it, else the data window.
-    let ls = header.layer_size;
-    let (cw, ch, _, _, _) = part_canvas(header, ls.0, ls.1)?;
-    Ok((cw, ch))
+    let canvas = part_canvas(header)?;
+    Ok((canvas.width, canvas.height))
 }
 
 /// Decode one part of a multi-part file by its index into [`info`]'s list. A file with

@@ -90,3 +90,71 @@ fn native_scanline_import_preserves_hdr_document_and_cancels_without_publication
     assert!(matches!(open(&path, &Interrupt::NONE), Err(photocraft_io::IoError::OutOfMemory(ref message)) if message.contains("decoded image tiles")));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn partial_overscan_exr_opens_on_display_canvas_with_transparent_margin_and_layer_0() {
+    let pixels: Vec<f32> = (1..=48).map(|v| ((v - 1) / 3 + 1) as f32).collect();
+    let image = Image::from_f32(4, 4, ChannelLayout::Rgb, &pixels).unwrap();
+    let mut bytes = photocraft_codecs::encode(&image, Format::OpenExr, &EncodeOptions { exr_compression: ExrCompression::Zip1, ..Default::default() }).unwrap();
+    let patch_box = |buf: &mut [u8], needle: &[u8], x0: i32, y0: i32, x1: i32, y1: i32| {
+        let at = buf.windows(needle.len()).position(|v| v == needle).unwrap() + needle.len();
+        buf[at..at + 4].copy_from_slice(&x0.to_le_bytes());
+        buf[at + 4..at + 8].copy_from_slice(&y0.to_le_bytes());
+        buf[at + 8..at + 12].copy_from_slice(&x1.to_le_bytes());
+        buf[at + 12..at + 16].copy_from_slice(&y1.to_le_bytes());
+    };
+    patch_box(&mut bytes, b"displayWindow\0box2i\0\x10\0\0\0", 0, 0, 3, 3);
+    patch_box(&mut bytes, b"dataWindow\0box2i\0\x10\0\0\0", 2, 2, 5, 5);
+    let mut header_end = 8;
+    while bytes[header_end] != 0 {
+        for _ in 0..2 {
+            while bytes[header_end] != 0 {
+                header_end += 1;
+            }
+            header_end += 1;
+        }
+        let len = i32::from_le_bytes(bytes[header_end..header_end + 4].try_into().unwrap()) as usize;
+        header_end += 4 + len;
+    }
+    header_end += 1;
+    for chunk in 0..4 {
+        let off = u64::from_le_bytes(bytes[header_end + chunk * 8..header_end + chunk * 8 + 8].try_into().unwrap()) as usize;
+        let y = i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) + 2;
+        bytes[off..off + 4].copy_from_slice(&y.to_le_bytes());
+    }
+
+    let path = std::env::temp_dir().join(format!("photocraft-exr-overscan-{}.exr", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+
+    for (label, doc) in [
+        ("whole-file", photocraft_io::import("HDR", &bytes).unwrap().document),
+        ("streaming", open(&path, &Interrupt::NONE).unwrap().document),
+    ] {
+        assert_eq!(doc.size, photocraft_geom::Size::new(4, 4), "{label}: canvas follows display window");
+        let layer = &doc.layers[0];
+        assert_eq!(layer.name, "Layer 0", "{label}: uncovered margin makes it a normal layer");
+        assert!(!layer.locks.transparency, "{label}: transparency unlocked");
+        assert!(!layer.locks.position, "{label}: position unlocked");
+        let LayerContent::Raster(surface) = &layer.content else {
+            panic!("raster layer required");
+        };
+        let canvas = surface.to_interleaved(doc.bounds());
+        let px = |buf: &[u8], x: usize, y: usize, w: usize| -> [f32; 4] {
+            let i = (y * w + x) * 16;
+            [
+                f32::from_ne_bytes(buf[i..i + 4].try_into().unwrap()),
+                f32::from_ne_bytes(buf[i + 4..i + 8].try_into().unwrap()),
+                f32::from_ne_bytes(buf[i + 8..i + 12].try_into().unwrap()),
+                f32::from_ne_bytes(buf[i + 12..i + 16].try_into().unwrap()),
+            ]
+        };
+        assert_eq!(px(&canvas, 0, 0, 4), [0.0, 0.0, 0.0, 0.0], "{label}: margin outside data window is transparent");
+        assert_eq!(px(&canvas, 2, 2, 4), [1.0, 1.0, 1.0, 1.0], "{label}: data window starts at (2,2) with alpha 1");
+        assert_eq!(px(&canvas, 3, 3, 4), [6.0, 6.0, 6.0, 1.0], "{label}: canvas corner matches data (1,1)");
+        if label == "streaming" {
+            let overscan = surface.to_interleaved(photocraft_geom::Rect::from_xywh(4, 4, 1, 1));
+            assert_eq!(px(&overscan, 0, 0, 1), [11.0, 11.0, 11.0, 1.0], "streaming keeps overscan pixels past canvas edge");
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}

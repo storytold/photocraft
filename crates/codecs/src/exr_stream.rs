@@ -90,10 +90,9 @@ fn metadata(r: &mut impl Read, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, Cod
 pub struct Info {
     pub width: u32,
     pub height: u32,
-    /// The canvas the document opens on and where the data window sits on it (the
-    /// whole-file decoder's `part_canvas` rule: the display window when the data window
-    /// lies fully inside it, else the data window). Bands stay in data-window
-    /// coordinates; the document places them at the offset.
+    /// The display-window canvas the document opens on and where the data window sits on
+    /// it (`part_canvas`). Bands stay in data-window coordinates; the document places them
+    /// at the offset.
     pub canvas_width: u32,
     pub canvas_height: u32,
     pub offset_x: i32,
@@ -179,22 +178,19 @@ impl<R: Read + Seek> Decoder<R> {
             .filter(|n| *n <= BLOCK_BYTES)
             .ok_or_else(|| limit("EXR compression block exceeds 64 MiB"))?;
         let output = (w as u64).saturating_mul(rows as u64).saturating_mul(selected.len() as u64 * 4);
-        // The same canvas rule as the whole-file decoder, so a cropped render opens on its
-        // full stage whichever route takes the file (display window only when the data
-        // window lies fully inside it; the offset then places the bands on the stage).
-        let (canvas_w, canvas_h, canvas_x, canvas_y, staged) = crate::codecs::exr::part_canvas(header, w, h)?;
-        let (canvas_width, canvas_height, offset_x, offset_y) = if staged {
-            let ox = i32::try_from(i64::from(header.own_attributes.layer_position.0) - canvas_x).map_err(|_| limit("EXR stage offset overflows i32"))?;
-            let oy = i32::try_from(i64::from(header.own_attributes.layer_position.1) - canvas_y).map_err(|_| limit("EXR stage offset overflows i32"))?;
-            (canvas_w, canvas_h, ox, oy)
-        } else {
-            (w as u32, h as u32, 0, 0)
-        };
+        // The same canvas rule as the whole-file decoder: always open on the display
+        // window, placing bands at the data-window offset relative to the display origin.
+        let canvas = crate::codecs::exr::part_canvas(header)?;
+        let canvas_width = canvas.width;
+        let canvas_height = canvas.height;
+        let offset_x = i32::try_from(i64::from(header.own_attributes.layer_position.0) - canvas.x).map_err(|_| limit("EXR stage offset overflows i32"))?;
+        let offset_y = i32::try_from(i64::from(header.own_attributes.layer_position.1) - canvas.y).map_err(|_| limit("EXR stage offset overflows i32"))?;
         // The whole-file decoder admits both its source and display-window allocations
         // against the default codec limits. Streaming avoids a full source buffer, but the
         // owning document still allocates the canvas, so don't let a tiny data window hide
         // an enormous display canvas (especially in scratch-disk mode).
         let limits = crate::Limits::default();
+        limits.check_bytes(w as u32, h as u32, (selected.len() as u64) * 4)?;
         limits.check_bytes(canvas_width, canvas_height, 16)?;
         let info = Info {
             width: w as u32,
@@ -204,7 +200,7 @@ impl<R: Read + Seek> Decoder<R> {
             offset_x,
             offset_y,
             gray,
-            has_alpha,
+            has_alpha: has_alpha || canvas.has_margin,
             all_half,
             blocks: expected,
             working_bytes: (raw_limit as u64).saturating_mul(8).saturating_add(output.saturating_mul(2)).saturating_add(1 << 20),
@@ -292,7 +288,7 @@ impl<R: Read + Seek> Decoder<R> {
         let mut data = Vec::new();
         data.try_reserve_exact(count).map_err(|_| limit("EXR output allocation"))?;
         data.resize(count, 0);
-        if !self.info.has_alpha {
+        if !self.channels.contains(&Some(nc - 1)) {
             for pixel in data.chunks_exact_mut(nc * 4) {
                 pixel.get_mut((nc - 1) * 4..).ok_or_else(|| invalid("alpha sample"))?.copy_from_slice(&1_f32.to_le_bytes());
             }

@@ -36,31 +36,37 @@ fn data_window_is_placed_on_negative_origin_display_stage() {
     let bytes = exr(IntegerBounds::new((-2, 0), (4, 4)), (-1, 1), (2, 2), vec![1.0, 2.0, 3.0, 4.0]);
     let image = decode(&bytes).expect("decode positioned EXR");
     assert_eq!(image.dimensions(), (4, 4));
-    assert_eq!(image.layout(), ChannelLayout::Rgb);
+    assert_eq!(image.layout(), ChannelLayout::Rgba);
     assert_eq!(image.get(0, 0, 0), 0.0);
+    assert_eq!(image.get(0, 0, 3), 0.0, "uncovered margin must be transparent");
     assert_eq!(image.get(1, 1, 0), 1.0);
+    assert_eq!(image.get(1, 1, 3), 1.0, "data-window pixels must be opaque");
     assert_eq!(image.get(2, 1, 0), 2.0);
     assert_eq!(image.get(1, 2, 0), 3.0);
     assert_eq!(image.get(2, 2, 0), 4.0);
     assert!(image.warnings.iter().any(|w| matches!(w, photocraft_codecs::DecodeWarning::DisplayWindowStage { stage: (4, 4), origin: (1, 1) })));
     let channels = decode_exr_channels(&bytes, 0, &["R"], &DecodeOptions::default()).expect("decode named channel on stage");
     assert_eq!(channels.dimensions(), (4, 4));
+    assert_eq!(channels.layout(), ChannelLayout::GrayA);
     assert_eq!(channels.get(1, 1, 0), 1.0);
+    assert_eq!(channels.get(1, 1, 1), 1.0);
     assert_eq!(channels.get(0, 0, 0), 0.0);
+    assert_eq!(channels.get(0, 0, 1), 0.0);
 }
 
 #[test]
-fn a_part_larger_than_the_display_window_keeps_its_data_window() {
+fn overscan_data_window_clips_to_the_display_window() {
     // Source data begins at (-2, -1), 4×3, while the display stage is (0, 0)..(2, 2): the
-    // data window exceeds the stage, so it stays its own canvas (multi-part files size the
-    // shared display window from their first layer, #5866) — no staging, no clipping.
+    // data window covers the entire display window, so the canvas is 2×2 RGB with no margin.
     let values = (0..12).map(|v| v as f32 + 1.0).collect();
     let bytes = exr(IntegerBounds::new((0, 0), (2, 2)), (-2, -1), (4, 3), values);
     let image = decode(&bytes).expect("decode oversized-data EXR");
-    assert_eq!(image.dimensions(), (4, 3));
-    assert_eq!(image.get(0, 0, 0), 1.0);
-    assert_eq!(image.get(3, 2, 0), 12.0);
-    assert!(image.warnings.is_empty(), "a part the stage cannot hold does not claim one");
+    assert_eq!(image.dimensions(), (2, 2));
+    assert_eq!(image.layout(), ChannelLayout::Rgb);
+    assert_eq!(image.get(0, 0, 0), 7.0);
+    assert_eq!(image.get(1, 0, 0), 8.0);
+    assert_eq!(image.get(0, 1, 0), 11.0);
+    assert_eq!(image.get(1, 1, 0), 12.0);
 }
 
 /// A data window that fits the stage is placed on it: cropped renders open on their full
@@ -72,65 +78,106 @@ fn overlapping_data_within_the_display_window_is_staged() {
     let bytes = exr(IntegerBounds::new((0, 0), (4, 4)), (1, 1), (2, 2), values);
     let image = decode(&bytes).expect("decode staged EXR");
     assert_eq!(image.dimensions(), (4, 4));
+    assert_eq!(image.layout(), ChannelLayout::Rgba);
     assert_eq!(image.get(1, 1, 0), 9.0);
+    assert_eq!(image.get(1, 1, 3), 1.0);
     assert_eq!(image.get(2, 1, 0), 8.0);
     assert_eq!(image.get(1, 2, 0), 7.0);
     assert_eq!(image.get(2, 2, 0), 6.0);
     assert_eq!(image.get(0, 0, 0), 0.0, "outside the data window the stage is default");
+    assert_eq!(image.get(0, 0, 3), 0.0, "outside the data window alpha is zero");
     assert_eq!(image.get(3, 3, 0), 0.0);
+    assert_eq!(image.get(3, 3, 3), 0.0);
     assert!(image.warnings.iter().any(|w| matches!(w, photocraft_codecs::DecodeWarning::DisplayWindowStage { .. })));
 }
 
-/// A data window not fully inside the display window keeps the data window as its canvas:
-/// a window entirely disjoint from the stage (or shifted past its edge) would lose texels
-/// to clipping, so nothing is staged and every sample stays visible. Flat and deep EXRs
-/// follow the same rule (`deep_exr` stages only position-contained windows).
+/// A disjoint data window opens on the display window as a fully transparent canvas.
 #[test]
-fn disjoint_data_window_keeps_its_data_window() {
+fn disjoint_data_window_opens_empty_transparent_display_canvas() {
     let values = vec![1.0f32, 2.0, 3.0, 4.0];
     // Right of the stage: data at (10, 10), 2×2, display 6×4 at the origin.
     let bytes = exr(IntegerBounds::new((0, 0), (6, 4)), (10, 10), (2, 2), values.clone());
     let image = decode(&bytes).expect("disjoint right");
-    assert_eq!(image.dimensions(), (2, 2));
-    assert_eq!(image.get(0, 0, 0), 1.0);
-    assert_eq!(image.get(1, 1, 0), 4.0);
-    assert!(image.warnings.is_empty(), "nothing is claimed for a stage the data does not lie in");
+    assert_eq!(image.dimensions(), (6, 4));
+    assert_eq!(image.layout(), ChannelLayout::Rgba);
+    assert_eq!(image.get(0, 0, 0), 0.0);
+    assert_eq!(image.get(0, 0, 3), 0.0);
+    assert_eq!(image.get(5, 3, 3), 0.0);
     // Below-left of the stage: data at (-9, -9), 2×2.
     let bytes = exr(IntegerBounds::new((0, 0), (6, 4)), (-9, -9), (2, 2), values);
     let image = decode(&bytes).expect("disjoint below-left");
-    assert_eq!(image.dimensions(), (2, 2));
-    assert_eq!(image.get(1, 1, 0), 4.0);
+    assert_eq!(image.dimensions(), (6, 4));
+    assert_eq!(image.layout(), ChannelLayout::Rgba);
+    assert_eq!(image.get(0, 0, 3), 0.0);
 }
 
-/// The fit rule counts positions, not just sizes: a same-sized data window shifted by one
-/// is not contained, and staging it would drop the samples outside the stage (#6271's
-/// review: 3 of 4 pixels). It keeps its data window with nothing lost.
+/// A data window running past the display window still opens on the display-window canvas
+/// with transparent margins (display 4×4 at (0,0), data 4×4 at (2,2)).
 #[test]
-fn a_data_window_shifted_past_the_stage_edge_loses_no_pixels() {
-    let values = vec![9.0f32, 8.0, 7.0, 6.0];
-    let bytes = exr(IntegerBounds::new((0, 0), (2, 2)), (1, 1), (2, 2), values);
-    let image = decode(&bytes).expect("shifted data window decodes");
-    assert_eq!(image.dimensions(), (2, 2));
-    assert_eq!(image.get(0, 0, 0), 9.0);
-    assert_eq!(image.get(1, 0, 0), 8.0);
-    assert_eq!(image.get(0, 1, 0), 7.0);
-    assert_eq!(image.get(1, 1, 0), 6.0);
-    assert!(image.warnings.is_empty(), "no staging is claimed, so no stage warning");
+fn partial_overscan_data_window_stages_on_display_canvas_with_transparent_margin() {
+    let values: Vec<f32> = (1..=16).map(|v| v as f32).collect();
+    let bytes = exr(IntegerBounds::new((0, 0), (4, 4)), (2, 2), (4, 4), values);
+    let image = decode(&bytes).expect("partial overscan decodes");
+    assert_eq!(image.dimensions(), (4, 4));
+    assert_eq!(image.layout(), ChannelLayout::Rgba);
+    assert_eq!(image.get(0, 0, 0), 0.0);
+    assert_eq!(image.get(0, 0, 3), 0.0, "margin outside data window has alpha 0");
+    assert_eq!(image.get(1, 2, 3), 0.0);
+    assert_eq!(image.get(2, 2, 0), 1.0);
+    assert_eq!(image.get(2, 2, 3), 1.0, "inside data window alpha is 1");
+    assert_eq!(image.get(3, 2, 0), 2.0);
+    assert_eq!(image.get(2, 3, 0), 5.0);
+    assert_eq!(image.get(3, 3, 0), 6.0);
+    assert_eq!(image.get(3, 3, 3), 1.0);
+
+    let channels = decode_exr_channels(&bytes, 0, &["R"], &DecodeOptions::default()).expect("named channel partial overscan");
+    assert_eq!(channels.dimensions(), (4, 4));
+    assert_eq!(channels.layout(), ChannelLayout::GrayA);
+    assert_eq!(channels.get(0, 0, 1), 0.0);
+    assert_eq!(channels.get(2, 2, 0), 1.0);
+    assert_eq!(channels.get(2, 2, 1), 1.0);
+
+    // Also verify the F16 path stages RGB without alpha onto Rgba F16 with opaque/transparent alpha.
+    let f16_pixels: Vec<half::f16> = (1..=16).map(|v| half::f16::from_f32(v as f32)).collect();
+    let f16_layer = Layer::new(
+        (4, 4),
+        LayerAttributes::named("beauty").with_position((2, 2).into()),
+        Encoding { compression: Compression::Uncompressed, blocks: Blocks::ScanLines, line_order: LineOrder::Increasing },
+        AnyChannels::sort(
+            vec![
+                AnyChannel::new("R", FlatSamples::F16(f16_pixels.clone())),
+                AnyChannel::new("G", FlatSamples::F16(f16_pixels.clone())),
+                AnyChannel::new("B", FlatSamples::F16(f16_pixels)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    );
+    let f16_image = Image::from_layers(ImageAttributes::new(IntegerBounds::new((0, 0), (4, 4))), vec![f16_layer]);
+    let mut f16_bytes = std::io::Cursor::new(Vec::new());
+    f16_image.write().to_buffered(&mut f16_bytes).expect("synthetic F16 EXR writes");
+    let decoded_f16 = decode(&f16_bytes.into_inner()).expect("decode F16 partial overscan");
+    assert_eq!(decoded_f16.dimensions(), (4, 4));
+    assert_eq!(decoded_f16.layout(), ChannelLayout::Rgba);
+    assert_eq!(decoded_f16.sample_type(), photocraft_codecs::SampleType::F16);
+    assert_eq!(decoded_f16.get(0, 0, 3), 0.0);
+    assert_eq!(decoded_f16.get(2, 2, 0), 1.0);
+    assert_eq!(decoded_f16.get(2, 2, 3), 1.0);
 }
 
 /// The named-channel path (`decode_exr_channels`) picks the same canvas as `decode` and
-/// `decode_exr_part`: a part the stage cannot hold stays on its data window there too
-/// (#6271's review: the part layer and the group layer differed in size).
+/// `decode_exr_part`.
 #[test]
 fn named_channels_pick_the_same_canvas_as_the_whole_file_decode() {
     let values = (0..12).map(|v| v as f32 + 1.0).collect();
     let bytes = exr(IntegerBounds::new((0, 0), (2, 2)), (-2, -1), (4, 3), values);
     let image = decode(&bytes).expect("whole-file decode");
-    assert_eq!(image.dimensions(), (4, 3));
+    assert_eq!(image.dimensions(), (2, 2));
     let channels = decode_exr_channels(&bytes, 0, &["R"], &DecodeOptions::default()).expect("named channel decode");
-    assert_eq!(channels.dimensions(), (4, 3), "the named-channel path keeps the data window too");
-    assert_eq!(channels.get(0, 0, 0), 1.0);
-    assert_eq!(channels.get(3, 2, 0), 12.0);
+    assert_eq!(channels.dimensions(), (2, 2), "the named-channel path matches the display canvas too");
+    assert_eq!(channels.layout(), ChannelLayout::Gray);
+    assert_eq!(channels.get(0, 0, 0), 7.0);
+    assert_eq!(channels.get(1, 1, 0), 12.0);
 }
 
 #[test]
