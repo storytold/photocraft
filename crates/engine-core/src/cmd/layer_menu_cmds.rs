@@ -92,7 +92,12 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 fn has_content_options(s: &Session) -> Enabled {
     let l = active_layer(s)?;
     match l.content {
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Text(_) | LayerContent::Smart(_) | LayerContent::Shape(_) => Ok(()),
+        LayerContent::Adjustment(_)
+        | LayerContent::Fill(_)
+        | LayerContent::Text(_)
+        | LayerContent::Smart(_)
+        | LayerContent::Shape(_)
+        | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
@@ -937,6 +942,11 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(other("the layer has no layer effects"));
         }
         let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas)).inflate(256);
+        // Each effect is rendered over the whole area (an RGBA f32 buffer) and turned into the
+        // document's samples at once: refused before anything is rendered when that is past the
+        // dense budget (#25484), as the other render callers are.
+        let bytes_per_px = 16 + 4 * fmt.channels() as u64;
+        crate::allocation::check_dense(area, bytes_per_px, "Layer Style › Create Layer")?;
         let light = doc.global_light;
         let mut below = Vec::new();
         let mut above = Vec::new();
@@ -968,7 +978,10 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             let buf = photocraft_compose::render(&tmp, area);
             let mut surf = Surface::new(fmt);
             let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
-            surf.write_region(area, &data);
+            // The buffer's own rect: the renderer gives an empty one past its cap.
+            if !buf.rect.is_empty() {
+                surf.write_region(buf.rect, &data);
+            }
             surf.prune();
             let mut nl = Layer::new(format!("{}'s {}", l.name, e.label()), LayerContent::Raster(surf));
             nl.blend = blend;
@@ -1015,6 +1028,8 @@ fn content_options(s: &mut Session, _: &Value) -> Result<Value> {
         LayerContent::Text(_) => "text".into(),
         LayerContent::Smart(_) => "smartObject".into(),
         LayerContent::Shape(_) => "shape".into(),
+        // The filter's dialog on the layer's parameters (`layer.setFilterLayer`).
+        LayerContent::Filter(f) => format!("filter:{}", f.command),
         other => {
             return Err(EngineError::Other(format!("{} layers have no content options", other.kind_name())));
         }

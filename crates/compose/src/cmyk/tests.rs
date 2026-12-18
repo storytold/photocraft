@@ -1586,6 +1586,7 @@ fn make_effect(f: &FxSpec) -> Effect {
             position: [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center][usize::from(*position) % 3],
             paint: paint(color, gradient),
             overprint: false,
+            fill: Default::default(),
         }),
         FxSpec::Overlay { color, blend, opacity } => Effect::ColorOverlay { common: FxCommon::new(*blend, *opacity), color: ink_color(*color) },
         FxSpec::GradientOverlay { from, to, blend, opacity } => Effect::GradientOverlay {
@@ -1753,6 +1754,7 @@ fn overlays_and_strokes_paint_exact_inks() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(ink_color([0.0, 1.0, 0.0, 0.0])),
         overprint: false,
+        fill: Default::default(),
     }));
     d.layers.push(l);
     let got = render_cmyk(&d, d.bounds()).unwrap_or_else(|| panic!("supported"));

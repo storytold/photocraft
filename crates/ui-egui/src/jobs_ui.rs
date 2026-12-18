@@ -495,7 +495,8 @@ fn start_save_typed(
             message: format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label),
         });
     }
-    crate::app::ensure_memory_to_save(&st.doc, &path).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
+    crate::app::ensure_memory_to_save(&st.doc, &path, &settings)
+        .map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
     let name = crate::file_open::display_name(&path);
     // One writer per file: an older snapshot must not land after a newer one.
     if app.jobs.saves.iter().any(|s| s.path == path) {
@@ -587,6 +588,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Failed(err) => {
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
+            crate::dialogs::save_all::failed(app, save.doc, &err);
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
         }
         JobOutcome::Cancelled => {

@@ -700,6 +700,42 @@ enum SpotType {
     ProximityMatch,
 }
 
+/// When the intact pixels around a dab form an exact tile, copying that tile in phase avoids
+/// importing unrelated patches from the wider sampling window. Require a whole repeat on every
+/// side and agreement throughout the visible part, including the corners inside the dab's box.
+fn repeating_patch(img: &Region, hole: &[bool], bounds: Rect, fmt: &PixelFormat) -> Option<Vec<f32>> {
+    // Infer a possible period from each outer edge. A solid edge alone gives no texture evidence.
+    fn period<'a>(len: i32, limit: i32, pixel: impl Fn(i32) -> &'a [f32]) -> Option<i32> {
+        (1..=limit).find(|&p| (p..len).all(|i| pixel(i) == pixel(i - p))).filter(|&p| p > 1)
+    }
+
+    let margin = i32::try_from(bounds.width().min(bounds.height()) / 2).ok()?;
+    let area = bounds.inflate(margin);
+    if area.width().max(area.height()) as usize > CompleteParams::default().refine_extent || !img.rect.contains_rect(&area) {
+        return None;
+    }
+    let dx = period(area.width() as i32, margin, |i| img.px(area.x0 + i, area.y0))?;
+    let dy = period(area.height() as i32, margin, |i| img.px(area.x0, area.y0 + i))?;
+    let tile = |x, y| img.px(area.x0 + (x - area.x0) % dx, area.y0 + (y - area.y0) % dy);
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let px = img.px(x, y);
+            if !px.iter().all(|v| v.is_finite()) || (fmt.alpha && px.last() != Some(&1.0)) || (!hole[img.index(x, y)] && px != tile(x, y)) {
+                return None;
+            }
+        }
+    }
+    let mut filled = img.clone();
+    for y in bounds.y0..bounds.y1 {
+        for x in bounds.x0..bounds.x1 {
+            if hole[img.index(x, y)] {
+                filled.px_mut(x, y).copy_from_slice(tile(x, y));
+            }
+        }
+    }
+    Some(filled.data)
+}
+
 /// Fill the stroke area with no source, then gradient-domain blend it into its surroundings. With
 /// `all` (Sample All Layers) it heals what is visible, so it works on an empty layer above the image.
 ///
@@ -738,6 +774,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
     let filled = match kind {
+        SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
         SpotType::ContentAware => content_aware(&img.data),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
@@ -785,6 +822,10 @@ mod heal_indexed_tests;
 #[cfg(test)]
 #[path = "spot_healing_indexed_tests.rs"]
 mod spot_healing_indexed_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_texture_tests.rs"]
+mod spot_healing_texture_tests;
 
 #[cfg(test)]
 #[path = "history_brush_dissolve_tests.rs"]

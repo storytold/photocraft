@@ -331,6 +331,26 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"inserted": r.0, "dropped": r.1}))
 }
 
+fn has_point_or_box_text(s: &Session) -> std::result::Result<(), String> {
+    match active_text(s)?.shape {
+        TextShape::Point | TextShape::Box { .. } => Ok(()),
+        TextShape::Path { .. } | TextShape::Area { .. } => Err("release the type layer from its path first".into()),
+    }
+}
+
+/// Point text to paragraph text and paragraph text to point text, so one key does both (#11645).
+fn toggle_point_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    match d.doc.layer(id).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) if t.shape == TextShape::Point => to_paragraph(s, p),
+        Some(LayerContent::Text(t)) if matches!(t.shape, TextShape::Box { .. }) => to_point(s, p),
+        Some(LayerContent::Text(_)) => Err(EngineError::Other("release the type layer from its path first".into())),
+        None => Err(EngineError::NoLayer(id)),
+        Some(_) => Err(EngineError::Other("the layer is not a type layer".into())),
+    }
+}
+
 // ---------- outlines → paths ----------
 
 fn signed_area(knots: &[Knot]) -> f64 {
@@ -532,7 +552,7 @@ fn attach_to_path(s: &mut Session, p: &Value) -> Result<Value> {
                 photocraft_text::warp::arc_length_at(&path, flip, q.x, q.y).ok_or_else(|| bad("the path has no length"))? as f32
             }
         };
-        t.shape = TextShape::Path { path, start, end: None, flip };
+        t.shape = TextShape::Path { path, start, end: None, flip, lower_half: false };
         Ok(start)
     })?;
     Ok(json!({"layer": id.0, "start": start, "flip": flip}))
@@ -559,8 +579,8 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
     if matches!(t.shape, TextShape::Area { .. }) {
         return set_area_path(t, edited);
     }
-    let TextShape::Path { start, end, flip, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
-    let (start, end, flip) = (*start, *end, *flip);
+    let TextShape::Path { start, end, flip, lower_half, .. } = &t.shape else { return Err(EngineError::Other("the type layer is not on a path".into())) };
+    let (start, end, flip, lower_half) = (*start, *end, *flip, *lower_half);
     let [sub] = edited.subpaths.as_slice() else { return Err(EngineError::Other("type on a path follows one path".into())) };
     if sub.knots.len() < 2 {
         return Err(EngineError::Other("type on a path needs a path of two or more points".into()));
@@ -575,7 +595,7 @@ pub fn set_type_path(t: &mut TextLayer, edited: &Path) -> Result<()> {
     if !knots.iter().all(|k| [k.anchor, k.in_ctrl, k.out_ctrl].iter().all(|q| q.x.is_finite() && q.y.is_finite())) {
         return Err(EngineError::Other("the path cannot be mapped into the type layer".into()));
     }
-    t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip };
+    t.shape = TextShape::Path { path: Subpath { closed: sub.closed, knots, op: sub.op }, start, end, flip, lower_half };
     Ok(())
 }
 
@@ -644,6 +664,7 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .transpose()?;
     let flip = p.get("flip").map(|v| v.as_bool().ok_or_else(|| bad("flip must be a boolean"))).transpose()?;
+    let lower_half = p.get("lowerHalf").map(|v| v.as_bool().ok_or_else(|| bad("lowerHalf must be a boolean"))).transpose()?;
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let locks = doc.effective_locks(id);
@@ -651,7 +672,8 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the type layer's position is locked".into()));
     }
     with_text(s, p, "Set Path Placement", |t, _| {
-        let TextShape::Path { path, start: current_start, end: current_end, flip: current_flip } = &mut t.shape else {
+        let vertical = t.orientation == photocraft_doc::text::Orientation::Vertical;
+        let TextShape::Path { path, start: current_start, end: current_end, flip: current_flip, lower_half: current_lower_half } = &mut t.shape else {
             return Err(EngineError::Other("the type layer is not path text".into()));
         };
         let mut new_end = end.unwrap_or(*current_end);
@@ -704,7 +726,18 @@ fn set_path_placement(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(flip) = flip {
             *current_flip = flip;
         }
-        Ok(json!({"start": *current_start, "end": *current_end, "flip": *current_flip}))
+        if let Some(lower_half) = lower_half {
+            *current_lower_half = lower_half;
+        }
+        let mut result = json!({"start": *current_start, "end": *current_end, "flip": *current_flip, "lowerHalf": *current_lower_half});
+        // Kept in the layer, but the lines after the first stay on the first line's run until the type is horizontal
+        // and the path closed.
+        if *current_lower_half && vertical {
+            result["note"] = json!("lowerHalf is saved but has no effect on vertical type");
+        } else if *current_lower_half && !path.closed {
+            result["note"] = json!("lowerHalf is saved but has no effect on an open path");
+        }
+        Ok(result)
     })
 }
 
@@ -1405,7 +1438,7 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
 }
 
 /// The runs of `t` whose font the font database cannot supply, as `(start, end)` character offsets (the unit
-/// `type.edit`'s `runs` take), in text order.
+/// `type.edit`'s `runs` take), in text order. Empty text with a missing font gives `(0, 0)`.
 pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
@@ -1413,7 +1446,9 @@ pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
     let (mut byte, mut chars) = (0usize, 0usize);
     for r in t.char_runs() {
         let count = t.text.get(byte..byte + r.len).map_or(0, |run| run.chars().count());
-        if count > 0 && style_font_missing(&mut engine.fonts, &r.style) {
+        // Empty text still has one zero-length run carrying the family: it is the layer's missing font, and
+        // `type.edit` restyles it with the range `(0, 0)`.
+        if (count > 0 || t.text.is_empty()) && style_font_missing(&mut engine.fonts, &r.style) {
             out.push((chars, chars + count));
         }
         byte += r.len;
@@ -1765,6 +1800,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.rasterizeTypeLayer", "Rasterize Type Layer", &["Type"], LP, has_text, |s, p| s.execute("type.rasterize", p.clone())),
         spec!("type.convertToParagraphText", "Convert to Paragraph Text", &["Type"], LP, has_point_text, to_paragraph),
         spec!("type.convertToPointText", "Convert to Point Text", &["Type"], LP, has_box_text, to_point),
+        spec!("type.togglePointParagraph", "Toggle Point/Paragraph Text", &[], LP, has_point_or_box_text, toggle_point_paragraph),
         spec!(
             "type.warpText",
             "Warp Text…",
@@ -1785,7 +1821,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.setPathPlacement",
             "Set Path Placement",
             &[],
-            r##"{"layer":id? (default active Type layer),"start":finite f32 arc-length pixels?,"end":finite f32 arc-length pixels|null?,"flip":bool?}. Updates existing path text; omitted values are preserved. Offsets are text-space pixels in the current travel direction. end:null clears the limit and restores legacy placement; an explicit end must be at least start. Position-locked and fully locked layers are rejected."##,
+            r##"{"layer":id? (default active Type layer),"start":finite f32 arc-length pixels?,"end":finite f32 arc-length pixels|null?,"flip":bool?,"lowerHalf":bool? (on a closed path of horizontal type, the lines after the first run upright along the half opposite the start; the result carries a note when it is set on vertical type or an open path, where it has no effect)}. Updates existing path text; omitted values are preserved. Offsets are text-space pixels in the current travel direction. end:null clears the limit and restores legacy placement; an explicit end must be at least start. Position-locked and fully locked layers are rejected."##,
             is_path_placement_text,
             set_path_placement
         ),

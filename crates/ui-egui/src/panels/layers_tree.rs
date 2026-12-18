@@ -396,7 +396,8 @@ impl LayerTree for PhotoLayers {
             match &l.content {
                 LayerContent::Raster(_) => LayerKind::Pixel,
                 LayerContent::Group(_) => LayerKind::Group,
-                LayerContent::Adjustment(_) => LayerKind::Adjustment,
+                // A filter layer works on what is beneath it, as an adjustment layer does.
+                LayerContent::Adjustment(_) | LayerContent::Filter(_) => LayerKind::Adjustment,
                 LayerContent::Fill(_) => LayerKind::Fill,
                 LayerContent::Text(_) => LayerKind::Text,
                 LayerContent::Shape(_) => LayerKind::Shape,
@@ -463,7 +464,7 @@ impl LayerTree for PhotoLayers {
         }
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
-            info.icon = adjustment_kind(adj).map(AdjustmentKind::icon);
+            info.icon = adjustment_icon(adj);
         }
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
@@ -473,9 +474,11 @@ impl LayerTree for PhotoLayers {
             info.masks.push(MaskInfo::new(LayerPart::VectorMask, m.enabled, m.linked));
         }
         info.has_effects = !l.effects.items.is_empty();
+        // The missing font's warning sits on the thumbnail, not at the row's end (#20410); with No Thumbnails there is
+        // no thumbnail to carry it, so the row-end warning stays the visible sign there.
         info.warning = crate::layer_row_ui::unsupported_key(l)
             .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
-            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
+            .or_else(|| (self.no_thumbnails && self.missing_fonts.contains(id)).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }
@@ -634,13 +637,12 @@ impl LayerTree for PhotoLayers {
             const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
             let mut adjustments: Vec<Entry<String>> = photocraft_engine::command_specs()
                 .iter()
+                // The Adjustments panel's kinds: a RAW Develop layer is made by command only until the RAW Develop
+                // window edits it (#1755).
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let entry = Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string());
-                    Some(match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
-                        Some(kind) => entry.icon(IconSpec::svg(kind.icon())),
-                        None => entry,
-                    })
+                    let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?;
+                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
                 })
                 .collect();
             adjustments.push(Entry::separator());
@@ -1210,8 +1212,17 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
-/// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
-/// imported, which keeps the generic glyph.
+/// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, a camera for RAW Develop (#1755), which the
+/// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
+fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
+    match adj {
+        Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
+        _ => adjustment_kind(adj).map(AdjustmentKind::icon),
+    }
+}
+
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
+/// Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1230,7 +1241,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::Unsupported { .. } => return None,
+        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

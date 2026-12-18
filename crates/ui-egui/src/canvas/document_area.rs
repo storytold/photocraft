@@ -282,7 +282,9 @@ pub(crate) fn single_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
 /// show the same page twice. The full-screen modes are the exception: with every document floating they show the
 /// active one here, without its window ([`single_canvas_document`]).
 fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
-    if !ui.is_sizing_pass() {
+    // A pass that will be discarded lays the area out where it will not show (the toolbar changed its columns to fit
+    // the window, #13426): windows waiting for their first place take it from the pass that shows.
+    if !ui.is_sizing_pass() && !ui.ctx().will_discard() {
         crate::view_cmds::document_area_laid_out(app, rect);
     }
     // A tab click switches documents before any canvas is drawn this pass.

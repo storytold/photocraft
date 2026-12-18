@@ -280,6 +280,40 @@ pub(crate) fn missing_effect_pattern(s: &Session, fx: &photocraft_doc::Effect, c
     Some(format!("no pattern \"{shown}\" (id \"{id}\"; see pattern.list)"))
 }
 
+/// Whether stroke `params` name the pattern to paint with: `"pattern"` with the Pattern Fill Type,
+/// the only one that reads it.
+pub(crate) fn names_stroke_pattern(params: &Value) -> bool {
+    params.get("fillType").and_then(Value::as_str) == Some("pattern") && params.get("pattern").is_some_and(Value::is_string)
+}
+
+/// Resolves the pattern of a pattern stroke into a real pattern (#16766) when its `params` name one
+/// ([`names_stroke_pattern`]), or when the stroke has none yet (a stroke just switched to Pattern: the Patterns
+/// panel's selected pattern, else the first library pattern, as [`resolve`] picks for an empty key).
+/// Returns the stroke with the pattern's name and id filled in, plus the pattern to copy into the
+/// document. Any other effect, and a stroke that keeps the pattern it had (an imported one
+/// included), comes back as it is.
+pub fn resolve_stroke_pattern(s: &Session, fx: photocraft_doc::Effect, params: &Value) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
+    use photocraft_doc::{Effect, FxPaint};
+    const CMD: &str = "layer.layerStyle.stroke";
+    let mut stroke = match fx {
+        Effect::Stroke(stroke) => stroke,
+        other => return Ok((other, None)),
+    };
+    let asked = names_stroke_pattern(params);
+    let key = match &stroke.paint {
+        FxPaint::Pattern { name, id, .. } if asked || (name.is_empty() && id.is_empty()) => Some(if id.is_empty() { name.clone() } else { id.clone() }),
+        _ => None,
+    };
+    let Some(key) = key else { return Ok((Effect::Stroke(stroke), None)) };
+    let pat = resolve_or_named(s, &key, &Value::Null).map_err(|e| bad(CMD, e))?;
+    let pat = paintable(CMD, pat)?;
+    if let FxPaint::Pattern { name, id, .. } = &mut stroke.paint {
+        *name = pat.name.clone();
+        *id = pat.id.clone();
+    }
+    Ok((Effect::Stroke(stroke), Some(pat)))
+}
+
 fn info(p: &Pattern, size: (u32, u32), in_doc: bool, in_library: bool) -> Value {
     let f = p.surface.format();
     json!({

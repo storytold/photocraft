@@ -29,6 +29,7 @@ pub(crate) use begin::video_layer_to_convert;
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 mod commit;
 mod draw;
+pub(crate) use draw::committed_columns;
 mod options_bar;
 mod preview;
 mod sharp_type;
@@ -137,6 +138,10 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
+    /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
+    /// (#4560) is `styled` with texels that still hold the adjustments over it.
+    bare: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -196,6 +201,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            bare: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,
@@ -346,6 +352,10 @@ struct OtherTexels {
     texture: PreviewTextures,
     /// The document area `texture` covers when it is more than the frame ([`OpenPreview::texture_rect`]).
     texture_rect: Option<photocraft_geom::Rect>,
+    /// The pair is a stored smart-object warp's: the source without the warp and the render with
+    /// it (`preview_without_smart_warp` in begin.rs). Texels kept for an ordinary Warp (an unlinked
+    /// mask applied, a type layer read again) are not an unwarped source for the stored warp.
+    stored_warp: bool,
 }
 
 /// Swaps the session's texels with the other mode's, when there are any: the stored warp's edit

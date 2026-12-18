@@ -87,6 +87,8 @@ pub(crate) fn install(
     // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
     // otherwise keep one per context until it can spawn no more threads.
     let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    #[cfg(all(test, target_os = "linux"))]
+    let watching = system.watching();
     let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
@@ -102,6 +104,8 @@ pub(crate) fn install(
     crate::icons::register();
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
+            #[cfg(all(test, target_os = "linux"))]
+            watcher_test::record(watching);
             pen.keep_on(ctx);
             #[cfg(test)]
             crate::testing::announce_modifiers(ctx);
@@ -349,8 +353,7 @@ impl Default for Framework {
     }
 }
 
-fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>) -> Host {
-    let i18n = i18n::framework_i18n();
+fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>, i18n: &Arc<craft::i18n::I18n>) -> Host {
     let mut builder = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") })
         .i18n(Arc::clone(i18n))
         .settings(Arc::clone(sections) as Arc<dyn SectionStore>)
@@ -378,7 +381,7 @@ impl Framework {
         Framework {
             #[cfg(test)]
             test_body: None,
-            host: Arc::new(build_host(&sections, lang, files.as_ref())),
+            host: Arc::new(build_host(&sections, lang, files.as_ref(), i18n::framework_i18n())),
             sections,
             lang,
             dialogs: DialogHost::new(),
@@ -440,7 +443,7 @@ impl Framework {
         let lang = i18n::current().code();
         if lang != self.lang {
             self.lang = lang;
-            self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
+            self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
@@ -985,6 +988,26 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
 }
 
 #[cfg(test)]
+impl PhotocraftApp {
+    /// Keeps numeric UI fixtures in English with an isolated number region and the app's catalogs.
+    pub(crate) fn use_en_us_number_region(&mut self) {
+        self.session.prefs.edit(|prefs| prefs.interface.language = "en".into());
+        let framework = &mut self.framework;
+        framework.lang = "en";
+        static I18N: std::sync::OnceLock<Arc<craft::i18n::I18n>> = std::sync::OnceLock::new();
+        let i18n = Arc::clone(I18N.get_or_init(|| Arc::new(crate::i18n::framework_i18n_in_number_region("en-US"))));
+        framework.host = Arc::new(build_host(&framework.sections, framework.lang, framework.files.as_ref(), &i18n));
+    }
+
+    /// Gives a raw UI harness the same host-backed number format a full app frame receives.
+    pub(crate) fn use_en_us_number_region_in_raw_ui(&mut self) {
+        self.use_en_us_number_region();
+        let input = FrameInput::new(RootEnv::default()).host(Arc::clone(self.framework.host()));
+        craft::ui::runtime::frame::set_input(self.ctx(), input);
+    }
+}
+
+#[cfg(test)]
 impl Framework {
     /// Gives the framework a host that writes numbers the way the region `tag` (`de-DE`) does, from catalogs of its
     /// own: the shared ones keep the system region, so other tests running at the same time are not affected.
@@ -1115,5 +1138,38 @@ mod tests {
     #[test]
     fn the_root_carries_the_size_overrides() {
         assert_eq!(*super::base_root().sizes, craft::theme::AppSizes::parse(super::SIZES).unwrap());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod watcher_test {
+    use super::*;
+    use craft::window::policy::{Desktop as DesktopInfo, DesktopKind, Frame};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static READINGS: RefCell<Option<Vec<bool>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn record(watching: bool) {
+        READINGS.with_borrow_mut(|readings| {
+            if let Some(values) = readings.as_mut() {
+                values.push(watching);
+            }
+        });
+    }
+
+    #[test]
+    fn headless_contexts_start_no_appearance_watcher() {
+        READINGS.with_borrow_mut(|readings| *readings = Some(Vec::new()));
+        for _ in 0..3 {
+            let ctx = egui::Context::default();
+            PhotocraftApp::setup_context(&ctx, Default::default());
+        }
+        let desktop = DesktopInfo { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let ctx = egui::Context::default();
+        PhotocraftApp::setup_window(&ctx, crate::theme::AppTheme::pro(), Decision { frame: Frame::Native, overridden: None, desktop }, None);
+        let readings = READINGS.with_borrow_mut(|readings| readings.take().unwrap());
+        assert_eq!(readings, [false, false, false, true], "only the window should watch appearance");
     }
 }
