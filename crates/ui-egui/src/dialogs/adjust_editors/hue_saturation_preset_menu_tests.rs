@@ -274,3 +274,21 @@ fn a_script_switching_colorize_swaps_the_sets_as_the_box_does() {
     dialog_set(&mut h, id, "colorize", json!(true));
     assert_eq!(shown(&h), parsed(&two_sets(true)), "on again shows the Colorize values");
 }
+
+#[test]
+fn a_script_turning_colorize_on_carries_a_negative_hue_over_as_the_box_does() {
+    let master = json!({"hue": -35, "saturation": 10, "lightness": -5});
+    let mut turned_on = Vec::new();
+    for by_script in [false, true] {
+        let (mut h, id) = hue_saturation_dialog(Arc::new(ScriptedFiles::held()));
+        adjust_dialog::apply_params(h.state_mut(), id, &master);
+        h.run_steps(2);
+        if by_script {
+            dialog_set(&mut h, id, "colorize", json!(true));
+        } else {
+            click_colorize(&mut h);
+        }
+        turned_on.push(shown(&h));
+    }
+    assert_eq!(turned_on[1], turned_on[0], "a script's Colorize on shows what the box shows, the hue wrapped rather than clamped");
+}

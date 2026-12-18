@@ -394,9 +394,10 @@ fn read_hue_saturation(v: &Value) -> HueSaturation {
 
 /// Colorize keeps its own hue / saturation / lightness apart from Master (#14747), while the editor holds one set:
 /// when `value` has switched Colorize from `before`, the set it left goes into `base` under its name (`masterValues`
-/// / `colorizeValues`) and the set it switched to comes back from there. As the engine reads a switch of the
-/// command's parameters, a Colorize set never given keeps the values carried over, and a master set never given
-/// comes back at its defaults.
+/// / `colorizeValues`) and the set it switched to comes back from there. A master set never given comes back at its
+/// defaults, as the engine reads a switch of the command's parameters. A Colorize set never given takes the master
+/// values as the editor's box carries them over (Hue wrapped into 0..360, Saturation at least 25), so a script that
+/// sets `colorize` gets what the box gives: the engine would clamp a negative hue to 0 instead.
 pub fn switch_hue_saturation_set(before: &AdjustValue, value: &mut AdjustValue, base: &mut Value) {
     let (AdjustValue::HueSaturation { value: was }, AdjustValue::HueSaturation { value: now }) = (before, value) else { return };
     if was.colorize == now.colorize {
@@ -417,9 +418,16 @@ pub fn switch_hue_saturation_set(before: &AdjustValue, value: &mut AdjustValue, 
             now.lightness = number(&set, "lightness", lightness);
         }
         None if !now.colorize => (now.hue, now.saturation, now.lightness) = (hue, saturation, lightness),
-        None => {}
+        None => {
+            now.hue = was.hue.rem_euclid(360.0);
+            now.saturation = was.saturation.max(COLORIZE_MIN_SATURATION);
+            now.lightness = was.lightness;
+        }
     }
 }
+
+/// The Saturation turning Colorize on raises a carried-over set to, as the editor's box does.
+const COLORIZE_MIN_SATURATION: f64 = 25.0;
 
 /// The stops the editor shows: Photoshop's own when the map keeps them (`source`, #8351), else the map's.
 fn read_gradient_map(v: &Value) -> GradientMap {
