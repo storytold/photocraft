@@ -586,6 +586,24 @@ fn lists_hold_a_bounded_number_of_items_in_all() {
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
 }
 
+/// A group removed from a window gives back the items of the lists in it, so a script that adds
+/// and removes such groups again and again keeps its room under the run's total.
+#[test]
+fn a_removed_group_gives_back_its_lists_items() {
+    let src = r#"
+        var w = new Window("dialog"), n = 0, why = "";
+        try {
+            for (var round = 0; round < 30; round++) {
+                var g = w.add("group"), list = g.add("listbox");
+                for (var i = 0; i < 10000; i++) { list.add("item", "x"); n++; }
+                w.remove(g);
+            }
+        } catch (e) { why = e.message; }
+        $.writeln(n, " ", w.children.length, " ", why);
+    "#;
+    assert_eq!(both(src, vec![]), ["300000 0 "]);
+}
+
 /// An item whose `text` setter removes it and then throws gives its count back once, not twice:
 /// the lists' bound still holds exactly afterwards.
 #[test]

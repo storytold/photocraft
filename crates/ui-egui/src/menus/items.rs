@@ -610,6 +610,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
         workspace.id.hash(&mut hasher);
     }
     photocraft_plugins::registry::revision().hash(&mut hasher);
+    // File › Scripts has a row for each script in the scripts folder.
+    crate::scripts::folder_revision(app).hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);

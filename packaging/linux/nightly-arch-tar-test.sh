@@ -20,6 +20,7 @@ done
 RECORDER
 chmod 755 "$stage/bin/photocraft"
 cp "$stage/bin/photocraft" "$stage/bin/photocraft-cli"
+cp "$stage/bin/photocraft" "$stage/bin/photocraft-script-host"
 
 bash "$HERE/nightly-arch-tar.sh" "$stage" "$work/stage" "$dst" "$base"
 tar -xzf "$dst/$base.tar.gz" -C "$work/extract"
@@ -34,6 +35,9 @@ mv "$bin/photocraft-cli" "$bin/photocraft-nightly-cli"
 [[ ! -e "$stage/bin/.photocraft-nightly" ]]
 cmp "$stage/bin/photocraft" "$bin/.photocraft-nightly/photocraft"
 cmp "$stage/bin/photocraft-cli" "$bin/photocraft-nightly-cli"
+# The script host stays beside the real app, where the app looks for it.
+cmp "$stage/bin/photocraft-script-host" "$bin/.photocraft-nightly/photocraft-script-host"
+[[ ! -e "$bin/photocraft-script-host" ]]
 export HOME="$work/home with space"
 unset XDG_DATA_HOME PHOTOCRAFT_CONFIG_DIR
 expect() {

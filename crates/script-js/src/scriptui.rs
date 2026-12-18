@@ -740,11 +740,11 @@ fn remove(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
         None => index.map(|n| n as usize).filter(|i| *i < children.len()),
     };
     if let Some(at) = child {
-        let gone = element_mut(ctx, id, |e| (at < e.children.len()).then(|| e.children.remove(at)))?;
+        let gone = element(ctx, id, |e| e.children.get(at).copied())?;
         if let Some(gone) = gone {
-            element_mut(ctx, gone, |e| e.parent = None)?;
+            // Its lists' items are given back to the run's total, as they are in no window now.
+            detach(ctx, id, gone)?;
         }
-        sync_children(ctx, id)?;
     }
     Ok(JsValue::undefined())
 }

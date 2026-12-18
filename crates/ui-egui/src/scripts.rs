@@ -319,7 +319,8 @@ pub(crate) const FOLDER_ITEM: &str = "file.scripts.folder.";
 
 /// The menu item for the script at `path` in the scripts folder: [`FOLDER_ITEM`] and a hash of its
 /// path (FNV-1a, the same in every build), so the item stays with its script as others come and go,
-/// and a menu hidden, coloured or given a shortcut keeps it on that script.
+/// and a menu hidden or coloured keeps it on that script. (It has no shortcut: only engine
+/// commands and live rows can be given one.)
 pub(crate) fn folder_item(path: &std::path::Path) -> String {
     let hash = path.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     format!("{FOLDER_ITEM}{hash:016x}")
