@@ -1386,15 +1386,13 @@ mod tests {
         std::fs::remove_dir(&manifest).unwrap();
         std::fs::rename(&held_manifest, &manifest).unwrap();
 
-        let error = remove_entry_if_current(&dir, &uncertain.lease).unwrap_err().to_string();
+        let error = uncertain.discard().unwrap_err().to_string();
         assert!(error.contains("initial identity could not be read"));
         assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
         assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
 
-        let mut missing = RecoveryTarget::new("confirmed-missing".into(), None);
-        remove_entry_for_target(&dir, &mut missing).unwrap();
+        Autosaver::new(&dir, "confirmed-missing").discard().unwrap();
         assert!(!recovery_bundle(&dir, "confirmed-missing").exists());
-        drop(uncertain);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
