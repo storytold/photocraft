@@ -11,6 +11,18 @@ use photocraft_format::*;
 // Rich autosave fixtures can exceed 30 seconds on a contended Windows runner.
 const AUTOSAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
+/// `doc` as document `id` with pixel (x, 0) of its paint layer set, so versions are told apart.
+fn edit(mut doc: Document, id: u64, x: i32) -> Document {
+    doc.id = DocId(id);
+    let layer = doc.layers[1].id;
+    doc.layer_mut(layer).unwrap().surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+    doc
+}
+
+fn version(id: u64, x: i32, mode: ColorMode) -> Document {
+    edit(rich_doc(mode, SampleType::U8), id, x)
+}
+
 #[test]
 fn autosave_then_recover() {
     let dir = temp_dir("recovery");
