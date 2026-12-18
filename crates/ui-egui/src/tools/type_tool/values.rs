@@ -281,8 +281,8 @@ fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut Cha
     values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
     values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
     values.underline = Some(chars.iter().any(|c| c.underline));
-    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
-        values.caps = Some(Caps::AllCaps);
+    if let Some((caps, mixed)) = layer_caps(app) {
+        values.caps = if mixed { None } else { Some(caps) };
     }
 }
 
@@ -429,14 +429,14 @@ fn ordinary_layer_selection(app: &PhotocraftApp) -> bool {
         && super::defaults::formatting_targets(app).iter().all(|(t, _)| !matches!(t.shape, photocraft_doc::text::TextShape::Path { .. }) && t.warp.is_none())
 }
 
-/// Caps of the bottommost selected type layer, and whether selected layers mix caps.
-/// Text edits keep their existing run-based display and toggle behavior.
+/// Caps of the bottommost selected type layer's first run, and whether selected layers mix caps
+/// across any effective character run. Text edits keep their existing run-based display and toggle behavior.
 pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
     if !ordinary_layer_selection(app) {
         return None;
     }
     let targets = super::defaults::formatting_targets(app);
-    let mut caps = targets.iter().filter_map(|(t, _)| t.char_runs().first().and_then(|r| style_character_values(&r.style).caps));
+    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).filter_map(|r| style_character_values(&r.style).caps);
     let first = caps.next()?;
     Some((first, caps.any(|c| c != first)))
 }

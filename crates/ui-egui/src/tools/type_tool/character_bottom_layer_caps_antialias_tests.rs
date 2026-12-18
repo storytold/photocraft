@@ -69,6 +69,32 @@ fn character_panel_mixed_caps_click_sets_all_and_preserves_small_caps_fold() {
 }
 
 #[test]
+fn later_normal_run_makes_all_caps_mixed_in_the_character_panel_and_menu() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use serde_json::json;
+
+    let (mut app, ids) = fixture();
+    // Both selected layers begin All Caps. Only a later run in the bottom layer differs.
+    app.run("type.setStyle", json!({"layer": ids[2].0, "caps": "allCaps"})).unwrap();
+    app.run("type.setStyle", json!({"layer": ids[2].0, "range": [1, 2], "caps": "normal"})).unwrap();
+    select(&mut app, &[ids[2], ids[1]]);
+    assert_eq!(values::layer_caps(&app), Some((Caps::AllCaps, true)));
+    assert_eq!(values::character_values(&app).caps, None, "the Character panel exposes mixed caps");
+    assert!(!Shown::of(&app).checked(C::AllCaps), "the menu does not present a mixed state as checked");
+
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder()
+        .with_context(ctx)
+        .with_size(egui::vec2(1300.0, 1000.0))
+        .build_app(|ui, app| super::super::panel::character_panel(app, ui, false), app);
+    h.run_steps(4);
+    h.get_by_label("All Caps").click();
+    h.run_steps(4);
+    assert!(ids[1..].iter().all(|&id| character(h.state(), id).caps == DocCaps::AllCaps));
+}
+
+#[test]
 fn chosen_antialias_uses_the_type_bar_event_path() {
     use craft::behavior::{EditEvent, Mixed};
     use craft::text::ui::type_bar::TypeBarChange;
