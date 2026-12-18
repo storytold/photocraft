@@ -1065,7 +1065,8 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
-    app.ui.selected_path_saved = false;
+    // A draft resumed on a saved path called "layer" keeps selecting that saved path (#23869).
+    app.ui.selected_path_saved = matches!(&owner.target, super::PenTarget::Path { name, append: true } if name == "layer");
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
         _ => None,
