@@ -130,6 +130,16 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
+        if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        if id == "layer.smartObjects.saveContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
