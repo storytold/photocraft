@@ -6,7 +6,7 @@
 //! The Color Replacement tool's popup (#11931) uses the same fields and additionally reports
 //! values typed out of range for the caller's alert. Quick Selection's popup (#12928) is the same
 //! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
-//! [`quick_selection_rows`].
+//! [`quick_selection_rows`]. The Healing Brush's popup (#12107) uses the same rows.
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).

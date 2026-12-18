@@ -21,8 +21,6 @@ testgen = []
 pdf-editable = ["dep:kurbo"]
 
 [dependencies]
-# Photoshop image-resource Pascal names use MacRoman; retaining them must not pass through UTF-8.
-encoding_rs = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
@@ -48,6 +46,7 @@ craft-xcf = { workspace = true }
 craft-pdn = { workspace = true }
 craft-svg = { workspace = true }
 craft-tiff = { workspace = true }
+craft-metadata = { workspace = true }
 craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }

@@ -113,6 +113,11 @@ fn held(mods: Modifiers) -> Mods {
 /// commands the last pass fired, and the window's Escape before the canvas or a dialog can take it), then draws the
 /// document area and the hosted dialogs.
 fn run_frame(app: &mut PhotocraftApp) {
+    raw_frame(app, Vec::new());
+}
+
+/// Runs an ordinary app frame with one batch of OS events, without serializing them through injected input.
+pub(crate) fn raw_frame(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
     // The app's frame reconciles the views with the open documents before anything draws.
     app.sync_views();
     let ctx = ctx(app);
@@ -121,7 +126,8 @@ fn run_frame(app: &mut PhotocraftApp) {
     app.framework_before_input(&ctx);
     // The platform completes an IME reset the framework asked for in the pass before; without it the engine drops
     // every composition event after an interrupted composition.
-    let os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    let mut os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    os_input.extend(events);
     frames.frame_without_input(os_input, |ui| {
         crate::shortcut_dispatch::record_view_commands(app);
         crate::shortcuts::handle(app, &ui.ctx().clone());
@@ -280,9 +286,12 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 /// before the dock (a pending crop left by a tool switch, the tablet settings, landed redraws), then the area. Every
 /// harness that shows the area without the window shows it through this.
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    super::document_area::each_pass(app, ui.ctx());
-    super::document_area(app, ui);
-    crate::layer_transfer::finish(app, ui.ctx());
+    // The canvas-only host captures the same pre-measure clipboard state as the app's ui_frame.
+    crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
+        super::document_area::each_pass(app, ui.ctx());
+        super::document_area(app, ui);
+        crate::layer_transfer::finish(app, ui.ctx());
+    });
 }
 
 /// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on

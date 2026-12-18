@@ -36,7 +36,186 @@ fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
-    (PHOTOSHOP_STEP.into(), json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor}))
+    let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
+    // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
+    if item.dictionary != label.as_bytes() {
+        params["nameBytes"] = json!(photocraft_paint::tile::b64_encode(&item.dictionary));
+        params["nameBytesLabel"] = json!(label);
+    }
+    (PHOTOSHOP_STEP.into(), params)
+}
+
+/// PhotoCraft's event preserves a command step the reference application cannot play. Keep this
+/// deliberately separate from the normal event table: it is library metadata, not a Photoshop
+/// command and must never be treated as one of the executable Photoshop event adapters.
+const PHOTOCRAFT_COMMAND_EVENT: &str = "photocraftCommand";
+
+fn photocraft_command_step(item: &AtnItem) -> Option<(String, Value)> {
+    read_native(item).ok()?
+}
+
+fn strict_text(text: &UnicodeString) -> Option<String> {
+    let content = text.0.strip_suffix(&[0]).unwrap_or(&text.0);
+    if content.contains(&0) || text.0.len().checked_mul(2)? > crate::preset_store::MAX_ACTIONS_BYTES as usize {
+        return None;
+    }
+    String::from_utf16(content).ok()
+}
+
+/// The command IDs a portable ATN library may preserve without making a new executable surface.
+fn portable_native(id: &str) -> bool {
+    // Shell commands (`file.open`, `file.exit`, ...) are not in the engine registry. Exclude them
+    // before the unknown-future-ID allowance, so nested batch payloads cannot smuggle a shell-only
+    // command through as opaque data; only the ones `replayable` allows (save and view) stay.
+    let shell_only = id == crate::jobs::OPEN_JOB || crate::shell_commands::SHELL_COMMANDS.iter().any(|row| row.0 == id);
+    // Without an installed registry every id looks unknown, which would let any command through
+    // (`plugin.install`, `actions.clearAll`, ...) to be played later once it is installed. Only
+    // an installed registry can tell a future command from a known one that must stay inert.
+    let registry_installed = !crate::registry::command_specs().is_empty();
+    id != crate::jobs::OPEN_JOB
+        && ((registry_installed && crate::commands::find(id).is_none() && !shell_only)
+            || crate::actions_cmds::replayable(id)
+            || matches!(id, super::STOP_MESSAGE | PHOTOSHOP_STEP | "actions.conditional"))
+}
+
+/// The command IDs a portable ATN library may preserve, given the step's parameters: the ones
+/// [`portable_native`] allows and a recorded script file run through Browse…, which `replayable`
+/// leaves out but the recorder stores as a step.
+fn portable_command(id: &str, params: Option<&Value>) -> bool {
+    portable_native(id) || params.is_some_and(|params| crate::actions_cmds::browse_file_step(id, params).is_some())
+}
+
+/// Deepest nesting of a PhotoCraft command event's parameters. The library file adds levels of
+/// its own around a step and cannot be read back past a fixed depth, so a file may not fill it.
+pub(super) const MAX_NATIVE_PARAMS_DEPTH: usize = 32;
+
+fn within_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Array(items) => remaining > 0 && items.iter().all(|item| within_depth(item, remaining - 1)),
+        Value::Object(fields) => remaining > 0 && fields.values().all(|item| within_depth(item, remaining - 1)),
+        _ => true,
+    }
+}
+
+fn portable_step(step: &Value) -> Option<(&str, Option<&Value>)> {
+    match step {
+        Value::Array(parts) => Some((parts.first()?.as_str()?, parts.get(1))),
+        Value::Object(object) => Some((object.get("command").or_else(|| object.get("id"))?.as_str()?, object.get("params"))),
+        Value::String(id) => Some((id, None)),
+        _ => None,
+    }
+}
+
+/// A portable Batch cannot smuggle a forbidden command into a nested Batch's parameters.
+fn portable_batch_step(step: &Value, depth: u8) -> bool {
+    let Some((id, params)) = portable_step(step) else { return false };
+    if !portable_command(id, params) {
+        return false;
+    }
+    if id != "file.automate.batch" {
+        return true;
+    }
+    if depth >= crate::actions_cmds::MAX_BATCH_DEPTH {
+        return false;
+    }
+    params.is_some_and(|params| portable_native_contents_at_depth(id, params, depth + 1))
+}
+
+pub(super) fn portable_native_contents(id: &str, params: &Value) -> bool {
+    // Runtime counts the root Batch as level one; at most MAX_BATCH_DEPTH total may execute.
+    portable_native_contents_at_depth(id, params, 1)
+}
+
+fn portable_native_contents_at_depth(id: &str, params: &Value, depth: u8) -> bool {
+    if id != "file.automate.batch" {
+        return true;
+    }
+    if !params.is_object() {
+        return false;
+    }
+    let steps = params.get("steps").or_else(|| params.get("action").filter(|action| action.is_array()));
+    if let Some(steps) = steps {
+        let Some(steps) = steps.as_array() else { return false };
+        if !steps.iter().all(|step| portable_batch_step(step, depth)) {
+            return false;
+        }
+    }
+    if let Some(called) = params.get("calledActions") {
+        if called.is_null() {
+            return true;
+        }
+        let Some(called) = called.as_array() else { return false };
+        if !called
+            .iter()
+            .all(|action| action.get("steps").and_then(Value::as_array).is_some_and(|steps| steps.iter().all(|step| portable_batch_step(step, depth))))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_native(item: &AtnItem) -> std::result::Result<Option<(String, Value)>, String> {
+    if !item.event.is(PHOTOCRAFT_COMMAND_EVENT) {
+        return Ok(None);
+    }
+    let descriptor = item.descriptor.as_ref().ok_or_else(|| "invalid PhotoCraft command event: missing descriptor".to_string())?;
+    if !descriptor.class_id.is("null") || descriptor.items.len() != 2 {
+        return Err("invalid PhotoCraft command event descriptor".into());
+    }
+    let mut command = None;
+    let mut params_text = None;
+    for (key, value) in &descriptor.items {
+        match (key.as_bytes(), value) {
+            (b"command", D::Text(text)) if command.is_none() => command = Some(strict_text(text)),
+            (b"params", D::Text(text)) if params_text.is_none() => params_text = Some(strict_text(text)),
+            _ => return Err("invalid PhotoCraft command event fields".into()),
+        }
+    }
+    let command =
+        command.flatten().filter(|command| !command.is_empty() && !command.contains('\0')).ok_or_else(|| "invalid PhotoCraft command ID".to_string())?;
+    let params_text = params_text.flatten().ok_or_else(|| "invalid PhotoCraft command parameters text".to_string())?;
+    let params: Value = serde_json::from_str(&params_text).map_err(|_| "invalid PhotoCraft command parameters JSON".to_string())?;
+    if !params.is_object()
+        || !within_depth(&params, MAX_NATIVE_PARAMS_DEPTH)
+        || !portable_command(&command, Some(&params))
+        || !portable_native_contents(&command, &params)
+    {
+        return Err("PhotoCraft command event is not permitted in a portable Actions file".into());
+    }
+    Ok(Some((command, params)))
+}
+
+fn native_item(id: &str, params: &Value) -> Option<AtnItem> {
+    if id.is_empty() || id.contains('\0') || !params.is_object() || !within_depth(params, MAX_NATIVE_PARAMS_DEPTH) {
+        return None;
+    }
+    let params = serde_json::to_string(params).ok()?;
+    if id.encode_utf16().count().checked_mul(2)? > crate::preset_store::MAX_ACTIONS_BYTES as usize
+        || params.encode_utf16().count().checked_mul(2)? > crate::preset_store::MAX_ACTIONS_BYTES as usize
+    {
+        return None;
+    }
+    let descriptor = Descriptor::new("null").with("command", D::Text(UnicodeString::new_nul(id))).with("params", D::Text(UnicodeString::new_nul(&params)));
+    Some(AtnItem { event: AtnEvent::name(PHOTOCRAFT_COMMAND_EVENT), dictionary: id.as_bytes().to_vec(), descriptor: Some(descriptor), ..Default::default() })
+}
+
+fn has_photoshop_adapter(id: &str) -> bool {
+    super::events::EVENTS.iter().any(|event| event.ids.contains(&id)) || id.starts_with("filter.gallery.") || matches!(id, super::MENU_ITEM | PHOTOSHOP_STEP)
+}
+
+/// The panel name bytes a retained step is saved with: the ones it was imported with while its
+/// `name` is still the label they read as, else the UTF-8 of the (renamed) `name`.
+fn dictionary_bytes(params: &Value) -> Vec<u8> {
+    let name = jstr(params, "name").unwrap_or("");
+    if let (Some(bytes), Some(label)) = (jstr(params, "nameBytes"), jstr(params, "nameBytesLabel"))
+        && label == name
+        && let Some(bytes) = photocraft_paint::tile::b64_decode(bytes)
+    {
+        return bytes;
+    }
+    name.as_bytes().to_vec()
 }
 
 /// Integral floats become integers (`2.0` → `2`), as the commands' own docs and recordings
@@ -104,6 +283,17 @@ fn convert_action(
     action.set = Some(clip_name(set));
     action.color = ActionColor::ALL.get(usize::from(a.color)).copied().unwrap_or_default();
     for (i, item) in a.items.iter().enumerate() {
+        if let Some((command, params)) = photocraft_command_step(item) {
+            let idx = action.steps.len();
+            action.steps.push((command, params).into());
+            if !item.enabled {
+                action.disabled.insert(idx);
+            }
+            if item.with_dialog {
+                action.dialogs.insert(idx);
+            }
+            continue;
+        }
         let menu = item.descriptor.is_none().then(|| super::menu_item::from_event(&item.event)).flatten();
         let mapped = match (menu, event_for(&item.event), &item.descriptor) {
             (Some(params), _, _) => Mapped::Steps(vec![(super::MENU_ITEM.into(), params)]),
@@ -257,7 +447,7 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
             Some(b64) => Some(Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(b64)?).ok()?),
             None => None,
         };
-        return Some(AtnItem { event, dictionary: jstr(params, "name").unwrap_or("").as_bytes().to_vec(), descriptor, ..Default::default() });
+        return Some(AtnItem { event, dictionary: dictionary_bytes(params), descriptor, ..Default::default() });
     }
     let mut params = params.clone();
     if (id == "actions.play" || id == "actions.conditional") && params.get("set").is_none_or(Value::is_null) {
@@ -284,14 +474,22 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
 /// params before the step maps, so the keyed check that refuses the keys the `.atn` adapters
 /// cannot write (#7196) sees a mapped one. A step unable to represent the whole list exactly
 /// (an id beyond `Idnt`'s u32; a rename of several layers, which PhotoCraft itself refuses)
-/// comes back as `None`, to refuse or skip the source step.
+/// comes back as `None`, to refuse or skip the source step. `"selectedNonBackground"` (the
+/// opacity keys with several layers selected) writes the Set of the target layers, the step
+/// Photoshop records for that keystroke and applies to every selected layer.
 fn export_items(id: &str, params: &Value, set: &str) -> Option<Vec<AtnItem>> {
     if id == "layer.setProps" {
-        if let Some(Value::Array(ids)) = params.get("layers") {
-            return layer_set_items(ids, params, set);
-        }
-        if params.get("layers").map(|v| !v.is_null()) == Some(true) {
-            return None;
+        match params.get("layers") {
+            Some(Value::Array(ids)) => return layer_set_items(ids, params, set),
+            Some(Value::String(target)) if target == "selectedNonBackground" && params.get("name").is_none_or(Value::is_null) => {
+                let mut p = params.clone();
+                let obj = p.as_object_mut()?;
+                obj.remove("layers");
+                obj.remove("layer");
+                return item_property_split(export_item(id, &p, set)?);
+            }
+            Some(v) if !v.is_null() => return None,
+            _ => {}
         }
     }
     let item = export_item(id, params, set)?;
@@ -411,7 +609,8 @@ fn export_targeted_items(id: &str, params: &Value, set: &str, targets: &ExportTa
 }
 
 /// The `.atn` bytes of `actions` as the set `set`. `function_keys` gives each action's key
-/// (`F1`…`F15`, with `Shift+` and `Cmd+` as [`function_key_name`] writes them). Steps with no Photoshop equivalent are an error unless `skip_unsupported`.
+/// (`F1`…`F15`, with `Shift+` and `Cmd+` as [`function_key_name`] writes them). Steps with no
+/// Photoshop equivalent are kept as PhotoCraft library events unless `skip_unsupported`.
 pub fn export(
     set: &str,
     actions: &[&Action],
@@ -432,21 +631,46 @@ pub fn export(
             (out.function_key, out.shift, out.command) = (n, shift, command);
         }
         for (i, ActionStep { command: id, params }) in a.steps.iter().enumerate() {
-            let Some(items) = export_targeted_items(id, params, set, &targets) else {
+            let items = match export_targeted_items(id, params, set, &targets) {
+                Some(items) => items,
+                None => {
+                    if skip_unsupported {
+                        skipped.push(Skipped { action: a.name.clone(), step: i, id: id.clone() });
+                        continue;
+                    }
+                    // A known adapter refusing these parameters means it cannot express the step
+                    // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
+                    // library event as a portable representation.
+                    if has_photoshop_adapter(id) {
+                        let step_name = match params.get("layer") {
+                            Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
+                            _ => format!("`{id}`"),
+                        };
+                        return Err(format!(
+                            "step {} of `{}` ({step_name}) has no Photoshop equivalent; pass \"skipUnsupported\": true to leave it out",
+                            i + 1,
+                            a.name
+                        ));
+                    }
+                    if !portable_command(id, Some(params)) {
+                        return Err(format!(
+                            "native action command `{id}` is not permitted in a portable Actions file; pass \"skipUnsupported\": true to leave it out"
+                        ));
+                    }
+                    vec![native_item(id, params).ok_or_else(|| format!("step {} of `{}` cannot be stored as a PhotoCraft library event", i + 1, a.name))?]
+                }
+            };
+            if let Some(error) = items.iter().find_map(|item| read_native(item).err()) {
                 if skip_unsupported {
                     skipped.push(Skipped { action: a.name.clone(), step: i, id: id.clone() });
                     continue;
                 }
-                let step_name = match params.get("layer") {
-                    Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
-                    _ => format!("`{id}`"),
-                };
-                return Err(format!(
-                    "step {} of `{}` ({step_name}) has no Photoshop equivalent; pass \"skipUnsupported\": true to leave it out",
-                    i + 1,
-                    a.name
-                ));
-            };
+                return Err(error);
+            }
+            if skip_unsupported && items.iter().any(|item| item.event.is(PHOTOCRAFT_COMMAND_EVENT)) {
+                skipped.push(Skipped { action: a.name.clone(), step: i, id: id.clone() });
+                continue;
+            }
             for mut item in items {
                 item.enabled = a.step_enabled(i);
                 item.with_dialog = a.dialogs.contains(&i);

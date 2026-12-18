@@ -83,7 +83,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .items
         .iter()
         .zip(&swatch_textures)
-        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), p.display_name()).with_picture(texture.id()))
+        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
@@ -96,12 +96,21 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
     let layer = st.active_layer?;
-    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &st.doc.layer(layer)?.content else { return None };
+    let LayerContent::Fill(Fill::Pattern { .. }) = &st.doc.layer(layer)?.content else { return None };
+    // A locked layer is refused before the dialog opens, not at OK (#18346).
+    if let Some(alert) = crate::solid_fill_ui::refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
+    let l = st.doc.layer(layer)?;
+    let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &l.content else { return None };
     let mut options = PatternFillOptions::bitmap(id.clone());
     options.scale = f64::from(*scale) * 100.0;
     options.angle = f64::from(*angle);
     options.link = *link;
-    options.phase = [f64::from(phase.0), f64::from(phase.1)];
+    // The dialog and `SET` take the phase from the document origin; the layer stores it from its anchor.
+    let anchor = photocraft_engine::pattern_cmds::phase_anchor(&st.doc, l, *link);
+    options.phase = [f64::from(phase.0) + f64::from(anchor.0), f64::from(phase.1) + f64::from(anchor.1)];
     let document = st.doc.id;
     Some(start(app, idx, document, Target::Edit(layer), options))
 }
