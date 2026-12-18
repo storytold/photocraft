@@ -11,16 +11,16 @@ use crate::direct_select::PathRef;
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
-    app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": [[5, 5], [30, 5], [30, 30]]}]}, "fill": "#ff0000"})).unwrap();
-    app.run("path.set", json!({"name": "layer", "saved": true, "path": {"subpaths": [{"closed": true, "knots": [[60, 60], [90, 60], [90, 90]]}]}}))
+    app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": [[5, 5], [30, 5], [30, 30]]}]}, "fill": "#ff0000"}))
         .unwrap();
+    app.run("path.set", json!({"name": "layer", "saved": true, "path": {"subpaths": [{"closed": true, "knots": [[60, 60], [90, 60], [90, 90]]}]}})).unwrap();
     app.ui.tool = Tool::Pen;
     app
 }
 
 fn selected_bounds(app: &PhotocraftApp) -> [i32; 4] {
     let r = app.session.active().unwrap().doc.selection.as_ref().expect("a selection was made").content_bounds();
-    [r.x0, r.y0, r.x1, r.y1].map(|v| v as i32)
+    [r.x0, r.y0, r.x1, r.y1]
 }
 
 fn make_selection_from_menu(app: &mut PhotocraftApp) {
