@@ -44,6 +44,8 @@ use crate::state::Tool;
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
+mod bevel_last_used_tests;
+#[cfg(test)]
 mod bevel_range_alert_tests;
 #[cfg(test)]
 mod bevel_reset_angle_tests;
@@ -595,7 +597,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
 }
 
 /// The effect pages the dialog opens with at the document's `light` angle: [`specs`], the last committed values of
-/// the kinds that start from them ([`start_from_last_committed`]) and this session's Outer Glow (#14945).
+/// the kinds that start from them ([`start_from_last_committed`]) and this session's Outer Glow (#14945) and Bevel & Emboss (#25681).
 fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
     let mut user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     if let Some(last) = app.session.presets().last_satin.as_ref() {
@@ -606,6 +608,14 @@ fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
     if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
         && let Some(values) = run_value::<Option<Value>>(app.ctx(), &OUTER_GLOW_SESSION)
     {
+        spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
+    }
+    if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::BevelEmboss)
+        && let Some(mut values) = run_value::<Option<Value>>(app.ctx(), &BEVEL_SESSION)
+    {
+        if values.get("useGlobalLight").and_then(Value::as_bool) == Some(true) {
+            values["angle"] = json!(light);
+        }
         spec.defaults = style_params(spec.kind, &values, None).over(&spec.defaults);
     }
     specs
@@ -743,13 +753,25 @@ fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(Effec
 /// The starting values of a new Outer Glow live only in this app session (#14945).
 const OUTER_GLOW_SESSION: SaveKey = SaveKey::new("photocraft.layerStyle.outerGlow.session");
 
+/// The starting values of a new Bevel & Emboss live only in this app session, as the Outer Glow's do (#25681).
+const BEVEL_SESSION: SaveKey = SaveKey::new("photocraft.layerStyle.bevelEmboss.session");
+
 /// Remember the last enabled glow added or edited by this confirmation, in the units shown by
 /// the page. The original snapshot distinguishes an edit from an unchanged layer effect.
 fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
+    keep_session_values(app, layer, style, EffectKind::OuterGlow, &OUTER_GLOW_SESSION);
+}
+
+/// The same for the last enabled Bevel & Emboss added or edited by this confirmation.
+fn keep_bevel_emboss(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
+    keep_session_values(app, layer, style, EffectKind::BevelEmboss, &BEVEL_SESSION);
+}
+
+fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, kind: EffectKind, key: &SaveKey) {
     let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
     let light = style.global_light;
     let last = style.effects.iter().zip(&layer.effects.items).rev().find_map(|(draft, applied)| {
-        if draft.kind != EffectKind::OuterGlow || !applied.enabled() {
+        if draft.kind != kind || !applied.enabled() {
             return None;
         }
         let values = values_of(applied, light);
@@ -757,7 +779,7 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
         original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
     });
     if let Some(values) = last {
-        set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
+        set_run_value(app.ctx(), key, Some(values));
     }
 }
 
@@ -1294,7 +1316,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
                     Ok(_) => {
                         if kind == EffectKind::OuterGlow {
-                            set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
+                            set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values.clone()));
+                        }
+                        if kind == EffectKind::BevelEmboss {
+                            set_run_value(app.ctx(), &BEVEL_SESSION, Some(values));
                         }
                         if kind == EffectKind::Stroke {
                             // The loaded snapshot still has the link the stroke was opened with: a stroke added from
@@ -1342,6 +1367,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
     }
     keep_last_committed(app, style, loaded);
     keep_outer_glow(app, layer, style);
+    keep_bevel_emboss(app, layer, style);
 }
 
 /// Applies a style preset to the draft without touching the document: Cancel leaves the document
@@ -1473,7 +1499,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin) {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin | EffectKind::BevelEmboss) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     } else if kind == EffectKind::Stroke {
