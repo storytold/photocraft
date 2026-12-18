@@ -1,5 +1,6 @@
 //! Direct mapping for point operations that preserve the surface default.
 use super::{PixelFormat, Surface, Tile, scratch};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ impl Surface {
             return Err("expected an RGBA8 surface".into());
         }
         self.note_mutation();
-        self.tiles.par_iter_mut().try_for_each(|(_, tile)| {
+        let visit = |tile: &mut Arc<Tile>| {
             if let Some(tile) = Arc::get_mut(tile) {
                 for pixel in tile.bytes_mut().as_chunks_mut::<4>().0 {
                     *pixel = map(*pixel);
@@ -21,8 +22,8 @@ impl Surface {
                 let data = {
                     let src = tile.try_bytes()?;
                     let mut dst = scratch::take_cap(src.len());
-                    // A complete 256-square RGBA8 tile is an exact multiple of 64 pixels.
-                    for block in src.as_chunks::<256>().0 {
+                    let (blocks, tail) = src.as_chunks::<256>();
+                    for block in blocks {
                         let mapped = block.as_chunks::<4>().0;
                         let mut chunk = [[0u8; 4]; 64];
                         for (out, pixel) in chunk.iter_mut().zip(mapped) {
@@ -30,11 +31,44 @@ impl Surface {
                         }
                         dst.extend_from_slice(chunk.as_flattened());
                     }
+                    let (pixels, trailing_bytes) = tail.as_chunks::<4>();
+                    for pixel in pixels {
+                        dst.extend_from_slice(&map(*pixel));
+                    }
+                    dst.extend_from_slice(trailing_bytes);
                     dst
                 };
                 *tile = Arc::new(Tile::from_vec(data));
                 Ok(())
             }
-        })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tiles.par_iter_mut().try_for_each(|(_, tile)| visit(tile))
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.tiles.values_mut().try_for_each(visit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_geom::Rect;
+
+    #[test]
+    fn shared_and_unique_tiles_map_the_same_short_final_block() {
+        let coord = Rect::new(0, 0, 1, 1).tiles().next().unwrap();
+        let input: Vec<u8> = (0..267).map(|i| i as u8).collect();
+        let mut unique = Surface::new(PixelFormat::RGBA8);
+        unique.put_tiles([(coord, Arc::new(Tile::from_vec(input.clone())))]);
+        let mut shared = unique.clone();
+        let map = |[r, g, b, a]: [u8; 4]| [b, r, g, a];
+        shared.map_stored_rgba8(map).unwrap();
+        unique.map_stored_rgba8(map).unwrap();
+        let actual = shared.tile(coord).unwrap().bytes();
+        assert_eq!(&*actual, &*unique.tile(coord).unwrap().bytes());
+        assert_eq!(&actual[264..], &input[264..]);
+        assert_eq!(&actual[260..264], &map(input[260..264].try_into().unwrap()));
     }
 }
