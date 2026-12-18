@@ -1448,7 +1448,8 @@ fn live_and_commit(s: &Session, cmd: &str, base: Value, pts: &[[f64; 3]]) -> (Li
     p["points"] = json!([pts[0]]);
     let mut live = LiveStroke::begin_with(s, cmd, &p).unwrap();
     for c in pts[1..].chunks(2) {
-        let sp: Vec<StrokePoint> = c.iter().map(|q| StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+        // Match the command's axis-presence semantics, including omitted rotation.
+        let sp = parse_points(&json!({"points": c}), cmd).unwrap();
         live.push(&sp).unwrap();
     }
     p["points"] = json!(pts);
@@ -1916,6 +1917,57 @@ fn light_pressure_brush_clear_matches_across_committed_and_live_symmetry() {
     assert!((mirrored - original).abs() <= alpha_step, "the mirrored Clear stroke left alpha {mirrored}, painted side {original}");
     assert_eq!(committed.rgba(64, 32)[3], 1.0);
     assert!(same_pixels(&committed, preview, Rect::new(0, 0, 128, 64)), "the standalone commit must match the live preview");
+}
+
+#[test]
+fn rotation_presence_survives_legacy_arrays_objects_and_command_replay() {
+    for (point, expected) in [
+        (json!([10, 20]), false),
+        (json!([10, 20, 1]), false),
+        (json!([10, 20, 1, 0, 0, 0]), true),
+        (json!([10, 20, 1, 0, 0, 90]), true),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0]), false),
+        (json!([10, 20, 1, 0, 0, 0, 16, 1, 0, 1]), true),
+        (json!({"x": 10, "y": 20}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0}), true),
+        (json!({"x": 10, "y": 20, "rotation": 0, "pressurePresent": false}), false),
+        (json!({"x": 10, "y": 20, "rotation": 0, "rotationPresent": true, "pressurePresent": false}), true),
+    ] {
+        let parsed = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(parsed[0].rotation_present.unwrap_or(false), expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&parsed).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(replay, parsed);
+    }
+}
+
+#[test]
+fn invalid_rotation_metadata_rejects_the_whole_stroke() {
+    for invalid in [
+        json!([20, 20, 1, 0, 0, null]),
+        json!([20, 20, 1, 0, 0, 0, 0, 1, 0, 2]),
+        json!({"x": 20, "y": 20, "rotation": null}),
+        json!({"x": 20, "y": 20, "rotationPresent": "false"}),
+    ] {
+        let mut s = session(80, 40);
+        let before = s.active().unwrap().doc.clone();
+        assert!(s.execute("paint.mixerBrush", json!({"points": [[10, 20], invalid]})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    }
+}
+
+#[test]
+fn explicit_rotation_absence_and_unknown_survive_object_and_array_replay() {
+    for (point, expected) in [
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, 0]), Some(false)),
+        (json!([10, 20, 1, 0, 0, 90, 0, 1, 1, -1]), None),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": false}), Some(false)),
+        (json!({"x": 10, "y": 20, "rotation": 90, "rotationPresent": null}), None),
+    ] {
+        let points = super::parse_points(&json!({"points": [point]}), "paint.mixerBrush").unwrap();
+        assert_eq!(points[0].rotation_present, expected);
+        let replay = super::parse_points(&json!({"points": serde_json::to_value(&points).unwrap()}), "paint.mixerBrush").unwrap();
+        assert_eq!(points, replay);
+    }
 }
 
 #[test]

@@ -232,6 +232,9 @@ pub enum PatternStyle {
     Paper,
     /// Halftone-like dots.
     Dots,
+    /// A dried watercolour wash: lighter backrun blooms rimmed by darker dried lines over a gentle
+    /// mottle, with fine paper tooth and granulation specks.
+    Wash,
 }
 
 /// A texture pattern: a procedural generator or an explicit grayscale tile (tiled infinitely).

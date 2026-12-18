@@ -29,6 +29,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
+pub(crate) use filters::format_name;
 use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
@@ -731,6 +732,8 @@ impl PhotocraftApp {
             let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
         }
         let r = (pending.then)(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {

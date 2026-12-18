@@ -62,10 +62,13 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+/// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
+/// point, not a line from the earlier click (#17669).
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     if tool != Tool::AdjustmentBrush {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
+    app.last_stroke_end = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -424,12 +427,28 @@ fn restore_brushes(app: &mut PhotocraftApp) {
             continue;
         };
         match photocraft_engine::brush_cmds::restored_settings(&app.session, v) {
-            Some(b) => brushes.push((t, b)),
+            Some(mut b) => {
+                remove_size_control_off(t, &mut b);
+                brushes.push((t, b));
+            }
             None => log::warn!("Preferences: ignoring the remembered brush of `{k}`: it doesn't read back"),
         }
     }
     app.ui.tool_brushes = brushes;
     app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone()));
+    if owner == Tool::Remove && crate::bg_eraser_popup::size_control(&app.session.tools.brush) != crate::bg_eraser_popup::OFF {
+        crate::bg_eraser_popup::set_size_control(&mut app.session.tools.brush, crate::bg_eraser_popup::OFF);
+        app.session.tools.brush_changed();
+    }
+}
+
+/// The Remove tool's Pressure for size toggle is its only size control (#12547): a Remove brush saved by an
+/// older build, when the bar still had the brush preset field, may hold a Pen Pressure or Stylus Wheel size
+/// control that would size the dabs while the toggle reads off. Clear it; the toggle and the rest stay.
+fn remove_size_control_off(tool: Tool, brush: &mut BrushSettings) {
+    if tool == Tool::Remove {
+        crate::bg_eraser_popup::set_size_control(brush, crate::bg_eraser_popup::OFF);
+    }
 }
 
 /// Flush the final tool state on normal exit, even if no further frame ran after a change.
@@ -744,6 +763,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     }
     fit(&mut o.bg_tolerance, 0.0, 100.0, d.bg_tolerance);
     fit(&mut o.cr_tolerance, 0.0, 100.0, d.cr_tolerance);
+    // Warp's guide-line gear (#12501, the fields as measured by the maintainers on 2026-11-26): both
+    // hold whole numbers - Opacity 1-100 % and Density 1-10 lines per cell - so a file with a number
+    // outside a field's range gets the closest it can hold, a fractional number of its own rounds to
+    // a whole, and a value that is not a number at all goes back to the field's starting value.
+    let whole = |v: &mut f32, lo: f32, hi: f32, def: f32| *v = if v.is_finite() { v.round().clamp(lo, hi) } else { def };
+    whole(&mut o.warp_guides.opacity, 1.0, 100.0, d.warp_guides.opacity);
+    whole(&mut o.warp_guides.density, 1.0, 10.0, d.warp_guides.density);
     let (width_min, width_max) = MagneticSettings::WIDTH_RANGE;
     fit(&mut o.magnetic.width, width_min, width_max, d.magnetic.width);
     fit(&mut o.magnetic.contrast, 1.0, 100.0, d.magnetic.contrast);

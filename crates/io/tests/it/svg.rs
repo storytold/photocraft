@@ -883,7 +883,9 @@ fn an_svg_round_trips_through_pcraft_as_shapes() {
 fn image_hrefs_to_local_files_are_never_read() {
     // A real PNG on disk, referenced by absolute path and as a file URL: opening an untrusted
     // drawing must not pull it in (only `data:` URLs resolve).
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("svg-local-image");
+    // A directory of this run's own, found at run time: the test archive is built on Linux, so a path
+    // the compiler saw is not one a Windows shard can write.
+    let dir = std::env::temp_dir().join(format!("photocraft-svg-local-image-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("secret.png");
     let img = photocraft_codecs::Image::from_u8(2, 2, photocraft_codecs::ChannelLayout::Rgb, vec![255; 12]).unwrap();

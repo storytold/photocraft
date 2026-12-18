@@ -9,12 +9,12 @@ use super::check;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The members of the active tool when it is one of the navigation tools.
-pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    match app.ui.tool {
+/// The members of the shown `tool` when it is one of the navigation tools.
+pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
+    match tool {
         Tool::Move => move_members(app, ui),
         Tool::Eyedropper => crate::eyedropper_ui::options(app, ui),
-        Tool::Zoom | Tool::RotateView | Tool::Hand => view_members(app, ui),
+        Tool::Zoom | Tool::RotateView | Tool::Hand => view_members(app, ui, tool),
         _ => {}
     }
 }
@@ -40,14 +40,14 @@ fn navigation_options(app: &PhotocraftApp) -> NavigationOptions {
     options.animated_zoom = general.animated_zoom;
     options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
     options.scroll_all_windows = app.ui.tool_options.hand_scroll_all;
+    options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
     options
 }
 
 /// Zoom, Rotate View and Hand on the framework's `NavigateBar`. The bar edits a copy of the active document's view,
 /// which goes back to the document when a field changed it. Its 100 %, Fit Screen and Fill Screen buttons are view
 /// commands the canvas runs.
-fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let tool = app.ui.tool;
+fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let mut options = navigation_options(app);
     let before = options;
     if tool == Tool::Hand {
@@ -72,7 +72,7 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             crate::chrome_ui::zoom_alert(app, shown.invalid_zoom);
             write_view(app, index, &view, !shown.view.is_empty());
         } else {
-            let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).show(ui);
+            let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).rotation_options(&mut options).show(ui);
             if !shown.view.is_empty()
                 && let Some(stored) = app.ui.views.get_mut(index)
             {
@@ -84,6 +84,7 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if options != before {
         app.ui.tool_options.zoom_scrubby = options.scrubby_zoom;
         app.ui.tool_options.hand_scroll_all = options.scroll_all_windows;
+        app.ui.tool_options.rotate_all_windows = options.rotate_all_windows;
         // Resize Windows to Fit is Preferences › Zoom Resizes Windows itself, as in Photoshop: one setting, shown in
         // both places and applied by `canvas/document_windows.rs`.
         if options.zoom_resizes_windows != before.zoom_resizes_windows {
@@ -102,3 +103,7 @@ fn write_view(app: &mut PhotocraftApp, index: usize, view: &craft::behavior::Can
         v.set_from(view, ppp);
     }
 }
+
+#[cfg(test)]
+#[path = "../../rotate_view_dial_input_tests.rs"]
+mod rotate_view_dial_input_tests;
