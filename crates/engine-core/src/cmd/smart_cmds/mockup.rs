@@ -267,6 +267,18 @@ fn refreshes_map(params: &Value) -> bool {
     params["__mockupSurface"] == true && params["__mockupRefreshMap"] == true
 }
 
+fn uses_global_light(layer: &super::Layer, angle_changed: bool) -> bool {
+    use photocraft_doc::Effect;
+
+    let uses_light = layer.effects.enabled
+        && layer.effects.items.iter().filter(|effect| effect.enabled()).any(|effect| match effect {
+            Effect::BevelEmboss(bevel) => bevel.use_global_light,
+            Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => angle_changed && shadow.use_global_light,
+            _ => false,
+        });
+    uses_light || layer.children().is_some_and(|children| children.iter().any(|child| child.visible && uses_global_light(child, angle_changed)))
+}
+
 /// Keep the mockup map aligned with its source layer.
 pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document, ctx: &super::JobCtx) -> Result<()> {
     use std::collections::BTreeSet;
@@ -277,6 +289,8 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
         return Ok(());
     }
     let canvas_changed = before.bounds() != canvas;
+    let light_changed = before.global_light != doc.global_light;
+    let light_angle_changed = before.global_light.angle != doc.global_light.angle;
     let inputs: BTreeSet<_> = doc
         .walk()
         .into_iter()
@@ -293,7 +307,12 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
     }
     let mut dirty: BTreeSet<_> = inputs
         .into_iter()
-        .filter(|&id| doc.layer(id).is_some_and(|layer| before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))))
+        .filter(|&id| {
+            doc.layer(id).is_some_and(|layer| {
+                (light_changed && uses_global_light(layer, light_angle_changed))
+                    || before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))
+            })
+        })
         .collect();
     if dirty.is_empty() && !canvas_changed {
         return Ok(());

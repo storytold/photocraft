@@ -196,6 +196,34 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
 }
 
 #[test]
+fn mockup_recalibrates_when_its_base_uses_global_light() {
+    let mut doc = Document::new("mockup", Size::new(64, 48), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("Base", doc.pixel_format());
+    base.surface_mut().unwrap().fill_rect(Rect::new(8, 8, 42, 34), &[0.8, 0.8, 0.8, 1.0]);
+    base.effects.enabled = true;
+    base.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "unavailable.png".into() }, Affine::IDENTITY, Some(Surface::new(doc.pixel_format())));
+    sm.filters_enabled = false;
+    let params = json!({"__mockupSurface": true, "__mockupRefreshMap": true, "__mockupBaseLayer": base.id.0});
+    sm.smart_filters.push(SmartFilter { params, command: "filter.distort.displace".into(), blend: BlendMode::Normal, opacity: 1.0, visible: true });
+    let artwork = Layer::new("Mockup", LayerContent::Smart(sm));
+    let id = artwork.id;
+    doc.layers = vec![base, artwork].into();
+    let before = doc.clone();
+    let ctx = crate::jobs::JobCtx::new();
+    doc.global_light.angle += 90.0;
+    mockup::refresh_changed_calibration(&before, &mut doc, &ctx).unwrap();
+    let params = &super::filters::smart(&doc, id).unwrap().smart_filters[0].params;
+    let first = photocraft_io::smart_map::displace_embedded_map(params).unwrap();
+    let before = doc.clone();
+    doc.global_light.angle += 90.0;
+    mockup::refresh_changed_calibration(&before, &mut doc, &ctx).unwrap();
+    let params = &super::filters::smart(&doc, id).unwrap().smart_filters[0].params;
+    let second = photocraft_io::smart_map::displace_embedded_map(params).unwrap();
+    assert_ne!(first.data, second.data);
+}
+
+#[test]
 fn displace_requests_cannot_create_or_replace_mockup_inputs() {
     let incoming = json!({"__mockupSurface": true, "__mockupBaseLayer": 1});
     let settings = json!({"__mockupDepth": 40});
