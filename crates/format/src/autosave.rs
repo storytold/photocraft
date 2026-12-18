@@ -1338,7 +1338,6 @@ mod tests {
         assert!(pending.contains(&("work".into(), entry.committed_manifest.clone())));
         assert!(recover(&entry).is_err());
         assert!(entry.bundle.is_dir(), "read-only filtering leaves the snapshot intact");
-        drop(saver);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1359,7 +1358,6 @@ mod tests {
             assert!(entry.bundle.is_dir());
             assert_eq!(snapshot_digest(&entry.bundle).unwrap(), Some(entry.committed_manifest.clone()));
         }
-        drop(saver);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1369,8 +1367,6 @@ mod tests {
         let seed = Autosaver::new(&dir, "unreadable");
         seed.request(recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None, SaveOptions::default());
         assert!(seed.flush().is_some_and(|result| result.is_ok()));
-        drop(seed);
-
         let bundle = recovery_bundle(&dir, "unreadable");
         let manifest = bundle.join(crate::store::MANIFEST);
         let sidecar = dir.join("unreadable.json");
@@ -1399,12 +1395,12 @@ mod tests {
     #[test]
     fn recover_latest_rejects_only_the_pending_current_digest() {
         let dir = std::env::temp_dir().join(format!("pcraft-recovery-refresh-discard-{}", new_recovery_token()));
-        let saver = Autosaver::new(&dir, "refresh");
-        saver.request(recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None, SaveOptions::default());
-        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        let mut store = RecoveryStore::new(&dir);
+        store.autosave_checked(&recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None).unwrap();
+        assert_eq!(store.flush(), [(1, 1, Ok(()))]);
         let old = recovery_entry(&dir, "refresh").unwrap();
-        saver.request(recovery_test_doc(1, 2, photocraft_color::ColorMode::Rgb), 2, None, SaveOptions::default());
-        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        store.autosave_checked(&recovery_test_doc(1, 2, photocraft_color::ColorMode::Rgb), 2, None).unwrap();
+        assert_eq!(store.flush(), [(1, 2, Ok(()))]);
         let current = recovery_entry(&dir, "refresh").unwrap();
         assert_ne!(old.committed_manifest, current.committed_manifest);
         let old_intent = RecoveryTarget::new("refresh".into(), Some(old.committed_manifest.clone()));
@@ -1417,7 +1413,7 @@ mod tests {
         assert!(recover_latest(&dir, old).is_err());
         assert!(recover_latest(&dir, current.clone()).is_err());
         assert!(current.bundle.is_dir());
-        drop(saver);
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
