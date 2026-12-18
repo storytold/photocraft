@@ -246,6 +246,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         let session = app.ui.alloc_id();
         let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
         app.ui.transform = Some(FreeTransform {
+            warp_opening: None,
             session: open_session(app, rect, type_allow(true), true),
             id: session,
             layer: id.0,
@@ -295,6 +296,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // linked one and the Frame tool's frame keep the mode menu: not measured.
     let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
+        warp_opening: None,
         session: session_box.placement_menu(embedded),
         id: session,
         layer: id.0,
@@ -515,6 +517,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(photocraft_engine::transform_cmds::holds_type));
     // One box over several layers doesn't warp (#6501).
     let transform = FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, type_allow(typed), false),
         id: session,
         layer: active.0,
@@ -713,6 +716,7 @@ pub(crate) fn begin_content_aware(
     });
     // Content-Aware Scale only scales: no rotating, skewing, distorting or warping.
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::new(false, false, false), false),
         id: session,
         layer: id.0,
@@ -802,6 +806,7 @@ fn begin_lone(
     let session = app.ui.alloc_id();
     // A lone mask or channel keeps the box: it does not warp.
     let transform = FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), false),
         id: session,
         layer,
@@ -876,6 +881,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         ..OpenPreview::new(session, doc, textures, app.ui.tool)
     });
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), warp_ok),
         id: session,
         layer: layer.0,
@@ -939,6 +945,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
     pd.selection = None;
     app.transform_preview = Some(OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool));
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), true),
         id: session,
         layer: layer.0,
@@ -961,7 +968,11 @@ fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool)
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
         let warp = SessionWarp::new(warp, on_type);
+        let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
         t.session.apply(TransformEdit::Warp(if stored { warp.stored() } else { warp }), now);
+        if capture_opening {
+            t.capture_warp_opening();
+        }
     }
 }
 
@@ -1011,6 +1022,25 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if !t.session.allows().warp || t.session.warp().is_some() {
         return Ok(());
     }
+    // Back from a box mode with the warp held (#12493): go on with it as the box has moved it.
+    let quad = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut()
+        && let Some(held) = pv.held.take()
+    {
+        // A degenerate box carries the warp nowhere: Warp mode stays off and the warp stays held.
+        let Some(warp) = held.carried(quad) else {
+            pv.held = Some(held);
+            app.ui.status = DEGENERATE_BOX.into();
+            app.ui.status_error = true;
+            return Ok(());
+        };
+        pv.resumed.push((warp.clone(), held));
+        // Warp's texels for an unlinked mask come back with it ([`hold_warp`]).
+        swap_mode_texels(pv);
+        report_warp(app, warp, false, false);
+        return Ok(());
+    }
+    let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
     let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
         return enter_type_warp(app, ctx);
@@ -1273,6 +1303,29 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     // and gives the box back on leaving it, as for a smart object's stored warp.
     report_warp(app, warp, true, reframed);
     Ok(())
+}
+
+/// Edit › Transform's box modes (Free Transform, Scale, Rotate, Skew, Distort, Perspective) picked in Warp mode, from
+/// the Edit menu or Warp's right-click menu (#12493): Warp mode ends and the box comes back with the warp held
+/// ([`super::HeldWarp`]), as the reference application does. The warp then moves with the box, Warp mode goes on with
+/// it and the commit applies both. A warp still flat in its box is no warp: it is left as Warp's toggle leaves it.
+/// Warp Text, a smart object's stored warp and a box over a smart object's source have no hold yet: they keep Warp
+/// mode. Texels Warp made for an unlinked mask ([`keep_placed_masks_in_warp`]) swap with the box's as on leaving Warp;
+/// the held warp is drawn with them, since it shows no composite to apply the mask.
+pub fn hold_warp(app: &mut PhotocraftApp) {
+    let now = app.nudge_bundle.now;
+    let plain_preview = app.transform_preview.as_ref().is_some_and(|pv| pv.texture_frame.is_none() && pv.other_texels.as_ref().is_none_or(|o| !o.stored_warp));
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let Some(w) = t.session.warp().filter(|w| !w.on_type && !w.stored && t.placed.is_none() && plain_preview) else { return };
+    let warp = w.warp.clone();
+    let flat = super::warp::flat_in_box(&warp, t.rect_array(), t.quad_array());
+    t.session.apply(TransformEdit::LeaveWarp, now);
+    let start = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut() {
+        swap_mode_texels(pv);
+        pv.split = None;
+        pv.held = (!flat).then_some(super::HeldWarp { warp, start });
+    }
 }
 
 /// Applies one edit to the open session. An edit that leaves Warp (the options bar's toggle)

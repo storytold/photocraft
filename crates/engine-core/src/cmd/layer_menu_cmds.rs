@@ -975,6 +975,7 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             tmp.global_light = light;
             tmp.patterns = doc.patterns.clone();
             tmp.layers = vec![alone].into();
+            tmp.mark_from_artboard(doc, [id]);
             let buf = photocraft_compose::render(&tmp, area);
             let mut surf = Surface::new(fmt);
             let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
@@ -1138,6 +1139,8 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     }
     let mut tmp = doc.clone();
     tmp.layers = layers.into();
+    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
+    tmp.mark_from_artboard(doc, stack);
     tmp.selection = None;
     let mut buf = photocraft_compose::render(&tmp, area);
     let w = area.width() as usize;

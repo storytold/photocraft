@@ -31,6 +31,9 @@ const OPACITY_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
 const TOLERANCE_TRAVEL: f32 = 400.0;
+/// The preview tint's alpha at 100 % opacity: opaque, as in Photoshop (#14058).
+const TINT_ALPHA: u8 = u8::MAX;
+
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
 #[derive(Default)]
@@ -130,7 +133,11 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = options.step_by_axis(app.ui.tool == Tool::Brush);
     // The diameter keeps the fraction a zoom other than 100 % gives it (#16793: 100 + 2 x 50 / 0.52 px).
     let options = options.fractional(true);
-    options.tint(DataColor::new(egui::Color32::from_rgb(r, g, b)))
+    // The tint's alpha follows the brush opacity, as in Photoshop: faint at 5 %, solid at 100 %
+    // (#23954, #14058). The Color Replacement tool paints by Tolerance, not opacity, so its preview
+    // keeps the full tint. The preview outline is drawn separately at full alpha either way.
+    let alpha = if levels_tolerance(app) { TINT_ALPHA } else { (f32::from(TINT_ALPHA) * app.session.tools.brush.opacity.clamp(0.0, 1.0)).round() as u8 };
+    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
 impl PaintResize {
@@ -446,6 +453,10 @@ mod eraser_block_mode_resize_tests;
 #[cfg(test)]
 #[path = "brush_resize_axis_tests.rs"]
 mod brush_resize_axis_tests;
+
+#[cfg(test)]
+#[path = "brush_hud_tint_opacity_tests.rs"]
+mod brush_hud_tint_opacity_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_sampled_tip_tests.rs"]

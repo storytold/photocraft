@@ -7,6 +7,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 use web_time::Duration;
@@ -616,11 +617,23 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
-            "tool.presets.select" => app.run_typed(id, p.clone()),
+            // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
+            // Headless action playback retains the engine's session-only semantics.
+            "tool.presets.select" => {
+                let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
+                crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
+            }
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
+                if id == "file.scripts.browse" {
+                    let ctx = app.ctx().clone();
+                    crate::tool_memory::persist_accepted_profiles(app, &ctx);
+                }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                if id == "tools.swapColors" && r.is_ok() {
+                    crate::tool_memory::colors_swapped(app);
+                }
                 if let Ok(reply) = &r
                     && (PhotocraftApp::command_resets_pencil_chain(id, &p)
                         || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
@@ -638,6 +651,25 @@ impl ActionRunner for ShellRunner<'_> {
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
+}
+
+/// The live shell records `tools.setBrush` after selecting a tool preset. When that exact brush
+/// command is the next enabled step in this playback, leave the patch to it so it still runs when
+/// the user plays from that step or edits the destination brush during a Step by Step pause.
+fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
+    let Some((_, next)) = action.enabled_steps().find(|(step_index, _)| *step_index > index) else { return false };
+    if next.command != "tools.setBrush" {
+        return false;
+    }
+    let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
+    let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .and_then(|preset| preset.options.get("brush"))
+        .is_some_and(|patch| patch == brush)
 }
 
 /// Why the player refused a playback the engine's plan let through.

@@ -17,6 +17,7 @@ use clipboard_reads::{Answer, Request};
 mod clipboard_reads;
 #[cfg(test)]
 mod recovery_tests;
+mod type_clipboard;
 #[cfg(any(target_os = "windows", test))]
 mod windows_dib;
 
@@ -1223,6 +1224,7 @@ pub fn native(
                 svg_clipboard_source(os.read(Request::Text).text()?)
             })
         }),
+        type_clipboard: Some(Box::new(type_clipboard::Native::new())),
         clipboard_get_text: Some({
             let clip = clip.clone();
             Box::new(guarded_clipboard_text(move || {
