@@ -181,12 +181,14 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let h = Homography([a.m[0], a.m[2], a.m[4], a.m[1], a.m[3], a.m[5], 0.0, 0.0, 1.0]);
         let interp = Interp::parse(str_or(p, "interpolation", "bicubic"));
         doc.size = new;
+        super::image_cmds::clear_psd_rects(&mut doc.layers);
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
-        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860).
-        crate::canvas_geom::map_missing_font_type(&mut doc.layers, &mut |c| photocraft_algo::transform::warp_surface(c, c.content_bounds(), &h, interp))?;
+        let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+        // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
+        // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
             let background = Some(l.id) == background_id;
             if background && let Some(surf) = l.surface_mut() {
@@ -196,13 +198,18 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
                 if interp == Interp::Bicubic {
                     clamp_float_overshoot(surf, &mut rotated, &h);
                 }
-                let mut base = Surface::new(fmt);
-                let fill = photocraft_raster::from_rgba(&fmt, bg);
-                // One shared tile per full tile, not a canvas-sized float buffer.
-                base.fill_rect(canvas, &fill);
-                crate::transform_cmds::composite_over(&mut base, &rotated);
-                base.prune();
-                *surf = base;
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
                 }
@@ -397,10 +404,28 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 
 // ---------- flatten helpers ----------
 
-/// The flattened image as straight RGBA (over white when `opaque`).
-fn composite(doc: &Document, opaque: bool) -> Vec<[f32; 4]> {
-    let buf = photocraft_compose::flatten(doc);
-    if opaque { buf.over_background([1.0, 1.0, 1.0]).into_px() } else { buf.into_px() }
+/// The flattened image as straight RGBA (over white when `opaque`), or `cmd`'s refusal of a
+/// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
+/// whose four floats a pixel are past the working-memory budget.
+fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four, reserved at once) while it is still held, and the palette index of
+    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
+    let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
+    // Over white in place: a composited copy beside the flatten would double the budget charged.
+    if opaque {
+        for p in &mut px {
+            let a = p[3];
+            for c in &mut p[..3] {
+                *c = *c * a + (1.0 - a);
+            }
+            p[3] = 1.0;
+        }
+    }
+    Ok(px)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -408,7 +433,8 @@ fn single_layer(doc: &mut Document, active: &mut Option<LayerId>, mode: ColorMod
     let fmt = storage_format(mode);
     // Reuse one format-sized pixel buffer instead of allocating a Vec for every pixel.
     let mut pixel = vec![0.0; fmt.channels()];
-    let mut data = Vec::new();
+    // Its whole size at once: a growing Vec can hold up to twice what it needs.
+    let mut data = Vec::with_capacity(px.len().saturating_mul(fmt.channels()));
     for q in px {
         photocraft_raster::from_rgba_into(&fmt, *q, &mut pixel);
         data.extend_from_slice(&pixel);
@@ -472,8 +498,18 @@ fn parse_dither(s: &str) -> Option<Dither> {
 
 /// Convert a tool colour from the working RGB space into the samples used by the
 /// flattened document. RGB and Indexed documents keep their own document profile;
-/// grayscale output is a scalar sample replicated into the flattened RGB view.
-fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+/// grayscale output is a scalar sample replicated into the flattened RGB view. The tool
+/// colour's alpha component is ignored.
+pub fn indexed_matte_from_working_rgb(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
+    // As `convert_mode`: under an automation gate a working RGB, or the working space an untagged
+    // document is taken in, stored as an .icc path is outside the caller's directory capabilities,
+    // so it is refused before either is read.
+    if s.authorize.is_some() && (s.color().working_reads_file(None, ColorMode::Rgb) || s.color().untagged_reads_file(doc)) {
+        return Err(bad(
+            "image.mode.indexedColor",
+            "the working space in Color Settings is a profile file, which automation can't read; pass the matte as #rrggbb",
+        ));
+    }
     let destination = match crate::color_cmds::mode_space(doc.mode) {
         // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
         // which is where the tool colour above already lives.
@@ -505,8 +541,8 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => working_matte_color(s, doc, s.tools.foreground)?,
-            "background" => working_matte_color(s, doc, s.tools.background)?,
+            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
+            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -542,7 +578,7 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let (pal_len, transparent) = s.edit("Indexed Color", |doc, active| {
-        let mut px = composite(doc, !transparency && matte.is_none());
+        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -571,7 +607,18 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, transparent.is_none());
+        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
+        single_layer(
+            doc,
+            active,
+            ColorMode::Indexed,
+            &px,
+            if transparent.is_some() { "Index" } else { "Background" },
+            transparent.is_none() || index_background,
+        );
+        if index_background && let Some(layer) = doc.layers.first_mut() {
+            layer.locks.artboard = true;
+        }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
@@ -1030,3 +1077,7 @@ mod color_table_presets_tests;
 #[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
+
+#[cfg(test)]
+#[path = "../indexed_index_layer_tests.rs"]
+mod indexed_index_layer_tests;

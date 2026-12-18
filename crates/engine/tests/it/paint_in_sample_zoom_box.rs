@@ -59,17 +59,14 @@ fn grey(v: i64) -> [i64; 3] {
 #[test]
 fn at_100_percent_the_test_document_reads_the_measured_table() {
     // Sample Size: stripes x 351, stripes x 352 (y 150), grey x 139 (y 400), red left edge x 100 (y 150).
-    // The reference application's table, except grey x 139 up to 51 by 51: that box is exactly
-    // half 100 and half 105, a mean of 102.5, which the reference reads 102 and PhotoCraft's shared
-    // `average` rounds to 103 (half up, as every Sample Size average does today). The box is right
-    // (101 by 101, whose mean is no tie, reads 122 in both).
-    const TIE: i64 = 103;
+    // The grey boundary averages to 102.5 up to 51 by 51, while the 3 by 3 stripe sample
+    // averages to 127.5. The measured results round both to the even level (#12562).
     let measured: [(u32, [[i64; 3]; 4]); 6] = [
-        (3, [grey(128), grey(128), grey(TIE), [229, 86, 86]]),
-        (5, [grey(128), grey(85), grey(TIE), [232, 105, 105]]),
-        (11, [grey(170), grey(149), grey(TIE), [235, 124, 124]]),
-        (31, [grey(175), grey(175), grey(TIE), [236, 135, 135]]),
-        (51, [grey(186), grey(181), grey(TIE), [237, 138, 138]]),
+        (3, [grey(128), grey(128), grey(102), [229, 86, 86]]),
+        (5, [grey(128), grey(85), grey(102), [232, 105, 105]]),
+        (11, [grey(170), grey(149), grey(102), [235, 124, 124]]),
+        (31, [grey(175), grey(175), grey(102), [236, 135, 135]]),
+        (51, [grey(186), grey(181), grey(102), [237, 138, 138]]),
         (101, [grey(189), grey(186), grey(122), [237, 140, 140]]),
     ];
     let mut s = test_document();
@@ -92,6 +89,21 @@ fn without_a_zoom_the_box_stays_the_centred_square() {
     assert_eq!(read(&mut s, 352, 150, 3, None), grey(170));
     assert_eq!(read(&mut s, 100, 150, 3, None), [232, 105, 105]);
     assert_eq!(read(&mut s, 351, 150, 11, None), grey(162));
+}
+
+#[test]
+fn color_sampler_rounds_a_clipped_average_to_the_even_level() {
+    // The Color Sampler's 3 by 3 box at the left edge keeps a 2 by 3 part: columns of 100 and 105
+    // average to 102.5, which rounds to the even level 102.
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 2, "height": 3, "background": "white"})).unwrap();
+    for (x, level) in [(0, "#646464"), (1, "#696969")] {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 1, "height": 3})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": level})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    let result = s.execute("view.colorSamplers.add", json!({"x": 0, "y": 1, "size": 3})).unwrap();
+    assert_eq!(result["point"]["rgb"], json!([102, 102, 102]));
 }
 
 #[test]

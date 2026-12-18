@@ -2,6 +2,8 @@
 
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 #[cfg(test)]
+mod arrow_after_row_click_tests;
+#[cfg(test)]
 use egui::{Rect, vec2};
 use photocraft_color::BlendMode;
 use photocraft_doc::LayerId;
@@ -29,6 +31,8 @@ pub mod brush_preview;
 pub mod brush_sections;
 mod brush_settings;
 mod brush_settings_events;
+#[cfg(test)]
+mod canvas_preview_keys_tests;
 pub mod channels_panel;
 pub mod chrome_ui;
 pub mod clip_line_ui;
@@ -48,12 +52,31 @@ pub(super) mod layer_reveal;
 pub mod layer_row_ui;
 pub(super) mod layer_transfer;
 mod layers;
+#[cfg(test)]
+mod stale_panel_keys_tests;
+pub(crate) use layers::{HeldArrows as LayersHeldArrows, arrows_to_tool as layers_arrows_to_tool};
 pub(crate) mod layers_events;
+#[cfg(test)]
+mod layers_eye_menu_tests;
+#[cfg(test)]
+mod layers_field_click_caret_tests;
+#[cfg(test)]
+mod layers_field_focus_release_tests;
+#[cfg(test)]
+mod layers_greyed_fields_focus_tests;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;
 #[cfg(test)]
+mod layers_label_color_circles_tests;
+#[cfg(test)]
 mod layers_mask_view_greyed_tests;
+#[cfg(test)]
+mod layers_opacity_fill_tab_cycle_tests;
+#[cfg(test)]
+mod layers_opacity_typing_commit_tests;
 pub mod layers_panel_ui;
+#[cfg(test)]
+mod layers_pixels_after_mask_tests;
 pub(crate) mod layers_tree;
 pub(super) mod mask_props_ui;
 pub mod mask_thumbs_ui;
@@ -137,6 +160,9 @@ mod color_tests;
 mod fx_drag_tests;
 
 #[cfg(test)]
+mod mask_alt_drag_trash_tests;
+
+#[cfg(test)]
 mod unsupported_marker_tests;
 
 #[cfg(test)]
@@ -158,7 +184,16 @@ mod swatch_type_tests {
         app.run("tools.setColors", json!({"foreground": "#d8452e"})).unwrap();
         let fg = app.session.tools.foreground;
         app.ui.tool = Tool::Type;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 5, session: "s".into(), created: false, mask: false });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: id,
+            document: None,
+            caret: 0,
+            anchor: 5,
+            session: "s".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         let mut h = Harness::builder()
             .with_context(app.ctx().clone())
             .with_size(vec2(300.0, 300.0))
@@ -178,14 +213,22 @@ mod type_flyout_tests;
 mod clipping_indicator_tests;
 
 #[cfg(test)]
+mod curves_points_mode_tests;
+
+#[cfg(test)]
 mod mask_properties_tests;
 
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
 
 #[cfg(test)]
+mod properties_transform_session_edit_tests;
+
+#[cfg(test)]
 mod history_panel_select_tests;
 
+#[cfg(test)]
+mod layers_empty_group_drop_tests;
 #[cfg(test)]
 mod layers_replace_mask_tests;
 #[cfg(test)]

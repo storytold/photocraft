@@ -38,6 +38,8 @@ building locally; the downloaded app is still subject to Windows application-con
 
 On Linux and FreeBSD, PhotoCraft keeps its integrated client-side decorated title bar by default (#4439), including desktop-matched buttons. Enabling **System Title Bar** in Preferences switches to the system frame at the next launch: on GNOME/Wayland, winit provides font-free Adwaita controls; on X11, the window manager supplies the frame. Explicit saved choices are respected and Windows/macOS defaults are unchanged.
 
+A clipboard read waits for the app that owns the clipboard: arboard's Wayland data-control read has no time limit, and its X11 read waits up to 4 s for each format. On Linux and the BSDs, a paste reads the system clipboard on a worker thread with an arboard handle of its own, which the worker opens at its first read (`apps/photocraft/src/services/clipboard_reads.rs`). The window waits at most 2 s for copied files or text and 10 s for a bitmap, including opening that handle and the Wayland read of other image types. A read with no answer in that time fails the paste with an error, and later pastes fail at once until that app answers or a copy in PhotoCraft replaces the clipboard's contents. PhotoCraft keeps at most four such unanswered reads; past that, a copy does not start a new reader, and pastes fail until one of them ends. On X11, and on every backend on the BSDs, quitting within 25 s of an unanswered read waits for that read to end, so the app's own handle is the last one and hands what PhotoCraft copied to the clipboard manager.
+
 ```sh
 cargo run --release -p photocraft -- path/to/image.psd      # desktop app
 cargo run --release -p photocraft -- --control 7878 --control-token-file .private/control.token \
@@ -137,7 +139,7 @@ the opted-in test; an unset variable leaves the ordinary behavior tests availabl
 After review, remove only the two generated PNGs and their owned temporary directory. The same
 Rust test and variable work on Windows with the native shell's environment-variable syntax.
 
-**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard runs the configured `gpu` group alone, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; the other shards split the remaining tests. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
+**GPU tests without a GPU.** Linux CI uses the shared `craft-common-actions` gate with Mesa's Vulkan driver installed. The gate builds the tests once into a nextest archive (`cargo xtask ci archive`) and runs them in shards from it (`cargo xtask ci tests`). One shard first runs the configured `gpu` group, with `WGPU_BACKEND=vulkan` and the lavapipe ICD explicitly selected by `scripts/ci-test-shard.sh`, and pipes its output through `python3 scripts/ci-gpu-lavapipe.py`; then it runs a smaller share of the remaining tests, which the other shards split. The script reads that output from standard input, requires Vulkan parity evidence in it and rejects authored skips, except the documented software-adapter timing exceptions. xtask reads the group's filter from `.config/nextest.toml`, so no second filter needs maintaining. To run locally on Linux, install `mesa-vulkan-drivers libvulkan1`, build an archive and run `scripts/ci-test-shard.sh --gpu-shard` with `NEXTEST_ARCHIVE_FILE`, `GATE_SHARD=1` and `GATE_SHARDS=2` set, as the gate does. Windows uses WARP; this check does not certify Windows skip coverage.
 
 ## Fonts (craft-fonts)
 
@@ -179,9 +181,11 @@ On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.l
 
 ## Graphics startup and device loss
 
-`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows use DX12; when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 and GL only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Help › System Info shows the adapter, backend, driver and fallback state.
+`--safe-gpu` starts with the CPU renderer for one launch (no GPU canvas; a software adapter for the window where the platform has one: WARP on Windows, llvmpipe over GL on Linux). Before creating the wgpu device the app writes and locks `gpu-starting.json` in the config directory; it clears it once the first frames have rendered. A launch that finds an unlocked marker knows the previous start died inside the graphics driver (#4) and uses the next safer backend (Windows: Vulkan → DX12 → CPU; Linux: Vulkan → GL → CPU; macOS: Metal → CPU), remembering a working hardware backend in `performance.gpuBackend` (Preferences › Performance › GPU Backend, with **Reset GPU Backend**). CPU recovery is temporary until **Keep Using CPU** is chosen in the recovery dialog; dismissing the dialog or quitting without a choice preserves the previous GPU preference (#3483). With `auto`, Intel, AMD and Qualcomm (Windows on ARM) adapters on Windows use DX12 (AMD's Vulkan driver stalled the window for seconds on resize); when DXGI lists an Intel adapter, the app creates its wgpu instance with DX12 only, so the first start doesn't load the Intel Vulkan driver, and a discrete GPU beside the Intel one also runs on DX12. Under `auto` and without a `WGPU_BACKEND` override, whenever DXGI lists at least one Direct3D 12 adapter the instance leaves OpenGL out: wgpu's OpenGL backend keeps a hidden window on a thread that pumps no messages, and a keyboard-layout switch through its system hotkey then freezes the app (#9219, #15304). OpenGL stays only where DX12 lists no adapter at all, which on current Windows means no Direct3D 12 runtime at all (Windows 7, a DX12-less GPU; #5191, #1788) - Windows 10 and later list WARP even on old GPUs and in VMs, and WARP already ranks ahead of OpenGL there. Help › System Info shows the adapter, backend, driver and fallback state.
 
 On Linux, on a machine with several GPUs (say an eGPU, a discrete laptop GPU and an iGPU), `auto` takes the first discrete adapter the driver lists; choose another in Preferences › Performance › Advanced › GPU adapter (`performance.gpuAdapter`, Linux; a case-insensitive piece of the adapter's name, empty is automatic), or for one launch with `PHOTOCRAFT_GPU_ADAPTER=nvidia`. An adapter that is missing or can't present to the window falls back to the automatic choice, with a note in System Info.
+
+For automatic Linux launches, startup first checks Vulkan adapter metadata for the NVIDIA NVK/GM108 combination associated with UI corruption. Only when that exact adapter is present does PhotoCraft ensure OpenGL is included in the backend set and take over adapter selection. Other Linux systems keep wgpu's native automatic selection and backend set. If NVK/GM108 is the preferred adapter, the fallback must be surface-compatible and a different physical GPU; the same NVIDIA device exposed through another backend is not considered safe. The configured high-performance, low-power or no-preference ordering is preserved. Explicit backend, adapter and `WGPU_BACKEND` choices are not overridden.
 
 On DX12 the shader compiler is FXC (`d3dcompiler_47.dll`, part of Windows), or a `dxcompiler.dll` placed beside `photocraft.exe`, loaded by its full path. wgpu's default looks `dxcompiler.dll` up by name, which reaches the current directory and `PATH` and loaded other programs' incompatible builds (#712).
 
@@ -378,7 +382,7 @@ Tools:
 
 - `agent_folders` (where the app opens and saves files for agents: `read_folder`, `write_folder`; a headless session with several read roots adds `read_folders`. With the preferences' folders empty this is the default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`. In `--bridge` mode both are `null`, with a note: the app's own launch decides)
 - `session_list`
-- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `doc_render_preview` (returns a PNG image), `doc_select`, `doc_close`
+- `doc_open`, `doc_new`, `doc_place`, `doc_replace_smart_object`, `doc_export_layers`, `doc_export_data_sets`, `doc_import_data_sets`, `doc_save`, `doc_export`, `doc_inspect`, `render_preview` (returns a PNG image), `doc_select`, `doc_close`
 - `command_list`, `command_run`, `command_batch` (several commands per call)
 - `jobs_list` (running background jobs with progress, then recently finished ones with their result or error), `jobs_cancel` (one job by id, or every running job)
 - bridge only: `ui_inspect`, `ui_screenshot`, `ui_pointer`, `ui_menu_invoke`, `ui_set`, `control_call`
@@ -437,7 +441,7 @@ A typical agent loop (place inputs under a configured read root and outputs unde
 1. `doc_open {path}`
 2. `command_list {filter:"blur"}`
 3. `command_run {id:"filter.blur.gaussianBlur", params:{radius:4}}`
-4. `doc_render_preview` to check the result
+4. `render_preview` to check the result
 5. `doc_save {path:"out.pcraft"}`
 
 ## Colour management
@@ -694,6 +698,7 @@ Running out of memory in the browser: a failed allocation aborts the WebAssembly
 To build and serve the web app entirely in Docker, run from the repository root:
 
 ```sh
+docker login dhi.io   # the base images are Docker Hardened Images
 docker build --load -t photocraft-web:local .
 docker run --rm -p 8080:8080 photocraft-web:local
 ```
@@ -705,7 +710,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -1018,6 +1023,17 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn. An import admitted
+  this way is not kept apart from the holder's: each checks memory on its own, so the two can
+  count the same free memory. Another import that such a worker picks up while it decodes is
+  not nested in the worker's own import: it runs its own memory checks and gets its own
+  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
+  such an import from one that a cancel or progress callback of its own import starts, so that
+  one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available

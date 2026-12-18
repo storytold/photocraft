@@ -11,6 +11,24 @@ use photocraft_raster::Rgba8Image;
 
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
+#[test]
+fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);
+    let mut legacy = serde_json::to_value(&fill).unwrap();
+    legacy["Gradient"].as_object_mut().unwrap().remove("aspect_ratio");
+    assert_eq!(serde_json::from_value::<Fill>(legacy).unwrap(), fill, "older JSON defaults to circular geometry");
+    for ratio in [200.0 / 151.0, 20.0] {
+        if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+            *aspect_ratio = ratio;
+        }
+        let mut doc = Document::new("Elliptical fill", photocraft_geom::Size::new(800, 600), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill.clone())));
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    }
+}
+
 /// Create inert historical conversion metadata with one native target and a separately stored original attachment.
 fn conversion_report() -> photocraft_doc::import_conversion::ImportConversion {
     use photocraft_doc::import_conversion::*;
@@ -639,6 +657,23 @@ fn exhausted_document_ids_and_maximal_text_runs_roundtrip() {
 }
 
 #[test]
+fn text_pixel_origin_survives_native_save_and_legacy_absence() {
+    let mut doc = Document::new("type caches", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = photocraft_raster::Surface::new(doc.pixel_format());
+    pixels.write_pixel(0, 0, &[0.4, 0.1, 0.6, 1.0]);
+    for origin in [Some(true), Some(false), None] {
+        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, ..Default::default() };
+        doc.layers.push(Layer::new("Type", LayerContent::Text(t)));
+    }
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    assert!(manifest["document"]["layers"][2]["content"].get("cache_from_file").is_none());
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+}
+
+#[test]
 fn text_run_baseline_roundtrips() {
     use photocraft_doc::text::FontBaseline;
     let mut doc = Document::new("scripts", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
@@ -891,6 +926,52 @@ fn previews_embedded_and_readable() {
     assert!(read_thumbnail(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap().is_none());
 }
 
+#[test]
+fn seekable_thumbnail_skips_unrelated_archive_payloads() {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+    struct CountedArchive<'a> {
+        cursor: Cursor<&'a [u8]>,
+        bytes_read: usize,
+    }
+
+    impl Read for CountedArchive<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.cursor.read(buf)?;
+            self.bytes_read += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountedArchive<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.cursor.seek(pos)
+        }
+    }
+
+    let doc = Document::new("Thumbnail", photocraft_geom::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    let opts = SaveOptions { thumbnail: Some(Rgba8Image::new(4, 3)), ..Default::default() };
+    let bytes = save_to_bytes(&doc, &opts).unwrap();
+    let source = zip::ZipReader::new(&bytes).unwrap();
+    let manifest = source.read_by_name("manifest.json", usize::MAX).unwrap();
+    let png = source.read_by_name("thumb.png", usize::MAX).unwrap();
+
+    let payload = vec![0x55; 512 * 1024];
+    let mut bundle = zip::ZipWriter::new();
+    bundle.add("manifest.json", &manifest).unwrap();
+    bundle.add("composite/preview.png", &payload).unwrap();
+    bundle.add("thumb.png", &png).unwrap();
+    let archive = bundle.finish().unwrap();
+    assert_eq!(read_thumbnail(&archive).unwrap().as_deref(), Some(png.as_slice()));
+
+    let mut counted = CountedArchive { cursor: Cursor::new(archive.as_slice()), bytes_read: 0 };
+    let archive_len = archive.len() as u64;
+    assert!(matches!(read_thumbnail_seekable(&mut counted, archive_len - 1), Err(FormatError::LimitExceeded(_))));
+    assert_eq!(counted.bytes_read, 0);
+    assert_eq!(read_thumbnail_seekable(&mut counted, archive_len).unwrap(), Some(png));
+    assert!(counted.bytes_read < payload.len(), "read {} archive bytes", counted.bytes_read);
+}
+
 /// The full-size composite is an optional manifest member: a bundle without it (every file saved
 /// before it was written) opens as before, at the same format version.
 #[test]
@@ -959,12 +1040,17 @@ fn save_is_deterministic() {
 fn save_load_save_gives_the_same_bytes() {
     let mut preview = Rgba8Image::new(4, 3);
     preview.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = i as u8);
-    for opts in [SaveOptions::default(), SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview.clone()), ..Default::default() }] {
-        for mode in MODES {
-            for depth in SampleType::ALL {
-                let first = save_to_bytes(&rich_doc(mode, depth), &opts).unwrap();
-                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), &opts).unwrap();
-                assert!(first == again, "{mode:?} {depth:?}: the second save differs");
+    let options = [
+        ("without previews", SaveOptions::default()),
+        ("with previews", SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview), ..Default::default() }),
+    ];
+    for mode in MODES {
+        for depth in SampleType::ALL {
+            let doc = rich_doc(mode, depth);
+            for (case, opts) in &options {
+                let first = save_to_bytes(&doc, opts).unwrap();
+                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), opts).unwrap();
+                assert!(first == again, "{mode:?} {depth:?} {case}: the second save differs");
             }
         }
     }
@@ -1076,7 +1162,7 @@ fn path_text_shape_roundtrips() {
     let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     for id in ids {
         if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            t.shape = TextShape::Path { path: path.clone(), start: 12.5, end: Some(83.0), flip: true };
+            t.shape = TextShape::Path { path: path.clone(), start: 12.5, end: Some(83.0), flip: true, lower_half: false };
         }
     }
     let back = load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap();
@@ -1084,7 +1170,7 @@ fn path_text_shape_roundtrips() {
         LayerContent::Text(t) => Some(t.shape.clone()),
         _ => None,
     });
-    assert_eq!(shape, Some(TextShape::Path { path, start: 12.5, end: Some(83.0), flip: true }));
+    assert_eq!(shape, Some(TextShape::Path { path, start: 12.5, end: Some(83.0), flip: true, lower_half: false }));
 }
 
 /// Area type (#218): the whole path, ops and fill rule included, survives .pcraft.
@@ -1287,7 +1373,10 @@ fn a_non_finite_float_is_refused_at_save_rather_than_breaking_every_later_load()
 /// save goes ahead.
 #[test]
 fn directory_save_waits_for_the_bundle_lock() {
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Bundle lock", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Pixels", doc.pixel_format());
+    layer.surface_mut().unwrap().write_pixel(3, 4, &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
     let dir = temp_dir("lock");
     let other = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("save.lock")).unwrap();
     // A file system without file locks saves unlocked (`lock_bundle`), so there's nothing to test.
@@ -1304,7 +1393,8 @@ fn directory_save_waits_for_the_bundle_lock() {
     assert!(!dir.join("manifest.json").exists(), "nothing written while locked");
     assert!(!dir.join("tiles").exists() || std::fs::read_dir(dir.join("tiles")).unwrap().count() == 0);
     other.unlock().unwrap();
-    w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    let saved = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!(saved.tiles_written, 1);
     assert_eq!(load_path(&dir).unwrap(), doc);
     drop(other);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1543,4 +1633,71 @@ fn file_encoding_source_images_roundtrips_and_defaults_when_absent() {
         let old: photocraft_format::manifest::DocM = serde_json::from_value(json).unwrap();
         assert_eq!(old.file_encoding, photocraft_doc::FileEncoding { jpeg_quality: Some(80), ..Default::default() });
     }
+}
+
+/// A bundle holding effects in add order (what a pre-fix save wrote) opens in Photoshop's canonical
+/// list order, as an imported PSD does — layer, group child and comp snapshot alike, and same-kind
+/// instances keep their relative order.
+#[test]
+fn effects_saved_in_add_order_open_in_canonical_order() {
+    use photocraft_color::{BlendMode, Color};
+    use photocraft_doc::{CompAppearance, CompLayerState, Effect, FxCommon, LayerComp};
+
+    let overlay = |n: u8| Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, f32::from(n) / 10.0), color: Color::rgb(0.2, 0.4, 0.9) };
+    let ranks = |items: &[Effect]| items.iter().map(Effect::canonical_rank).collect::<Vec<_>>();
+    let mut doc = Document::new("Legacy order", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    // Shadow-first, overlays-last: the reverse of the canonical list.
+    let mut raster = Layer::raster("Sticker", doc.pixel_format());
+    raster.effects.items = vec![Effect::default_drop_shadow(), overlay(1), overlay(2)];
+    raster.effects.enabled = true;
+    let raster_id = raster.id;
+    let mut group = Layer::group("Stack", vec![raster]);
+    group.effects.items = vec![overlay(3), Effect::default_drop_shadow()];
+    doc.layers.push(group);
+    doc.layer_comps = vec![LayerComp {
+        id: 1,
+        name: "Comp".into(),
+        comment: String::new(),
+        apply_visibility: false,
+        apply_position: false,
+        apply_appearance: true,
+        states: vec![CompLayerState {
+            layer: raster_id,
+            visible: Some(true),
+            position: None,
+            appearance: Some(CompAppearance {
+                blend: BlendMode::Normal,
+                opacity: 1.0,
+                fill_opacity: 1.0,
+                effects: photocraft_doc::Effects { enabled: true, items: vec![Effect::default_drop_shadow(), overlay(4)], psd_raw: None, reference: None },
+            }),
+        }],
+    }];
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let loaded = load_from_bytes(&bytes).unwrap();
+    let group = loaded.layers.first().unwrap();
+    assert!(ranks(&group.effects.items).is_sorted(), "{:?}", group.effects.items);
+    let child = match &group.content {
+        LayerContent::Group(g) => g.children.first().unwrap(),
+        other => panic!("expected a group, got {other:?}"),
+    };
+    assert!(ranks(&child.effects.items).is_sorted(), "{:?}", child.effects.items);
+    // Cross-kind normalisation put the shadows last, and the overlays kept their given order.
+    assert!(matches!(group.effects.items.last(), Some(Effect::DropShadow(_))));
+    assert!(matches!(child.effects.items.last(), Some(Effect::DropShadow(_))));
+    let opacities = |items: &[Effect]| {
+        items
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ColorOverlay { common, .. } => Some(common.opacity),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(opacities(&child.effects.items), [0.1, 0.2]);
+    let comp = loaded.layer_comps.first().unwrap();
+    let state = comp.states.first().unwrap().appearance.as_ref().unwrap();
+    assert!(ranks(&state.effects.items).is_sorted(), "{:?}", state.effects.items);
+    assert!(matches!(state.effects.items.last(), Some(Effect::DropShadow(_))));
 }

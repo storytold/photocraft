@@ -106,7 +106,7 @@ impl<'a> UniformAreas<'a> {
 /// Whether an adjusted pixel depends only on its input colour, including on a uniform backdrop.
 fn per_pixel(a: &Adjustment) -> bool {
     match a {
-        Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. } => false,
+        Adjustment::RawDevelop { .. } | Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. } => false,
         Adjustment::Grain { amount, .. } => !amount.is_finite() || *amount <= 0.0,
         _ => true,
     }

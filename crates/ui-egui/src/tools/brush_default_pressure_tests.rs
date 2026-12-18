@@ -146,7 +146,10 @@ fn the_soft_41px_tip_has_the_measured_half_full_and_mouse_w50() {
     let full = w50(Some(1.0));
     assert!((14..=16).contains(&half), "half-pressure w50={half}");
     assert!((30..=32).contains(&full), "full-pressure w50={full}");
-    assert_eq!(w50(None), full, "mouse points without pressure keep full size");
+    // The drag and the scripted stroke get different dither seeds, so the half-opaque rows may
+    // differ by one 8-bit rounding at the 50% threshold.
+    let mouse = w50(None);
+    assert!(mouse.abs_diff(full) <= 1, "mouse points without pressure keep full size: {mouse} vs {full}");
 }
 
 #[test]
@@ -197,7 +200,7 @@ fn generic_defaults_and_explicit_scripted_brushes_are_unchanged() {
 
 #[test]
 fn stable_neighboring_tool_defaults_do_not_gain_brush_dynamics() {
-    for tool in [Tool::BackgroundEraser, Tool::Healing, Tool::CloneStamp] {
+    for tool in [Tool::BackgroundEraser, Tool::SpotHealing, Tool::CloneStamp] {
         let fresh = super::fresh_brush(tool, &BrushSettings::default());
         assert_eq!(fresh.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(fresh.transfer, Transfer::default(), "{tool:?}");

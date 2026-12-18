@@ -1,7 +1,7 @@
 //! Type tool: click to add point text, drag to add paragraph text, edit inline with a caret.
 //!
 //! Every edit is an engine `type.*` command carrying the session's `coalesce` key, so a whole
-//! typing session is one "Edit Type" history step and automation sees exactly what the user does.
+//! typing session is one "Edit Type Layer" history step and automation sees exactly what the user does.
 //! Offsets in [`TextEdit`] are character indices (the engine's unit); the layout works in bytes.
 
 use std::sync::{Arc, PoisonError};
@@ -12,23 +12,30 @@ use photocraft_text::TextLayout;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::state::TextEdit;
+use crate::state::{MaskSelectionMode, TextEdit};
 
+pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
+pub mod edit_steps;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
+pub(crate) mod missing_font_alert;
 mod options_bar;
+pub(crate) use defaults::apply_defaults;
+pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
+mod spell_underline;
 pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
-pub(crate) use controls::{canvas_controls, mask_tint};
+pub(crate) use controls::{canvas_controls, mask_tint_of};
 #[cfg(test)]
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
@@ -36,10 +43,14 @@ use defaults::apply;
 #[cfg(test)]
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
-pub(crate) use defaults::{formatting_params, target, target_text};
+pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
+pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
+pub(crate) use editing::{
+    active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,
+    name_edit_history, paste_from_menu, step_bare_caret_size, typing_mask_rows,
+};
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
-pub(crate) use editing::{commit_before_selecting, end_find_match, focus_editor, step_bare_caret_size};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -47,6 +58,7 @@ pub(crate) use fonts::families_key;
 use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{finish_font_state, font_state, selected_style};
+pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
@@ -56,12 +68,16 @@ pub(crate) use options_bar::styles_at;
 pub(crate) use panel::toggle_opentype;
 pub use panel::{character_panel, type_properties};
 #[cfg(test)]
-pub(crate) use pointer::{PathClick, path_target};
+pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
+pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
+/// The placeholder of a new paragraph box made by dragging with the Type tools, measured in Photoshop (#12046). Point
+/// text keeps [`PLACEHOLDER`].
+pub const PARAGRAPH_PLACEHOLDER: &str = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Quis ipsum suspendisse ultrices gravida. Risus commodo viverra maecenas accumsan lacus vel facilisis.";
 
 fn text_layer(doc: &Document, id: LayerId) -> Option<&TextLayer> {
     match &doc.layer(id)?.content {
@@ -118,24 +134,48 @@ mod vertical_cursor_tests;
 mod canvas_tests;
 #[cfg(test)]
 mod ctrl_period_cancel_tests;
+#[cfg(test)]
+mod saved_path_tests;
 
 #[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
+mod font_field_escape_tests;
+#[cfg(test)]
+mod font_picker_first_style_tests;
+#[cfg(test)]
+mod font_picker_recent_tests;
+#[cfg(test)]
+mod font_picker_stack_tests;
+#[cfg(test)]
 mod font_picker_tests;
+#[cfg(test)]
+mod font_similar_view_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
 
 #[cfg(test)]
+mod hit_nearest_layer_tests;
+
+#[cfg(test)]
+mod layout_cache_tests;
+
+#[cfg(test)]
 mod tab_key_tests;
+
+#[cfg(test)]
+mod keypad_enter_commit_tests;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod mask_replace_selection_tests;
+
+#[cfg(test)]
+mod mask_start_modifiers_tests;
 
 #[cfg(test)]
 mod commit_tests;
@@ -145,7 +185,11 @@ mod locked_layer_alert_tests;
 #[cfg(test)]
 mod ime_tests;
 #[cfg(test)]
+mod mask_empty_leak_tests;
+#[cfg(test)]
 mod mask_escape_tests;
+#[cfg(test)]
+mod mask_history_rows_tests;
 
 #[cfg(test)]
 mod unchanged_edit_history_tests;
@@ -154,7 +198,13 @@ mod unchanged_edit_history_tests;
 mod vertical_mask_alt_drag_tests;
 
 #[cfg(test)]
+mod shift_click_while_editing_tests;
+
+#[cfg(test)]
 mod special_modes_overlay_tests;
+
+#[cfg(test)]
+mod mixed_colour_swatch_tests;
 
 /// Enter Type mode with the byte range returned by the engine selected. A search is a view
 /// operation, so opening the selection does not re-render an imported type layer or add history.
@@ -180,7 +230,8 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     let vertical = text.orientation == photocraft_doc::text::Orientation::Vertical;
     let previous_tool = app.ui.tool;
     let session = session_key(app);
-    app.ui.text_edit = Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false, mask_start_mode: None });
     app.ui.text_edit_return_tool = (!previous_tool.is_type()).then_some(previous_tool);
     app.ui.type_insertion_style = None;
     app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
@@ -188,3 +239,12 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.vector_mask_target = false;
     Some((session, anchor, caret))
 }
+
+#[cfg(test)]
+mod mask_active_layer_tests;
+
+#[cfg(test)]
+mod mask_nested_query_tests;
+
+#[cfg(test)]
+mod mask_overlay_colour_tests;

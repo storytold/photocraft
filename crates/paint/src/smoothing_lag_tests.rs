@@ -56,7 +56,10 @@ fn zero_and_disabled_smoothing_paint_through_every_point() {
 #[test]
 fn the_pull_grows_with_less_smoothing_and_stays_a_fraction() {
     let pulls: Vec<f64> = [0.01, 0.1, 0.25, 0.5, 0.75, 1.0].iter().map(|a| smoothing_pull(*a)).collect();
-    assert!(pulls.windows(2).all(|w| w[0] > w[1]), "{pulls:?}");
+    // Up to 50 % more smoothing pulls less; from about 55 % on it stays at its measured floor
+    // (75 % and 100 % lag alike, #17732).
+    assert!(pulls[..4].windows(2).all(|w| w[0] > w[1]), "{pulls:?}");
+    assert!(pulls.windows(2).all(|w| w[0] >= w[1]), "{pulls:?}");
     assert!(pulls.iter().all(|p| *p > 0.0 && *p < 1.0), "{pulls:?}");
     assert_eq!(smoothing_pull(0.0), 1.0, "no time constant: straight to the pointer");
     assert_eq!(smoothing_pull(f64::NAN), 1.0, "a bad amount never makes a NaN position");
@@ -79,8 +82,8 @@ fn strokes_without_timestamps_keep_their_per_point_pull() {
 fn a_report_with_no_time_passed_does_not_move_a_timed_brush() {
     let cfg = Smoothing { amount: 0.1, catch_up: true, catch_up_on_end: false, ..Default::default() };
     let at = |x: f64, time: f64| StrokePoint { time, ..StrokePoint::new(x, 0.0, 1.0) };
-    let timed = smooth_points(&cfg, 1.0, &[at(0.0, 0.0), at(100.0, 10.0)]);
-    let twice = smooth_points(&cfg, 1.0, &[at(0.0, 0.0), at(100.0, 10.0), at(100.0, 10.0)]);
+    let timed = smooth_points(&cfg, 1.0, &[at(0.0, 0.0), at(50.0, 10.0), at(100.0, 20.0)]);
+    let twice = smooth_points(&cfg, 1.0, &[at(0.0, 0.0), at(50.0, 10.0), at(100.0, 20.0), at(100.0, 20.0)]);
     let (before, after) = (timed.last().map_or(f64::NAN, |p| p.x), twice.last().map_or(f64::NAN, |p| p.x));
     assert!(before > 0.0 && before < 90.0, "the timed move lags: {before}");
     assert_eq!(after, before, "no time passed, so the brush stays");
@@ -117,4 +120,32 @@ fn the_pulled_string_rings_the_brush_end_from_the_press_on() {
         s.push(pts[0], &mut out);
         assert_eq!(s.pulled_string(), None, "{cfg:?}");
     }
+}
+
+/// Samples without timestamps, then timed ones: the first timed step heads on from the newest
+/// untimed sample, not back towards the first point.
+#[test]
+fn a_stroke_that_gains_timestamps_keeps_going_forward() {
+    let cfg = Smoothing { amount: 0.5, catch_up: false, catch_up_on_end: false, ..Default::default() };
+    let at = |x: f64, time: f64| StrokePoint { time, ..StrokePoint::new(x, 0.0, 1.0) };
+    let out = smooth_points(&cfg, 1.0, &[at(0.0, 0.0), at(100.0, 0.0), at(200.0, 0.0), at(300.0, 16.0), at(400.0, 32.0)]);
+    assert!(out.windows(2).all(|w| w[1].x >= w[0].x), "the brush steps back: {:?}", out.iter().map(|p| p.x).collect::<Vec<_>>());
+}
+
+/// A pointer held still for minutes keeps taking catch-up steps, each with its own time, so an
+/// airbrush keeps building up; only the steps one report takes are bounded.
+#[test]
+fn catch_up_keeps_stepping_through_a_long_hold() {
+    let cfg = Smoothing { amount: 0.5, catch_up: true, catch_up_on_end: false, ..Default::default() };
+    let mut s = Smoother::new(&cfg, 1.0);
+    let mut out = Vec::new();
+    s.push(StrokePoint::new(0.0, 0.0, 1.0), &mut out);
+    s.push(StrokePoint { time: 16.0, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
+    let mut t = 16.0;
+    while t < 30_000.0 {
+        t += 16.0;
+        s.push(StrokePoint { time: t, ..StrokePoint::new(100.0, 0.0, 1.0) }, &mut out);
+    }
+    let late = out.iter().filter(|p| p.time > 25_000.0).count();
+    assert!(late > 50, "after 25 s held the brush still steps: {late} steps");
 }
