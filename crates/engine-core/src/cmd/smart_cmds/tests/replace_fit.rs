@@ -773,3 +773,65 @@ fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
     assert!(near(&got, &reset_corners, 1e-6), "replacement must fill reset frame {reset_corners:?}, got {got:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A native vector with a fractional preview frame (8.3 × 6.2 px, whose integer display canvas is
+/// 8 × 6 px): Reset Transforms must rebase `SoLd` `Sz  ` to `preview_frame_box` (8.3 × 6.2), not
+/// the rounded `source_box` (8 × 6), so a later New Smart Object via Copy or Replace Contents
+/// does not trigger a spurious 8/8.3 × 6/6.2 shrink in `psd_units_fit`.
+#[test]
+fn reset_transform_with_fractional_preview_does_not_shrink_on_copy_or_replace() {
+    let dir = temp_dir("sold-reset-frac");
+    let preview_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8.3" height="6.2"><rect width="8.3" height="6.2" fill="#336699"/></svg>"##;
+    for (tag, initial_size) in [("matching-sz", (8.3, 6.2)), ("stale-sz", (72.0, 36.0))] {
+        let spec = photocraft_io::smart_map::PlacedSpec {
+            idnt: "vec-frac-uuid",
+            placed: "vec-frac-placed",
+            transform: Affine { m: [2.0, 0.0, 0.0, 2.0, 10.0, 20.0] },
+            perspective: None,
+            size: initial_size,
+            dpi: 72.0,
+            warp: None,
+            filter_fx: None,
+        };
+        let mut warnings = Vec::new();
+        let sold = Arc::new(photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings));
+        let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+
+        let mut s = session(8);
+        let mut sm = SmartObject::new(SmartSource::Embedded { file_name: "Logo.ai".into(), bytes: Arc::new(AI.to_vec()) }, parsed.transform, None);
+        sm.vector_preview = Some(VectorPreview { source_hash: *blake3::hash(AI).as_bytes(), svg: Arc::new(preview_svg.as_bytes().to_vec()) });
+        sm.psd_raw = Some(sold.clone());
+        let layer = Layer::new("Logo", LayerContent::Smart(sm));
+        let id = layer.id;
+        s.edit("fractional preview vector smart object", |doc, active| {
+            doc.layers.push(layer);
+            *active = Some(id);
+            Ok(())
+        })
+        .unwrap();
+
+        placing::reset_transform(&mut s, &json!({ "layer": id.0 })).expect("reset transform");
+        let doc_after_reset = s.active().unwrap().doc.clone();
+        let reset_sm = smart_of(&doc_after_reset, id);
+        let reset_raw = reset_sm.psd_raw.as_ref().expect("psd_raw retained after reset");
+        let reset_sold = photocraft_io::smart_map::parse_sold(reset_raw).expect("valid SoLd");
+        assert_eq!(photocraft_io::smart_map::stored_size(&reset_sold.descriptor), Some((8.3, 6.2)), "{tag}: reset must keep exact fractional preview Sz");
+        if initial_size == (8.3, 6.2) {
+            assert!(Arc::ptr_eq(reset_raw, &sold), "{tag}: matching Sz must not rewrite raw SoLd");
+        }
+        let reset_corners = corners(&doc_after_reset, &reset_sm);
+        let reset_transform = reset_sm.transform;
+
+        let copy_res = s.execute("layer.smartObjects.newSmartObjectViaCopy", json!({ "layer": id.0 })).expect("via copy");
+        let copy_id = LayerId(copy_res["layer"].as_u64().expect("copy layer id"));
+        let copy_sm = smart_of(&s.active().unwrap().doc, copy_id);
+        assert_eq!(copy_sm.transform, reset_transform, "{tag}: via copy must not shrink fractional preview");
+
+        let r = replace(&mut s, &dir, id, &format!("{tag}.png"), 16, 12);
+        assert_eq!(r["warnings"], json!([]), "{tag}: {r}");
+        let doc_after_replace = s.active().unwrap().doc.clone();
+        let got = corners(&doc_after_replace, &smart_of(&doc_after_replace, id));
+        assert!(near(&got, &reset_corners, 1e-6), "{tag}: replacement must fill reset frame {reset_corners:?}, got {got:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
