@@ -41,12 +41,21 @@ fn point(p: &Value, k: &str) -> Option<(f32, f32)> {
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
 }
 
-/// Two opaque stops, black at 0 and white at 1: the pair whose 32-bit ramp was measured (#17541).
-fn black_to_white(stops: &[(f32, [f32; 4])]) -> bool {
+/// Bake either order of the two opaque endpoints with the same black → white ramp (#17541).
+/// Smooth's measured table runs in one direction, so reverse the sampling for white → black.
+fn normalize_black_to_white(stops: &mut [(f32, [f32; 4])], reverse: &mut bool) -> bool {
     let [(t0, c0), (t1, c1)] = stops else { return false };
     let half_code = 0.5 / 255.0;
+    if !(t0.abs() <= half_code && (*t1 - 1.0).abs() <= half_code) {
+        return false;
+    }
     let grey = |c: [f32; 4], v: f32| c[3] > 1.0 - half_code && [c[0], c[1], c[2]].iter().all(|x| (x - v).abs() <= half_code);
-    t0.abs() <= half_code && (t1 - 1.0).abs() <= half_code && grey(*c0, 0.0) && grey(*c1, 1.0)
+    if grey(*c0, 1.0) && grey(*c1, 0.0) {
+        std::mem::swap(c0, c1);
+        *reverse = !*reverse;
+        return true;
+    }
+    grey(*c0, 0.0) && grey(*c1, 1.0)
 }
 
 /// `opacity` (1..100 %) as a coverage in 0.01..=1, clamped like the Magic Eraser's: a value
@@ -714,7 +723,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
     // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
-    let (gray_channel, stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
+    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -729,13 +738,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
     let gray32_eased = gray32_mask_linear && smoothness >= 1.0;
-    // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
-    // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
-    // as baked for 8 bits.
-    let linear_light = black_to_white(&stops)
-        && method.is_some()
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)));
+    // Stripes holds the first colour up to the second stop, so swapping stops differs from Reverse.
+    let mut reverse = b(p, "reverse", false);
+    let linear_light = method.is_some_and(|m| m != photocraft_io::GradientMethod::Stripes)
+        && target == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)))
+        && normalize_black_to_white(&mut stops, &mut reverse);
     let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
     let (stops, dither) = match bake_method {
         Some(photocraft_io::GradientMethod::Smooth) if gray32_eased => {
@@ -830,7 +838,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
-    let reverse = b(p, "reverse", false);
     let opacity = opacity(p, "paint.gradient")?;
     // Masks and channels have no transparency to paint behind: Behind would change nothing there.
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
