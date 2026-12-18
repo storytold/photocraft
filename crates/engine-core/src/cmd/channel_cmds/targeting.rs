@@ -128,6 +128,9 @@ pub(crate) fn channel_surface_for_filter<'a>(doc: &'a mut Document, layer: Optio
     }
     let b = doc.bounds();
     let (surf, _) = target_surface(doc, layer, p)?;
+    // Made explicit over the whole canvas through one dense read: refused before that read when
+    // it is past the dense budget, as the filter's own buffers are (#25486).
+    crate::allocation::check_dense(b, 4 * surf.channels() as u64, "making the targeted channel explicit")?;
     materialize(surf, b);
     Ok(Some(surf))
 }

@@ -1505,4 +1505,11 @@ fn equalize_on_a_huge_canvas_is_refused_before_anything_is_read() {
     let e = s.execute("image.adjustments.equalize", json!({})).unwrap_err().to_string();
     assert!(e.contains("Equalize"), "{e}");
     assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+    // An alpha channel as the target is made explicit over the whole canvas first: that read is
+    // refused too, before it is made.
+    s.execute("channel.new", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
 }
