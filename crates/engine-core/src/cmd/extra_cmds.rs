@@ -109,11 +109,13 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         let area = if whole { canvas } else { selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas)) };
         let (surf, lock_alpha) = if channel {
             // A targeted channel (one sample a pixel) is first made explicit over the whole canvas,
-            // through one dense read. Both that read and the command's own buffers over the area
-            // are checked before it, so a channel too large for either is refused before anything
-            // is read (#25486), and a selection on a large canvas is charged only for its area.
-            // Other commands that target a channel keep their own checks.
-            crate::allocation::check_dense(canvas, MAP_BYTES_PER_SAMPLE, label)?;
+            // through one dense read written back into tiles. Both that (the read and the tiles,
+            // within what one buffer can hold on this target) and the command's own buffers over
+            // the area are checked before it, so a channel too large for either is refused before
+            // anything is read (#25486), and a selection on a large canvas is charged only for its
+            // area. Other commands that target a channel keep their own checks.
+            let one_buffer = crate::allocation::MAX_DENSE_BYTES.min(isize::MAX as u64);
+            crate::allocation::check_dense_within(canvas, MAP_BYTES_PER_SAMPLE.saturating_mul(2), one_buffer, label)?;
             crate::allocation::check_dense(area, MAP_BYTES_PER_SAMPLE.saturating_add(MAP_BYTES_PER_PIXEL), label)?;
             let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), p)? else { return Ok(()) };
             (surf, false)

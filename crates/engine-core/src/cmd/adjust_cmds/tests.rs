@@ -1520,3 +1520,18 @@ fn equalize_on_a_huge_canvas_is_refused_before_anything_is_read() {
     assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
     assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
 }
+
+/// #25486: making a targeted channel explicit writes it back into tiles, which count beside the
+/// dense read: on a 40000 px square canvas the read alone (6.4 GB) is within the budget, the read
+/// and the tiles are not, and Equalize on a small selection there is refused before it reads.
+#[test]
+fn equalize_on_a_channel_counts_the_tiles_it_writes() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 40000, "background": "white"})).unwrap();
+    s.execute("channel.new", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 64, "height": 64})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+}
