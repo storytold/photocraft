@@ -18,6 +18,8 @@ use crate::PhotocraftApp;
 
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
+#[path = "../../panels/invert_layer_properties_text_tests.rs"]
+mod invert_layer_properties_text_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
@@ -1011,7 +1013,7 @@ fn levels_handles_in_properties_follow_a_drag() {
 /// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.
 #[test]
 fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
-    let h = app_harness("invert", "rgb", 8);
+    let mut h = app_harness("invert", "rgb", 8);
     assert!(label_rect(&h, "Invert").is_some(), "Invert adjustment header remains visible");
     assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).count(), 1);
     assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).count(), 1);
@@ -1020,8 +1022,10 @@ fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
         assert!(h.query_all_by_label(action).next().is_some(), "shared bottom action {action} remains available");
     }
     h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).unwrap().click();
+    h.run_steps(2);
     assert!(h.query_all_by_label("Density").next().is_some(), "Mask tab shows the existing pixel-mask page");
     assert!(h.query_all_by_label("Feather").next().is_some(), "Mask tab retains the existing feather control");
     h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).unwrap().click();
+    h.run_steps(2);
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "Adjustment tab returns to the note");
 }

@@ -118,6 +118,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
+        // New Invert layers open on Adjustment even if creation supplied a vector mask.
+        Some(l) if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
         Some(l) if crate::mask_props_ui::vector_targeted(app, l) => Body::VectorMask,
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
