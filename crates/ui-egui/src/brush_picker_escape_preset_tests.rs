@@ -103,8 +103,10 @@ fn escape_after_a_pick_keeps_the_foreground_an_include_color_preset_left() {
     let c = h.state().last_canvas_rect.center();
     crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
     h.run_steps(3);
-    h.get_by_label("Hard Round, 30 px").click();
+    // The picker opens scrolled to the current preset (Red Round, the last one), so the click picks a preset in view.
+    h.get_by_label("Spatter, 60 px").click();
     h.run_steps(3);
+    assert_eq!(brush(&h).2.as_deref(), Some("Spatter"), "the click picks the preset");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(brush(&h).2.as_deref(), Some("Red Round"), "the preset is back");
