@@ -168,6 +168,19 @@ fn a_lone_range_fades_into_its_full_saturation() {
     assert!(factor > 0.99 * 512.0, "{factor}");
 }
 
+/// The limit eases from a lone range's 512 to the 128 of ranges that add as a second range fades
+/// in, so two +100 ranges meeting don't jump where the second starts. Not measured; the table's
+/// own continuity.
+#[test]
+fn a_second_range_eases_the_limit_in() {
+    let mut ranges = HueRange::defaults();
+    ranges[0].saturation = 100.0;
+    ranges[1].saturation = 100.0;
+    let table = hue_range_tables(&ranges);
+    let (before, after) = (table_factor(table[1][row(15.0) - 1]), table_factor(table[1][row(15.0) + 1]));
+    assert!(after > 0.99 * before, "{before} then {after}");
+}
+
 /// A range that changes only hue or lightness leaves saturation alone, also where it overlaps
 /// a range that changes saturation.
 #[test]

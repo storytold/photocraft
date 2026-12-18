@@ -11,9 +11,13 @@ pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
     // A range's saturation factor up to `max`, and its inverse, which the compositor reads back.
     // +100 counts as 128 times where ranges add: a +100 range fading over a -61 one raises a
     // pale green only slightly in huesaturation_rgb.psd's merged image, where a larger factor
-    // saturated it fully. A range alone fades towards the compositor's full 512, which it has
-    // where it covers fully. In f64, so the fades stay smooth.
+    // saturated it fully. A range alone reaches the compositor's full 512, and the limit eases
+    // from there to 128 over the first half of the other ranges' weight, so it doesn't jump where
+    // one starts: that pale green sits where the -61 range covers about half and already shows
+    // 128; nothing measures a smaller overlap. In f64, so the fades stay smooth.
+    const ALONE_MAX: f64 = 512.0;
     const ADDED_MAX: f64 = 128.0;
+    const EASE: f64 = 0.5;
     let factor = |s: f64, max: f64| if s > 0.0 { 1.0 / (1.0 - s).max(1.0 / max) } else { 1.0 + s };
     let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
@@ -21,8 +25,10 @@ pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
         let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
         // Only ranges that change saturation add to it: a hue or lightness edit leaves it alone.
         let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);
-        let max = if saturating().count() == 1 { 512.0 } else { ADDED_MAX };
+        let total: f64 = saturating().map(|(_, w)| f64::from(w)).sum();
         let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
+            let others = ((total - f64::from(w)) / EASE).clamp(0.0, 1.0);
+            let max = ALONE_MAX + (ADDED_MAX - ALONE_MAX) * others;
             let change = factor(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), max) - 1.0;
             (acc.0 + w * r.hue, acc.1 + f64::from(w) * change, acc.2 + w * r.lightness / 100.0)
         });
