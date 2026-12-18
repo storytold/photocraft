@@ -1645,9 +1645,11 @@ fn an_automation_open_below_the_write_root_notices_another_apps_change_to_that_f
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    // How many times each path was written, standing in for its size and modification time.
+    // How many times each path was written, standing in for its size and modification time. The
+    // two files start apart, so a stamp taken from the request path's file can't pass for the
+    // location's.
     let disk: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
-    disk.borrow_mut().extend([("/write-root/t.psd".to_string(), 1), ("t.psd".to_string(), 1)]);
+    disk.borrow_mut().extend([("/write-root/t.psd".to_string(), 1), ("t.psd".to_string(), 5)]);
     let read = disk.clone();
     let services = crate::Services {
         import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {

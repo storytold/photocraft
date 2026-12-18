@@ -308,15 +308,14 @@ fn identical_resolved_paths_conflict_on_a_case_sensitive_volume() {
 /// under their folder's case rules.
 pub fn same_resolved_destination(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
-    if same_file(a, b) {
-        return true;
-    }
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        resolved_paths_match(a, b, || case_sensitive_destination(a))
+        same_file(a, b) || resolved_paths_match(a, b, || case_sensitive_destination(a))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    false
+    {
+        same_file(a, b)
+    }
 }
 
 /// Whether two paths would name the same destination even before the file exists. This is used
