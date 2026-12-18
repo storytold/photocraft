@@ -62,6 +62,8 @@ pub struct Clip {
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
+    /// Size decoded when the editor opened, for older links with no recorded dimensions.
+    pub opened_size: photocraft_geom::Size,
     pub child: DocId,
     pub parent: DocId,
     pub layer: LayerId,
@@ -245,8 +247,10 @@ pub struct LogRow {
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
-    /// Counter for "Measurement N" labels.
+    /// Independent per-source counters for "Measurement N", "Ruler N", and "Count N" labels.
     pub(crate) next_measurement: u64,
+    pub(crate) next_ruler: u64,
+    pub(crate) next_count: u64,
     pub data_points: DataPoints,
 }
 
@@ -352,8 +356,16 @@ impl LiveCommit {
         self.cmd == cmd
             && base == Some(self.base)
             && p.get("seed").and_then(Value::as_u64) == self.seed
-            && self.points == pts
+            && self.points.len() == pts.len()
+            && self.points.iter().zip(pts).all(|(a, b)| Self::rendered_point(a) == Self::rendered_point(b))
             && Self::settings(p) == Self::settings(&self.params)
+    }
+
+    /// A point as the renderer reads it: an unknown rotation reading (`None`) counts as present
+    /// when its angle is nonzero, so a point pushed live and the same point parsed from the
+    /// commit's params match when they paint the same dab.
+    fn rendered_point(p: &StrokePoint) -> StrokePoint {
+        StrokePoint { rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)), ..*p }
     }
 }
 

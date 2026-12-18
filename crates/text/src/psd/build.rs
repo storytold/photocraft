@@ -2,11 +2,15 @@ use super::edit::{
     TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
     with_modes,
 };
-use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
+use super::import::{
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
+    pair_runs, parse_txt2, postscript_for, real,
+};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
+use photocraft_doc::text::{DynamicLayout, DynamicText};
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
 /// its values, alpha first.
@@ -416,28 +420,76 @@ fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32) {
     }
 }
 
-/// Whether one `Txt2` paragraph properties dictionary (`/0 /0 /5`) agrees with `p`.
-/// Justification and indent/spacing keys default to 0 when Photoshop omits them (its Normal sheet
-/// defaults), so a paragraph edit from default values is detected even on sparse runs; auto-leading
-/// and hyphenation skip absent keys so unedited files inheriting from a paragraph sheet stay
-/// byte-identical.
-fn txt2_para_agrees(p: &ParagraphStyle, props: &E, k: f32) -> bool {
+/// Extracts the inner paragraph sheet dictionary from a `/0 /6 /0` `ParagraphSheetSet` entry
+/// (Photoshop wraps each resource as `<< /0 << /0 name /5 props /6 parent >> >>`; unwrapped
+/// dictionaries are accepted too).
+fn txt2_sheet_dict(entry: &E) -> Option<&E> {
+    match entry.get("0") {
+        Some(inner @ E::Dict(_)) => Some(inner),
+        _ if matches!(entry, E::Dict(_)) => Some(entry),
+        _ => None,
+    }
+}
+
+/// Looks up paragraph property `key` on a `Txt2` paragraph run (`/0 /0 /5`), falling back through
+/// its `/0 /0 /6` parent sheet chain in `para_sheets` (`/0 /6 /0`) and finally sheet `0` (Normal)
+/// if not yet visited. Guarded against cycles and deep chains.
+fn txt2_para_prop<'a>(run: &'a E, para_sheets: &'a [E], key: &str) -> Option<&'a E> {
+    if let Some(v) = run.path(&["0", "0", "5"]).and_then(|p| p.get(key)) {
+        return Some(v);
+    }
+    if para_sheets.is_empty() {
+        return None;
+    }
+    const MAX_CHAIN: usize = 16;
+    let mut visited = Vec::with_capacity(MAX_CHAIN);
+    let mut next = run.path(&["0", "0", "6"]).and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).filter(|&i| i < para_sheets.len());
+    let mut tried_normal = false;
+    loop {
+        let Some(idx) = next else {
+            if tried_normal || visited.contains(&0) {
+                return None;
+            }
+            tried_normal = true;
+            next = Some(0);
+            continue;
+        };
+        if visited.len() >= MAX_CHAIN || visited.contains(&idx) {
+            return None;
+        }
+        visited.push(idx);
+        let sheet = para_sheets.get(idx).and_then(txt2_sheet_dict)?;
+        if let Some(v) = sheet.get("5").and_then(|p| p.get(key)) {
+            return Some(v);
+        }
+        next = sheet.get("6").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).filter(|&i| i < para_sheets.len());
+    }
+}
+
+/// Whether one `Txt2` paragraph run agrees with `p` after resolving omitted properties through its
+/// parent sheet chain in `para_sheets` (`/0 /6 /0`) and falling back to [`ParagraphStyle::default`].
+/// This keeps unedited sparse runs (including ones inheriting non-default values from a paragraph
+/// sheet) byte-identical while ensuring edits to any modeled key — including `auto_leading` (`/7`)
+/// or `hyphenate` (`/9`) alone — invalidate the kept path and drop stale `/21` pen positions.
+fn txt2_para_agrees(p: &ParagraphStyle, run: &E, para_sheets: &[E], k: f32) -> bool {
+    let default = ParagraphStyle::default();
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
-    let zero_default = |key: &str, want: f32| close(props.get(key).and_then(E::as_f64).unwrap_or(0.0), f64::from(want));
-    let just = props.get("0").and_then(E::as_i64).unwrap_or(0);
+    let num = |key: &str, fallback: f64| txt2_para_prop(run, para_sheets, key).and_then(E::as_f64).unwrap_or(fallback);
+    let just = txt2_para_prop(run, para_sheets, "0").and_then(E::as_i64).unwrap_or(0);
+    let hyphenate = txt2_para_prop(run, para_sheets, "9").and_then(E::as_bool).unwrap_or(default.hyphenate);
     just == paragraph_justification(p.align)
-        && zero_default("1", p.first_line_indent_pt * k)
-        && zero_default("2", p.start_indent_pt * k)
-        && zero_default("3", p.end_indent_pt * k)
-        && zero_default("4", p.space_before_pt * k)
-        && zero_default("5", p.space_after_pt * k)
-        && props.get("7").and_then(E::as_f64).is_none_or(|v| close(v, f64::from(p.auto_leading)))
-        && props.get("9").and_then(E::as_bool).is_none_or(|v| v == p.hyphenate)
+        && close(num("1", 0.0), f64::from(p.first_line_indent_pt * k))
+        && close(num("2", 0.0), f64::from(p.start_indent_pt * k))
+        && close(num("3", 0.0), f64::from(p.end_indent_pt * k))
+        && close(num("4", 0.0), f64::from(p.space_before_pt * k))
+        && close(num("5", 0.0), f64::from(p.space_after_pt * k))
+        && close(num("7", f64::from(default.auto_leading)), f64::from(p.auto_leading))
+        && hyphenate == p.hyphenate
 }
 
 /// Whether the paragraph runs of a `Txt2` text model (`/5 /0`) agree with `layer`'s paragraph
 /// styles.
-fn txt2_para_matches(layer: &TextLayer, model: &E, dpi: f32) -> bool {
+fn txt2_para_matches(layer: &TextLayer, model: &E, para_sheets: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["5", "0"]).and_then(E::as_array) else { return true };
     if file_runs.is_empty() {
         return true;
@@ -446,18 +498,16 @@ fn txt2_para_matches(layer: &TextLayer, model: &E, dpi: f32) -> bool {
     let spans = txt2_paragraph_spans(layer);
     let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get("1")).and_then(E::as_i64).unwrap_or(0);
     let (mut fi, mut left) = (0usize, run_len(0));
-    let empty = E::dict();
     for (p, mut need) in spans {
         while need > 0 {
             while left <= 0 && fi + 1 < file_runs.len() {
                 fi += 1;
                 left = run_len(fi);
             }
-            if let Some(run) = file_runs.get(fi) {
-                let props = run.path(&["0", "0", "5"]).unwrap_or(&empty);
-                if !txt2_para_agrees(&p, props, k) {
-                    return false;
-                }
+            if let Some(run) = file_runs.get(fi)
+                && !txt2_para_agrees(&p, run, para_sheets, k)
+            {
+                return false;
             }
             if left <= 0 {
                 break;
@@ -841,6 +891,79 @@ pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
     })
 }
 
+/// Whether reopening the older Photoshop's object `entry` alone gives `layer` back what only
+/// `Txt2` holds (#23727): import reads no OpenType settings from these objects, and a character
+/// without an `AutoKern` mode (its run has none, or the runs stop before it) reopens as EngineData
+/// says (Metrics, or Off), never Optical.
+fn td_reopens_txt2_only(layer: &TextLayer, entry: &E) -> bool {
+    let runs = layer.char_runs();
+    if runs.iter().any(|r| txt2_only_opentype(&r.style)) {
+        return false;
+    }
+    let every_run_has_a_mode = entry.path(&["Model", "StyleRun", "RunArray"]).and_then(E::as_array).is_some_and(|file_runs| {
+        !file_runs.is_empty()
+            && file_runs.iter().all(|r| r.path(&["RunData", "StyleSheet", "Features", "AutoKern"]).and_then(E::as_i64).is_some())
+            && td_runs_cover_optical(layer, file_runs)
+    });
+    every_run_has_a_mode || runs.iter().all(|r| !matches!(r.style.kerning, Kerning::Optical | Kerning::Off))
+}
+
+/// Whether the older Photoshop's runs `file_runs` (their `/Length`s, in UTF-16 units) reach the
+/// last Optical character of `layer`: import gives a run's mode only to the characters it covers.
+fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
+    let covered =
+        file_runs.iter().take(super::import::MAX_ENGINE_RUNS).map(|r| r.get("Length").and_then(E::as_i64).unwrap_or(0).max(0)).fold(0i64, i64::saturating_add);
+    let mut at = 0usize;
+    let mut optical_end = 0usize;
+    for r in layer.char_runs() {
+        at = at.saturating_add(r.len);
+        if r.style.kerning == Kerning::Optical {
+            optical_end = at;
+        }
+    }
+    let Some(head) = layer.text.get(..optical_end.min(layer.text.len())) else { return false };
+    i64::try_from(head.encode_utf16().count()).is_ok_and(|needed| covered >= needed)
+}
+
+/// The older Photoshop's entry `at` (#6971) refitted in place to the engine text `text` and to
+/// `layer`'s character style, when it no longer says them. Returns whether the entry changed,
+/// and whether it now says everything about the layer (#23443): a mismatch it can't take, or a
+/// `Txt2`-only setting it can't give back, needs the numbered objects.
+fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, fonts: &mut Vec<E>, dpi: f32) -> (bool, bool) {
+    let (mut changed, mut matches) = (false, true);
+    // The entry's own text is the check, so a file a previous save left with a stale copy beside
+    // a current `/1 /1` object is repaired here too.
+    let stale = entries.get(at).is_some_and(|entry| entry.path(&["Model", "Text"]).and_then(E::as_str) != Some(text));
+    let fixed = stale.then(|| entries.get(at).and_then(|entry| td_edited_object(entry, text))).flatten();
+    match fixed {
+        Some(fixed) => {
+            if let Some(slot) = entries.get_mut(at) {
+                *slot = fixed;
+                changed = true;
+            }
+        }
+        // Stale text the entry can't take: only the numbered object carries the edit.
+        None => matches = !stale,
+    }
+    // And its character style, when it no longer says what the layer says: a style-only edit
+    // (font, size, faux bold, …) left the old style here, and Photoshop reads it back.
+    if let Some(entry) = entries.get_mut(at)
+        && !td_style_matches(layer, entry, fonts, dpi)
+    {
+        match td_restyled(entry, layer, fonts, dpi) {
+            Some(restyled) => {
+                *entry = restyled;
+                changed = true;
+            }
+            None => matches = false,
+        }
+    }
+    if let Some(entry) = entries.get(at) {
+        matches &= td_reopens_txt2_only(layer, entry);
+    }
+    (changed, matches)
+}
+
 /// A `/53` SimplePaint dictionary (`<< /99 /SimplePaint /0 << >> >>`) for a fresh style run.
 fn simple_paint_dict() -> E {
     E::Dict(vec![("99".into(), E::Name("SimplePaint".into())), ("0".into(), E::dict())])
@@ -924,6 +1047,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     let all_stubs = prev_objects.iter().all(is_stub);
     // A template is copied once per new layer, so a large one is skipped (the stub is written).
     let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
+    let para_sheets: &[E] = prev.as_ref().and_then(|p| p.path(&["0", "6", "0"])).and_then(E::as_array).unwrap_or(&[]);
     let para_sheet_ref = fresh_para_sheet_ref(prev.as_ref(), template);
     // The frame each written object is drawn in, with its layer's shape (type on a path lives
     // only in the frame, #7962).
@@ -939,6 +1063,11 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // The frame list grows only for the frames handed out here, never for a frame number an
     // object the file kept names past its list.
     let mut frames_needed = 0usize;
+    // Whether every layer has an entry in the older Photoshop's list (#23443), and whether every
+    // such entry says what the layer says or was rewritten to (a mismatch an entry can't take, or
+    // a Txt2-only setting it can't give back, needs the numbered objects): see below.
+    let mut all_in_td = true;
+    let mut td_all_match = true;
     for (index, layer) in objects {
         if !(0..=MAX_TEXT_INDEX).contains(index) {
             continue;
@@ -946,29 +1075,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
         let modes = txt2_mode_runs(layer);
         let at = *index as usize;
-        // The older Photoshop's copy of this object (#6971), refitted like the numbered one
-        // below. The entry's own text is the check, so a file a previous save left with a stale
-        // copy beside a current `/1 /1` object is repaired here too.
+        all_in_td &= td.as_ref().is_some_and(|entries| entries.get(at).is_some());
+        // The older Photoshop's copy of this object (#6971), refitted like the numbered one below.
         if let Some(entries) = td.as_mut() {
-            let fixed = match entries.get(at) {
-                Some(entry) if entry.path(&["Model", "Text"]).and_then(E::as_str) != Some(text.as_str()) => td_edited_object(entry, &text),
-                _ => None,
-            };
-            if let Some(fixed) = fixed
-                && let Some(slot) = entries.get_mut(at)
-            {
-                *slot = fixed;
-                td_changed = true;
-            }
-            // And its character style, when it no longer says what the layer says: a style-only
-            // edit (font, size, faux bold, …) left the old style here, and Photoshop reads it back.
-            if let Some(entry) = entries.get_mut(at)
-                && !td_style_matches(layer, entry, &td_fonts, dpi)
-                && let Some(restyled) = td_restyled(entry, layer, &mut td_fonts, dpi)
-            {
-                *entry = restyled;
-                td_changed = true;
-            }
+            let (changed, matches) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, dpi);
+            td_changed |= changed;
+            td_all_match &= matches;
         }
         // A stub an earlier save wrote beside Photoshop's objects counts as no object at all, so
         // it is replaced like a missing one (below) and re-saving such a file repairs it, whether
@@ -980,7 +1092,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let kept = slot.filter(|o| {
             let model = o.get("0");
             model.and_then(|m| m.get("0")).and_then(E::as_str) == Some(text.as_str())
-                && model.is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi) && txt2_para_matches(layer, m, dpi))
+                && model.is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi) && txt2_para_matches(layer, m, para_sheets, dpi))
         });
         // An edited object (#6968): the file's object at this slot with its text changed. It keeps
         // the file's structure — paragraph runs, the view naming its frame, the rest — with every
@@ -1131,9 +1243,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => {}
         }
     }
-    match outer.get_mut("1") {
-        Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
-        _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+    // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
+    // numbered list while those objects still say everything about every layer (text, style and
+    // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
+    // edit, or a layer with no older entry, still gets the numbered objects it always got.
+    let older_only = !native && prev.as_ref().is_some_and(|p| p.path(&["1", "1"]).is_none()) && td.is_some() && all_in_td && td_all_match && !td_changed;
+    if !older_only {
+        match outer.get_mut("1") {
+            Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
+            _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+        }
     }
     // The older Photoshop's objects, whatever the loop fixed in them (an untouched list is left
     // exactly as the file has it, so the byte-for-byte return below still holds).
@@ -1327,9 +1446,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             .map_or(3, |n| n as i64),
     };
     dict.set("AntiAlias", E::Int(antialias));
-    if dict.get("UseFractionalGlyphWidths").is_none() {
-        dict.set("UseFractionalGlyphWidths", E::Bool(true));
-    }
+    dict.set("UseFractionalGlyphWidths", E::Bool(layer.fractional_widths));
     let (shape_type, box_bounds) = match &layer.shape {
         // Type on a path: the path goes into the layer's `Txt2` frame ([`build_txt2`], #7962),
         // which only a file that already has a `Txt2` object for the layer gets; EngineData
@@ -1601,6 +1718,7 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     set(&mut text, "bounds", rect("bounds"));
     set(&mut text, "boundingBox", rect("boundingBox"));
     set(&mut text, "EngineData", D::RawData(ed::write(&e)));
+    write_dynamic(&mut text, layer.dynamic);
     let warp = match (&layer.warp, old.as_ref().and_then(|o| o.warp.clone())) {
         (Some(w), _) => Some(
             Descriptor::new("warp")
@@ -1617,6 +1735,53 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     let warped = warp.as_ref().is_some_and(|w| enum_value(w, "warpStyle").is_some_and(|s| s != "warpNone"));
     let bounds = if warped { [l, t, r, b] } else { [0.0; 4] };
     write_tysh(&TySh { transform: layer.transform, text, warp, bounds })
+}
+
+/// Writes `dynamic` as the type descriptor's `textDynamic*` keys. Keys that already read as
+/// `dynamic` stay as they are (offsets and key order included), and so do malformed keys on a
+/// layer without a layout; a layer whose layout was turned off keeps only
+/// `textDynamicMagicPath = false`.
+fn write_dynamic(text: &mut Descriptor, dynamic: Option<DynamicText>) {
+    let dynamic = dynamic.map(DynamicText::normalized);
+    let read = dynamic_text(text);
+    if read == dynamic {
+        return;
+    }
+    let items = match dynamic {
+        Some(d) => dynamic_items(text, d, read.map(|r| r.layout) == Some(d.layout)),
+        None => vec![(Id::new("textDynamicMagicPath"), D::Boolean(false))],
+    };
+    text.items.retain(|(k, _)| !k.as_bytes().starts_with(DYNAMIC_PREFIX.as_bytes()));
+    text.items.extend(items);
+}
+
+/// The `textDynamic*` keys of `d`, in the order the reference application writes them. The path
+/// offsets come from `old` when it has the same layout (`same_layout`), else 0 and the end
+/// offset a new conversion gets.
+fn dynamic_items(old: &Descriptor, d: DynamicText, same_layout: bool) -> Vec<(Id, D)> {
+    // A value written from an f32 setting, without the f32's binary noise (0.37, not 0.370000005).
+    let number = |v: f32| D::Double((f64::from(v) * 1e6).round() / 1e6);
+    let key = |k: &str, v: D| (Id::new(k), v);
+    let convert = DYNAMIC_LAYOUTS.iter().find(|(l, _)| *l == d.layout).map_or("textDynamicToBlockType", |(_, v)| *v);
+    let mut items = vec![key("textDynamicConvert", enumv("textDynamicConvert", convert))];
+    if d.layout.is_path() {
+        let (alignment, to) =
+            DYNAMIC_POSITIONS.iter().find(|(p, _, _)| *p == d.position).map_or(("textDynamicPathAlignmentHorizontalOrCenter", "Top"), |(_, a, t)| (*a, *t));
+        let offset = |k: &str| if same_layout { old.get(k).cloned() } else { None };
+        let end = if d.layout == DynamicLayout::Circle { 3.94 } else { 2.0 };
+        items.extend([
+            key("textDynamicPathAlignment", enumv("textDynamicPathAlignment", alignment)),
+            key("textDynamicPathDirection", enumv("textDynamicPathDirection", if d.reverse { "CounterClockwise" } else { "Clockwise" })),
+            key("textDynamicPathAlignTo", enumv("textDynamicPathAlignTo", to)),
+            key("textDynamicPathStartOffset", offset("textDynamicPathStartOffset").unwrap_or(D::Double(0.0))),
+            key("textDynamicPathEndOffset", offset("textDynamicPathEndOffset").unwrap_or(D::Double(end))),
+        ]);
+    } else {
+        items.push(key("textDynamicLineGap", number(d.line_spacing)));
+        items.push(key("textDynamicWordGapV2", number(d.word_spacing)));
+    }
+    items.push(key("textDynamicMagicPath", D::Boolean(true)));
+    items
 }
 
 #[cfg(test)]

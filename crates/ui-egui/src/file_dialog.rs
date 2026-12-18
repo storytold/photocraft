@@ -11,7 +11,8 @@
 //! another event arrives (#673).
 //!
 //! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
-//! pending request into PhotoCraft if the system dialog is out of sight.
+//! pending request into PhotoCraft if the system dialog is out of sight. A later request made while
+//! that system dialog is still up goes straight to PhotoCraft's picker instead of waiting behind it.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
+pub(crate) use filters::format_name;
 use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
@@ -118,12 +120,18 @@ fn path_string(path: &Path) -> String {
 /// The chosen paths of an answer as text; empty for an answer that has none. A browser's file
 /// names ([`Picked::Contents`]) are not paths, so a command that writes or reads a path refuses
 /// them.
-fn path_strings(picked: &Picked) -> Vec<String> {
+pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
         Picked::Saved { path, .. } => vec![path_string(path)],
         Picked::Contents(_) | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
     }
+}
+
+enum SaveKind {
+    Document,
+    Unnamed,
+    Export,
 }
 
 impl PhotocraftApp {
@@ -173,8 +181,14 @@ impl PhotocraftApp {
 
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
+    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
+        // A native picker the app no longer waits for may still be on screen, behind the window, and holds the
+        // service's single native slot: a native request would queue behind it and show nothing (#24480).
+        let native_busy = self.framework.files().pending_pick().is_some();
+        if native_busy && self.services.file_panels.is_some() {
+            request.fallback = true;
+        }
         let id = self.framework.files().pick(request.clone());
         Ok(Pending { id, request, recovery: None, then })
     }
@@ -266,7 +280,16 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
+    }
+
+    /// Use the download name for the file type and web downloads, but ask for a name on desktop.
+    pub(crate) fn pick_save_unnamed(
+        &mut self,
+        download: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
     }
 
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
@@ -281,7 +304,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -293,14 +316,21 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Listed::Enabled, Some(tl!("Save a Copy").to_string()), then)
+        self.pick_save_in(
+            suggested,
+            SaveKind::Document,
+            SaveCopyFormats::for_document(mode, depth),
+            Listed::Enabled,
+            Some(tl!("Save a Copy").to_string()),
+            then,
+        )
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -334,12 +364,13 @@ impl PhotocraftApp {
     fn pick_save_in(
         &mut self,
         suggested: &str,
-        export: bool,
+        kind: SaveKind,
         copy: Option<SaveCopyFormats>,
         listed: Listed,
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        let export = matches!(kind, SaveKind::Export);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -358,6 +389,9 @@ impl PhotocraftApp {
         }
         let formats = self.listed_formats(listed);
         let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
+        if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
+            request.file_name = None;
+        }
         if let Some(title) = title
             && cfg!(not(target_arch = "wasm32"))
             && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
@@ -705,6 +739,8 @@ impl PhotocraftApp {
             let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
         }
         let r = (pending.then)(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {

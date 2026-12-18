@@ -71,3 +71,22 @@ fn a_distant_subtract_stroke_neither_widens_nor_refuses_the_removal() {
     let err = super::plan(&s, &json!({"strokes": [far]})).err().expect("Subtract strokes alone remove nothing").to_string();
     assert!(err.contains("nothing to remove"), "{err}");
 }
+
+#[test]
+fn queued_remove_keeps_each_pressure_size_choice_and_accepts_older_entries() {
+    let mut s = session();
+    s.tools.brush.pressure_size = true;
+    let p = json!({
+        "strokes": [
+            {"points": [[12, 12, 0.25]], "size": 20.0, "pressureSize": false},
+            {"points": [[32, 12, 0.25]], "size": 20.0, "pressureSize": true},
+            {"points": [[52, 12, 0.25]], "size": 20.0}
+        ]
+    });
+    let (strokes, _, _) = parse_strokes(&s, &p).unwrap();
+    assert!(!strokes[0].brush.pressure_size);
+    assert!(strokes[1].brush.pressure_size && strokes[2].brush.pressure_size);
+    let mut malformed = p;
+    malformed["strokes"][0]["pressureSize"] = json!("true");
+    assert!(parse_strokes(&s, &malformed).is_err());
+}
