@@ -1132,8 +1132,9 @@ fn light_to_apply(style: &LayerStyle, initial: Option<f64>) -> Option<f64> {
     light_angle
 }
 
-/// The point a linked Pattern Overlay's phase is measured from, as the renderer anchors it
-/// (`Placement::anchored`): the layer's effects reference point, else the top-left of its effects frame.
+/// The point a pattern stroke's phase is measured from, as the renderer anchors it
+/// (`Placement::anchored`): the layer's effects reference point, else the top-left of its effects
+/// frame. Pattern strokes keep this anchor; #14960 does not change them.
 fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
     let layer = doc.layer(layer)?;
     let sb = photocraft_compose::effects_frame(layer, doc.bounds());
@@ -1141,13 +1142,31 @@ fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
     Some(layer.effects.reference.unwrap_or(fallback))
 }
 
+/// The point a linked Pattern Overlay's phase is measured from, as the renderer anchors it since
+/// #14960: the shared `overlay_anchor` rule -- the stored effects reference point, else the
+/// document origin plus the layer's recorded move phase on the measured kinds (raster and group),
+/// else the same frame's top-left as [`pattern_anchor`]. The dialog converts a Link with Layer
+/// toggle against it, so the preview and OK keep the pattern where the renderer paints it.
+fn overlay_pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
+    let layer = doc.layer(layer)?;
+    let sb = photocraft_compose::effects_frame(layer, doc.bounds());
+    Some(photocraft_compose::pattern::overlay_anchor(layer, sb))
+}
+
 /// `style` with the phase of each loaded Pattern Overlay, and of each loaded pattern Stroke still of the Pattern Fill
 /// Type (#16766), whose Link with Layer the dialog changed moved into the other space (#14963): a linked phase is
-/// relative to `anchor`, an unlinked one is in canvas space, so the flag alone would make the pattern jump by the anchor.
-fn relinked(style: &LayerStyle, anchor: (f64, f64)) -> LayerStyle {
+/// relative to the point the renderer anchors that paint, an unlinked one is in canvas space, so the flag alone
+/// would make the pattern jump by the anchor. A Pattern Overlay converts against the renderer's overlay origin
+/// (#14960), a pattern stroke's stays the effects frame's corner.
+fn relinked(style: &LayerStyle, doc: &Document, layer: LayerId) -> LayerStyle {
     let mut style = style.clone();
+    let stroke_anchor = pattern_anchor(doc, layer);
+    let overlay = overlay_pattern_anchor(doc, layer);
     for e in style.effects.iter_mut().filter(|e| matches!(e.kind, EffectKind::PatternOverlay | EffectKind::Stroke)) {
-        relink_params(&mut e.params, anchor);
+        let anchor = match e.kind { EffectKind::PatternOverlay => overlay, _ => stroke_anchor };
+        if let Some(anchor) = anchor {
+            relink_params(&mut e.params, anchor);
+        }
     }
     style
 }
@@ -1281,7 +1300,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // A loaded pattern stroke's phase lives only in its snapshot, so it is added as Save New Style adds it,
                 // after the same conversion (#16766).
                 if matches!(kind, EffectKind::PatternOverlay | EffectKind::Stroke)
-                    && let Some(anchor) = app.session.active().and_then(|s| pattern_anchor(&s.doc, layer))
+                    && let Some(anchor) = app.session.active().and_then(|s| match kind {
+                        EffectKind::PatternOverlay => overlay_pattern_anchor(&s.doc, layer),
+                        _ => pattern_anchor(&s.doc, layer),
+                    })
                 {
                     relink_params(&mut params, anchor);
                 }
@@ -1320,7 +1342,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// OK: replaces the layer's effects with the style's, as one history step.
 fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
-    let Some((light, anchor)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer)))
+    let Some((light, applied)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), relinked(style, &s.doc, layer)))
     else {
         return fail(app, "Layer Style target document changed".into());
     };
@@ -1329,8 +1351,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
         layer.effects.items.iter().find(|effect| matches!(effect, Effect::Satin(_)) && effect.enabled()).map(|effect| values_of(effect, 0.0))
     };
     let before = satin(app);
-    let applied = anchor.map(|anchor| relinked(style, anchor));
-    if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
+    if let Err(error) = apply(&applied, layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
     }
     if let Some(after) = satin(app)
@@ -1371,8 +1392,8 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
     // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
-    let mut style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
-        Some(anchor) => relinked(&style, anchor),
+    let mut style = match app.session.active() {
+        Some(s) => relinked(&style, &s.doc, layer),
         None => style,
     };
     for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::Stroke) {
@@ -1506,7 +1527,10 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         .then_some(app.layer_style_target)
         .flatten()
         .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
-        .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
+        .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| match kind {
+            EffectKind::PatternOverlay => overlay_pattern_anchor(&s.doc, layer),
+            _ => pattern_anchor(&s.doc, layer),
+        }));
     // The check the effect has after the reset: the stored default's, else the factory one merged above, else the
     // instance's own. Decided once every value is merged, so a partial default's `angle` never reaches a lit effect.
     let lit = params.bool("useGlobalLight").or(lit_now) == Some(true);
@@ -1596,11 +1620,11 @@ fn scratch_patterns(session: &Session, style: &LayerStyle) -> PatternLibrary {
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
     let light = f64::from(st.doc.global_light.angle);
-    let applied = pattern_anchor(&st.doc, layer).map(|anchor| relinked(style, anchor));
+    let applied = relinked(style, &st.doc, layer);
     let mut s = Session::new();
-    s.patterns = scratch_patterns(&app.session, applied.as_ref().unwrap_or(style));
+    s.patterns = scratch_patterns(&app.session, &applied);
     s.add_document((*st.doc).clone(), None);
-    apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
+    apply(&applied, layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
     s.active().map(|d| (*d.doc).clone()).ok_or_else(|| "no preview document".into())
 }
 
