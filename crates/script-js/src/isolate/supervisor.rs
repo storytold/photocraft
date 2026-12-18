@@ -243,9 +243,12 @@ impl Clock {
 
 impl Watch {
     /// Record why the run is stopped, unless it already has a reason, the host already exited
-    /// (it keeps its own exit status) or its result was taken.
+    /// (it keeps its own exit status) or its result was taken. A violation is recorded after
+    /// the host exited too: the frame it sent before it exited is how the run ended, whatever
+    /// its exit status says.
     fn stop(&mut self, why: Verdict) {
-        if self.verdict.is_none() && self.exit.is_none() && !self.settled {
+        let after_exit = matches!(why, Verdict::Violation(_));
+        if self.verdict.is_none() && (self.exit.is_none() || after_exit) && !self.settled {
             self.verdict = Some(why);
         }
         self.dead = true;
@@ -378,7 +381,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     /// Stop the host for `why` (the first reason wins; a host that already exited keeps its
-    /// own exit status).
+    /// own exit status, unless it sent something it may not send: [`Watch::stop`]).
     fn kill(&self, why: Verdict) {
         self.kill_if(why, |_| true);
     }
@@ -1076,6 +1079,15 @@ fn write_host(mut input: ChildStdin, rx: &Receiver<ToHost>, shared: &Shared) {
     // Dropping `input` closes the pipe: the host exits.
 }
 
+/// The bytes of an output line the run's output bound counts: at most [`MAX_LINE`], the part
+/// before the marker a cut line ends with. The host counts the whole line the script wrote, which
+/// is longer than that whenever it was cut, so a run within its bound is never stopped for the
+/// marker the host added; a host that sends lines just over [`MAX_LINE`] gains no more than the
+/// marker's room per line, which the line count bounds.
+fn output_bytes(line: &str) -> usize {
+    line.len().min(MAX_LINE)
+}
+
 /// Relay the host's messages, checking each, then report how the run ended.
 fn read_host(mut output: ChildStdout, shared: &Shared, events: &SyncSender<Event>, coalesce: &str) {
     let reported = relay(&mut output, shared, events, coalesce);
@@ -1176,7 +1188,8 @@ fn relay(output: &mut ChildStdout, shared: &Shared, events: &SyncSender<Event>, 
                 let line = cut(&line, MAX_LINE + 64).to_owned();
                 // The interface keeps every line: hold the total to what a run may write, whatever
                 // the host claims to have counted.
-                let total = shared.output.fetch_add(line.len(), Ordering::SeqCst).saturating_add(line.len());
+                let counted = output_bytes(&line);
+                let total = shared.output.fetch_add(counted, Ordering::SeqCst).saturating_add(counted);
                 if total > MAX_OUTPUT_BYTES {
                     shared.kill(Verdict::Violation(format!("more than {} MiB of output", MAX_OUTPUT_BYTES >> 20)));
                     return None;
@@ -1285,6 +1298,23 @@ mod tests {
         w.stop(Verdict::Cancelled);
         w.settled = true;
         assert!(matches!(w.verdict, Some(Verdict::Cancelled)), "an earlier stop wins");
+    }
+
+    /// A host that sent a bad frame and exited before the reader got to it is still stopped as
+    /// a host violation, not reported as a crash; the app's own stops after its exit leave the
+    /// exit status as how it ended.
+    #[test]
+    fn a_violation_read_after_the_host_exited_still_counts() {
+        let exited = || Watch { exit: Some(Exit { code: Some(0), signal: None }), dead: true, ..watch() };
+        let mut w = exited();
+        w.stop(Verdict::Violation("bad frame".into()));
+        assert!(matches!(w.verdict, Some(Verdict::Violation(_))), "the violation is how it ended");
+        let mut w = exited();
+        w.stop(Verdict::Timeout);
+        assert!(w.verdict.is_none(), "the exit status stands");
+        let mut w = Watch { settled: true, ..exited() };
+        w.stop(Verdict::Violation("bad frame".into()));
+        assert!(w.verdict.is_none(), "a result already taken stands");
     }
 
     /// The writer's report that answer 1 is out does not complete answer 2, which the app gave

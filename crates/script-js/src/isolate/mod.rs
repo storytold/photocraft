@@ -1,4 +1,5 @@
-//! Running a script in its own process, so that no script can take the app down.
+//! Running a script in a process of its own, so that a crash of the script host is isolated
+//! from the app.
 //!
 //! The engine has no interrupt hook and no heap limit, and some inputs overflow the native stack
 //! or exhaust memory before any in-process check can run. A run therefore executes in a script

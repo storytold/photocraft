@@ -2,8 +2,9 @@
 //!
 //! It reads [`ToHost`] frames on standard input and writes [`FromHost`] frames on standard
 //! output. A reader thread forwards input to the run and ends the process when the input ends,
-//! so a host never outlives its app. The run itself executes on a thread with a large explicit
-//! stack ([`STACK`]).
+//! so a host never outlives its app. It keeps reading after the run has ended, discarding what
+//! comes, so it still sees the input end. The run itself executes on a thread with a large
+//! explicit stack ([`STACK`]).
 
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -57,10 +58,10 @@ pub fn serve(heap: &'static super::HostAllocator) -> i32 {
         let mut input = io::stdin().lock();
         loop {
             match read_frame::<_, ToHost>(&mut input, MAX_TO_HOST) {
+                // Once the run has ended nothing takes the message, but the reader goes on: it
+                // is what ends the process when the app closes the pipe.
                 Ok(Some(msg)) => {
-                    if tx.send(msg).is_err() {
-                        break;
-                    }
+                    let _ = tx.send(msg);
                 }
                 // The app closed the pipe or died: nothing can use this run any more.
                 Ok(None) => std::process::exit(0),

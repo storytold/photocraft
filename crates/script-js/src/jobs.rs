@@ -9,9 +9,9 @@
 //! Finalization-registry cleanup depends on garbage collection timing, so it never runs, which
 //! the language allows.
 //!
-//! At most [`MAX_QUEUED`] jobs wait at a time. Queuing more fails the run with a named error;
-//! the extra jobs are dropped, never run, so the queue can't grow without bound between host
-//! calls.
+//! At most [`MAX_QUEUED`] jobs wait at a time. Queuing more stops the run at once with a named
+//! error; the extra jobs are dropped, never run, so the queue can't grow without bound between
+//! host calls.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -43,11 +43,18 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    /// Drop the queue and stop the run: the next checkpoint, or the end of the run, reports
-    /// the overflow.
+    /// Drop the queue and stop the run at once. A job can't be refused with an error, so the
+    /// engine's own limits are dropped to nothing: the script's next loop iteration or call
+    /// (a native's too) fails with an engine error, which the script can't catch. Without this
+    /// a loop that only queues reactions makes no host call that would report the stop, and
+    /// in the script host, which runs without those limits, it would go on to the time
+    /// limit. The run reports the overflow as its reason.
     fn overflow(&self, ctx: &mut Context) {
         self.overflowed.set(true);
         self.queue.borrow_mut().clear();
+        let limits = ctx.runtime_limits_mut();
+        limits.set_loop_iteration_limit(0);
+        limits.set_recursion_limit(0);
         if let Some(shared) = ctx.get_data::<crate::runner::Shared>().cloned()
             && let Ok(mut st) = shared.try_borrow_mut()
             && st.stop.is_none()

@@ -551,6 +551,37 @@ fn a_flood_of_long_output_lines_is_stopped_by_size() {
     assert_eq!(seen.lines.len(), 32);
 }
 
+/// Lines the host cut count only up to the cut, as the host counts them: a run whose output is
+/// within the bound by the script's own count, made of lines just over the line limit (each
+/// gets the host's cut marker), finishes instead of being stopped as a host violation.
+#[test]
+fn cut_lines_within_the_output_bound_finish() {
+    let mut opts = options("cut-lines");
+    opts.time_limit = SLOW_LIMIT;
+    // 31 lines one byte over 1 MiB, then one that brings the script's count to exactly 32 MiB.
+    let src = "var s = 'x'.repeat((1 << 20) + 1); for (var i = 0; i < 31; i++) { $.writeln(s); } $.writeln('x'.repeat((1 << 20) - 31));";
+    let mut job = IsolatedJob::spawn(src.into(), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    report("cut lines", &seen);
+    assert_eq!(seen.result, Ok(()));
+    assert_eq!(seen.lines.len(), 32);
+    assert!(seen.lines[0].ends_with("[line cut: 1 more bytes]"), "the host cut the long lines");
+}
+
+/// An endless loop that only queues promise reactions makes no host call: the queue's overflow
+/// stops it at once by name, not at the time limit.
+#[test]
+fn a_loop_that_only_queues_reactions_stops_on_the_queue_bound() {
+    let mut opts = options("reaction-loop");
+    opts.time_limit = SLOW_LIMIT;
+    let mut job = IsolatedJob::spawn("for (;;) Promise.resolve().then(function () {});".into(), opts).unwrap();
+    let seen = drive(&mut job, None, &[], |_, _| {});
+    report("reaction loop", &seen);
+    let f = failure(&seen);
+    assert_eq!(f.kind, FailureKind::Script, "{}", f.message);
+    assert!(f.message.contains("promise reactions"), "{}", f.message);
+}
+
 /// A stand-in host: `sh -c` running `script`, with `files` written to the temp dir first and
 /// `{name}` in the script standing for its path (a quoted positional parameter).
 #[cfg(unix)]
@@ -902,6 +933,58 @@ fn the_host_exits_when_the_app_dies() {
     }
     cleanup.0 = None;
     eprintln!("host gone {:?} after the app died", start.elapsed());
+}
+
+/// A message that arrives after the run ended (nothing in the host takes it any more) does not
+/// stop the host from watching its input: it still exits once the app closes the pipe.
+#[test]
+fn the_host_exits_when_the_app_closes_the_pipe_after_a_late_message() {
+    use std::process::{Command, Stdio};
+
+    use photocraft_script_js::isolate::protocol::{FromHost, MAX_FROM_HOST, MAX_TO_HOST, ToHost, read_frame, write_frame};
+
+    let mut host = Command::new(host_program())
+        .arg(photocraft_script_js::isolate::SCRIPT_HOST_FLAG)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = host.stdin.take().unwrap();
+    let start = ToHost::Start { source: "1".into(), app_name: None, script_name: None, memory_limit: photocraft_script_js::isolate::DEFAULT_MEMORY_LIMIT };
+    write_frame(&mut input, &start, MAX_TO_HOST).unwrap();
+    // The host sends its result once the run has ended.
+    let mut out = host.stdout.take().unwrap();
+    loop {
+        match read_frame::<_, FromHost>(&mut out, MAX_FROM_HOST) {
+            Ok(Some(FromHost::Finished { error })) => {
+                assert_eq!(error, None);
+                break;
+            }
+            Ok(Some(_)) => {}
+            other => {
+                let _ = host.kill();
+                let _ = host.wait();
+                panic!("the host ended without its result: {other:?}");
+            }
+        }
+    }
+    // A message nobody in the host takes any more, then the app closes the pipe.
+    write_frame(&mut input, &ToHost::Dialog { answer: Value::Null }, MAX_TO_HOST).unwrap();
+    drop(input);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = host.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = host.kill();
+            let _ = host.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.is_some(), "the host outlived the closed pipe");
 }
 
 #[cfg(unix)]
