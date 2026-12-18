@@ -69,6 +69,19 @@ fn typed_fallback_records_a_run_and_keeps_the_next_typing_font() {
 }
 
 #[test]
+fn font_picked_after_erasing_a_fallback_character_applies_to_the_next_typing() {
+    let (mut app, id) = fixture();
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    commit_tests::type_keys(&mut app, MISSING);
+    crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    assert!(text_layer(&app.session.active().unwrap().doc, id).unwrap().text.is_empty());
+    super::super::defaults::apply(&mut app, json!({"font": DEFAULT_FAMILY}), None);
+    assert_eq!(values::bar_character_values(&app).family.as_deref(), Some(DEFAULT_FAMILY));
+    commit_tests::type_keys(&mut app, "a");
+    assert_runs(&app, id, &[("a", DEFAULT_FAMILY)]);
+}
+
+#[test]
 fn fallback_applies_to_ime_commit_and_leaves_paste_and_protection_off_alone() {
     let (mut app, id) = fixture();
     let with_probe = format!("x{MISSING}");

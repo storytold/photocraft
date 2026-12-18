@@ -1,6 +1,6 @@
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedSaveForWeb, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
 use photocraft_engine::print_cmds::PrintExt;
 
 use super::*;
@@ -26,8 +26,8 @@ pub(super) fn set_option(app: &mut PhotocraftApp, id: DialogId, field: &str, val
     app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
 }
 
-fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut super::web::HostedWebDialog {
-    app.framework.dialogs.get_mut_by_id::<super::web::HostedWebDialog>(id).expect("Save for Web is open")
+fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut HostedSaveForWeb {
+    app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id).expect("Save for Web is open")
 }
 
 /// Answers the Save… request with `path`, as the save picker does.
@@ -40,7 +40,7 @@ fn answer_path(app: &mut PhotocraftApp, id: DialogId, path: &str) {
 /// a dialog still open takes OK, which needs the path.
 fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     let ctx = app.ctx().clone();
-    if app.framework.dialogs.get_by_id::<super::web::HostedWebDialog>(id).is_some() {
+    if app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some() {
         crate::dialogs::confirm(app, &ctx, id).expect("OK needs the path answered");
     }
     take(app, &ctx);
@@ -488,11 +488,76 @@ fn press_save(app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     h.into_state()
 }
 
-/// A view chosen through the hosted dialog's UI is retained on the same pass that Done closes it.
+/// An already-open Save for Web must write the document it previews, not the newly focused one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_for_web_uses_the_opening_document_after_focus_changes() {
+    use craft::draw::ui::crop::CropFill;
+    use craft::host::{PickKind, Picked, ScriptedFiles};
+
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&origin).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let path = dir.path().join("export.png");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![path.clone()])]));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+    app.run("file.new", json!({"width": 120, "height": 80, "name": "blue"})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.session.active_mut().unwrap().path = Some(origin.join("blue.png").to_string_lossy().into_owned());
+    let id = open_web(&mut app).expect("an open document");
+    set_option(&mut app, id, "format", json!(WebFormat::Png24));
+
+    app.run("file.new", json!({"width": 19, "height": 11, "name": "red"})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.session.active_mut().unwrap().path = Some(other_dir.join("red.png").to_string_lossy().into_owned());
+    let other = app.active_doc_id().unwrap();
+    app.ui.tool_options.crop.fill = CropFill::ContentAware;
+    let mut app = press_save(app);
+    let ctx = app.ctx().clone();
+    take(&mut app, &ctx);
+    app.poll_file_dialog();
+    pass(&mut app);
+    confirm(&mut app, id);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let written = photocraft_io::import("export.png", &bytes).unwrap().document;
+    assert_eq!(photocraft_compose::flatten(&written).px[0], [0.0, 0.0, 1.0, 1.0], "export should match the blue preview, not the focused red document");
+    assert_eq!((written.size.width, written.size.height), (120, 80));
+    assert_eq!(app.active_doc_id().unwrap(), other, "export should not steal focus");
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware, "export shouldn't reconcile views against temporary focus");
+    let asked = files.requests();
+    assert!(
+        matches!(asked.as_slice(), [request] if request.kind == PickKind::Save
+        && request.directory.as_deref() == Some(origin.as_path())
+        && request.file_name.as_deref() == Some("blue.png")),
+        "{asked:?}"
+    );
+}
+
+/// A closed source cannot be replaced silently by whatever document is still open.
+#[test]
+fn save_for_web_does_not_export_a_different_document_if_the_source_closes() {
+    let mut app = app();
+    let id = open_web(&mut app).expect("an open document");
+    set_option(&mut app, id, "format", json!(WebFormat::Png24));
+    app.run("file.new", json!({"width": 19, "height": 11, "name": "other"})).unwrap();
+    let other = app.active_doc_id().unwrap();
+    app.session.close(0).expect("close the original document");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export.png").to_string_lossy().into_owned();
+    answer_path(&mut app, id, &path);
+    confirm(&mut app, id);
+    assert!(!std::path::Path::new(&path).exists(), "an export must not write a fallback document");
+    assert!(app.ui.status_error);
+    assert_eq!(app.active_doc_id().unwrap(), other);
+}
+
+/// A preview selected in the dialog is retained when Done closes it.
 #[test]
 fn save_for_web_view_changed_in_ui_is_remembered_when_done_closes_the_dialog() {
     use egui_kittest::kittest::Queryable;
-
     let mut app = app();
     open_web(&mut app).expect("an open document");
     let mut h = egui_kittest::Harness::builder()
@@ -504,9 +569,8 @@ fn save_for_web_view_changed_in_ui_is_remembered_when_done_closes_the_dialog() {
     h.run_steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Done").click();
     h.run_steps(1);
-
     let mut app = h.into_state();
-    assert!(!app.framework.dialogs.is_open::<super::web::HostedWebDialog>(), "Done completed the hosted dialog");
+    assert!(!app.framework.dialogs.is_open::<super::web::HostedWebDialog>());
     let ctx = app.ctx().clone();
     take(&mut app, &ctx);
     assert_eq!(app.session.prefs().dialogs.get("ui.saveForWebPreview").and_then(|saved| saved.get("view")), Some(&json!("fourUp")));
@@ -533,7 +597,7 @@ fn save_for_web_authorizes_before_opening_a_picker() {
         take(&mut app, &ctx);
         assert_eq!(app.ui.status, "export denied");
         assert!(app.ui.status_error);
-        assert!(app.framework.dialogs.is_open::<super::web::HostedWebDialog>(), "the dialog stays open for another try");
+        assert!(app.framework.dialogs.is_open::<HostedSaveForWeb>(), "the dialog stays open for another try");
     }
 }
 

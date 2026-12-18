@@ -66,6 +66,8 @@ pub(crate) fn layer_identity(layer: &Layer, h: &mut std::collections::hash_map::
             }
         }
         LayerContent::Adjustment(a) => format!("{a:?}").hash(h),
+        // A filter layer's filter shapes the group's alpha beneath it, so the maps.
+        LayerContent::Filter(f) => format!("{f:?}").hash(h),
         LayerContent::Shape(shape) => {
             layer.surface().map_or(0, |s| surface_fp(s, pin)).hash(h);
             format!("{:?}{:?}{:?}{:?}", shape.path, shape.fill, shape.stroke, shape.live).hash(h);
@@ -123,6 +125,36 @@ struct FxCache {
     /// `bytes` by layer (tests read their own layer's share while other tests render).
     #[cfg(test)]
     layer_bytes: std::collections::HashMap<u64, usize>,
+}
+
+/// Exact-region maps for groups with distant children. These never enter the global cache.
+#[derive(Default)]
+pub(crate) struct PagedFxMaps {
+    maps: std::collections::HashMap<(u64, Rect, u64), std::sync::Arc<effects::FxMaps>>,
+    order: std::collections::VecDeque<(u64, Rect, u64)>,
+    bytes: usize,
+}
+
+impl PagedFxMaps {
+    fn store(&mut self, key: (u64, Rect, u64), maps: std::sync::Arc<effects::FxMaps>) -> std::sync::Arc<effects::FxMaps> {
+        if let Some(finished) = self.maps.get(&key) {
+            return finished.clone();
+        }
+        let budget = effect_cache_budget().min(64 << 20);
+        let bytes = maps.bytes().saturating_add(128);
+        if bytes <= budget {
+            while self.bytes.saturating_add(bytes) > budget {
+                let Some(old) = self.order.pop_front() else { break };
+                if let Some(old) = self.maps.remove(&old) {
+                    self.bytes = self.bytes.saturating_sub(old.bytes().saturating_add(128));
+                }
+            }
+            self.maps.insert(key, maps.clone());
+            self.order.push_back(key);
+            self.bytes += bytes;
+        }
+        maps
+    }
 }
 
 /// Default effect-cache budget (Preferences › Performance can change it).
@@ -208,8 +240,20 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
 /// the caller composites the layer over, lies within the render rectangle: a group's effect shape
 /// (or anything else rendering children over a wider area) gets the whole region.
 pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
-    let m = effects::margin(layer);
-    let region = effect_source_bounds(layer, cx.canvas).inflate(m).intersect(&cx.canvas.inflate(m));
+    let m = effects::local_margin(layer);
+    let region = local_map_region(layer, cx.canvas, m);
+    if effects::distant_shadow_in_children(layer) {
+        let part = requested_map_region(layer, cx.canvas, rect, m);
+        let source = effect_source_bounds(layer, cx.canvas).inflate(m);
+        return (part, part != source);
+    }
+    // A distant parent shadow can ask a child for a translated source window beyond the canvas.
+    // Build only the bounded local map window that request needs; do not unclip the whole layer.
+    if !cx.canvas.contains_rect(&rect) && effects::maps_are_local(layer) {
+        let part = requested_map_region(layer, cx.canvas, rect, m);
+        let source = effect_source_bounds(layer, cx.canvas).inflate(m);
+        return (part, part != source);
+    }
     let clip = *cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner());
     match clip {
         Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget) && effects::maps_are_local(layer) => {
@@ -218,6 +262,196 @@ pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool)
         }
         _ => (region, false),
     }
+}
+
+fn local_map_region(layer: &Layer, canvas: Rect, margin: i32) -> Rect {
+    effect_source_bounds(layer, canvas).inflate(margin).intersect(&canvas.inflate(margin))
+}
+
+fn requested_map_region(layer: &Layer, canvas: Rect, rect: Rect, margin: i32) -> Rect {
+    effect_source_bounds(layer, canvas).inflate(margin).intersect(&rect.inflate(margin.saturating_mul(2)))
+}
+
+fn layer_scratch_is_healthy(layer: &Layer) -> bool {
+    if !photocraft_raster::spill::any_failed() {
+        return true;
+    }
+    let mut healthy = true;
+    layer_identity(layer, &mut std::collections::hash_map::DefaultHasher::new(), &mut |tile| {
+        healthy &= tile.scratch_health().is_ok();
+    });
+    healthy
+}
+
+#[cfg(test)]
+#[test]
+fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
+    use photocraft_doc::{Effect, FxCommon, Shadow};
+
+    let canvas = Rect::new(0, 0, 100, 100);
+    let mut child = Layer::raster("child", photocraft_color::PixelFormat::RGBA8);
+    child.surface_mut().unwrap().fill_rect(Rect::new(5, 20, 25, 40), &[1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance: 600.0,
+        spread: 0.0,
+        size: 0.0,
+        contour: photocraft_doc::Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    let group = Layer::group("parent", vec![child]);
+
+    assert!(effects::distant_shadow_in_children(&group));
+    let margin = effects::local_margin(&group);
+    let source_frame = effect_source_bounds(&group, canvas);
+    let source = source_frame.inflate(margin);
+    let region = local_map_region(&group, canvas, margin);
+    let empty_fallback = group_stroke_empty_fallback(&group, canvas);
+    assert!(source.x0 < canvas.x0, "the child shadow makes the parent source bounds span off-canvas");
+    assert!(source_frame.x0 < canvas.x0, "the gradient frame must retain the off-canvas child-effect extent");
+    assert_eq!(empty_fallback, source_frame, "an empty page allocation cannot erase a valid frame");
+    let canvas_halo = canvas.inflate(margin);
+    assert!(source.x0 < canvas_halo.x0 && source.x1 > canvas_halo.x0 && source.x1 <= canvas_halo.x1);
+    assert!(source.y0 >= canvas_halo.y0 && source.y1 <= canvas_halo.y1);
+    assert_eq!(
+        region,
+        Rect::new(canvas_halo.x0, source.y0, source.x1, source.y1),
+        "the bounded full map keeps the in-canvas child source and clips only the distant extent"
+    );
+
+    let request = Rect::new(-20, 20, -10, 30);
+    let requested = requested_map_region(&group, canvas, request, margin);
+    let request_halo = request.inflate(margin.saturating_mul(2));
+    assert!(requested.x0 < canvas.x0, "the translated request can reach beyond the canvas");
+    assert!(source.x0 < request_halo.x0 && source.x1 > request_halo.x1);
+    assert!(source.y0 <= request_halo.y0 && source.y1 >= request_halo.y1);
+    assert_eq!(requested, request_halo, "the off-canvas source is clipped to the translated request window");
+}
+
+/// Gradient strokes on a paged group use sampled source bounds, while retaining the whole
+/// conservative source envelope as the empty-page fallback. Child effects can contribute outside
+/// the canvas even though each local effect map is clipped to its requested window.
+pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Option<(Rect, Rect)>, A::Error> {
+    use photocraft_doc::{Effect, FxPaint};
+    use std::hash::{Hash, Hasher};
+    if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
+        return Ok(None);
+    }
+    // A plain group's gradient stroke is framed by the canvas (#24131) in every render: a tile that
+    // sees only part of its contributors must not lay the gradient out over them instead.
+    if group_stroke_canvas(layer, cx).is_some() {
+        return Ok(None);
+    }
+    let generation = photocraft_raster::spill::read_error_generation();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cx.layer_keys.identity(layer, cx).hash(&mut h);
+    (cx.light.angle.to_bits(), cx.light.altitude.to_bits()).hash(&mut h);
+    let key = (h.finish(), generation);
+    if layer_scratch_is_healthy(layer)
+        && let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+    {
+        return Ok(Some(bounds));
+    }
+    let whole = group_stroke_empty_fallback(layer, cx.canvas);
+    let shape = group_stroke_shape_bounds(layer, cx, alloc)?;
+    let bounds = (shape, whole);
+    if layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok() {
+        cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
+    }
+    Ok(Some(bounds))
+}
+
+/// Conservative empty-page fallback; actual gradient coordinates come from sampled contributors.
+fn group_stroke_empty_fallback(layer: &Layer, canvas: Rect) -> Rect {
+    effect_source_bounds(layer, canvas)
+}
+
+/// Find the rendered source pixels without allocating a map across the gaps between distant
+/// contributors. Each window is derived from one layer's ordinary source or a translated shadow;
+/// rendering still goes through the group's normal child compositor, so masks and blending keep
+/// their usual effect on the sampled alpha.
+fn group_stroke_shape_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Rect, A::Error> {
+    let mut shape = Rect::EMPTY;
+    for rect in group_content_tiles(layer, cx.canvas, &cx.light) {
+        let samples = effect_shape_with(layer, rect, cx, alloc)?;
+        let bounds = effects::stroke_shape_bounds(&samples, rect);
+        shape = if shape.is_empty() {
+            bounds
+        } else if bounds.is_empty() {
+            shape
+        } else {
+            shape.union(&bounds)
+        };
+    }
+    Ok(shape)
+}
+
+/// Raster tiles where a group's child composite can contain alpha. Keeping the set tile-granular
+/// deduplicates overlapping contributors at each nesting level without filling the gaps between
+/// distant source and shadow tiles.
+fn group_content_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::GlobalLight) -> std::collections::HashSet<Rect> {
+    if layer.frame.is_some() || advanced::shapeless(layer) {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    }
+    let LayerContent::Group(group) = &layer.content else {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    };
+    if group.artboard.is_some() {
+        return rect_tiles(super::extents::layer_bounds(layer, canvas));
+    }
+    let mut tiles = std::collections::HashSet::new();
+    for child in group.children.iter().filter(|child| child.visible) {
+        tiles.extend(layer_output_tiles(child, canvas, light));
+    }
+    if group.frame_stroke.is_some() {
+        tiles.extend(rect_tiles(super::extents::layer_bounds(layer, canvas)));
+    }
+    tiles
+}
+
+/// Conservative alpha-support tiles for one child after its own effects. Local effects expand
+/// each contributor tile; a distant shadow adds translated tiles instead of spanning the gap.
+fn layer_output_tiles(layer: &Layer, canvas: Rect, light: &photocraft_doc::GlobalLight) -> std::collections::HashSet<Rect> {
+    let sources = match &layer.content {
+        LayerContent::Group(group) if layer.frame.is_none() && group.artboard.is_none() && !advanced::shapeless(layer) => {
+            let mut source = std::collections::HashSet::new();
+            for child in group.children.iter().filter(|child| child.visible) {
+                source.extend(layer_output_tiles(child, canvas, light));
+            }
+            if group.frame_stroke.is_some() {
+                source.extend(rect_tiles(super::extents::layer_bounds(layer, canvas)));
+            }
+            source
+        }
+        _ => rect_tiles(super::extents::layer_bounds(layer, canvas)),
+    };
+    let margin = if effects::has_effects(layer) { effects::local_margin(layer) } else { 0 };
+    let mut tiles = std::collections::HashSet::new();
+    for source in &sources {
+        tiles.extend(rect_tiles(source.inflate(margin)));
+    }
+    for effect in layer.effects.items.iter().filter(|effect| effect.enabled()) {
+        let photocraft_doc::Effect::DropShadow(shadow) = effect else { continue };
+        if !effects::distant_drop_shadow(shadow) {
+            continue;
+        }
+        let Some(offset) = effects::DropShadowOffset::new(shadow, light) else {
+            continue;
+        };
+        for source in &sources {
+            tiles.extend(rect_tiles(offset.footprint(shadow, *source)));
+        }
+    }
+    tiles
+}
+
+fn rect_tiles(rect: Rect) -> std::collections::HashSet<Rect> {
+    rect.tiles().map(|tile| tile.rect()).collect()
 }
 
 /// Whether the effect maps of the visible layers of `layers` (groups included), each over its
@@ -235,8 +469,8 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
         let mut total = 0u64;
         for l in layers.iter().filter(|l| l.visible) {
             if effects::has_effects(l) {
-                let m = effects::margin(l);
-                let region = effect_source_bounds(l, canvas).inflate(m).intersect(&canvas.inflate(m));
+                let m = effects::local_margin(l);
+                let region = local_map_region(l, canvas, m);
                 let maps = effects::map_count(l) as u64;
                 let px = u64::from(region.width()) * u64::from(region.height());
                 total = total.saturating_add(maps.saturating_mul(px).saturating_mul(4));
@@ -259,13 +493,18 @@ const MAX_FX_BUILD_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 }
 /// canvas grown likewise; see [`effect_region`]), built once per layer state and shared by every
 /// tile. `rect` is what the caller composites the layer over (see [`effect_region`]).
 pub(crate) fn effect_maps(layer: &Layer, rect: Rect, cx: &Ctx) -> std::sync::Arc<effects::FxMaps> {
-    match effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
+    match local_effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(maps) => maps,
         Err(never) => match never {},
     }
 }
 
 pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
+    let maps = local_effect_maps_with(layer, rect, cx, alloc)?;
+    effects::FxMaps::with_distant_shadows(maps, layer, rect, cx, alloc)
+}
+
+pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
     use std::hash::{Hash, Hasher};
     let (mut region, clipped) = effect_region(layer, rect, cx);
     // Non-local effects keep their whole source region, which a few distant pixels stretch over
@@ -275,12 +514,43 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
         region = Rect::EMPTY;
     }
     static NO_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some()) {
+    let paged_group = clipped && effects::distant_shadow_in_children(layer);
+    let no_cache = *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some());
+    if paged_group || no_cache {
+        let generation = photocraft_raster::spill::read_error_generation();
+        // A failed tile already present at entry does not advance the generation; never reuse or
+        // retain a page for an unhealthy layer. The generation also separates pages after recovery.
+        let key = (paged_group && !no_cache).then(|| (cx.layer_keys.identity(layer, cx), region, generation));
+        let cacheable = key.is_some() && layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok();
+        if cacheable
+            && let Some(key) = key
+            && let Some(maps) = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).maps.get(&key)
+            && photocraft_raster::spill::check_since(generation).is_ok()
+        {
+            return Ok(maps.clone());
+        }
+        // Do not hold a cache lock while composing children: their maps may also be paged.
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
-        return Ok(std::sync::Arc::new(effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns)));
+        let mut maps =
+            effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns, group_stroke_canvas(layer, cx));
+        if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
+            maps.use_stroke_shape_bounds(shape, whole);
+        }
+        let maps = std::sync::Arc::new(maps);
+        return Ok(match key {
+            Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
+                cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps)
+            }
+            _ => maps,
+        });
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);
+    // A plain group's gradient stroke spans the canvas, which cropping changes: so do the maps of a
+    // group whose descendant has one (its shadow follows that stroke's alpha).
+    if let Some(c) = canvas_framed_stroke(layer, cx) {
+        (c.x0, c.y0, c.x1, c.y1).hash(&mut h);
+    }
     // Converting a layer can reuse its exact tiles and ID but change how its stroke reads alpha.
     std::mem::discriminant(&layer.content).hash(&mut h);
     (region.x0, region.y0, region.x1, region.y1).hash(&mut h);
@@ -294,11 +564,34 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
 }
 
+/// The frame a gradient stroke of `layer` spans when `layer` is a plain group: the document
+/// canvas, not its children's bounds. The reference application lays it out so (#24131, measured
+/// by the reporter: moving the group or cropping the canvas changes the stroke's colours). An
+/// artboard, or a group inside one, keeps the stroke's own frame (not measured).
+pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    let LayerContent::Group(group) = &layer.content else { return None };
+    let gradient =
+        layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));
+    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.in_artboard(layer.id)) {
+        return None;
+    }
+    Some(cx.canvas)
+}
+
+/// The canvas when `layer` or a group below it has a gradient stroke framed by it ([`group_stroke_canvas`]).
+fn canvas_framed_stroke(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    if let Some(c) = group_stroke_canvas(layer, cx) {
+        return Some(c);
+    }
+    let LayerContent::Group(group) = &layer.content else { return None };
+    group.children.iter().find_map(|c| canvas_framed_stroke(c, cx))
+}
+
 /// Builds `layer`'s maps over `region` from its `shape` there and fills `slot` with them (see
 /// [`fill_slot`]).
 fn build_fx_slot_maps(layer: &Layer, region: Rect, shape: Vec<f32>, generation: u64, key: u64, cx: &Ctx, slot: &FxSlot) -> std::sync::Arc<effects::FxMaps> {
     let tex = texture_ctx(layer, region, cx);
-    let maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &tex, cx.patterns);
+    let maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &tex, cx.patterns, group_stroke_canvas(layer, cx));
     #[cfg(test)]
     count_build(layer.id.0);
     fill_slot(layer, std::sync::Arc::new(maps), tex.anchor, generation, key, cx, slot)

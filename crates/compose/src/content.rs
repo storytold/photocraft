@@ -54,7 +54,7 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
             let projected = alloc.fill(original);
             let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
-            match &layer.fill_cache {
+            let mut fill_buf = match &layer.fill_cache {
                 // Photoshop's own rendering, valid while the fill is unchanged.
                 Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
                     surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
@@ -76,7 +76,17 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                     }
                 }
                 _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+            };
+            if let Some(end) = alloc.fills_end_at().filter(|end| !end.contains_rect(&rect)) {
+                let w = rect.width().max(1) as usize;
+                for (i, p) in fill_buf.px.iter_mut().enumerate() {
+                    let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
+                    if !(end.x0..end.x1).contains(&x) || !(end.y0..end.y1).contains(&y) {
+                        *p = [0.0; 4];
+                    }
+                }
             }
+            fill_buf
         }
         LayerContent::Adjustment(_) => return Ok(None),
         _ => match layer.surface() {
@@ -99,7 +109,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
 
 /// The shape `layer`'s effect maps are built from over `rect` (row-major; for the GPU
 /// compositor): its content's alpha (masks applied), joined with the [`effect_outline`] of a
-/// filled shape. Zero for adjustment layers.
+/// filled shape. Zero for adjustment layers. A fill layer's shape ends at the canvas (zero past
+/// it), as does a group's fill layers' share of its shape, though they render on past it.
 ///
 /// See also [`stroke_frame`].
 pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
@@ -109,14 +120,25 @@ pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
 }
 
 /// The frame a gradient stroke `st` of `layer` is laid out in (`effects::FxMaps::stroke_frame`),
-/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer.
-/// For the GPU compositor.
+/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer or
+/// has Align with Layer off (it then spans the layer's effects frame). For the GPU compositor.
 pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
     if !matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) || !effects::has_effects(layer) {
         return None;
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
+    if effects::distant_shadow_in_children(layer) {
+        // The same frame as the CPU maps: a plain group's stroke spans the canvas.
+        if let Some(canvas) = super::fx_cache::group_stroke_canvas(layer, &cx) {
+            return Some(canvas);
+        }
+        let bounds = match super::fx_cache::distant_group_stroke_bounds(layer, &cx, &InfallibleBufferAlloc) {
+            Ok(bounds) => bounds,
+            Err(never) => match never {},
+        };
+        return bounds.map(|(shape, whole)| effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, whole));
+    }
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
 }
 
@@ -155,7 +177,7 @@ pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::
             || effect_maps(&source, doc.bounds(), &cx),
         )
     });
-    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect();
     Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 
@@ -222,12 +244,46 @@ fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Op
 /// the layer's bounds, i.e. the area its masks reveal: a hide-all pixel mask's painted area, or
 /// the vector mask's path; otherwise the canvas.
 pub fn fill_frame(layer: &Layer, canvas: Rect) -> Rect {
+    frame_in(layer, canvas, true, false)
+}
+
+/// How far a hide-all pixel mask moves the corner of a fill layer's [`fill_frame`]: from the
+/// corner the frame has without that mask (the canvas's, or the vector mask path's) to the
+/// corner of the mask's painted area. A linked pattern fill is tiled from the frame's corner,
+/// while a PSD measures its phase as if the pixel mask were not there (#19990). (0, 0) when
+/// the layer has no such mask.
+///
+/// A vector mask edge within [`PATH_SNAP`] of a whole pixel counts as on it: a PSD stores path
+/// points as 8.24 fixed-point fractions of the document size, so an edge at x = 100 of a 300 px
+/// document reopens at 99.999994. Saving and opening then get the same shift.
+pub fn pixel_mask_frame_shift(layer: &Layer, canvas: Rect) -> (i32, i32) {
+    let masked = frame_in(layer, canvas, true, true);
+    let bare = frame_in(layer, canvas, false, true);
+    (masked.x0 - bare.x0, masked.y0 - bare.y0)
+}
+
+/// How far from a whole pixel [`pixel_mask_frame_shift`] still puts a vector mask edge on it:
+/// more than the 8.24 fixed-point rounding of a path point in the largest PSB (300,000 px,
+/// 300,000 / 2^25 < 0.009 px), far less than a pixel.
+const PATH_SNAP: f64 = 1.0 / 64.0;
+
+/// `v` to a whole pixel with `outward` (`f64::floor` for a near edge, `f64::ceil` for a far
+/// one); with `snap`, to the nearest one when it lies within [`PATH_SNAP`] of it.
+fn path_edge(v: f64, outward: fn(f64) -> f64, snap: bool) -> i32 {
+    let nearest = v.round();
+    if snap && (v - nearest).abs() < PATH_SNAP { nearest as i32 } else { outward(v) as i32 }
+}
+
+/// [`fill_frame`]; `pixel_mask: false` leaves the layer's pixel mask out, `snap_path: true`
+/// rounds vector mask edges as [`pixel_mask_frame_shift`] does.
+fn frame_in(layer: &Layer, canvas: Rect, pixel_mask: bool, snap_path: bool) -> Rect {
     let mut frame = canvas;
     // "Align with layer" off: the canvas (the Gradient tool's live gradients).
     if let LayerContent::Fill(Fill::Gradient { align: false, .. }) = &layer.content {
         return frame;
     }
-    if let Some(m) = &layer.mask
+    if pixel_mask
+        && let Some(m) = &layer.mask
         && m.enabled
         && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0)
     {
@@ -241,7 +297,9 @@ pub fn fill_frame(layer: &Layer, canvas: Rect) -> Rect {
         && !vm.path.inverted
         && let Some((x0, y0, x1, y1)) = vm.path.control_bounds()
     {
-        let b = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).intersect(&frame);
+        let (x0, y0) = (path_edge(x0, f64::floor, snap_path), path_edge(y0, f64::floor, snap_path));
+        let (x1, y1) = (path_edge(x1, f64::ceil, snap_path), path_edge(y1, f64::ceil, snap_path));
+        let b = Rect::new(x0, y0, x1, y1).intersect(&frame);
         if !b.is_empty() {
             frame = b;
         }
@@ -279,6 +337,10 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
     if effects::has_effects(layer) {
+        // An adjustment layer changes the backdrop wherever it lies, however far its effects reach.
+        if matches!(layer.content, LayerContent::Adjustment(_)) {
+            return false;
+        }
         // Render tiles away from a small text layer and its effects skip it entirely.
         return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());
     }

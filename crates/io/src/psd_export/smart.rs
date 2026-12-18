@@ -234,6 +234,10 @@ pub(super) fn upsert(raw: &mut Vec<([u8; 4], Vec<u8>)>, key: &[u8; 4], data: Vec
 pub(super) fn link_group_resource(layers: &[Layer]) -> Option<Vec<u8>> {
     fn walk(layers: &[Layer], out: &mut Vec<Option<u64>>) {
         for l in layers {
+            // `emit` leaves filter layers out (PSD has none): no record, so no entry.
+            if matches!(l.content, LayerContent::Filter(_)) {
+                continue;
+            }
             if let LayerContent::Group(g) = &l.content {
                 out.push(None);
                 // `emit` writes a frame as its group around a "Frame Image" group (divider,
@@ -291,4 +295,22 @@ pub(super) fn effects_unchanged(l: &Layer) -> Option<bool> {
     let src = l.psd_blocks.iter().find(|(k, _)| k == b"lmfx").map(|(_, d)| d.clone()).or_else(|| l.effects.psd_raw.clone())?;
     let (m, items) = crate::effects_map::parse_lfx2(&src)?;
     Some(m == l.effects.enabled && items == l.effects.items)
+}
+
+/// Whether a preserved legacy `lrFX` may be written back: the layer's effects are still the ones
+/// read with it, judged by the preserved `lmfx`/`lfx2` when there is one, else by the `lrFX` itself.
+/// What the importer never read the effects from stays as it was (CodeRabbit on #23858): the `lrFX`
+/// of a group (its effects are in `lfxs`), one beside an `lmfx`/`lfx2` that can't be decoded (written
+/// back as it was too), and one that can't be decoded itself (it gave the layer no effects).
+pub(super) fn legacy_effects_current(l: &Layer) -> bool {
+    let Some((_, legacy)) = l.psd_blocks.iter().find(|(k, _)| k == b"lrFX") else { return true };
+    if l.is_group() {
+        return true;
+    }
+    let preserved = l.psd_blocks.iter().any(|(k, _)| k == b"lmfx") || l.effects.psd_raw.is_some();
+    match effects_unchanged(l) {
+        Some(same) => same,
+        None if preserved => true,
+        None => crate::effects_map::parse_lrfx(legacy).is_none_or(|(m, items)| m == l.effects.enabled && items == l.effects.items),
+    }
 }

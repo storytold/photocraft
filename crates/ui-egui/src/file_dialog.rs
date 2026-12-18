@@ -11,7 +11,8 @@
 //! another event arrives (#673).
 //!
 //! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
-//! pending request into PhotoCraft if the system dialog is out of sight.
+//! pending request into PhotoCraft if the system dialog is out of sight. A later request made while
+//! that system dialog is still up goes straight to PhotoCraft's picker instead of waiting behind it.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
+pub(crate) use filters::format_name;
 use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
@@ -118,7 +120,7 @@ fn path_string(path: &Path) -> String {
 /// The chosen paths of an answer as text; empty for an answer that has none. A browser's file
 /// names ([`Picked::Contents`]) are not paths, so a command that writes or reads a path refuses
 /// them.
-fn path_strings(picked: &Picked) -> Vec<String> {
+pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
         Picked::Saved { path, .. } => vec![path_string(path)],
@@ -179,8 +181,14 @@ impl PhotocraftApp {
 
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
+    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
+        // A native picker the app no longer waits for may still be on screen, behind the window, and holds the
+        // service's single native slot: a native request would queue behind it and show nothing (#24480).
+        let native_busy = self.framework.files().pending_pick().is_some();
+        if native_busy && self.services.file_panels.is_some() {
+            request.fallback = true;
+        }
         let id = self.framework.files().pick(request.clone());
         Ok(Pending { id, request, recovery: None, then })
     }
@@ -731,6 +739,8 @@ impl PhotocraftApp {
             let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
         }
         let r = (pending.then)(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {

@@ -50,6 +50,7 @@ pub mod export_estimate;
 mod exr_native;
 pub mod exr_parts;
 mod flat;
+mod generative_map;
 pub mod gradient_bake;
 pub mod guides_map;
 mod png_size;
@@ -62,6 +63,7 @@ pub mod memory;
 mod multichannel_map;
 mod ora;
 mod palette_map;
+mod path_symmetry_map;
 pub use ora::losses as ora_losses;
 mod eps_import;
 pub mod pattern_map;
@@ -89,12 +91,13 @@ pub mod svg;
 mod text_import;
 pub mod text_styles_map;
 pub mod tiff_layers;
+mod timeline_map;
 pub mod vector_map;
 pub mod vector_preview;
 mod xcf;
 
 use craft_psd::{PsdError, PsdFile};
-pub use export_estimate::estimate_export_bytes;
+pub use export_estimate::{estimate_export_bytes, estimate_export_bytes_with};
 use photocraft_codecs::{CodecError, EncodeOptions};
 pub use photocraft_codecs::{DdsCompression, DdsOptions, DpxBits};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
@@ -106,6 +109,8 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
+// How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
+pub use pdf_import::page_count as pdf_page_count;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
 #[doc(hidden)]
 pub use flat::image_to_document;
@@ -811,6 +816,10 @@ fn import_psd(
 ) -> Result<ImportResult, IoError> {
     let preflight_error = std::cell::RefCell::new(None);
     let admission_guard: std::cell::RefCell<Option<psd_gate::AdmissionGuard>> = std::cell::RefCell::new(None);
+    // A file read while another import holds admission (a file embedded in the one being opened)
+    // keeps no merged image (#4089): the copy is optional, and the enclosing import's allowance
+    // is left for the pixels it has to read.
+    let nested = std::cell::Cell::new(false);
 
     let parsed = parse(
         &|file| {
@@ -820,13 +829,14 @@ fn import_psd(
                 depth?;
                 let est = psd_budget::estimate(file)?;
 
-                if psd_gate::is_holding_admission() {
+                if psd_gate::in_enclosing_attempt() {
                     // Nested import: it spends the enclosing attempt's remaining allowance and
                     // never resets or re-charges the parent. Cancellation is checked before the
                     // charge, and admission is reentrant here, so a cancelled or refused nested
                     // import leaves the parent's allowance untouched. The caller's explicit
                     // bounds (a lower allowance and a one-shot estimate) still apply before the
                     // parent is charged.
+                    nested.set(true);
                     ctl.check().map_err(|_| IoError::Cancelled)?;
                     memory::nested_import_local_bound(est.total_bytes, opts.psd_max_pixel_bytes, opts.psd_approved_estimate)?;
                     let guard = psd_gate::acquire_decode_admission(ctl)?;
@@ -893,6 +903,8 @@ fn import_psd(
 
     // Read before the conversion, which moves the global blocks into the document.
     let txt2 = file.global_blocks.iter().find(|b| &b.key == b"Txt2").and_then(|b| photocraft_text::psd::parse_txt2(&b.data));
+    // Charged to what this import's allowance has left, while its admission is still held.
+    let keep_merged = if nested.get() { None } else { psd_import::merged_to_keep(&file, ctl)? };
     let (mut document, warnings, psd_damaged, fatal_error) = psd_import::psd_to_document_owned(file, ctl, merged).ok_or(IoError::Cancelled)?;
     // Source reads and allocation failures fail the entire open; partial layers are discarded.
     if let Some(e) = fatal_error {
@@ -901,6 +913,11 @@ fn import_psd(
     *damaged = psd_damaged;
     document.name = name.to_string();
     text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
+    // The file's merged image shows its layers as they were read; a file whose layers were not
+    // all read shows something the document does not have.
+    if let Some(keep) = keep_merged.filter(|_| !psd_damaged) {
+        document.metadata.psd_merged = Some(std::sync::Arc::new(keep(&document)));
+    }
     Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -991,7 +1008,7 @@ fn import_verified_file(
         && !has_extension(name, photocraft_format::EXTENSION)
         && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
         && is_psd(&magic);
-    let result = if let Some(content_digest) = content_digest {
+    let mut result = if let Some(content_digest) = content_digest {
         let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
         *content_digest = Some(blake3::hash(&bytes).to_hex().to_string());
         import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
@@ -1038,8 +1055,14 @@ fn import_verified_file(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
-    } else if result.is_ok() {
+    } else if let Ok((imported, _)) = &mut result {
         *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
+        // A file that changed while it was read may have given its merged image and its layers
+        // from different versions, so the kept merged image may not show the document's layers
+        // (#4089): keep none, and a save renders it from the layers.
+        if identity_out.is_none() {
+            imported.document.metadata.psd_merged = None;
+        }
     }
     result
 }
@@ -1175,7 +1198,8 @@ fn import_stages(
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
-        // raster signature wins over a misleading `.pdf` suffix.
+        // raster signature wins over a misleading `.pdf` suffix. [`imports_as_pdf`] makes the same
+        // choice; keep the two in step.
         match photocraft_formats::detect(name, bytes) {
             Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
             Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
@@ -1186,7 +1210,12 @@ fn import_stages(
     };
     match selected {
         Route::Pcraft => {
-            let document = photocraft_format::load_from_bytes(bytes)?;
+            let mut document = photocraft_format::load_from_bytes(bytes)?;
+            // The file's own name, as every other format gives it: a renamed or copied bundle
+            // still carries the name it was saved under (#13412).
+            if let Some(file) = opened_file_name(name) {
+                document.name = file.to_string();
+            }
             Ok(ImportResult { warnings: open_warnings(&document), document, source_read_only: false, preview_only: false })
         }
         Route::Psd | Route::NamedPsd => import_psd(name, ctl, damaged, opts, |want, recover| PsdFile::from_bytes_and_merged_preflight(bytes, want, recover)),
@@ -1258,6 +1287,18 @@ pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels:
     }
 }
 
+/// Whether importing `name` and `bytes` takes the PDF importer, as [`import_stages`] decides it
+/// for a file opened or placed by its name: PDF content, or a `.pdf` with no stronger signature
+/// (the PDF reader finds a header that is not at the very start), and an `.ai` that starts with
+/// `%PDF-`. A raster or SVG signature wins over a `.pdf` name.
+pub fn imports_as_pdf(name: &str, bytes: &[u8]) -> bool {
+    match photocraft_formats::detect(name, bytes) {
+        Some(photocraft_formats::Format::Pdf) => true,
+        Some(photocraft_formats::Format::Illustrator) => bytes.starts_with(b"%PDF-"),
+        _ => false,
+    }
+}
+
 /// Extension names can be wrong (for example, an image downloaded as WebP and renamed `.svg`).
 /// Valid plain SVG is recognized by its XML content; an otherwise unknown `.svg` is passed to the
 /// SVG parser for a useful malformed-file error, and `.svgz` disambiguates gzip streams.
@@ -1285,15 +1326,30 @@ fn has_extension(name: &str, expected: &str) -> bool {
 /// session adopts on the save that wrote it, and the name every other format gives the document
 /// when it is opened (#3312). A bare extension ("pcraft") names no file and changes nothing.
 pub fn named_for_file<'a>(doc: &'a Document, name: &str) -> std::borrow::Cow<'a, Document> {
-    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name));
-    match file {
-        Some(file) if !file.is_empty() && doc.name != file => {
+    match file_name_of(name) {
+        Some(file) if doc.name != file => {
             let mut owned = (*doc).clone();
             owned.name = file.to_string();
             std::borrow::Cow::Owned(owned)
         }
         _ => std::borrow::Cow::Borrowed(doc),
     }
+}
+
+/// The file name in `name` (a file name, path or bare extension); `None` for a bare extension.
+fn file_name_of(name: &str) -> Option<&str> {
+    let file = name.contains(['/', '\\', '.']).then(|| name.rsplit(['/', '\\']).next().unwrap_or(name))?;
+    (!file.is_empty()).then_some(file)
+}
+
+/// The file name of an opened bundle. Unlike `file_name_of`, a name without any '.' or separator
+/// is a file name too (a bundle renamed to `Y`), unless it is the bare extension `pcraft`.
+fn opened_file_name(name: &str) -> Option<&str> {
+    if name.eq_ignore_ascii_case("pcraft") {
+        return None;
+    }
+    // The platform's own separators: on Unix a backslash is part of a file name.
+    std::path::Path::new(name).file_name()?.to_str().filter(|file| !file.is_empty())
 }
 
 /// Exports `doc` to the format named by `name_or_ext` (a file name, path or
