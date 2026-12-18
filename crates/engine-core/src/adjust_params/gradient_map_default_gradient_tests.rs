@@ -4,6 +4,7 @@ use super::*;
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
 use crate::jobs::Started;
+use photocraft_doc::LayerContent;
 
 const COMMAND: &str = "image.adjustments.gradientMap";
 
