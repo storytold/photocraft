@@ -774,14 +774,19 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     })
     .unwrap();
     s.execute("image.mode.multichannel", json!({})).unwrap();
-    s.tools.background = [0.9, 0.1, 0.2, 1.0];
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
+    let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
+    s.tools.background = [replacement, replacement, replacement, 1.0];
 
     s.execute("edit.clear", json!({})).unwrap();
 
     let after_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
+
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
 }
 
 #[test]
