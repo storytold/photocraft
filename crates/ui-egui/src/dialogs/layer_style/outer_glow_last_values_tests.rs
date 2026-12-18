@@ -122,6 +122,26 @@ fn the_next_rgb_outer_glow_uses_the_swatch_confirmed_in_another_mode() {
 }
 
 #[test]
+fn unchanged_mode_converted_glow_confirmation_does_not_replace_the_remembered_swatch() {
+    let mut app = app_with_layer(32);
+    app.run("file.new", json!({"width": 32, "height": 32, "mode": "grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let first = open_glow(&mut app);
+    let glow = first_of(&app, first, EffectKind::OuterGlow);
+    edit(&mut app, first, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+    let remembered = values(&app, first)["color"].clone();
+    confirm(&mut app, first);
+
+    // Confirm the already-applied grayscale effect without edits. Its normalized color differs
+    // from the remembered RGB swatch, but it must not replace that intentional swatch.
+    let unchanged = open_glow(&mut app);
+    confirm(&mut app, unchanged);
+    other_document(&mut app);
+    let next = open_glow(&mut app);
+    assert_eq!(values(&app, next)["color"], remembered);
+}
+
+#[test]
 fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     let mut app = app_with_layer(32);
     let initial = open_glow(&mut app);
