@@ -633,103 +633,10 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
     })
 }
 
-/// [`surface`] for 8-bit samples (every colour sample in the window is `k / 255`; `None`
-/// otherwise): a 256-bin histogram of each channel over the window slides along the row, adding
-/// and removing one column per step, so a pixel costs O(radius + levels) instead of O(radius^2).
-/// Each level is weighted with the same expression as the direct sum.
-fn surface_8bit(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32, reach: usize) -> Option<Vec<f32>> {
-    let n = src.ch;
-    let cc = if ctx.alpha { n - 1 } else { n };
-    let win = out.inflate(r);
-    let (ww, wh) = (win.width() as usize, win.height() as usize);
-    // Level of every colour sample in the window; `SKIP` where the pixel is transparent (the
-    // direct sum skips those). Outside the source reads as 0, as `Image::get` does.
-    const SKIP: u16 = 256;
-    let mut lv = vec![0u16; ww * wh * cc];
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let i = ((y - win.y0) as usize * ww + (x - win.x0) as usize) * cc;
-            let skip = ctx.alpha && src.get(x, y, n - 1) <= 0.0;
-            for c in 0..cc {
-                let v = src.get(x, y, c);
-                let k = (v * 255.0).round();
-                if !(0.0..=255.0).contains(&k) || (k / 255.0).to_bits() != v.to_bits() {
-                    return None;
-                }
-                lv[i + c] = if skip { SKIP } else { k as u16 };
-            }
-        }
-    }
-    let (ow, oh) = (out.width() as usize, out.height() as usize);
-    let side = (2 * r + 1) as usize;
-    let mut res = vec![0.0f32; ow * oh * n];
-    let mut hist = [0u32; 257];
-    for oy in 0..oh {
-        for c in 0..cc {
-            hist.fill(0);
-            // Window of output column 0: window rows oy..oy + side, columns 0..side.
-            let col = |hist: &mut [u32; 257], wx: usize, add: bool| {
-                for wy in oy..oy + side {
-                    let k = lv[(wy * ww + wx) * cc + c] as usize;
-                    if add {
-                        hist[k] += 1;
-                    } else {
-                        hist[k] -= 1;
-                    }
-                }
-            };
-            for wx in 0..side {
-                col(&mut hist, wx, true);
-            }
-            for ox in 0..ow {
-                let p = src.px(out.x0 + ox as i32, out.y0 + oy as i32);
-                let v0 = p[c];
-                let k0 = (v0 * 255.0).round() as usize;
-                let (mut acc, mut wsum) = (0.0f64, 0.0f64);
-                for (k, &cnt) in hist.iter().enumerate().take(256.min(k0 + reach + 1)).skip(k0.saturating_sub(reach)) {
-                    if cnt == 0 {
-                        continue;
-                    }
-                    let v = k as f32 / 255.0;
-                    let w = (1.0 - (v - v0).abs() / t).max(0.0);
-                    acc += f64::from(v * w) * f64::from(cnt);
-                    wsum += f64::from(w) * f64::from(cnt);
-                }
-                res[(oy * ow + ox) * n + c] = if wsum > 0.0 { (acc / wsum) as f32 } else { v0 };
-                if ox + 1 < ow {
-                    col(&mut hist, ox, false);
-                    col(&mut hist, ox + side, true);
-                }
-            }
-        }
-        if ctx.alpha {
-            for ox in 0..ow {
-                res[(oy * ow + ox) * n + n - 1] = src.px(out.x0 + ox as i32, out.y0 + oy as i32)[n - 1];
-            }
-        }
-    }
-    Some(res)
-}
+pub(crate) mod surface_histogram;
 
 pub(crate) fn surface(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: f32) -> Vec<f32> {
-    let r = radius.max(0.0).round() as i32;
-    let t = (threshold.max(1.0) / 255.0) * 2.5;
-    // Levels within the threshold of the centre (the only ones with any weight), on each side.
-    let reach = ((t * 255.0).ceil() as usize).min(255);
-    let side = (2 * r + 1) as usize;
-    if side * side > 2 * reach + 1 + 4 * side
-        && let Some(res) = surface_8bit(src, out, ctx, r, t, reach)
-    {
-        return res;
-    }
-    // 16-bit and float (and 8-bit where the histogram declined): the ranked sums overtake the
-    // direct sum near radius 8 on a 256 px tile and are about 10x faster at radius 100.
-    if r >= RANKED_MIN_RADIUS
-        && let Some(res) = surface_ranked(src, out, ctx, r, t)
-    {
-        return res;
-    }
-    surface_direct(src, out, ctx, r, t)
+    surface_histogram::Plan::new(radius, threshold).filter(src, out, ctx)
 }
 
 /// Radius from which [`surface_ranked`] beats [`surface_direct`] (measured by `surface_timing`).
