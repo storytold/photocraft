@@ -55,6 +55,29 @@ fn each_preset_event_runs_its_edit_command_for_every_prefix() {
     }
 }
 
+#[test]
+fn delete_group_event_runs_once_before_its_menu_command_report() {
+    use craft::ui::patterns::presets::PresetItemCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet, FirePhase, FireSource, Fired};
+
+    let mut app = app();
+    let name = app.run("gradient.presets.edit", json!({"action": "newGroup", "name": "Menu route test"})).unwrap()["group"]
+        .as_str()
+        .expect("the new group has a target")
+        .to_owned();
+    let before = app.session.presets().gradients.len();
+    let ctx = app.ctx().clone();
+
+    apply(&mut app, &ctx, GRADIENTS, &[], &[], vec![PresetEvent::Delete(group(&name))]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser event executes the group deletion");
+    assert!(!app.session.presets().gradients.iter().any(|entry| entry.name == name));
+
+    let fired = Fired::new(CommandRef::new(PresetItemCommands::DeleteGroup.id()), FireSource::Menu, FirePhase::Press, 0.0);
+    crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[fired]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser's companion command does not execute it again");
+    assert!(!app.ui.status_error, "the handled menu command does not report an unavailable-command error");
+}
+
 /// After a successful move the panel's selection follows the preset into its new folder, qualified
 /// key and all, so the footer Delete still reaches the preset where it now stands.
 #[test]

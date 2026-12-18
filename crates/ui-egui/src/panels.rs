@@ -67,6 +67,8 @@ mod layers_greyed_fields_focus_tests;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;
 #[cfg(test)]
+mod layers_label_color_circles_tests;
+#[cfg(test)]
 mod layers_mask_view_greyed_tests;
 #[cfg(test)]
 mod layers_opacity_fill_tab_cycle_tests;

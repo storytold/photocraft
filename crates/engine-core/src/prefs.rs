@@ -1489,6 +1489,9 @@ pub struct TypePrefs {
     /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
     /// they were added.
     pub favorite_fonts: Vec<String>,
+    /// While a type layer is edited, words the spelling checker does not know get a wavy underline on the canvas
+    /// (#8204). On by default. The underline is drawn over the canvas only, never into the layer, an export or a file.
+    pub check_spelling_as_you_type: bool,
 }
 
 impl Default for TypePrefs {
@@ -1505,6 +1508,7 @@ impl Default for TypePrefs {
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
             enable_glyph_alternates: false,
+            check_spelling_as_you_type: true,
         }
     }
 }
@@ -1983,7 +1987,7 @@ pub const DEFAULT_TOOLBAR: &[&[&str]] = &[
     &["CloneStamp", "PatternStamp"],
     &["HistoryBrush", "ArtHistoryBrush"],
     &["Eraser", "BackgroundEraser", "MagicEraser"],
-    &["Gradient", "PaintBucket"],
+    &["Gradient", "PaintBucket", "OutlineFill"],
     &["Blur", "Sharpen", "Smudge"],
     &["AdjustmentBrush"],
     &["Dodge", "Burn", "Sponge"],

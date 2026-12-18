@@ -225,6 +225,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             interpolation: s.interpolation,
             perspective: s.perspective,
         },
+        LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
     };
     LayerM {
         id: l.id.0,
@@ -672,6 +673,7 @@ impl Loader<'_> {
                 interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
+            ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };
         let mask = match &m.mask {
             Some(mm) => {
@@ -764,6 +766,7 @@ impl Loader<'_> {
             psd_resources: Vec::new(),
             psd_global_blocks: Vec::new(),
             linked_stamps: m.metadata.linked_stamps.iter().map(|l| (l.path.clone(), linked_stamp(l))).collect(),
+            psd_merged: None,
         };
         for (id, n, h) in &m.metadata.psd_resources {
             md.psd_resources.push((*id, n.clone(), self.fetch.blob(h)?));
