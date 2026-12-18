@@ -61,8 +61,12 @@ struct Frame {
     id: LayerId,
     text: String,
     transform: Affine,
-    /// Set on a path or warped: the glyphs are drawn off the laid-out lines.
-    deformed: bool,
+    /// Set by [`hit_frame`] on a path or warped, or imported with its file's pixels off the layout (#24476): the glyphs
+    /// are drawn off the laid-out lines, so the pixels they cover are its hit (`photocraft_text::warp::hits_by_pixels`).
+    by_pixels: bool,
+    /// Set by [`hit_frame`] on imported type whose file's pixels sit off the layout: the layout is drawn nowhere, so
+    /// its box is no hit (`photocraft_text::warp::shown_off_layout`).
+    off_layout: bool,
     layout: TextLayout,
 }
 
@@ -76,13 +80,24 @@ fn frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
     };
     let text = t.text.clone();
     let transform = t.transform;
-    let deformed = photocraft_text::warp::deforms(t);
     let dpi = doc.resolution_dpi;
     let layout = {
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
         eng.layout(t, dpi)
     };
-    Ok(Frame { id, text, transform, deformed, layout })
+    Ok(Frame { id, text, transform, by_pixels: false, off_layout: false, layout })
+}
+
+/// [`frame`] with how the layer is hit (`by_pixels`, `off_layout`), for `type.hitTest`. Only a hit needs it, and it
+/// measures the layer's pixels and outlines, so the caret and navigation queries take a plain [`frame`].
+fn hit_frame(doc: &Document, id: LayerId, cmd: &str) -> Result<Frame> {
+    let mut f = frame(doc, id, cmd)?;
+    if let Some(LayerContent::Text(t)) = doc.layer(id).map(|l| &l.content) {
+        let laid = Some((&f.layout, &f.transform));
+        f.by_pixels = photocraft_text::warp::hits_by_pixels(t, laid);
+        f.off_layout = photocraft_text::warp::shown_off_layout(t, laid);
+    }
+    Ok(f)
 }
 
 fn to_text(aff: Affine, x: f64, y: f64) -> (f32, f32) {
@@ -120,7 +135,7 @@ impl Frame {
     /// without the Type tool's view-dependent filtering footprint or layout slop.
     fn contains(&self, doc: &Document, x: f64, y: f64) -> bool {
         let (tx, ty) = to_text(self.transform, x, y);
-        photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0) || cached_ink_contains(doc, self.id, x, y)
+        (!self.off_layout && photocraft_text::text_point_inside(&self.layout, tx, ty, 0.0)) || cached_ink_contains(doc, self.id, x, y)
     }
 
     /// Actual ink and laid-out lines take precedence over empty layout bounds.
@@ -128,7 +143,7 @@ impl Frame {
         if cached_ink_contains(doc, self.id, x, y) {
             return true;
         }
-        if self.deformed {
+        if self.by_pixels {
             return doc.layer(self.id).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if photocraft_text::warp::covers(t, x, y)));
         }
         let (tx, ty) = to_text(self.transform, x, y);
@@ -148,7 +163,7 @@ fn topmost(doc: &Document, x: f64, y: f64) -> Option<Frame> {
     ids.reverse();
     let mut bounds = None;
     for id in ids {
-        let Ok(f) = frame(doc, id, "type.hitTest") else { continue };
+        let Ok(f) = hit_frame(doc, id, "type.hitTest") else { continue };
         if f.on_line(doc, x, y) {
             return Some(f);
         }
@@ -187,7 +202,7 @@ fn hit_test(s: &Session, p: &Value) -> Result<Value> {
     let frame = match p.get("layer") {
         Some(v) if !v.is_null() => {
             let id = v.as_u64().ok_or_else(|| bad(CMD, "`layer` must be a layer id"))?;
-            frame(&doc, LayerId(id), CMD)?
+            hit_frame(&doc, LayerId(id), CMD)?
         }
         _ => topmost(&doc, x, y).ok_or_else(|| bad(CMD, "no type layer under the point"))?,
     };

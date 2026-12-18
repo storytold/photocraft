@@ -96,7 +96,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let foreground = Srgba::from_array(app.session.tools.foreground);
     let converter = cmyk_converter(app);
     let out = {
-        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground);
+        // New takes the Layers footer's glyph (#24128).
+        let mut panel = SwatchesPanel::new(&app.session.presets().swatches, Bind::bound(&mut app.ui.swatches), foreground)
+            .new_icon(craft::behavior::IconId::new(crate::icons::FOOTER_NEW));
         if let Some(converter) = &converter {
             panel = panel.cmyk(converter);
         }
