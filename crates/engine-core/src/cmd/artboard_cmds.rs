@@ -445,8 +445,9 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
         // Right above the active layer, or above the artboard holding it, since artboards stay
         // top-level (#25786). Any other nested layer, or none, keeps the top of the stack.
+        // `insert_new` steps past layers clipped to the anchor, so their clipping group stays whole.
         let above = active.and_then(|a| doc.artboard_of(a).or_else(|| (doc.path_of(a)?.len() == 1).then_some(a)));
-        let id = doc.insert_above(above, g);
+        let id = crate::layer_place::insert_new(doc, above, g, crate::layer_place::Place::Above);
         if take {
             move_background_into(doc, id, rect);
         }

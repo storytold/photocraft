@@ -98,3 +98,19 @@ fn the_active_layer_moves_the_board_in_the_stack_but_not_on_the_canvas() {
     let (_, high_rect) = new_board(&mut high);
     assert_eq!(low_rect, high_rect);
 }
+
+#[test]
+fn a_new_board_above_a_clipping_base_goes_past_its_clipped_layers() {
+    let (mut s, red, blue) = session();
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(blue).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    let (board, _) = new_board(&mut s);
+    assert!(index(&s, board) > index(&s, blue), "the board does not split Blue from its base");
+    let d = &s.active().unwrap().doc;
+    assert!(d.layer(blue).unwrap().clipped, "Blue still clips to Red");
+    assert_eq!(index(&s, blue), index(&s, red) + 1);
+    assert!(!d.layer(board).unwrap().clipped);
+}
