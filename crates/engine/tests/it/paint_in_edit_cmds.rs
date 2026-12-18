@@ -10,10 +10,9 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
-/// #368: the clipboard as a document of its own, from New from Clipboard or a Paste with
-/// nothing open, at every depth.
+/// New from Clipboard creates its own document in every depth. Ordinary Paste needs a document.
 #[test]
-fn new_from_clipboard_and_paste_with_no_document() {
+fn clipboard_document_creation_and_paste_enablement() {
     for depth in [8, 16, 32] {
         let mut s = Session::new();
         assert!(!s.is_enabled("file.newFromClipboard") && !s.is_enabled("edit.paste"), "nothing copied yet");
@@ -34,14 +33,16 @@ fn new_from_clipboard_and_paste_with_no_document() {
         assert_eq!(active_bounds(&s), Rect::new(0, 0, 30, 15));
         let px = d.layers[0].surface().unwrap().rgba(0, 0);
         assert!(px[0] > 0.99 && px[1] < 0.01 && px[3] > 0.99, "{px:?}");
-        // With nothing open, Paste makes the document too.
         while s.active().is_some() {
             s.execute("file.close", json!({})).unwrap();
         }
-        assert!(s.is_enabled("edit.paste") && !s.is_enabled("edit.pasteSpecial.pasteInPlace"));
-        s.execute("edit.paste", json!({})).unwrap();
+        assert!(!s.is_enabled("edit.paste") && !s.is_enabled("edit.pasteSpecial.pasteInPlace"));
+        assert_eq!(s.disabled_reason("edit.paste").as_deref(), Some("no document open"));
+        assert!(s.execute("edit.paste", json!({})).unwrap_err().to_string().contains("no document open"));
+        assert!(s.documents().is_empty());
+        s.execute("file.newFromClipboard", json!({})).unwrap();
         assert_eq!(s.documents().len(), 1);
-        assert!(s.active().unwrap().is_dirty(), "Paste with no tab also needs a save prompt");
+        assert!(s.active().unwrap().is_dirty(), "a clipboard document with no prior tab also needs a save prompt");
         assert_eq!(active_bounds(&s), Rect::new(0, 0, 30, 15));
         assert!(s.execute("edit.pasteSpecial.pasteInPlace", json!({})).is_ok(), "into the new document");
     }

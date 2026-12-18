@@ -44,8 +44,9 @@ fn bitmap_keeps_its_background() {
 
 #[test]
 fn multichannel_keeps_its_background() {
-    // Image › Mode › Multichannel leaves no Background here, so the mode is set on a document
-    // that has one, as a Multichannel file with a Background opens.
+    // The mode is set on a document with a white Background, as a Multichannel file with one
+    // opens; the empty Background that Image › Mode › Multichannel keeps is covered in
+    // `multichannel_background_tests`.
     let mut s = session("rgb", 8);
     s.edit("mode", |doc, _| {
         doc.mode = ColorMode::Multichannel;
