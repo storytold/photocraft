@@ -353,8 +353,9 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
             }
         }
     }
-    let read = if retargeted && open.unresolved { None } else { values::from_params(&open.kind, params, &shown.cx).ok() };
+    let mut read = if retargeted && open.unresolved { None } else { values::from_params(&open.kind, params, &shown.cx).ok() };
     let taken = read.is_some();
+    let switch_only = change == Change::Edit && switches_colorize_only(&shown, params);
     if taken
         && open.kind == "gradientMap"
         && let Some(base) = shown.cx.base.as_object_mut()
@@ -379,6 +380,9 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
             }
         }
     }
+    if switch_only && let Some(value) = read.as_mut() {
+        values::switch_hue_saturation_set(&shown.value, value, &mut shown.cx.base);
+    }
     match read {
         Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
@@ -387,6 +391,18 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
         None => {}
     }
     taken || (retargeted && open.unresolved)
+}
+
+/// Whether `params` change nothing of the shown Hue/Saturation's sets: an automation set of `colorize` sends the
+/// dialog's parameters back with only that flag switched, which swaps the sets as the checkbox does. A loaded preset
+/// brings its own sets and replaces them instead.
+fn switches_colorize_only(shown: &DialogValue, params: &Value) -> bool {
+    let AdjustValue::HueSaturation { value } = &shown.value else { return false };
+    let same = |key: &str, now: f64| params.get(key).and_then(Value::as_f64) == Some(now);
+    same("hue", value.hue)
+        && same("saturation", value.saturation)
+        && same("lightness", value.lightness)
+        && ["masterValues", "colorizeValues"].iter().all(|key| params.get(*key) == shown.cx.base.get(*key))
 }
 
 /// The parameter keys that address the command (not settings): they stay when parameters are replaced.
@@ -771,7 +787,12 @@ fn shared_editor(
             ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
             return None;
         }
-        adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx)
+        let before = (kind == "hueSaturation").then(|| value.value.clone());
+        let ask = adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx);
+        if let Some(before) = before {
+            values::switch_hue_saturation_set(&before, &mut value.value, &mut value.cx.base);
+        }
+        ask
     }
 }
 

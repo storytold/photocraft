@@ -1,7 +1,8 @@
 //! The Hue/Saturation dialog's gear menu (#14756): Save Preset…, Load Preset… and a greyed
 //! Delete Current Preset, with `.ahu` files behind the two file rows. The app is driven through
 //! its own dialog host with real clicks; its file dialogs are scripted
-//! (`craft::host::ScriptedFiles`), as the Curves gear tests do.
+//! (`craft::host::ScriptedFiles`), as the Curves gear tests do. A saved preset carries a
+//! Colorize set edited in the dialog and then turned off (#14747's two sets).
 
 use craft::host::{FileFilter, PickKind, PickRequest, Picked, ScriptedFiles};
 use egui::accesskit::Role;
@@ -12,6 +13,7 @@ use photocraft_engine::presets::hue_saturation;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+use crate::control::{ControlRequest, Reply};
 use crate::dialogs::adjust_dialog::{self, open_params};
 use crate::{PhotocraftApp, Services};
 
@@ -199,4 +201,76 @@ fn reset_drops_a_loaded_preset_hidden_set() {
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(3);
     assert_eq!(shown(&h), photocraft_doc::Adjustment::default_hue_saturation(), "Reset gives a new adjustment's values, with no hidden set");
+}
+
+/// Master 20/10/-5 with Colorize 100/50/0 hidden (`colorize` false), or the other way round.
+fn two_sets(colorize: bool) -> Value {
+    json!({
+        "colorize": colorize,
+        "masterValues": {"hue": 20, "saturation": 10, "lightness": -5},
+        "colorizeValues": {"hue": 100, "saturation": 50, "lightness": 0},
+    })
+}
+
+/// Clicks the dialog's Colorize box.
+fn click_colorize(h: &mut H) {
+    h.get_by_role_and_label(Role::CheckBox, "Colorize").click();
+    h.run_steps(3);
+}
+
+/// `ui.dialog.set`, as a script sends it.
+fn dialog_set(h: &mut H, id: craft::ui::dialog::DialogId, field: &str, value: Value) {
+    let app = h.state_mut();
+    let ctx = app.ctx().clone();
+    let (request, _) = ControlRequest::new("ui.dialog.set", json!({"dialog": id.value().to_string(), "field": field, "value": value}));
+    let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("ui.dialog.set should finish immediately") };
+    assert_eq!(reply["ok"], true, "{field} = {value}: {reply}");
+    h.run_steps(2);
+}
+
+#[test]
+fn a_colorize_edit_turned_off_is_saved_and_comes_back_from_the_file() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = hue_saturation_dialog(files.clone());
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"hue": 20, "saturation": 10, "lightness": -5}));
+    h.run_steps(2);
+    click_colorize(&mut h);
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"colorize": true, "hue": 100, "saturation": 50, "lightness": 0}));
+    h.run_steps(2);
+    click_colorize(&mut h);
+    assert_eq!(shown(&h), parsed(&two_sets(false)), "turning Colorize off shows the master values again and keeps the Colorize edit");
+
+    open_gear(&mut h);
+    pick(&mut h, SAVE);
+    last_request(&files);
+    let path = dir("colorize-off").join("Tint.ahu");
+    answer(&mut h, &files, Picked::Paths(vec![path.clone()]));
+    let bytes = std::fs::read(&path).expect("the preset file was written");
+    let read = hue_saturation::from_bytes("test", &bytes).expect("the file is a Hue/Saturation preset");
+    assert_eq!(parsed(&read), parsed(&two_sets(false)), "the Colorize slots hold the edited values, not the defaults");
+
+    // A new dialog loads the file; Colorize on shows the edit.
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, _id) = hue_saturation_dialog(files.clone());
+    open_gear(&mut h);
+    pick(&mut h, LOAD);
+    answer(&mut h, &files, Picked::Contents(vec![(path.to_string_lossy().to_string(), bytes)]));
+    click_colorize(&mut h);
+    assert_eq!(shown(&h), parsed(&two_sets(true)), "the loaded preset's Colorize set is the edited one");
+}
+
+#[test]
+fn a_script_switching_colorize_swaps_the_sets_as_the_box_does() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = hue_saturation_dialog(files);
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"hue": 20, "saturation": 10, "lightness": -5}));
+    h.run_steps(2);
+    dialog_set(&mut h, id, "colorize", json!(true));
+    for (key, value) in [("hue", 100), ("saturation", 50), ("lightness", 0)] {
+        dialog_set(&mut h, id, key, json!(value));
+    }
+    dialog_set(&mut h, id, "colorize", json!(false));
+    assert_eq!(shown(&h), parsed(&two_sets(false)), "off shows the master values again");
+    dialog_set(&mut h, id, "colorize", json!(true));
+    assert_eq!(shown(&h), parsed(&two_sets(true)), "on again shows the Colorize values");
 }
