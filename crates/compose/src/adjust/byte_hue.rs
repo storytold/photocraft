@@ -2,6 +2,58 @@
 use super::{color, colorize_saturation, hue_range_tables, hue_saturation_in, lut, range_lightness, rgb_to_hsl};
 use photocraft_doc::Adjustment;
 
+fn byte(x: f32) -> u8 {
+    (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+#[derive(Clone, Copy)]
+struct Extrema {
+    low: f32,
+    high: f32,
+    low_byte: u8,
+    high_byte: u8,
+}
+
+impl Extrema {
+    fn new((low, high): (f32, f32)) -> Self {
+        Self { low, high, low_byte: byte(low), high_byte: byte(high) }
+    }
+
+    /// In each open sixth of the hue circle only one channel interpolates. The
+    /// other two store the same endpoint bytes for every hue in this sector.
+    fn rgb(self, hue: f32) -> [u8; 3] {
+        // A 1/256-turn bin that touches a sixth-turn boundary uses all three
+        // original float expressions. In every other bin even the nearest
+        // endpoint is at least 1/768 turn from that boundary, well outside
+        // the rounding of the +/- 1/3 channel offsets.
+        const SECTORS: [u8; 257] = {
+            let mut bins = [6; 257];
+            let mut i = 0;
+            while i < 256 {
+                let lo = 6 * i;
+                let hi = 6 * (i + 1);
+                if lo % 256 != 0 && lo / 256 == hi / 256 {
+                    bins[i] = (lo / 256) as u8;
+                }
+                i += 1;
+            }
+            bins
+        };
+        let rising = |t| byte(self.low + (self.high - self.low) * 6.0 * t);
+        let falling = |t| byte(self.low + (self.high - self.low) * (2.0 / 3.0 - t) * 6.0);
+        let (lo, hi) = (self.low_byte, self.high_byte);
+        match SECTORS[(hue * 256.0) as usize] {
+            0 => [hi, rising(hue), lo],
+            1 => [falling(hue + 1.0 / 3.0), hi, lo],
+            2 => [lo, hi, rising(hue - 1.0 / 3.0)],
+            3 => [lo, falling(hue), hi],
+            4 => [rising((hue + 1.0 / 3.0) - 1.0), lo, hi],
+            5 => [hi, lo, falling(hue - 1.0 / 3.0)],
+            _ => color::normalized_hue_rgb(hue, self.low, self.high).map(byte),
+        }
+    }
+}
+
 /// The master adjustment has only 256 possible lightened samples. Its output
 /// extrema depend on the darkest and brightest of those samples.
 pub struct ByteHue {
@@ -11,7 +63,7 @@ pub struct ByteHue {
     colorize: bool,
     ranges: Option<[Vec<f32>; 3]>,
     light: [f32; 256],
-    extrema: Vec<(f32, f32)>,
+    extrema: Vec<Extrema>,
 }
 
 impl ByteHue {
@@ -31,7 +83,7 @@ impl ByteHue {
                 for &min in &light[..=i] {
                     let (_, saturation, lightness) = rgb_to_hsl([max, min, min]);
                     let saturation = color::scale_saturation(saturation, s).clamp(0.0, 1.0);
-                    extrema.push(if saturation <= 0.0 { (lightness, lightness) } else { color::hsl_extrema(saturation, lightness) });
+                    extrema.push(Extrema::new(if saturation <= 0.0 { (lightness, lightness) } else { color::hsl_extrema(saturation, lightness) }));
                 }
             }
         }
@@ -70,13 +122,13 @@ impl ByteHue {
                 (lut(&t[0], h), lut(&t[1], h), lut(&t[2], h))
             });
             let out = hue_saturation_in(c, self.hue + dh, self.saturation, ds.clamp(-1.0, 1.0), self.lightness, self.colorize, None);
-            if dl == 0.0 { out } else { range_lightness(out, dl) }
+            (if dl == 0.0 { out } else { range_lightness(out, dl) }).map(byte)
         } else {
             let mx = usize::from(r.max(g).max(b));
             let mn = usize::from(r.min(g).min(b));
-            let (p, q) = self.extrema[mx * (mx + 1) / 2 + mn];
-            if p == q {
-                [p; 3]
+            let extrema = self.extrema[mx * (mx + 1) / 2 + mn];
+            if extrema.low == extrema.high {
+                [extrema.low_byte; 3]
             } else {
                 let [r, g, b] = [r, g, b].map(|c| self.light[usize::from(c)]);
                 let max = self.light[mx];
@@ -90,10 +142,10 @@ impl ByteHue {
                     (r - g) / d + 4.0
                 };
                 let h = sector / 6.0 + self.hue / 360.0;
-                color::normalized_hue_rgb(color::wrap_turn(h), p, q)
+                extrema.rgb(color::wrap_turn(h))
             }
         };
-        let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        let [r, g, b] = rgb;
         [r, g, b, a]
     }
 }
@@ -105,6 +157,17 @@ mod tests {
     use photocraft_color::ColorMode;
     use photocraft_doc::adjust::HueRange;
     use photocraft_geom::Rect;
+
+    #[test]
+    fn byte_sectors_match_float_interpolation_at_boundaries_and_between_them() {
+        for (lo, hi) in [(0.0, 1.0), (0.5 / 255.0, 254.5 / 255.0), (0.31, 0.47), (0.71, 0.93)] {
+            let ex = Extrema::new((lo, hi));
+            let turns = (0..=65536).map(|i| i as f32 / 65536.0).chain((0..=6).map(|i| i as f32 / 6.0));
+            for h in turns.flat_map(|h| [h.next_down(), h, h.next_up()]).filter(|v| (0.0..=1.0).contains(v)) {
+                assert_eq!(ex.rgb(h), color::normalized_hue_rgb(h, lo, hi).map(byte), "{h} {lo} {hi}");
+            }
+        }
+    }
 
     #[test]
     fn bounded_turn_matches_remainder_at_wrap_boundaries() {
