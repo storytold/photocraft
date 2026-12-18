@@ -309,12 +309,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 app.live_adjust = Some((id, params));
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named preset (any kind's, labelled by `preset_pick_label`), or an editor's
-                // Auto button (the Levels panel sends it as a `Set` labelled "Auto"), is a separate
-                // History action, just like accepting a colour picker.
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`) is a separate
+                // History action, just like accepting a colour picker. Levels Auto joins the current
+                // adjustment edit so the automatic result and the edit it follows undo together.
                 let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
+                let key = (!(preset || (auto && kind != "levels"))).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,

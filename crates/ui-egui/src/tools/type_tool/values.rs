@@ -714,13 +714,13 @@ pub(crate) fn apply_bar(app: &mut PhotocraftApp, event: &EditEvent<TypeBarChange
 /// Feeds the font hover preview from the control whose preview starts, moves or ends in this pass; a control whose
 /// preview did not change reports nothing and never ends the preview another control shows (#5152). A served family
 /// previews once the lead has rested on it.
-pub(crate) fn follow_family(app: &mut PhotocraftApp, preview: Preview<String>, rested: Option<&str>) {
+pub(crate) fn follow_family(app: &mut PhotocraftApp, owner: crate::type_font_preview::PreviewOwner, preview: Preview<String>, rested: Option<&str>) {
     match preview {
-        Preview::Shows(family) => crate::type_font_preview::follow(app, Some(&family), rested),
-        Preview::Ended => crate::type_font_preview::follow(app, None, None),
+        Preview::Shows(family) => crate::type_font_preview::follow_from(app, Some(owner), Some(&family), rested),
+        Preview::Ended => crate::type_font_preview::follow_from(app, Some(owner), None, None),
         _ => {
             if let Some(family) = rested {
-                crate::type_font_preview::follow(app, Some(family), Some(family));
+                crate::type_font_preview::follow_from(app, Some(owner), Some(family), Some(family));
             }
         }
     }

@@ -251,6 +251,11 @@ impl Session {
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
             return r;
         }
+        // Isolate Layers dropping its set (`{"on": false}`) needs a document only: the Layers panel drops a snapshot it
+        // no longer lists also while no layer is active; the menu (no params) still needs an active layer (#10882).
+        if spec.id == "select.isolateLayers" && params.get("on").and_then(Value::as_bool) == Some(false) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).
