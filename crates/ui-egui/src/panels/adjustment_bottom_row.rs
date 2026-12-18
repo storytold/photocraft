@@ -109,7 +109,10 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
-        if matches!(adj, Adjustment::GradientMap { .. }) {
+        if matches!(adj, Adjustment::GradientMap { .. })
+            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
+            && !app.session.tools.mask_targeted
+        {
             app.adjust_previous = None;
         }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
