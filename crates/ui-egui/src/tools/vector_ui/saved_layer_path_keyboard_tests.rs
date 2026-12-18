@@ -53,3 +53,14 @@ fn a_saved_path_called_layer_transforms_through_its_target_params() {
     assert_ne!(st.doc.paths[0].path, saved_before, "the saved path moved");
     assert_eq!(format!("{:?}", st.doc.layer(layer).map(|l| &l.content)), shape_before, "the shape layer's own path did not");
 }
+
+#[test]
+fn a_new_pen_draft_joins_the_saved_path_called_layer() {
+    let mut app = app();
+    let owner = crate::vector_ui::capture_pen_owner(&app).expect("an owner");
+    assert_eq!(owner.target, super::PenTarget::Path { name: "layer".into(), append: true }, "the saved path is the Pen's target, not a new Work Path");
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    apply(&mut app, PathsEvent::Select(Some(PathRef::Layer(layer))));
+    let owner = crate::vector_ui::capture_pen_owner(&app).expect("an owner");
+    assert_eq!(owner.target, super::PenTarget::Path { name: "work".into(), append: false }, "the layer's own path row leaves the Pen to a new Work Path");
+}
