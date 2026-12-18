@@ -588,7 +588,7 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
         ctx.check()?;
         let strip = Rect::new(area.x0, y, area.x1, (y + 96).min(area.y1));
         let mut pixels = art.read_region(strip);
-        if channels == 4 && pixels.chunks_exact(4).all(|pixel| pixel[3] == 0.0) {
+        if channels == 4 && pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0.0) {
             continue;
         }
         let sample = strip.inflate(halo).intersect(&doc.bounds());
