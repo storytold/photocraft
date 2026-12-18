@@ -292,6 +292,25 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
 }
 
 #[test]
+fn a_drop_before_a_later_duplicate_uses_that_rows_group() {
+    use super::brushes::{BrushKey, drop_place};
+
+    let presets = [kit("Moving", "Alpha"), kit("Twin", "Alpha"), kit("Twin", "Beta")];
+    let rows = [
+        BrushKey::Folder { group: "Alpha".into(), folder: vec![] },
+        BrushKey::Preset("Moving".into()),
+        BrushKey::Preset("Twin".into()),
+        BrushKey::Folder { group: "Beta".into(), folder: vec![] },
+        BrushKey::Duplicate { name: "Twin".into(), nth: 1 },
+    ];
+    let remaining: Vec<&BrushKey> = rows.iter().filter(|key| **key != BrushKey::Preset("Moving".into())).collect();
+    let to = remaining.iter().position(|key| **key == (BrushKey::Duplicate { name: "Twin".into(), nth: 1 })).unwrap();
+    let (destination, index) = drop_place(&presets, ("Moving", 0), &remaining, to, None, true, &[]).unwrap();
+    assert_eq!(destination, BrushKey::Folder { group: "Beta".into(), folder: vec![] });
+    assert_eq!(index, Some(0));
+}
+
+#[test]
 fn a_stacking_key_past_a_grid_group_header_moves_like_the_drop() {
     let mut h = panel(PresetView::Grid);
     let a3 = rect_of(&h, "A3, 20 px").center();

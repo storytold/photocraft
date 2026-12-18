@@ -168,6 +168,15 @@ fn parent_of(presets: &[BrushPreset], name: &str) -> Option<BrushKey> {
     Some(BrushKey::Folder { group: group_raw(presets, p).to_string(), folder: path_of(p).to_vec() })
 }
 
+fn parent_of_occurrence(presets: &[BrushPreset], name: &str, occurrence: usize) -> Option<BrushKey> {
+    let p = presets.get(preset_index(presets, name, occurrence)?)?;
+    Some(BrushKey::Folder { group: group_raw(presets, p).to_string(), folder: path_of(p).to_vec() })
+}
+
+fn preset_index(presets: &[BrushPreset], name: &str, occurrence: usize) -> Option<usize> {
+    presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(occurrence).map(|(i, _)| i)
+}
+
 /// The parts the Brushes panel's rows show: a list shows tip, size, stroke and name; a grid the tips
 /// with their sizes.
 pub(crate) fn parts_of(view: PresetView) -> BrushCardParts {
@@ -586,7 +595,8 @@ fn inside(presets: &[BrushPreset], k: &BrushKey, root: &BrushKey) -> bool {
     let BrushKey::Folder { group: g, folder: f } = root else { return false };
     let at = match k {
         BrushKey::Folder { .. } => Some(k.clone()),
-        BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => parent_of(presets, name),
+        BrushKey::Preset(name) => parent_of_occurrence(presets, name, 0),
+        BrushKey::Duplicate { name, nth } => parent_of_occurrence(presets, name, *nth),
     };
     matches!(at, Some(BrushKey::Folder { group, folder }) if group == *g && folder.starts_with(f))
 }
@@ -603,13 +613,15 @@ fn inside(presets: &[BrushPreset], k: &BrushKey, root: &BrushKey) -> bool {
 /// to the end of the folder of the preset before it.
 pub(super) fn drop_place(
     presets: &[BrushPreset],
-    name: &str,
+    moving: (&str, usize),
     remaining: &[&BrushKey],
     to: usize,
     parent: Option<&BrushKey>,
     grid: bool,
     closed: &[BrushKey],
 ) -> Option<(BrushKey, Option<usize>)> {
+    let (name, occurrence) = moving;
+    let moved_index = preset_index(presets, name, occurrence)?;
     if parent.is_none() && !grid {
         return None;
     }
@@ -620,25 +632,36 @@ pub(super) fn drop_place(
     let dest = match (parent, remaining[shown_before], next) {
         (Some(parent), _, _) => parent.clone(),
         (None, folder @ BrushKey::Folder { .. }, _) => folder.clone(),
-        (None, _, Some(after)) if after.preset_name().is_some() => parent_of(presets, after.preset_name()?.0)?,
-        (None, before, _) => parent_of(presets, before.preset_name()?.0)?,
+        (None, _, Some(after)) if after.preset_name().is_some() => {
+            let (name, nth) = after.preset_name()?;
+            parent_of_occurrence(presets, name, nth)?
+        }
+        (None, before, _) => {
+            let (name, nth) = before.preset_name()?;
+            parent_of_occurrence(presets, name, nth)?
+        }
     };
     let header = remaining[..to].iter().rposition(|k| **k == dest)?;
     // Right after the destination's own header the preset goes first, even past the hidden rows of a closed one.
     let from = if header == shown_before { header + 1 } else { to };
-    let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| k.preset_name().map(|(n, _)| n));
+    let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| k.preset_name());
     // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
     // the index in one of them: the anchor's, which the moved preset joins. An append joins the group of the folder's
     // last preset in the engine's order, subfolders included (the panel can show a subfolder above a preset stored after
     // its first one), so it lands after that one.
-    let stored = |n: &str| presets.iter().find(|p| p.name == n).map(|p| &p.group);
     let BrushKey::Folder { group: header_group, folder } = &dest else { return None };
-    let Some(anchor) = anchor else {
-        let last = presets.iter().rev().find(|p| p.name != name && inside(presets, &BrushKey::Preset(p.name.clone()), &dest)).map(|p| &p.group);
+    let Some((anchor, anchor_nth)) = anchor else {
+        let last = presets
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(i, p)| *i != moved_index && group_raw(presets, p) == header_group.as_str() && path_of(p).starts_with(folder))
+            .map(|(_, p)| &p.group);
         return Some((BrushKey::Folder { group: last.unwrap_or(header_group).clone(), folder: folder.clone() }, None));
     };
-    let group = stored(anchor)?;
-    let index = presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == anchor)?;
+    let anchor_index = preset_index(presets, anchor, anchor_nth)?;
+    let group = &presets[anchor_index].group;
+    let index = presets.iter().enumerate().take(anchor_index).filter(|(i, p)| *i != moved_index && p.group == *group).count();
     Some((BrushKey::Folder { group: group.clone(), folder: folder.clone() }, Some(index)))
 }
 
@@ -649,7 +672,7 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
     let to = mv.to.min(remaining.len());
     match &mv.key {
         BrushKey::Preset(name) => {
-            let (BrushKey::Folder { group, folder }, index) = drop_place(presets, name, &remaining, to, mv.parent.as_ref(), grid, closed)? else {
+            let (BrushKey::Folder { group, folder }, index) = drop_place(presets, (name, 0), &remaining, to, mv.parent.as_ref(), grid, closed)? else {
                 return None;
             };
             let mut p = json!({ "name": name, "group": group, "folder": folder });
