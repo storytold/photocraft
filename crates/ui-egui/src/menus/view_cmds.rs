@@ -155,6 +155,9 @@ pub struct ViewOptions {
     /// document's entry goes in `sync_views`.
     #[memo_props(hash = "plain model ids")]
     pub tile_bounds_hidden: Vec<DocInstance>,
+    /// View › Pixel Art Preview: the canvas shows one document pixel per screen pixel at any zoom, sampled instead of
+    /// filtered, so zoomed out a black and white picture (a Threshold preview) stays black and white (#9831). View only:
+    /// document, export and sampled pixels are unchanged; the Navigator stays filtered.
     pub pixel_art_preview: bool,
     /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
     /// and the Middle Eastern & South Asian composer.
