@@ -108,7 +108,8 @@ host and again by the app, and its commands go through the app's own command pat
 app's and the engine's) for every command, and every run's commands are programmatic, as `engine.execute`'s are (they answer at once
 and open no dialog).
 
-**Nightly builds** carry only the app, so a script run there says the script host is missing.
+**Nightly builds** carry the script host beside the app, like stable's. The Nightly deb and rpm put it
+in `/usr/lib/photocraft-nightly`, next to the Nightly app, so they install alongside stable's package.
 
 ## Building it yourself
 
