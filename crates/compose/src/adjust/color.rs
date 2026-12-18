@@ -346,9 +346,26 @@ pub fn photo_filter_matrix(color: [f32; 3], density: f32, normalize_y: bool) -> 
 ///   weight, in every profile) by `1 + s`, clipping each channel: within 0.07/255 at every `s`.
 /// - Vibrance is an HSV change in linear light that keeps the hue: see [`vibrance_lin`].
 pub fn vibrance_px(c: [f32; 3], v: f32, s: f32, transfer: Transfer, hi: f32) -> [f32; 3] {
-    let mut l = c.map(|x| transfer.decode(x));
+    vibrance_decoded(c.map(|x| transfer.decode(x)), v, s, transfer, hi, skin_gain(v))
+}
+
+pub(super) fn skin_gain(v: f32) -> f32 {
+    if v > 0.0 { 0.64 * v.powf(1.6) } else { 0.0 }
+}
+
+// Composited buffers can contain fractional values even in an 8-bit document.
+pub(super) fn decode_byte_srgb(x: f32) -> f32 {
+    static TABLE: std::sync::LazyLock<[(f32, f32); 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|i| {
+        let encoded = i as f32 / 255.0;
+        (encoded, Transfer::Srgb.decode(encoded))
+    }));
+    let (encoded, linear) = TABLE[(x * 255.0 + 0.5) as u8 as usize];
+    if encoded == x { linear } else { Transfer::Srgb.decode(x) }
+}
+
+pub(super) fn vibrance_decoded(mut l: [f32; 3], v: f32, s: f32, transfer: Transfer, hi: f32, gain: f32) -> [f32; 3] {
     if v != 0.0 {
-        l = vibrance_lin(l, v);
+        l = vibrance_lin_gain(l, v, gain);
     }
     if s != 0.0 {
         let g = VIBRANCE_GREY[0] * l[0] + VIBRANCE_GREY[1] * l[1];
@@ -372,6 +389,10 @@ pub const VIBRANCE_BOOST: [f32; 7] = [0.5001, 0.0887, 0.4374, 0.7573, -0.8113, 0
 ///   grows as `t` and `V` fall, damped on reds and skin (HSV hue 0–30°, fading out by 45° and in
 ///   from 300°): a fit, 0.4 (+10) to 5 (+100) /255 off on average.
 pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
+    vibrance_lin_gain(c, v, skin_gain(v))
+}
+
+fn vibrance_lin_gain(c: [f32; 3], v: f32, gain: f32) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
     if mx <= 0.0 || mx - mn <= 1e-9 {
@@ -385,7 +406,7 @@ pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
     } else {
         let [c0, c1, p, q, r0, ra, rt] = VIBRANCE_BOOST;
         let w = vibrance_skin(hsv_hue(c, mx, mn));
-        let a = v * (1.0 - w) + 0.64 * v.powf(1.6) * w;
+        let a = v * (1.0 - w) + gain * w;
         let boost = (c0 * a + c1 * a * a) * t.powf(p) * (1.0 - t).powf(q) * ((r0 + ra * a + rt * (1.0 - t)) * (1.0 - mx).max(0.0)).exp();
         ((t * (1.0 + boost)).min(1.0), mx + v / 4.0 * shape)
     };
@@ -482,4 +503,19 @@ fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
         }
     };
     [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
+}
+
+#[cfg(test)]
+mod vibrance_decode_tests {
+    use super::*;
+
+    #[test]
+    fn byte_decode_matches_transfer_on_and_between_byte_samples() {
+        for i in 0..=255 {
+            let x = i as f32 / 255.0;
+            for sample in [x, x.next_up(), x.next_down()] {
+                assert_eq!(decode_byte_srgb(sample).to_bits(), Transfer::Srgb.decode(sample).to_bits());
+            }
+        }
+    }
 }

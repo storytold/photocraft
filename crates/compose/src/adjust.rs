@@ -229,6 +229,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
             // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
             let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            // Destructive integer adjustments pass None for depth. The lookup checks
+            // its encoded input exactly, including for 16-bit and blended samples.
+            if matches!(depth, None | Some(SampleType::U8)) && transfer == Transfer::Srgb && tt.is_none() {
+                let gain = color::skin_gain(v);
+                map_rgb(buf, |c| color::vibrance_decoded(c.map(color::decode_byte_srgb), v, s, transfer, hi, gain));
+                return;
+            }
             map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
