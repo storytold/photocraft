@@ -131,6 +131,43 @@ fn a_full_range_adds_a_limited_factor_over_others() {
     }
 }
 
+/// The saturation factor a hue-range table row stores, as the compositor reads it back.
+fn table_factor(s: f32) -> f32 {
+    if s > 0.0 { 1.0 / (1.0 - s).max(1.0 / 512.0) } else { 1.0 + s }
+}
+
+/// The table row nearest `deg`.
+fn row(deg: f32) -> usize {
+    (deg / 360.0 * (LUT_SIZE - 1) as f32).round() as usize
+}
+
+/// Ranges that add past the +100 limit keep their sum: two +99 ranges over the same hues are
+/// 100 times each, 199 together, not the compositor's full 512. Not measured; the sum's own
+/// value, so it doesn't jump where the sum crosses the limit.
+#[test]
+fn overlapping_ranges_past_the_limit_keep_their_summed_factor() {
+    let mut ranges = HueRange::defaults();
+    for range in &mut ranges[3..5] {
+        *range = HueRange { hue: 0.0, saturation: 99.0, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
+    }
+    let factor = table_factor(hue_range_tables(&ranges)[1][row(240.0)]);
+    assert!((factor - 199.0).abs() < 0.5, "{factor}");
+}
+
+/// A range alone fades in towards the saturation it has where it covers fully, so a +100 range
+/// doesn't jump from the limited factor it adds over others to its full one at the fade's end.
+/// Not measured; the fade's own continuity.
+#[test]
+fn a_lone_range_fades_into_its_full_saturation() {
+    let mut ranges = HueRange::defaults();
+    ranges[0].saturation = 100.0;
+    let table = hue_range_tables(&ranges);
+    let (full, fading) = (row(15.0) - 1, row(15.0) + 1);
+    assert_eq!(table_factor(table[1][full]), 512.0);
+    let factor = table_factor(table[1][fading]);
+    assert!(factor > 0.99 * 512.0, "{factor}");
+}
+
 #[test]
 fn hostile_values_stay_finite() {
     for depth in [SampleType::U8, SampleType::F32] {
