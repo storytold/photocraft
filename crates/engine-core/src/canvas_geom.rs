@@ -380,7 +380,7 @@ pub enum Refresh {
     Shapes,
     /// After a crop: keep existing shape cache pixels inside the canvas, clip pixels outside it,
     /// and render only shapes without a cache.
-    CropShapes,
+    CropShapes { translated_old_canvas: Rect, dx: i32, dy: i32 },
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
     /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
@@ -426,11 +426,12 @@ fn refresh_layers(doc: &mut Document, what: Refresh, defer_mockups: bool) {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what, defer_mockups),
                 LayerContent::Shape(sh) => match what {
-                    Refresh::CropShapes => {
-                        if let Some(cache) = &mut sh.cache {
-                            *cache = crop_shape_cache(cache, snapshot.bounds());
-                        } else {
+                    Refresh::CropShapes { translated_old_canvas, dx, dy } => {
+                        let refresh_paint = photocraft_compose::shape_paint::crop_changes_paint_layout(sh, translated_old_canvas, snapshot.bounds(), dx, dy);
+                        if refresh_paint || sh.cache.is_none() {
                             crate::vector_cmds::refresh_shape(snapshot, sh);
+                        } else if let Some(cache) = &mut sh.cache {
+                            *cache = crop_shape_cache(cache, snapshot.bounds());
                         }
                     }
                     Refresh::Shapes | Refresh::All => crate::vector_cmds::refresh_shape(snapshot, sh),

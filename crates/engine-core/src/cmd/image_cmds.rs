@@ -713,7 +713,7 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     } else {
         // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
-        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes);
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes { translated_old_canvas: old_canvas.translate(dx, dy), dx, dy });
     }
     Ok(())
 }

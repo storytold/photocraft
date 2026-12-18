@@ -123,3 +123,71 @@ fn extending_a_crop_renders_shape_geometry_past_the_old_canvas() {
     let alpha = shape_alpha(&session, shape, 42, 20);
     assert!(alpha.is_some_and(|value| value > 0.99), "expected extended shape geometry, got {alpha:?}");
 }
+
+#[test]
+fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
+    let (mut session, shape) = scene(Rect::new(4, 4, 32, 32), 40, 40, false);
+    session
+        .edit("Set a canvas-aligned gradient", |doc, _| {
+            let layer = doc.layer_mut(shape).unwrap();
+            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            shape.fill = Some(Fill::Gradient {
+                stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+                angle: 0.0,
+                scale: 1.0,
+                aspect_ratio: 1.0,
+                style: photocraft_doc::GradientStyle::Linear,
+                reverse: false,
+                opacity_stops: vec![],
+                midpoints: vec![],
+                offset: (0.0, 0.0),
+                dither: false,
+                align: false,
+                interpolation: None,
+            });
+            crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+            Ok(())
+        })
+        .unwrap();
+
+    session.execute("image.crop", json!({"x": 3, "y": 2, "width": 35, "height": 36})).unwrap();
+
+    let doc = &session.active().unwrap().doc;
+    let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { unreachable!() };
+    let cache = shape_layer.cache.as_ref().unwrap();
+    let fresh = photocraft_compose::shape_paint::render_shape(doc, shape_layer, doc.pixel_format(), doc.bounds());
+    for (x, y) in [(2, 8), (10, 18), (24, 25)] {
+        assert_eq!(cache.pixel(x, y), fresh.pixel(x, y), "cached paint differs from current renderer at ({x}, {y})");
+    }
+}
+
+#[test]
+fn shifted_crop_preserves_cached_coverage_when_aligned_paint_frame_is_unchanged() {
+    let (mut session, shape) = scene(Rect::new(8, 10, 28, 26), 40, 80, true);
+    session
+        .edit("Set a layer-aligned gradient", |doc, _| {
+            let layer = doc.layer_mut(shape).unwrap();
+            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            shape.fill = Some(Fill::Gradient {
+                stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+                angle: 0.0,
+                scale: 1.0,
+                aspect_ratio: 1.0,
+                style: photocraft_doc::GradientStyle::Linear,
+                reverse: false,
+                opacity_stops: vec![],
+                midpoints: vec![],
+                offset: (0.0, 0.0),
+                dither: false,
+                align: true,
+                interpolation: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let before = shape_alpha(&session, shape, 8, 14);
+
+    session.execute("image.crop", json!({"x": 4, "y": 5, "width": 36, "height": 60})).unwrap();
+
+    assert_eq!(shape_alpha(&session, shape, 4, 9), before, "crop must retain imported edge coverage when aligned paint placement is invariant");
+}
