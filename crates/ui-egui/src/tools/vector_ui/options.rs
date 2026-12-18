@@ -202,9 +202,23 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Opti
     });
     super::alignment::option(app, ui, live, false, live.is_some());
     // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
-    let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-        .show(ui, &mut open.path_options);
+    let _ = path_options_gear(app, ui, &mut open.path_options);
     Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+}
+
+/// The Path Options gear and its popover (the Pen's and Path Selection's), bound to the
+/// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
+/// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
+/// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
+/// applied twice. The popover shows on the next pass.
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+    let was = *open;
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    if craft::ui::contract::clicked(&out.response) && *open == was {
+        *open = !was;
+        ui.ctx().request_repaint();
+    }
+    out
 }
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
@@ -287,8 +301,7 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
         // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
-        let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-            .show(ui, &mut open.path_options);
+        let _ = path_options_gear(app, ui, &mut open.path_options);
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
