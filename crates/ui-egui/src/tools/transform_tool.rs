@@ -49,7 +49,10 @@ pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_sa
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
+#[cfg(test)]
+pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
+pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
 pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
@@ -138,6 +141,8 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
     /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
     /// (#4560) is `styled` with texels that still hold the adjustments over it.
@@ -209,6 +214,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            navigator_styled: Default::default(),
             bare: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
