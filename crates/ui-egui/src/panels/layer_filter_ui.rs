@@ -3,7 +3,7 @@
 //! module reads `ui.set {layerFilter}` into a `LayerFilter` ([`patched`]) and applies a filter to
 //! the panel with the selection change Photoshop makes ([`apply`], [`deselect_hidden`]). The types
 //! are Kind, Name, Effect (#10880), Mode, Attribute (#10881), Color (#5898), Smart Object,
-//! Artboard and Group (#10883).
+//! Selected (#10882, [`selected`]), Artboard and Group (#10883).
 
 use craft::behavior::SelectionChange;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind};
@@ -97,15 +97,18 @@ pub fn patched(current: &LayerFilter, v: &Value) -> Result<LayerFilter, String> 
 
 /// Store `filter` as the active document's Layers panel filter; a change deselects what it hides
 /// ([`deselect_hidden`]), an unchanged filter does nothing. A refused deselection (an automation
-/// policy) puts the filter back and returns the refusal, so nothing changes.
+/// policy) puts the filter back and returns the refusal, so nothing changes. Picking or leaving Selected takes or
+/// drops its set first ([`selected::sync`]).
 pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) -> Result<(), String> {
     if filter == app.ui.layer_filter {
         return Ok(());
     }
     let before = std::mem::replace(&mut app.ui.layer_filter, filter);
-    let applied = deselect_hidden(app);
+    let applied = selected::sync(app, &before).and_then(|()| deselect_hidden(app));
     if applied.is_err() {
-        app.ui.layer_filter = before;
+        let refused = std::mem::replace(&mut app.ui.layer_filter, before);
+        // A refusal after the Selected set was taken or dropped puts the set back in step with the filter.
+        let _ = selected::sync(app, &refused);
     }
     applied
 }
@@ -163,8 +166,14 @@ pub mod find;
 
 pub mod attribute;
 
+pub mod selected;
+#[cfg(test)]
+mod selected_tests;
+
 #[cfg(test)]
 mod attribute_tests;
+#[cfg(test)]
+mod dropdown_focus_colour_tests;
 #[cfg(test)]
 mod find_tests;
 #[cfg(test)]
@@ -178,6 +187,13 @@ mod tests;
 mod kind_mode_tests;
 #[cfg(test)]
 mod psd_embedded_smart_tests;
+#[cfg(test)]
+mod psd_library_smart_tests;
 
 #[cfg(test)]
 mod smart_linked_excludes_missing_tests;
+
+#[cfg(test)]
+mod smart_library_button_tests;
+#[cfg(test)]
+mod smart_out_of_date_button_tests;

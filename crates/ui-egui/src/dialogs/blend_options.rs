@@ -1,7 +1,8 @@
 //! The Blending rows that Fill, Stroke and the Smart Filter Blending Options dialog share: the mode list is the
 //! Layers panel's, so a mode has one key and one shortcut everywhere. Fill, Stroke and Fade grey the modes the active
-//! document's colour mode and depth can't use (#13806, #14647).
+//! document's colour mode and depth can't use (#13806, #14647); Fill's adds the painting modes Behind and Clear.
 
+use craft::ui::patterns::blend_keys::BlendKeyEntry;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
@@ -39,6 +40,29 @@ pub(crate) fn document_mode_param(app: &PhotocraftApp, label: impl Into<Label>, 
         })
         .collect();
     Param::new("mode", label, ParamKind::blend(modes, Some(BlendMode::Normal.key().to_string()))).disabled_options(greyed.iter().map(|m| m.key().to_string()))
+}
+
+/// The keys of Fill's Behind and Clear entries: `edit.fill`'s mode names.
+pub(crate) const BEHIND: &str = "behind";
+pub(crate) const CLEAR: &str = "clear";
+
+/// Fill's Mode `row` with the painting modes Behind and Clear after Dissolve (#14646). Without `transparency` (the
+/// Background layer, a mask, a channel, an Indexed Color or Bitmap document) they are listed greyed, with the modes
+/// the row already greys.
+pub(crate) fn with_painting_modes(mut row: Param, transparency: bool) -> Param {
+    let mut greyed: Vec<String> =
+        crate::panels::blend_options(false, BlendMode::Normal).into_iter().map(|(m, _)| m.key().to_string()).filter(|k| !row.option_enabled(k)).collect();
+    if let ParamKind::Blend { modes, .. } = &mut row.kind {
+        let after_dissolve = modes.iter().position(|(entry, _)| entry.key == BlendMode::Dissolve.key()).map_or(modes.len(), |i| i + 1);
+        modes.splice(
+            after_dissolve..after_dissolve,
+            [(BlendKeyEntry::behind(BEHIND.to_string()), Label::from(tl!("Behind"))), (BlendKeyEntry::clear(CLEAR.to_string()), Label::from(tl!("Clear")))],
+        );
+    }
+    if !transparency {
+        greyed.extend([BEHIND.to_string(), CLEAR.to_string()]);
+    }
+    row.disabled_options(greyed)
 }
 
 /// The mode a blend row `key` holds; Normal when the field is missing or unreadable.

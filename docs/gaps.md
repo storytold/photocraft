@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -53,8 +53,9 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Evidence:** corpus floors (`crates/io/tests/it/corpus.rs`, scorecard): Photoshop-authored
   oracles 190/258 (74%; 32-bit Hue/Saturation 2026-10-22; smart filter masks 2026-10-14; CMYK and Lab adjustment layers, 32-bit unclipped adjustments, Levels, Threshold, Posterize and mask feathers 2026-10-13; Gradient Map luminosity 2026-10-13; CMYK Invert, Posterize and Threshold on the inks 2026-10-12), io corpus 148/170 (87%), psd-tools 249/309 (81%); round trips ~100%
   within the corpus. Smart-filter re-render matches 5/30. User reports: a PSD with text layers
-  re-saved unmodified would not reopen (#2374, closed 2026-10-10), Photoshop 26.6 cannot reopen our files (#1281), "PSD not
-  opening in Photoshop" (#2469), a CS2-era smart object unavailable (#2465, fixed 2026-10-12), PSB smart object
+  re-saved unmodified would not reopen (#2374, closed 2026-10-10), Photoshop 26.6 cannot reopen our files (#1281, closed 2026-11-10), "PSD not
+  opening in Photoshop" (#2469, duplicate of #7698, fixed by #7773 merged 2026-10-21), and still open: Photoshop
+  refuses re-saved files with text (#9091) and a PhotoCraft-saved PSD (#11602), a CS2-era smart object unavailable (#2465, fixed 2026-10-12), PSB smart object
   blank (#1764), perspective placed layers flattened (#579, fixed by #426), PSB > 4 GB fails on Windows (#375; a generated 4.38 GB PSB opens, saves and re-opens
   through io on Windows, io tests/it/large_files.rs, 2026-10-13), a 117,504 × 22,464 px print TIFF
   refused at 2^30 px (#8456, #8169; opens since 2026-10-22, decoded a group of rows at a time into
@@ -98,6 +99,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Estimate:** 80–140 h.
 
 ### G8. Type depth
+- **2026-11-07 (#9945).** Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment. Subsequent typing can use that space.
 - **Missing:** type on a path beyond rigid glyph placement (TYPE-218-1 partial, #4365; the Type tool's click on a shown path landed;
   PSD path text in a new document still saves as point text, while Photoshop's path text opens on its path
   and saves back into the file's `Txt2` since 2026-10-21, #7962),
@@ -511,6 +513,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-11-08 | minor | Clarified that all gap estimates retain the historical effort calibration on current main; numerical estimates unchanged |
+| 2026-11-07 | minor | Point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). Regressions cover later input and conversion placement. |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
 | 2026-11-06 | minor | G1: Replace Contents fills the frame each instance had and keeps filling it, for a chain of replacements and for the frame read back from a .pcraft or PSD save, carries the contents' warp into their new source space, and reports a frame it couldn't measure or a shape it had to stretch (#11529); an AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource`; no estimate changed |

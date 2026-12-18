@@ -470,6 +470,41 @@ fn adjustment_fill_changes_the_special_blend_modes() {
     }
 }
 
+/// #15696: clipping an opaque layer to an opaque base that it covers hides nothing, so its Fill
+/// keeps the special eight's blend instead of reading as Opacity, in every depth.
+#[test]
+fn clipped_layer_fill_blends_like_an_unclipped_one() {
+    let modes = [
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+    ];
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for mode in modes {
+            let mut d = Document::new("clip fill", Size::new(1, 1), ColorMode::Rgb, depth);
+            let fmt = d.pixel_format();
+            for (name, rgb) in [("base", [90.0, 110.0, 130.0]), ("top", [200.0, 150.0, 80.0])] {
+                let mut l = Layer::raster(name, fmt);
+                let c = rgb.map(|v: f32| v / 255.0);
+                l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [c[0], c[1], c[2], 1.0]));
+                d.layers.push(l);
+            }
+            let top = d.layers.last_mut().unwrap();
+            top.blend = mode;
+            top.fill_opacity = 0.3;
+            let unclipped = px(&d, 0, 0);
+            d.layers.last_mut().unwrap().clipped = true;
+            let clipped = px(&d, 0, 0);
+            assert!(clipped.iter().zip(unclipped).all(|(c, u)| (c - u).abs() < 1e-4), "{depth:?} {mode:?}: {clipped:?} vs {unclipped:?}");
+        }
+    }
+}
+
 /// One opaque pixel: `top` in `mode` over `bottom`, in a document of `depth`.
 fn blend_px(depth: SampleType, mode: BlendMode, bottom: [f32; 3], top: [f32; 3]) -> [f32; 4] {
     let mut d = Document::new("b", Size::new(1, 1), ColorMode::Rgb, depth);
@@ -1601,6 +1636,7 @@ fn stroke(size: f32, position: StrokePosition) -> Effect {
         position,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -1759,6 +1795,25 @@ fn a_reveal_all_group_mask_lays_effects_out_over_the_document() {
 }
 
 #[test]
+fn a_frame_tool_frames_bounds_hold_its_mitered_corners() {
+    // The same flat triangle as a Frame Tool frame (its outline a unit path placed by the transform): the frame's
+    // rectangle grown by the width cut off the miters, so a bounded render (Layer Export As) lost them.
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let canvas = Rect::new(0, 0, 64, 64);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() }),
+    }));
+    let drawn = crate::bounds::content_bounds(&shape_split::frame_stroke(&frame, canvas, SampleType::U8).unwrap());
+    assert!(drawn.x0 < 20 - 2 && drawn.x1 > 44 + 2, "the miters reach past the width: {drawn:?}");
+    for b in [layer_bounds(&frame, canvas), composite_bounds(&frame, canvas).unwrap()] {
+        assert_eq!(b.union(&drawn), b, "{b:?} holds the stroke {drawn:?}");
+    }
+}
+
+#[test]
 fn an_empty_frames_effects_follow_its_stroke() {
     // No children: the frame's drop shadow is shaped by its stroke alone.
     let mut d = doc_white(48, 48);
@@ -1900,6 +1955,7 @@ fn dissolve_effects_are_speckled_not_faded() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })]);
     let band: Vec<[f32; 4]> = ring(&d).into_iter().filter(|(dist, _)| (0..4).contains(dist)).map(|(_, p)| p).collect();
     let blue = band.iter().filter(|p| close4(**p, [0.0, 0.0, 1.0, 1.0])).count();
@@ -2574,6 +2630,21 @@ fn the_effect_map_estimate_counts_the_maps_building_takes() {
         l.effects.items = fx;
         d.layers.push(l);
     }
+    // An unfilled shape (an open line) with an outside stroke also builds the vector outline's
+    // distance field and coverage (#9659); a filled one doesn't, and neither does an unfilled one
+    // whose strokes are all inside (nothing reads the outline then).
+    for (fill, name, inside_only) in
+        [(None, "unfilled line", false), (Some(Fill::Solid(Color::rgb(0.3, 0.6, 0.9))), "filled shape", false), (None, "unfilled line, inside strokes", true)]
+    {
+        let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&[(14.0, 110.0), (30.0, 125.0), (44.0, 112.0)])]);
+        let line = photocraft_doc::vector::ShapeStroke { width: 4.0, ..Default::default() };
+        let mut sh = photocraft_doc::vector::ShapeLayer { path, fill, stroke: Some(line), live: None, cache: None, psd_raw: None, ..Default::default() };
+        sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+        let mut l = Layer::new(name, LayerContent::Shape(sh));
+        let position = if inside_only { StrokePosition::Inside } else { StrokePosition::Outside };
+        l.effects.items = vec![stroke(2.0, position), stroke(60.0, position)];
+        d.layers.push(l);
+    }
     let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
     let cx = Ctx::for_doc(&d, &patterns);
     let mut todo = Vec::new();
@@ -2747,6 +2818,7 @@ fn upper_stroke_blends_with_the_backdrop_not_the_lower_stroke() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(1.0, 1.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     });
     let d = fx_doc(vec![yellow, stroke(8.0, StrokePosition::Outside)]);
     assert!(close4(px(&d, 8, 20), [1.0, 1.0, 0.0, 1.0]), "{:?}", px(&d, 8, 20));
@@ -3602,7 +3674,20 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
+        Fill::Gradient {
+            aspect_ratio: 1.0,
+            stops,
+            angle: 30.0,
+            scale: 1.7,
+            style,
+            reverse: false,
+            opacity_stops,
+            midpoints,
+            offset,
+            dither,
+            align,
+            interpolation: None,
+        }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -3830,6 +3915,7 @@ fn nested_parallel_fx_doc() -> Document {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })];
     let mut glow = Layer::new("glow", LayerContent::Fill(g(90.0)));
     glow.opacity = 0.5;
@@ -4796,6 +4882,7 @@ fn semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it() {
             size: 4.0,
             position: pos,
             overprint: false,
+            fill: Default::default(),
             paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
         })];
         d.layers.push(l);

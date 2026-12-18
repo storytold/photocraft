@@ -26,6 +26,7 @@ pub fn is_live(id: &str) -> bool {
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
         || id == "view.proofSetup.custom"
+        || id == "type.convertTextShape"
         || crate::tool_shortcuts::tool(id).is_some()
         || panel_alias(id).is_some()
         || crate::panel_docking::toggle_panel(id).is_some()
@@ -171,7 +172,10 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    if let Some(on) = checked(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
+    if crate::view_cmds::show_dashed(app, id) {
+        row = row.kind(ItemKind::Mixed);
+    } else if let Some(on) = checked(app, id) {
         // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
         let dashed = on && id.starts_with("view.snapTo.") && !app.active_snap();
         row = row.kind(if dashed { ItemKind::Mixed } else { ItemKind::Check(on) });
@@ -195,19 +199,15 @@ fn decorate(row: &mut Row) {
     }
 }
 
-/// View › Pixel Aspect Ratio: saved custom ratios follow the presets, checked while in use, as Photoshop lists them
-/// (#9950). They go at the end of the submenu, after the last preset, so they stay listed whichever preset comes last.
-fn saved_pixel_aspect_ratios(app: &PhotocraftApp, rows: &mut Vec<Row>) {
-    let pp = ["View", "Pixel Aspect Ratio"];
-    if !app.ui.shell.custom_pars.is_empty()
-        && let Some(after) = rows.iter().rposition(|i| i.path == pp)
-    {
-        let entries = app.ui.shell.custom_pars.iter().map(|c| {
-            let id = format!("{}{}", crate::workspace_ui::SAVED_PAR, c.name);
-            with_state(app, &id, Row::new(&pp, id.as_str(), format!("{} ({})", c.name, c.ratio)).enabled(true))
-        });
-        let listed: Vec<Row> = std::iter::once(Row::separator(&pp)).chain(entries).collect();
-        rows.splice(after + 1..after + 1, listed);
+/// Type › Convert Point/Paragraph: one slot; engine still registers both convert ids for
+/// automation, so drop their Type-menu rows here (#18338).
+fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    rows.retain(|r| !matches!(r.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText"));
+    if let Some(item) = find(rows, "type.convertTextShape") {
+        let (label, enabled) = super::state::type_convert_slot(app);
+        item.label = label;
+        // The row's own state already asked every rule, a running job's included.
+        item.enabled = item.enabled && enabled;
     }
 }
 
@@ -314,6 +314,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = format!("New Window for {}", st.doc.name);
     }
+    // Type › Convert Point/Paragraph: one slot; engine still registers both convert ids for
+    // automation, so drop their Type-menu rows here (#18338).
+    apply_type_convert_slot(app, &mut rows);
     // File › Open Recent: a dynamic submenu of recently opened files, after Open as Smart Object… (#14053).
     if let Some(after) = rows.iter().position(|i| i.command.id == "file.openAsSmartObject").or_else(|| rows.iter().position(|i| i.command.id == "file.openAs"))
     {
@@ -350,7 +353,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    saved_pixel_aspect_ratios(app, &mut rows);
+    pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
@@ -393,14 +396,56 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         row.label = label.into();
     }
+    legacy_undo_block(app, &mut rows);
     for row in &mut rows {
         decorate(row);
     }
     rows
 }
 
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
+fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    let deleted = &app.ui.shell.deleted_pars;
+    rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
+    let path = ["View", "Pixel Aspect Ratio"];
+    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+        .into_iter()
+        .filter(|entry| entry.saved.is_some())
+        .map(|entry| {
+            let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
+            if let Some(chord) = shortcut_of(app, &entry.command, None) {
+                row = row.shortcut(chord);
+            }
+            with_state(app, &entry.command, row)
+        })
+        .collect();
+    if saved.is_empty() {
+        return;
+    }
+    let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
+    rows.splice(last + 1..last + 1, saved);
+}
+
+/// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
+/// undoes or redoes, then Step Forward and Step Backward, with no separate Undo and Redo.
+fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    if !app.session.prefs().legacy_undo_keys {
+        return;
+    }
+    rows.retain(|row| !matches!(row.command.id.as_str(), "edit.undo" | "edit.redo"));
+    let Some(at) = rows.iter().position(|row| row.command.id == "edit.toggleLastState") else { return };
+    rows[at].label = photocraft_engine::edit_cmds::legacy_toggle_label(&app.session);
+    for (k, (id, label)) in [("history.stepForward", "Step Forward"), ("history.stepBackward", "Step Backward")].into_iter().enumerate() {
+        let mut row = Row::new(&["Edit"], id, label).enabled(is_enabled(app, id));
+        if let Some(chord) = shortcut_of(app, id, None) {
+            row = row.shortcut(chord);
+        }
+        rows.insert(at + 1 + k, with_state(app, id, row));
+    }
+}
+
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
-/// Edit › Menus applied (hidden rows dropped and the chosen colours set).
+/// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
@@ -408,19 +453,36 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
-    let prefs = app.session.prefs();
-    let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
-    let colors = if prefs.interface.show_menu_colors {
-        prefs.menus.colors.iter().filter_map(|(id, name)| menu_tint(name).map(|c| (id.clone(), c.into()))).collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    Customization::new(hidden, colors).apply(&mut rows);
+    menu_customization(app).apply(&mut rows);
     rows
 }
 
+/// Edit › Menus as the menus apply it: the hidden items and submenus (submenu ids, "Edit > Paste Special", #14338)
+/// that can be hidden, and the colours while Show Menu Colors is on. A submenu's colour is for its own row
+/// ([`Customization::tint_submenus`]).
+pub(crate) fn menu_customization(app: &PhotocraftApp) -> Customization {
+    use photocraft_engine::prefs::MenuCustomization;
+    let prefs = app.session.prefs();
+    let path = |id: &String| MenuCustomization::submenu_path(id).map(|p| p.into_iter().map(str::to_owned).collect::<Vec<_>>());
+    let hideable = prefs.menus.hidden.iter().filter(|id| MenuCustomization::hideable(id));
+    let hidden = hideable.clone().filter(|id| path(id).is_none()).cloned();
+    let hidden_submenus = hideable.filter_map(path);
+    let mut colors = Vec::new();
+    let mut submenu_colors = Vec::new();
+    if prefs.interface.show_menu_colors {
+        for (id, name) in &prefs.menus.colors {
+            let Some(tint) = menu_tint(name) else { continue };
+            match path(id) {
+                Some(path) => submenu_colors.push((path, tint.into())),
+                None => colors.push((id.clone(), tint.into())),
+            }
+        }
+    }
+    Customization::new(hidden, colors).with_submenus(hidden_submenus, submenu_colors)
+}
+
 /// Background tint of an Edit › Menus colour name.
-pub(super) fn menu_tint(name: &str) -> Option<egui::Color32> {
+pub(crate) fn menu_tint(name: &str) -> Option<egui::Color32> {
     Some(match name {
         "red" => egui::Color32::from_rgb(190, 60, 60),
         "orange" => egui::Color32::from_rgb(200, 120, 40),
@@ -511,6 +573,35 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
+/// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
+/// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
+/// for a font that offers none of its features to the text's language.
+fn opentype_submenu_availability(bar: &mut MenuBar) {
+    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+    fn settle(node: &mut Node) -> bool {
+        match node {
+            Node::Item(item) => item.enabled,
+            Node::Submenu { children, enabled, .. } => {
+                // Every child is settled, so no nested submenu is skipped.
+                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+                *enabled = *enabled && any;
+                *enabled
+            }
+            _ => false,
+        }
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
+    for node in &mut menu.children {
+        if let Node::Submenu { label, children, enabled, .. } = node
+            && label == "OpenType"
+        {
+            *enabled = children.iter_mut().fold(false, |any, child| settle(child) | any);
+            break;
+        }
+    }
+}
+
 /// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
 /// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
 /// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
@@ -554,7 +645,10 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    // A coloured submenu's own row, while the titles are still the English ones its id names.
+    menu_customization(app).tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
+    opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")

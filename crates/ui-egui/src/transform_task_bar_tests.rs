@@ -2,7 +2,7 @@
 
 use egui::{Key, Rect, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -185,7 +185,7 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
     }
 }
 
-/// The unpinned bar uses the current shared TaskBar section gap below the actual quad.
+/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, from its start edge.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
     let mut h = open_box();
@@ -199,7 +199,8 @@ fn transform_task_bar_tracks_the_rotated_quad() {
         let anchor = Rect::from_points(&quad);
         let [x0, y0, x1, y1] = crate::transform_task_bar::shown_rect(app, &h.ctx).unwrap();
         let shown = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        assert!((shown.center().x - anchor.center().x).abs() <= 1.0, "{shown:?} below {anchor:?}");
+        // The bar starts a little before the box's start edge instead of centring on it (#16756).
+        assert!(shown.left() < anchor.left() && anchor.left() - shown.left() < shown.right() - anchor.right(), "{shown:?} below {anchor:?}");
         assert!((shown.top() - anchor.bottom() - SECTION_GAP.with(Cell::get)).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert_eq!(bar(&mut h)["visible"], true);
     }
@@ -229,22 +230,13 @@ fn transform_task_bar_keeps_warp_content_aware_scale_and_crop_separate() {
     assert_eq!(bar(&mut crop)["visible"], true);
 }
 
-/// The shared menu pins, resets and hides the bar, and the Window command restores it.
+/// The bar has no More menu (#16756): Window > Contextual Task Bar hides it and restores it.
 #[test]
-fn transform_task_bar_uses_the_shared_menu_and_window_toggle() {
+fn transform_task_bar_hides_and_returns_through_the_window_toggle() {
     let mut h = open_box();
-    click(&mut h, "More options");
-    click(&mut h, "Pin bar position");
-    assert_eq!(bar(&mut h)["pinned"], true);
-    assert!(h.state().ui.panels.task_bar.at.is_some());
-
-    click(&mut h, "More options");
-    click(&mut h, "Reset bar position");
-    assert_eq!(bar(&mut h)["pinned"], false);
-    assert!(h.state().ui.panels.task_bar.at.is_none());
-
-    click(&mut h, "More options");
-    click(&mut h, "Hide bar");
+    assert_eq!(bar(&mut h)["visible"], true);
+    control(&mut h, "ui.menu.invoke", json!({"id": "window.panel.contextualTaskBar"}));
+    h.run_steps(4);
     assert_eq!(bar(&mut h)["enabled"], false);
     assert_eq!(bar(&mut h)["visible"], false);
     assert!(h.state().ui.transform.is_some());
@@ -319,27 +311,6 @@ fn transform_task_bar_inspection_keeps_crop_and_free_transform_rects_separate_be
     assert!(bar(&mut h)["rect"].is_null(), "Free Transform must wait for its own draw");
     h.run_steps(4);
     assert_eq!(bar(&mut h)["visible"], true);
-}
-
-/// Accessibility can deliver Hide and Done during the same pass.
-#[test]
-fn transform_task_bar_commits_when_done_and_hide_arrive_together() {
-    let mut h = open_box();
-    click(&mut h, "Rotate 90° Clockwise");
-    let edits = history(&h);
-    click(&mut h, "More options");
-
-    // The harness runs queued clicks in separate frames. Deliver both actions in one input.
-    let events = ["Hide bar", "Done"].map(|label| {
-        let (target_node, target_tree) = h.get_by_label(label).accesskit_node().locate();
-        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { action: egui::accesskit::Action::Click, target_node, target_tree, data: None })
-    });
-    h.input_mut().events.extend(events);
-    h.run_steps(4);
-
-    assert!(!h.state().ui.panels.context_task_bar);
-    assert!(h.state().ui.transform.is_none());
-    assert_eq!(history(&h), edits + 1);
 }
 
 /// A queued Crop gesture after real Cancel cannot inherit the Transform rect.

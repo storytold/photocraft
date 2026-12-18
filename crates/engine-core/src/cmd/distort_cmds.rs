@@ -338,8 +338,10 @@ pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<st
     if !(matches!(id, PUPPET | PERSPECTIVE | CONTENT_AWARE_SCALE) && names_layer(p)) {
         return None;
     }
-    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| {
-        if id == CONTENT_AWARE_SCALE { crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()) } else { pixel_layer_kind_of(s, layer, "layer") }
+    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| match id {
+        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()),
+        PERSPECTIVE => pixel_layer_kind_of(s, layer, "layer").and_then(|()| perspective_selection(s, layer)),
+        _ => pixel_layer_kind_of(s, layer, "layer"),
     }))
 }
 
@@ -370,6 +372,21 @@ fn smart_layer(s: &Session) -> std::result::Result<(), String> {
         Some(LayerContent::Smart(_)) => Ok(()),
         _ => Err("the active layer is not a smart object".into()),
     }
+}
+
+/// Perspective Warp warps a pixel layer whole, whatever the selection, but is unavailable on a
+/// smart object while there is a selection, as in the reference application (#25055).
+fn perspective_selection(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.selection.is_some() && matches!(d.doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+        return Err("Perspective Warp can't be used on a smart object while there is a selection: deselect first".into());
+    }
+    Ok(())
+}
+
+fn active_perspective_selection(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().and_then(|d| d.active_layer).ok_or("no active layer")?;
+    perspective_selection(s, id)
 }
 
 fn check_locks(l: &Layer, group: Locks, position: bool) -> Result<()> {
@@ -649,25 +666,18 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     let planes = perspective_params(cmd, p)?;
     let id = target(s, p)?;
+    perspective_selection(s, id).map_err(EngineError::Other)?;
     let smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
     if PerspectiveMap::is_identity(&planes) && !smart {
         return Ok(json!({"layer": id.0, "changed": false, "planes": planes}));
     }
     let it = interp(p);
     let map = PerspectiveMap::new(&planes);
-    let mask_fn: MaskFn = Some(Box::new(move |m, sel, ctl| {
+    // The whole layer and its linked mask warp, whatever the selection (#25055): the preview shows
+    // the whole layer, and the reference application ignores the selection here.
+    let mask_fn: MaskFn = Some(Box::new(move |m, _, ctl| {
         let Some(map) = &map else { return Ok(m.clone()) };
-        let f = |x, y| map.map(x, y);
-        let whole = |m: &Surface| warp_mesh_gray_ctl(m, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled);
-        match sel {
-            Some(sel) => crate::transform_cmds::move_gray_selected(
-                m,
-                sel,
-                &|lifted, src| warp_mesh_surface_with(lifted, src, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled),
-                &whole,
-            ),
-            None => whole(m),
-        }
+        warp_mesh_gray_ctl(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled)
     }));
     let warped = planes.clone();
     let name = cmd.to_owned();
@@ -677,8 +687,8 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         "Perspective Warp",
         p,
         true,
-        Box::new(move |surf, sel, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, sel, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
+        Box::new(move |surf, _, _, ctl| {
+            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
         }),
         mask_fn,
         None,
@@ -730,7 +740,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: Q,
-            enabled: pixel_layer,
+            enabled: |s| pixel_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE),
         },
@@ -740,7 +750,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Q,
-            enabled: smart_layer,
+            enabled: |s| smart_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE_SMART),
         },

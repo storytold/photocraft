@@ -96,11 +96,18 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         _ => return None,
     };
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
-    let stem = std::path::Path::new(name)
+    let mut stem = std::path::Path::new(name)
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
+    // A brush import cuts the group name to this many bytes, so the clash check must too.
+    // A library made before that cut can hold a group under the full name: keep the full name
+    // then, so the question still opens and Replace drops that group (the engine stores the cut).
+    if what == "brushes" && !app.session.tools.presets.iter().any(|x| !x.builtin && x.group == stem) {
+        stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+        stem.truncate(stem.trim_end().len());
+    }
     let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {

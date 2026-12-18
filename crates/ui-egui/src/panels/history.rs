@@ -16,7 +16,7 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let shown: &PhotocraftApp = app;
         let st = shown.session.active();
-        let rows: std::sync::Arc<[HistoryRow]> = st.map_or_else(|| Vec::new().into(), |st| shown.doc_queries.history_rows(&shown.session, st, || rows(st)));
+        let rows = shown_rows(shown);
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
         let mut panel =
             HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
@@ -34,14 +34,25 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The rows the panel lists for the active document, from the cache while nothing they show changed.
+pub(crate) fn shown_rows(app: &PhotocraftApp) -> std::sync::Arc<[HistoryRow]> {
+    let Some(st) = app.session.active() else { return Vec::new().into() };
+    let held = crate::type_tool::typing_mask_rows(app, st);
+    app.doc_queries.history_rows(&app.session, st, held, || rows(st, held))
+}
+
 /// The panel's rows: the snapshots first (the first is the document as opened), then the states
 /// oldest to newest ending with the current one, then the redo states, next redo first. A state's key is
-/// its row id, which stays when the states before it go.
-pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
+/// its row id, which stays when the states before it go. The `held` newest states, up to the current
+/// one, are left out: a Type Mask being typed holds them until its commit (#13097).
+pub(crate) fn rows(st: &photocraft_engine::DocState, held: usize) -> Vec<HistoryRow> {
     let mut rows: Vec<HistoryRow> = st.snapshots().iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
     let past = st.history.past_len();
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
+        if i <= past && i + held > past {
+            continue;
+        }
         let Some(id) = st.history.row_id(i) else { continue };
         // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
@@ -63,13 +74,15 @@ pub(crate) fn step_text(label: &str) -> String {
     }
 }
 
-/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
-fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
+/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row). While a Type
+/// Mask is typed, the state before it: the mask's own states are not listed until it commits (#13097).
+pub(crate) fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     if let Some(id) = selected_snapshot(app) {
         return Some(HistoryKey::Snapshot(id));
     }
     let st = app.session.active()?;
-    st.history.row_id(st.history.past_len()).map(HistoryKey::State)
+    let row = st.history.past_len().checked_sub(crate::type_tool::typing_mask_rows(app, st))?;
+    st.history.row_id(row).map(HistoryKey::State)
 }
 
 /// The row that is the History Brush's source: the open snapshot by default (#12845).
@@ -89,7 +102,8 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
-            Some(_) => true,
+            // The shown current row is the state before a Type Mask being typed: deleting it would drop the mask's base.
+            Some(_) => crate::type_tool::typing_mask_rows(app, st) == 0,
         },
         _ => false,
     }
@@ -99,7 +113,7 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
     let Some(st) = app.session.active() else { return HistoryFooter::default() };
     HistoryFooter::default()
-        .delete(selected_snapshot(app).is_some() || st.history.past_len() > 0)
+        .delete(selected_snapshot(app).is_some() || (st.history.past_len() > 0 && crate::type_tool::typing_mask_rows(app, st) == 0))
         .new_snapshot(app.session.is_enabled("history.newSnapshot"))
         .new_document(app.session.is_enabled("history.newDocument"))
 }
@@ -143,11 +157,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
     let waits = app.ui.transform.is_some();
     let selected = selected_snapshot(app);
     let past = st.history.past_len();
+    // The states a Type Mask being typed holds are part of the current state (#13097).
+    let held = crate::type_tool::typing_mask_rows(app, st);
     let mut snapshot_picked = None;
     let (cmd, params) = match event {
         HistoryEvent::Select(HistoryKey::State(id)) => {
             let Some(row) = st.history.row_of(id) else { return };
-            if row == past {
+            if row == past || (held > 0 && row + held >= past && row <= past) {
                 // The current state is already the document: clicking it only selects it.
                 if selected.is_some() {
                     app.ui.history_snapshot = None;
@@ -180,7 +196,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             }
             match selected {
                 Some(id) => ("history.deleteSnapshot", json!({"snapshot": id})),
-                None if past > 0 => ("history.deleteState", json!({})),
+                // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
+                None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
             }
         }
@@ -211,6 +228,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
         }
         HistoryEvent::NewDocument => {
             if waits {
+                return;
+            }
+            // Keep the existing recordable command while Actions is recording. A picker
+            // choice refers to this document's retained history and requires local confirmation.
+            if app.session.recording.target.is_none() {
+                if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                    app.ui.status = reason.as_str().to_owned();
+                    app.ui.status_error = true;
+                }
                 return;
             }
             ("history.newDocument", json!({}))

@@ -237,3 +237,58 @@ fn enter_in_another_document_after_a_stroke_changes_nothing() {
     drag(&mut h, &sine(), None);
     assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the sine joins B's line");
 }
+
+/// The screen point of the document point `p`.
+fn at(h: &mut H, p: [f32; 2]) -> egui::Pos2 {
+    crate::canvas::testing::to_screen(h.state_mut(), [f64::from(p[0]), f64::from(p[1])])
+}
+
+fn primary(h: &mut H, p: [f32; 2], down: bool) {
+    let pos = at(h, p);
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+fn pointer_to(h: &mut H, p: [f32; 2]) {
+    let pos = at(h, p);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+}
+
+/// Review of #23844: ↩ while a second stroke is still held is no ↩ after a stroke. The Work Path
+/// stays selected and the stroke joins it on release, instead of being dropped.
+#[test]
+fn enter_while_the_next_stroke_is_held_changes_nothing() {
+    let mut h = harness(Tool::FreeformPen);
+    drag(&mut h, &LINE, None);
+    let pts = sine();
+    pointer_to(&mut h, pts[0]);
+    primary(&mut h, pts[0], true);
+    for p in &pts[1..6] {
+        pointer_to(&mut h, *p);
+    }
+    press(&mut h, Key::Enter);
+    assert_eq!(state(&h).0.as_deref(), Some("work"), "the Work Path stays selected");
+    for p in &pts[6..] {
+        pointer_to(&mut h, *p);
+    }
+    primary(&mut h, *pts.last().unwrap(), false);
+    h.run_steps(2);
+    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the held stroke joins the line");
+}
+
+/// Review of #23844: the Work Path deselected and selected again in the Paths panel right after a
+/// stroke is a panel selection, so ↩ changes nothing and the next stroke joins it.
+#[test]
+fn enter_after_a_paths_panel_reselection_right_after_a_stroke_does_nothing() {
+    use craft::draw::ui::paths::PathsEvent;
+    let mut h = harness(Tool::FreeformPen);
+    drag(&mut h, &LINE, None);
+    super::super::paths_panel::apply(h.state_mut(), PathsEvent::Select(None));
+    super::super::paths_panel::apply(h.state_mut(), PathsEvent::Select(Some(crate::direct_select::PathRef::Work)));
+    h.run_steps(2);
+    assert_eq!(state(&h).0.as_deref(), Some("work"), "the panel selects the Work Path again");
+    assert_enter_changes_nothing(&mut h, "reselected in the Paths panel");
+    drag(&mut h, &sine(), None);
+    assert_eq!(work_starts(&h), [[20.0, 20.0], [30.0, 50.0]], "the sine joins the line");
+}

@@ -1,20 +1,18 @@
 //! The Retouch options bar's healing family: Remove, Patch, Content-Aware Move, Spot Healing, Clone Stamp and
 //! Healing Brush. Also holds the cells the toning and selection families share.
 
-use craft::behavior::{IconId, NumberCodec, Value};
+use craft::behavior::{IconId, Value};
 use craft::ui::buttons::{Button, IconButton, PopupMark, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented, Swatch};
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked, clicked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
-use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::access::PopupKind;
-use craft::ui::runtime::env::Env;
 use craft::ui::style::TypeRole;
-use craft::ui::text::{NumberField, NumberValue, RangeAlert};
+use craft::ui::text::RangeAlert;
 use photocraft_engine::presets::PresetsExt;
 use serde_json::Value as Json;
 
@@ -82,7 +80,7 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     // While strokes wait for the bar's answer the box cannot be switched (#12545); the other two
     // boxes keep today's behaviour.
     let waiting = super::strokes_wait(app);
-    // Add to / Subtract from brushed area first, right after the tool preset picker, as the
+    // Add to / Subtract from brushed area first, the bar's first control (it shows no tool preset picker), as the
     // reference's pair of brush icons (#12543). The segment's words are its hover tooltip and its
     // accessible name; Add is picked by default and after Reset Tool.
     let modes = [
@@ -90,6 +88,24 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
         Entry::new(true, tl!("Subtract from brushed area").to_owned()).icon(IconId::new("minus")),
     ];
     Segmented::new(tl!("Brushed area").to_owned(), bind_tracked!(app.ui.tool_options => remove_subtract), &modes).show(ui);
+    // A plain Size field and the Pressure for size toggle on the tool's own brush, in place of the brush preset field
+    // (#12547): whole pixels 1-5000, a one-slider popup, the range alert for a value past them.
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    let mut size = brush.size;
+    let size_out = number(tl!("Size:"), Bind::bound(&mut size), 1.0..=5000.0).whole().popup_slider().tooltip(tl!("Set the brush size")).show(ui);
+    let mut key = size_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    brush.size = size;
+    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
+        .icon(IconId::new("target"))
+        .icon_only()
+        .tooltip(tl!("Always use pressure for size").to_owned())
+        .show(ui);
+    if let Some(on) = pressure.value().copied() {
+        brush.pressure_size = on;
+        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+    }
+    crate::brush_panel::commit_keyed(app, &before, &brush, key);
     Divider::vertical().show(ui);
     generative_mode(ui, app);
     let (sample_all, after_each, new_layer) = bind_tracked!(app.ui.tool_options => sample_all.remove, remove_after_each_stroke, remove_new_layer);
@@ -97,6 +113,10 @@ pub(super) fn remove(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     check(ui, tl!("Sample all layers"), sample_all, true, Some(tl!("Sample content from all visible layers")));
     check(ui, tl!("Remove after each stroke"), after_each, !waiting, Some(tl!("Remove area after a single stroke")));
     check(ui, tl!("Create new layer"), new_layer, composite, Some(tl!("Create new layer with results")));
+    // The framework would write "5,000"; the reference writes "5000".
+    if size_out.out_of_range.is_some() {
+        let _ = crate::dialogs::alerts::alert(app, tl!("An integer between 1 and 5000 is required. Closest value inserted."));
+    }
     Divider::vertical().show(ui);
     overlay_gear(app, ui)
 }
@@ -280,6 +300,8 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 /// Content-Aware Move's options; every cell is disabled while the Transform On Drop box is up.
 pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let live = crate::cam_transform::active(app);
+    // Indexed Color refuses the move, so Sample All Layers is off there (#12181).
+    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
     crate::panels::options_bar::selection::operation_segments(app, ui, !live);
     Divider::vertical().show(ui);
     let (mode, cam_structure, cam_color, sample_all, on_drop) =
@@ -288,7 +310,7 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
     choose(ui, tl!("Mode"), mode, &modes, !live, Some(tl!("Choose a remix mode")));
     let structure = number(tl!("Structure"), cam_structure, 1.0..=7.0).whole().popup_slider().tooltip(tl!(STRUCTURE_TIP)).enabled(!live).show(ui).out_of_range;
     let color = number(tl!("Color"), cam_color, 0.0..=10.0).whole().popup_slider().tooltip(tl!(COLOR_TIP)).enabled(!live).show(ui).out_of_range;
-    check(ui, tl!("Sample All Layers"), sample_all, !live, Some(tl!("Enable to remix all layers")));
+    check(ui, tl!("Sample All Layers"), sample_all, !live && !indexed, Some(tl!("Enable to remix all layers")));
     check(ui, tl!("Transform On Drop"), on_drop, !live, Some(tl!("Allows rotation and scaling of selection")));
     if !live {
         Divider::vertical().show(ui);
@@ -322,65 +344,14 @@ pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option
     None
 }
 
-/// The measured Healing angle discards a typed fraction rather than rounding it. The shared
-/// number field still owns parsing, the range, stepping, scrubbing and range alerts.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct HealingAngle(f32);
-
-impl NumberValue for HealingAngle {
-    fn number(&self) -> Option<f64> {
-        Some(f64::from(self.0))
-    }
-    fn of_number(number: f64) -> Self {
-        Self(number.trunc() as f32)
-    }
-    fn blank() -> Option<Self> {
-        None
-    }
-    fn named(&self) -> Option<u32> {
-        None
-    }
-    fn from_name(_: u32) -> Option<Self> {
-        None
-    }
-}
-
-/// Healing-only Angle and Pressure for Size, after Sample. The shell switches in the active
-/// tool's brush; the same keyed command path as Brush Settings keeps the other tools independent.
+/// Healing's Angle and Pressure for Size share one keyed brush update after Sample.
 fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = HealingAngle(brush.angle);
-    let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
-        .sizing(Sizing::Content)
-        .show(ui, |ui, _| {
-            NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
-                .range(-180.0..=180.0)
-                .step(1.0)
-                .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
-                .unit("°")
-                .scrub_by_label()
-                .tooltip(tl!("Set the brush angle"))
-                .show(ui)
-        })
-        .inner;
-    let mut key = None;
-    let mut alert = None;
-    if let Some(shown) = shown {
-        brush.angle = angle.0;
-        key = shown.edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-        // The original angle control truncates before deciding whether a typed value is out of range.
-        alert = shown.out_of_range.filter(|alert| !alert.range.contains(&alert.typed.trunc()));
-    }
-    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
-        .icon(IconId::new("target"))
-        .icon_only()
-        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
-        .show(ui);
-    if let Some(on) = pressure.value().copied() {
+    let (mut key, alert) = super::tone::edit_truncated_angle(ui, app, &mut brush.angle, false);
+    if let (Some(on), pressure_key) = crate::eraser_ui::pressure_size_toggle(ui, brush.pressure_size) {
         brush.pressure_size = on;
-        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+        key = pressure_key.or(key);
     }
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
     alert
