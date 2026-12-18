@@ -457,8 +457,13 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 }
 
 /// Leave the reference application's "Preferences" alert for a whole number typed past `lo` … `hi` (#25960): "An
-/// integer between `lo` and `hi` is required. Closest value inserted.", with the error icon and one OK.
-fn whole_range_alert(ui: &egui::Ui, lo: f64, hi: f64) {
+/// integer between `lo` and `hi` is required. Closest value inserted.", with the error icon and one OK. A fraction
+/// whose whole part is in the range (2.5 for Cache Levels) raises none: it was not measured, and the field rounds it
+/// as before.
+fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
+    if (lo..=hi).contains(&typed.trunc()) {
+        return;
+    }
     let env = Env::of(ui);
     let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
     let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
@@ -483,8 +488,8 @@ fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str
     {
         draft.set(key, &(next.clamp(lo, hi).round() as u32));
     }
-    if shown.out_of_range.is_some() {
-        whole_range_alert(ui, lo, hi);
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
     }
 }
 
@@ -842,8 +847,8 @@ impl PrefsCustom {
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
         let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
         let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
-        if shown.out_of_range.is_some() {
-            whole_range_alert(ui, lo, hi);
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, lo, hi);
         }
         let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
         if mb != stored {

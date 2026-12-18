@@ -119,3 +119,13 @@ fn letters_keep_the_previous_value_without_an_alert() {
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert_eq!(drafted(&h, "historyStates"), before);
 }
+
+/// A fraction in the range is rounded as before, without an alert: the reference application wasn't measured there.
+#[test]
+fn a_fraction_in_the_range_raises_no_alert() {
+    let mut h = window();
+    type_into(&mut h, "Cache levels", "2.5");
+    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    let kept = drafted(&h, "cacheLevels").as_u64().unwrap();
+    assert!((2..=3).contains(&kept), "{kept}");
+}
