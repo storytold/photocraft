@@ -376,15 +376,20 @@ pub fn update_adjustment(existing: &Adjustment, p: &Value) -> Option<Result<Adju
 
 // ---------- destructive helpers ----------
 
-/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds), blending
-/// the result through the selection. Refused before reading when the dense buffers over the
-/// content bounds (which span the gaps between distant tiles) would pass the working budget.
-fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
-    let r = surf.content_bounds();
+/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds, extended
+/// over `canvas` when the surface has an opaque default), blending the result through the
+/// selection. Refused before reading when the dense buffers over the bounds (which span the gaps
+/// between distant tiles) would pass the working budget.
+fn process_surface(surf: &mut Surface, canvas: Option<Rect>, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
+    let fmt = surf.format();
+    let opaque_default = !fmt.alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0);
+    let r = match canvas {
+        Some(c) if opaque_default => surf.content_bounds().union(&c),
+        _ => surf.content_bounds(),
+    };
     if r.is_empty() {
         return Ok(());
     }
-    let fmt = surf.format();
     let n = fmt.channels();
     // The native read and the blended output (`n` f32 each), and the edited and original RGBA.
     crate::allocation::check_dense(r, (n as u64).saturating_mul(8).saturating_add(32), "this adjustment")?;
@@ -401,9 +406,10 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return s.edit(label, |doc, _| {
+            let canvas = doc.bounds();
             let sel = doc.selection.clone();
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
-                process_surface(surf, sel.as_ref(), &mut f)?;
+                process_surface(surf, Some(canvas), sel.as_ref(), &mut f)?;
                 surf.prune();
             }
             Ok(Value::Null)
@@ -411,9 +417,10 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
     }
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     s.edit(label, |doc, _| {
+        let canvas = doc.bounds();
         let sel = doc.selection.clone();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
+        process_surface(surf, Some(canvas), sel.as_ref(), &mut f)?;
         Ok(Value::Null)
     })
 }
@@ -530,14 +537,19 @@ pub(crate) fn replace_color_enabled(s: &Session) -> std::result::Result<(), Stri
     replace_color_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
 }
 
+/// Whether `p` (or the Channels panel when `p` omits `"target"`) targets a single colour channel.
+fn is_single_color_channel_target(s: &Session, p: &Value) -> bool {
+    matches!(crate::color_channels::target(s, p), Ok(Some(c)) if c.len() == 1)
+}
+
 /// Replace Color's precondition for a call with `p`, its target filled in from the Channels panel,
 /// as the reference application has it (#26054): greyed in an RGB 32-bit document, on a hidden
 /// pixel layer (the active one or the one `"layer"` names) and with several layers selected;
 /// otherwise [`has_adjustable`]'s (which already refuses type layers, groups and locked pixels,
-/// and the session refuses Bitmap). An alpha channel or Quick Mask target keeps [`has_adjustable`]
-/// alone; `None` for a layer mask or a smart object's filter mask, which keep today's check. A
-/// layer inside a hidden group, a hidden smart object, 32-bit Grayscale/Lab, an adjustment layer
-/// and a single colour channel keep today's behaviour (not measured).
+/// and the session refuses Bitmap). An alpha channel, Quick Mask or single colour channel target
+/// keeps [`has_adjustable`] alone; `None` for a layer mask or a smart object's filter mask, which
+/// keep today's check. A layer inside a hidden group, a hidden smart object, 32-bit Grayscale/Lab,
+/// an adjustment layer and a single colour channel keep today's behaviour (not measured).
 pub(crate) fn replace_color_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     use photocraft_color::{ColorMode, SampleType};
@@ -546,6 +558,9 @@ pub(crate) fn replace_color_enabled_with(s: &Session, p: &Value) -> Option<std::
         Target::Mask | Target::FilterMask => None,
         Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
         Target::Pixels => {
+            if is_single_color_channel_target(s, p) {
+                return Some(has_adjustable(s));
+            }
             if d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32 {
                 return Some(Err(REPLACE_COLOR_UNAVAILABLE.into()));
             }
@@ -566,7 +581,7 @@ pub(crate) fn replace_color_refusal(s: &Session, p: &Value) -> Result<()> {
     if let Some(Err(why)) = replace_color_enabled_with(s, p) {
         return Err(EngineError::Disabled(REPLACE_COLOR_ID.into(), why));
     }
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || is_single_color_channel_target(s, p) {
         return Ok(());
     }
     let id = crate::commands::layer_param(s, p)?;
@@ -939,7 +954,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        process_surface(&mut out, None, &mut |px, _| {
+        process_surface(&mut out, None, None, &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         })?;
     } else if kind == "desaturate" {
@@ -948,7 +963,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
             return Ok(None);
         }
     } else if kind == "equalize" {
-        process_surface(&mut out, None, &mut |px, area| {
+        process_surface(&mut out, None, None, &mut |px, area| {
             let width = area.width() as usize;
             let cover =
                 (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
@@ -956,7 +971,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
-        process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
+        process_surface(&mut out, None, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };

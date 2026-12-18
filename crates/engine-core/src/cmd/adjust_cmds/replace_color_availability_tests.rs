@@ -190,3 +190,143 @@ fn unmeasured_cases_keep_todays_behaviour() {
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
     assert_works(&mut s, "hidden smart object");
 }
+
+#[test]
+fn single_color_channel_targets_keep_todays_behaviour() {
+    let mut s = doc_at(32);
+    // Composite RGB 32-bit stays refused.
+    assert_refused(&mut s, "RGB 32-bit composite");
+
+    // Explicit single colour channel target bypasses the new composite refusals.
+    let mut explicit = params();
+    explicit["target"] = json!({"color": 0});
+    assert!(s.disabled_reason_with(REPLACE_COLOR_ID, &explicit).is_none(), "explicit single color channel on RGB 32-bit is enabled");
+    let before = steps(&s);
+    let orig = pixel(&s, 8, 8);
+    s.execute(REPLACE_COLOR_ID, explicit).expect("explicit single color channel succeeds on RGB 32-bit");
+    assert_eq!(steps(&s), before + 1, "explicit single color channel adds one history state");
+    let after = pixel(&s, 8, 8);
+    assert!(after[0] < orig[0] - 0.5, "red channel shifted: {orig:?} -> {after:?}");
+    assert_eq!(after[1], orig[1], "untargeted green channel kept");
+
+    // Implicit Channels panel single colour channel selection also keeps prior behaviour.
+    let mut panel = doc_at(32);
+    panel.execute("channel.target", json!({"channel": "red"})).unwrap();
+    assert_works(&mut panel, "Channels panel single color channel on RGB 32-bit");
+
+    // Multi-color-channel target on RGB 32-bit still gets the composite refusal.
+    let mut multi = params();
+    multi["target"] = json!({"colors": [0, 1]});
+    let reason = s.disabled_reason_with(REPLACE_COLOR_ID, &multi).expect("multi color channel on RGB 32-bit is disabled");
+    assert!(reason.contains(REPLACE_COLOR_UNAVAILABLE), "multi color channel reason: {reason}");
+    let before = steps(&s);
+    let err = s.execute(REPLACE_COLOR_ID, multi).unwrap_err().to_string();
+    assert!(err.contains(REPLACE_COLOR_UNAVAILABLE), "multi color channel execute: {err}");
+    assert_eq!(steps(&s), before, "multi color channel refusal adds no history state");
+
+    // Single colour channel on an empty layer also keeps prior behaviour (no empty-layer refusal).
+    let mut empty = crate::session();
+    empty.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    empty.execute("layer.new.layer", json!({})).unwrap();
+    empty.execute("channel.target", json!({"channel": "red"})).unwrap();
+    assert_works(&mut empty, "single color channel on empty layer");
+}
+
+#[test]
+fn alpha_less_tile_free_surface_agrees_between_visibility_check_and_edit() {
+    // Non-empty canvas with an alpha-less tile-free opaque default: Replace Color edits the canvas rather than no-oping.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("alpha-less tile-free red layer", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = photocraft_color::PixelFormat { alpha: false, ..surf.format() };
+        *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 0.0, 0.0]);
+        assert!(surf.content_bounds().is_empty(), "fixture starts tile-free");
+        Ok(())
+    })
+    .unwrap();
+    let before_px = pixel(&s, 4, 4);
+    assert_works(&mut s, "alpha-less tile-free layer on non-empty canvas");
+    let after_px = pixel(&s, 4, 4);
+    assert!(after_px[1] > before_px[1] + 0.5, "alpha-less tile-free canvas was actually edited: {before_px:?} -> {after_px:?}");
+
+    // Tile-free opaque default with alpha (as large `file.new` white Backgrounds use) is also edited, not a no-op.
+    let mut bg = crate::session();
+    bg.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    bg.edit("tile-free white default", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 1.0, 1.0, 1.0]);
+        assert!(surf.content_bounds().is_empty(), "fixture starts tile-free");
+        Ok(())
+    })
+    .unwrap();
+    let before_bg = pixel(&bg, 4, 4);
+    let before_steps = steps(&bg);
+    bg.execute(REPLACE_COLOR_ID, json!({"color": "#ffffff", "fuzziness": 80, "lightness": -50})).unwrap();
+    assert_eq!(steps(&bg), before_steps + 1);
+    let after_bg = pixel(&bg, 4, 4);
+    assert!(after_bg[0] < before_bg[0] - 0.3, "tile-free opaque-default layer darkened: {before_bg:?} -> {after_bg:?}");
+
+    // Alpha-less tile-free layer on an empty canvas stops with REPLACE_COLOR_EMPTY and records no history step.
+    let mut empty_canvas = crate::session();
+    empty_canvas.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    empty_canvas.execute("layer.new.layer", json!({})).unwrap();
+    empty_canvas
+        .edit("empty canvas alpha-less tile-free", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = photocraft_color::PixelFormat { alpha: false, ..surf.format() };
+            *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 0.0, 0.0]);
+            doc.size.width = 0;
+            doc.size.height = 0;
+            Ok(())
+        })
+        .unwrap();
+    let before = steps(&empty_canvas);
+    let err = empty_canvas.execute(REPLACE_COLOR_ID, params()).unwrap_err().to_string();
+    assert!(err.contains(REPLACE_COLOR_EMPTY), "alpha-less empty canvas: {err}");
+    assert_eq!(steps(&empty_canvas), before, "alpha-less empty canvas adds no history step");
+}
+
+#[test]
+fn empty_layer_refusal_preserves_pending_float_while_valid_drop_succeeds() {
+    // Float active on Layer A; Replace Color naming empty Layer B refuses and restores the pending float.
+    let mut s = doc_at(8);
+    let layer_a = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let empty_b = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": layer_a.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "selection is floating on layer A");
+    let before = steps(&s);
+    let before_px = pixel(&s, 6, 6);
+    let mut on_b = params();
+    on_b["layer"] = json!(empty_b.0);
+    let err = s.execute(REPLACE_COLOR_ID, on_b).unwrap_err().to_string();
+    assert!(err.contains(REPLACE_COLOR_EMPTY), "refused empty named layer: {err}");
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "refused Replace Color must leave the pending float intact");
+    assert_eq!(steps(&s), before, "refused Replace Color must not record a Move or Replace Color history step");
+    assert_eq!(pixel(&s, 6, 6), before_px, "layer A stays unchanged");
+
+    // Valid drop: all pixels of Layer A are in the float; Replace Color on Layer A drops them first and succeeds.
+    let mut drop_ok = crate::session();
+    drop_ok.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    drop_ok.execute("layer.new.layer", json!({})).unwrap();
+    drop_ok
+        .edit("paint patch", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let px = photocraft_raster::from_rgba(&surf.format(), [1.0, 0.0, 0.0, 1.0]);
+            surf.fill_rect(photocraft_geom::Rect::new(4, 4, 12, 12), &px);
+            Ok(())
+        })
+        .unwrap();
+    drop_ok.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    drop_ok.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::floating(drop_ok.active().unwrap()).is_some(), "all pixels lifted into float");
+    drop_ok.execute(REPLACE_COLOR_ID, params()).expect("dropping the float makes the active layer non-empty so Replace Color succeeds");
+    assert!(crate::float_cmds::floating(drop_ok.active().unwrap()).is_none(), "float committed before Replace Color");
+    let shifted = pixel(&drop_ok, 10, 8);
+    assert!(shifted[1] > 0.5, "dropped float pixels were shifted by Replace Color: {shifted:?}");
+}
