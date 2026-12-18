@@ -337,7 +337,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_target(app, "path.stroke", &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    run(app, "path.stroke", with_params(base, json!({"tool": "brush"})));
+                    let params = with_params(base, json!({"tool": "brush"}));
+                    if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
+                        app.ui.status = e;
+                        app.ui.status_error = true;
+                    }
                 }
                 PathsFooterButton::Load => {
                     run(app, "path.toSelection", base);

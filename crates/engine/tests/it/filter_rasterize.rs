@@ -77,11 +77,16 @@ fn a_type_layer_is_rasterized_and_filtered() {
 fn a_filter_that_fails_after_rasterizing_leaves_the_shape() {
     let mut s = blob();
     let before = s.journal.len();
+    let id = s.active().unwrap().doc.id;
+    let source = s.tracked(id).unwrap().source();
     // Last Filter with no filter run yet: the layer could be rasterized, but there is nothing to repeat.
     let r = s.execute("filter.lastFilter", json!({"rasterize": true}));
     assert!(r.is_err());
     assert!(active_is_shape(&s), "a failed filter left the shape rasterized");
     assert_eq!(s.journal.len(), before);
+    // The rollback restores the document in place: it stays the same open document, so the window's state keyed by
+    // it (View > Show > Pattern Preview Tile Bounds, remembered type sizes) is kept.
+    assert_eq!(s.tracked(id).unwrap().source(), source, "the rolled-back document is still the same instance");
 }
 
 #[test]
