@@ -641,8 +641,9 @@ fn a_picker_that_cant_open_answers_null_whatever_automations_policy() {
 }
 
 /// While a script waits at a file picker, which has no Stop Script, the Stop window stays: a
-/// script that asks again and again can be stopped. A picker answered after the run ended (here
-/// an error) doesn't replace how the run ended in the status bar.
+/// script that asks again and again can be stopped, and its picker closes with it. A picker
+/// answered after the run ended (here an error) doesn't replace how the run ended in the status
+/// bar.
 #[test]
 fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
     let log = Log::default();
@@ -664,6 +665,10 @@ fn a_run_at_a_file_picker_can_be_stopped_and_a_late_answer_is_nobodys() {
     assert!(!h.state().scripts.running());
     let ended = h.state().ui.status.clone();
     assert!(ended.contains("cancelled"), "{ended}");
+    // The picker closes with its run, the next file dialog may open, and the user is told.
+    assert_eq!(held.open(), 0, "the run's picker is closed");
+    assert!(!h.state().file_dialog_open());
+    assert!(h.state().scripts.log.iter().any(|l| l.contains("file dialog was open")), "{:?}", h.state().scripts.log);
     held.answer(Picked::Failed("the disk went away".into()));
     h.run_steps(4);
     assert_eq!(h.state().ui.status, ended, "the late answer is nobody's");
@@ -919,20 +924,39 @@ fn a_scripts_commands_fire_no_script_events() {
 #[test]
 fn a_runs_work_in_the_app_is_bounded() {
     let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
-    assert_eq!(budget.charge("layer.new.layer", &Value::Null, 0), Ok(()));
-    assert!(budget.charge("layer.duplicate", &Value::Null, 1).unwrap_err().contains("layers"));
-    assert_eq!(budget.charge("layer.setProps", &Value::Null, 0), Ok(()), "other commands still run");
+    let cost = budget.check("layer.new.layer", &Value::Null, 0).unwrap();
+    budget.spend(cost);
+    assert!(budget.check("layer.duplicate", &Value::Null, 1).unwrap_err().contains("layers"));
+    assert!(budget.check("layer.setProps", &Value::Null, 0).is_ok(), "other commands still run");
     budget.app_time = MAX_RUN_APP_TIME;
-    assert!(budget.charge("layer.setProps", &Value::Null, 0).is_err());
+    assert!(budget.check("layer.setProps", &Value::Null, 0).is_err());
     // A new document counts against the documents, and its first layer against the layers.
-    let mut budget = RunBudget { documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
-    assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
-    let mut budget = RunBudget { layers: MAX_RUN_LAYERS, ..RunBudget::default() };
-    assert!(budget.charge("file.new", &Value::Null, 0).unwrap_err().contains("layers"));
+    let budget = RunBudget { documents: MAX_RUN_DOCUMENTS, ..RunBudget::default() };
+    assert!(budget.check("file.new", &Value::Null, 0).unwrap_err().contains("documents"));
+    let budget = RunBudget { layers: MAX_RUN_LAYERS, ..RunBudget::default() };
+    assert!(budget.check("file.new", &Value::Null, 0).unwrap_err().contains("layers"));
     // Text typed into a layer that is there already makes none.
-    assert_eq!(budget.charge("type.create", &json!({"layer": 5}), 0), Ok(()));
-    assert_eq!(budget.charge("type.create", &json!({"intoActive": true}), 0), Ok(()));
-    assert!(budget.charge("type.create", &json!({}), 0).is_err());
+    assert!(budget.check("type.create", &json!({"layer": 5}), 0).is_ok());
+    assert!(budget.check("type.create", &json!({"intoActive": true}), 0).is_ok());
+    assert!(budget.check("type.create", &json!({}), 0).is_err());
+}
+
+/// A command that fails made nothing, so it takes nothing of the run's caps.
+#[test]
+fn a_command_that_fails_takes_nothing_of_the_runs_caps() {
+    let log = Log::default();
+    let mut app = app(vec![], &log);
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let serial = app.session.active().unwrap().serial;
+    let mut budget = RunBudget { layers: MAX_RUN_LAYERS - 1, ..RunBudget::default() };
+    let mut commands = commands(&mut app, &mut budget);
+    // No such group to make the layer in: refused by the engine.
+    for _ in 0..2 {
+        assert!(commands.execute("layer.new.layer", json!({"group": 999_999, ON_DOCUMENT: serial})).is_err());
+    }
+    commands.execute("layer.new.layer", json!({"name": "Last", ON_DOCUMENT: serial})).unwrap();
+    let err = commands.execute("layer.new.layer", json!({ON_DOCUMENT: serial})).unwrap_err();
+    assert!(err.contains("layers"), "{err}");
 }
 
 /// Duplicating a group or a document copies everything in it, and the run pays for each copy.

@@ -173,6 +173,9 @@ if has deb || has rpm; then
     rm -rf "$NFPM_STAGE"
     cp -R "$STAGE" "$NFPM_STAGE"
     install -Dm755 "$NFPM_STAGE/usr/bin/photocraft" "$NFPM_STAGE/usr/lib/photocraft-nightly/photocraft"
+    # The app starts the script host from beside its own executable. Kept there, it is Nightly's
+    # own, and doesn't take stable's /usr/bin/photocraft-script-host, so both install together.
+    mv "$NFPM_STAGE/usr/bin/photocraft-script-host" "$NFPM_STAGE/usr/lib/photocraft-nightly/photocraft-script-host"
     cat >"$NFPM_STAGE/usr/bin/$NFPM_BIN" <<'WRAPPER'
 #!/bin/sh
 # Start the Nightly GUI the flavor's way: this channel's own launch profile, so an installed
@@ -257,10 +260,13 @@ CLI_WRAPPER
   DROP_LIB_TREE=
   # shellcheck disable=SC2016
   [[ -d "$NFPM_STAGE/usr/lib" ]] || DROP_LIB_TREE='\|^  - src: \${STAGE}/usr/lib/|,+2d;'
+  # Nightly's script host is in its /usr/lib folder (above), which the lib tree carries.
+  DROP_HOST=
+  [[ -f "$NFPM_STAGE/usr/bin/photocraft-script-host" ]] || DROP_HOST='\|^  # The script host the app starts|,+4d;'
   DROP_ZSH_LINK=
   [[ -f "$NFPM_STAGE/usr/share/zsh/site-functions/_$NFPM_CLI" ]] || DROP_ZSH_LINK='\|^  - src: /usr/share/zsh/site-functions/|,/packager: deb/d;'
   # shellcheck disable=SC2016
-  sed "${DROP_LIB_TREE}${DROP_ZSH_LINK}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+  sed "${DROP_LIB_TREE}${DROP_HOST}${DROP_ZSH_LINK}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done

@@ -87,6 +87,40 @@ pub(crate) fn bounded<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Re
     ScriptPrefs::deserialize(d).map(|p| ScriptPrefs { custom_options: p.custom_options.within_limits() })
 }
 
+/// How many keys `persistent` and this session's options `session` hold together, a key in
+/// both counted once: what [`MAX_KEYS`] bounds.
+fn distinct(persistent: &BTreeMap<String, Value>, session: &BTreeMap<String, Value>) -> usize {
+    persistent.len() + session.keys().filter(|k| !persistent.contains_key(*k)).count()
+}
+
+/// How many keys session `s` keeps, persistent and for this session together.
+pub(crate) fn key_count(s: &Session) -> usize {
+    distinct(&s.prefs().scripts.custom_options.persistent, &s.script_options)
+}
+
+/// Why a preference set that left session `s` with more keys than the `before` it had is past
+/// [`MAX_KEYS`], counting this session's options with the persistent ones as `put` does.
+pub(crate) fn keys_over_limit(s: &Session, before: usize) -> Option<String> {
+    let now = key_count(s);
+    (now > MAX_KEYS && now > before).then(|| format!("at most {MAX_KEYS} custom options can be kept, this session's included"))
+}
+
+/// Keep this session's options `session` to the room loaded persistent options `persistent`
+/// leave under [`MAX_KEYS`]: the loaded preferences are kept as they are (cut to the limits
+/// already), and those of this session's that don't fit beside them go, last keys first. A key
+/// in both takes no room of its own.
+pub(crate) fn fit_session_options(session: &mut BTreeMap<String, Value>, persistent: &BTreeMap<String, Value>) {
+    let mut room = MAX_KEYS.saturating_sub(persistent.len());
+    session.retain(|k, _| {
+        if persistent.contains_key(k) {
+            return true;
+        }
+        let fits = room > 0;
+        room = room.saturating_sub(1);
+        fits
+    });
+}
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -123,16 +157,19 @@ fn put(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "scripts.customOptions.put";
     let k = key(CMD, p)?.to_owned();
     let value = p.get("value").filter(|v| v.is_object()).cloned().ok_or_else(|| bad(CMD, "`value` must be an object"))?;
-    let persistent = p.get("persistent").and_then(Value::as_bool).unwrap_or(true);
+    // Not given: kept. Anything but true or false is an error, not taken for true.
+    let persistent = match p.get("persistent") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`persistent` must be true or false")),
+    };
     let bytes = size(&value);
     if bytes > MAX_VALUE_BYTES {
         return Err(bad(CMD, format!("a value can be at most {} KiB", MAX_VALUE_BYTES >> 10)));
     }
     let o = &s.prefs().scripts.custom_options;
     let known = o.persistent.contains_key(&k) || s.script_options.contains_key(&k);
-    // Keys in both maps count once.
-    let distinct = o.persistent.len() + s.script_options.keys().filter(|key| !o.persistent.contains_key(*key)).count();
-    if !known && distinct >= MAX_KEYS {
+    if !known && distinct(&o.persistent, &s.script_options) >= MAX_KEYS {
         return Err(bad(CMD, format!("at most {MAX_KEYS} custom options can be kept; erase some first")));
     }
     // The settings file has no null (it is written without them), so a kept value holding one
@@ -269,6 +306,26 @@ mod tests {
         assert_eq!(kept.over_limits(), None);
     }
 
+    /// The key limit counts this session's options with the persistent ones on a preference set
+    /// and on load, as `put` does.
+    #[test]
+    fn the_key_limit_counts_this_sessions_options_on_a_preference_set_and_on_load() {
+        let mut s = crate::session();
+        for i in 0..MAX_KEYS / 2 {
+            s.execute("scripts.customOptions.put", json!({"key": format!("s{i}"), "value": {}, "persistent": false})).unwrap();
+        }
+        let many: serde_json::Map<String, Value> = (0..MAX_KEYS).map(|i| (format!("p{i}"), json!({}))).collect();
+        let err = s.execute("prefs.set", json!({"path": "scripts.customOptions.persistent", "value": many.clone()})).unwrap_err().to_string();
+        assert!(err.contains("custom options"), "{err}");
+        assert!(s.prefs().scripts.custom_options.persistent.is_empty(), "nothing was set");
+        // Loaded, the file keeps its options and this session's give way to stay within the limit.
+        let mut file: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+        file["scripts"] = json!({"customOptions": {"persistent": many}});
+        s.load_prefs_json(&file.to_string()).unwrap();
+        assert_eq!(s.prefs().scripts.custom_options.persistent.len(), MAX_KEYS, "the file's options are kept");
+        assert!(key_count(&s) <= MAX_KEYS, "{}", key_count(&s));
+    }
+
     #[test]
     fn bad_and_oversized_options_are_errors() {
         let mut s = crate::session();
@@ -279,6 +336,9 @@ mod tests {
             json!({"key": "k", "value": [1]}),
             json!({"key": "k", "value": "text"}),
             json!({"key": "k", "value": {"a": "x".repeat(MAX_VALUE_BYTES)}}),
+            // Not taken for true: a session-only value would otherwise land in the preferences.
+            json!({"key": "k", "value": {}, "persistent": "false"}),
+            json!({"key": "k", "value": {}, "persistent": 0}),
         ] {
             assert!(s.execute("scripts.customOptions.put", p.clone()).is_err(), "{p}");
         }

@@ -60,7 +60,7 @@ const ENUMS: &[(&str, &[&str])] = &[
     ("SaveOptions", &["DONOTSAVECHANGES", "SAVECHANGES", "PROMPTTOSAVECHANGES"]),
     ("ElementPlacement", &["PLACEBEFORE", "PLACEAFTER", "PLACEATBEGINNING", "PLACEATEND", "INSIDE"]),
     ("AnchorPosition", &["TOPLEFT", "TOPCENTER", "TOPRIGHT", "MIDDLELEFT", "MIDDLECENTER", "MIDDLERIGHT", "BOTTOMLEFT", "BOTTOMCENTER", "BOTTOMRIGHT"]),
-    ("ResampleMethod", &["NEARESTNEIGHBOR", "BILINEAR", "BICUBIC", "BICUBICSHARPER", "BICUBICSMOOTHER", "PRESERVEDETAILS", "AUTOMATIC"]),
+    ("ResampleMethod", &["NONE", "NEARESTNEIGHBOR", "BILINEAR", "BICUBIC", "BICUBICSHARPER", "BICUBICSMOOTHER", "PRESERVEDETAILS", "AUTOMATIC"]),
     ("ExportType", &["SAVEFORWEB"]),
     ("SaveDocumentType", &["JPEG", "PNG", "COMPUSERVEGIF", "PHOTOSHOP", "TIFF"]),
     ("DialogModes", &["ALL", "ERROR", "NO"]),
@@ -761,7 +761,48 @@ fn layer_typename(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 fn layer_bounds(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (_, _, n, _, d) = node(ctx, this)?;
-    bounds(ctx, &n["bounds"], dpi(&d))
+    // The inspection reports the bounds of a layer's own pixels only, which a set or an
+    // adjustment or fill layer has none of.
+    let xywh = if covers_by_kind(&n) { json!(covered(&n, &d).unwrap_or([0.0; 4])) } else { n["bounds"].clone() };
+    bounds(ctx, &xywh, dpi(&d))
+}
+
+/// A set, or an adjustment or fill layer: a layer whose bounds are not those of pixels it holds.
+fn covers_by_kind(n: &Value) -> bool {
+    matches!(n["kind"].as_str(), Some("Group" | "Adjustment" | "Fill"))
+}
+
+/// The `[x, y, w, h]` that the layer of inspection node `n` (what it holds included) covers in
+/// document `d`: a layer's pixels, the canvas for an adjustment or fill layer (it applies to all
+/// of it), and for a set the union of what its layers cover. `None` when it covers nothing.
+fn covered(n: &Value, d: &Value) -> Option<[f64; 4]> {
+    let canvas = [0.0, 0.0, d["width"].as_f64().unwrap_or(0.0), d["height"].as_f64().unwrap_or(0.0)];
+    let rect = |v: &Value| -> Option<[f64; 4]> {
+        let n = |i: usize| v.get(i).and_then(Value::as_f64);
+        Some([n(0)?, n(1)?, n(2)?, n(3)?])
+    };
+    let mut union: Option<[f64; 4]> = None;
+    let mut pending = vec![n];
+    while let Some(l) = pending.pop() {
+        let r = match l["kind"].as_str() {
+            Some("Group") => {
+                pending.extend(l["children"].as_array().into_iter().flatten());
+                continue;
+            }
+            Some("Adjustment" | "Fill") => Some(canvas),
+            _ => rect(&l["bounds"]),
+        };
+        let Some(r) = r.filter(|r| r[2] > 0.0 && r[3] > 0.0) else { continue };
+        union = Some(match union {
+            None => r,
+            Some(u) => {
+                let (x0, y0) = (u[0].min(r[0]), u[1].min(r[1]));
+                let (x1, y1) = ((u[0] + u[2]).max(r[0] + r[2]), (u[1] + u[3]).max(r[1] + r[3]));
+                [x0, y0, x1 - x0, y1 - y0]
+            }
+        });
+    }
+    union
 }
 
 fn layer_is_background(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -1305,6 +1346,8 @@ fn doc_merge_visible(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResu
 }
 
 const RESAMPLES: &[(&str, &str)] = &[
+    // The pixels stay as they are: only the resolution changes.
+    ("ResampleMethod.NONE", "none"),
     ("ResampleMethod.NEARESTNEIGHBOR", "nearest"),
     ("ResampleMethod.BILINEAR", "bilinear"),
     ("ResampleMethod.BICUBIC", "bicubic"),

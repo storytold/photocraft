@@ -18,8 +18,8 @@ platform gains a test run or a feature.
 - Work with a document: its size and resolution, `resizeImage`, `resizeCanvas`, `crop`, `trim`,
   `flatten`, `mergeVisibleLayers`, `duplicate` and `close`; its `layers`, `artLayers` and
   `layerSets` (add, find by name, move, duplicate, merge, remove; name, visibility, opacity,
-  blend mode, locks, bounds); text layers (`textItem`: contents, size, font, colour, position);
-  `historyStates` and `activeHistoryState`; and `selection` (`selectAll`, `deselect`, `select`
+  blend mode, locks, bounds); text layers (`textItem`: contents, size, font and position, not
+  yet colour); `historyStates` and `activeHistoryState`; and `selection` (`selectAll`, `deselect`, `select`
   with a polygon, a selection type and a feather, `bounds`). Lengths are in the ruler unit, as
   `app.preferences.rulerUnits` says; a script may set that and `typeUnits`, and no other
   preference.
@@ -82,7 +82,9 @@ host and again by the app, and its commands go through the app's own command pat
 app's and the engine's) for every command, and every run's commands are programmatic, as `engine.execute`'s are (they answer at once
 and open no dialog).
 
-**Nightly builds** carry only the app, so a script run there says the script host is missing.
+**Nightly builds**: the Linux .deb and .rpm keep the host beside the app in
+`/usr/lib/photocraft-nightly`, so they install alongside the stable package. The GUI-only Nightly
+archives carry only the app, so a script run there says the script host is missing.
 
 ## Building it yourself
 
@@ -135,6 +137,7 @@ breaks its own host process.
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
 - ScriptUI windows, the Scripts Manager, script steps in actions, and scripts in the browser,
   each in its own pull request.
+- A text layer's colour (`textItem.color`, with `SolidColor`).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action
   Manager (`ActionReference`, `executeAction`, `executeActionGet`) for the descriptor-based
   scripts; `doc.save()`.

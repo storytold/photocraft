@@ -139,6 +139,35 @@ fn a_layer_moves_and_reports_its_bounds_in_the_ruler_unit() {
     assert_eq!(lines, ["5 px,7 px,15 px,27 px", "Units.INCHES 2 in 77"]);
 }
 
+/// A set covers what its layers cover, and an adjustment layer covers the canvas it applies to:
+/// neither has pixels of its own to measure.
+#[test]
+fn a_layer_set_and_an_adjustment_layer_report_what_they_cover() {
+    let s = session(144, 72);
+    s.borrow_mut().execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20})).unwrap();
+    s.borrow_mut().execute("layer.new.layer", json!({"name": "Box"})).unwrap();
+    s.borrow_mut().execute("edit.fill", json!({"contents": "black"})).unwrap();
+    s.borrow_mut().execute("select.deselect", json!({})).unwrap();
+    let lines = run(
+        &s,
+        r#"
+        var doc = app.activeDocument;
+        var box = doc.activeLayer;
+        var set = doc.layerSets.add();
+        var empty = set.artLayers.add();
+        $.writeln(set.bounds.join(','));
+        box.move(empty, ElementPlacement.PLACEAFTER);
+        var copy = box.duplicate(); copy.translate(30, 40);
+        box.translate(5, 7);
+        $.writeln(set.bounds.join(','));
+        "#,
+    );
+    s.borrow_mut().execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let adjustment = run(&s, "$.writeln(app.activeDocument.activeLayer.bounds.join(','));");
+    assert_eq!(lines, ["0 px,0 px,0 px,0 px", "5 px,7 px,40 px,60 px"]);
+    assert_eq!(adjustment, ["0 px,0 px,144 px,72 px"]);
+}
+
 /// Reading a text's position doesn't switch documents, and setting it lands where asked even
 /// when converting the new position moves the text first.
 #[test]
@@ -388,6 +417,17 @@ fn a_physical_size_is_resized_at_the_new_resolution() {
     let lines =
         run(&s, "var d = app.activeDocument; d.resizeImage(new UnitValue(2, 'in'), undefined, 144); $.writeln(d.width, 'x', d.height, ' ', d.resolution);");
     assert_eq!(lines, ["288 pxx144 px 144"]);
+}
+
+/// No resampling keeps every pixel and changes only the resolution.
+#[test]
+fn resizing_without_resampling_changes_only_the_resolution() {
+    let s = session(100, 50);
+    let lines = run(
+        &s,
+        "var d = app.activeDocument; d.resizeImage(undefined, undefined, 144, ResampleMethod.NONE); $.writeln(d.width.as('px'), 'x', d.height.as('px'), ' ', d.resolution);",
+    );
+    assert_eq!(lines, ["100x50 144"]);
 }
 
 #[test]

@@ -126,9 +126,11 @@ impl RunBudget {
         Ok(())
     }
 
-    /// Charge command `id`, which makes `copies` layers when it duplicates them (a group with
-    /// everything in it, or a whole document), or say why the run may not run it.
-    fn charge(&mut self, id: &str, params: &Value, copies: u32) -> Result<(), String> {
+    /// What command `id` would make, which makes `copies` layers when it duplicates them (a group
+    /// with everything in it, or a whole document), or why the run may not run it. Nothing is
+    /// charged: [`Self::spend`] charges it once the command has run, so one that fails takes
+    /// nothing of the run's caps.
+    fn check(&self, id: &str, params: &Value, copies: u32) -> Result<Cost, String> {
         self.open()?;
         let layers = match id {
             // A new document starts with a layer of its own.
@@ -148,10 +150,21 @@ impl RunBudget {
         if document && self.documents >= MAX_RUN_DOCUMENTS {
             return Err(crate::i18n::fmt(tl!("A script can make at most {count} documents."), &[("count", &MAX_RUN_DOCUMENTS.to_string())]));
         }
-        self.layers = self.layers.saturating_add(layers);
-        self.documents = self.documents.saturating_add(u32::from(document));
-        Ok(())
+        Ok(Cost { layers, document })
     }
+
+    /// Charge what a command that ran made.
+    fn spend(&mut self, cost: Cost) {
+        self.layers = self.layers.saturating_add(cost.layers);
+        self.documents = self.documents.saturating_add(u32::from(cost.document));
+    }
+}
+
+/// What one command makes, as [`RunBudget::check`] counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Cost {
+    layers: u32,
+    document: bool,
 }
 
 /// Whether `layer.moveTo` params copy the layer rather than move it.
@@ -233,7 +246,7 @@ impl ScriptCommands for AppCommands<'_> {
         let started = web_time::Instant::now();
         let copies = self.copies(id, target, &params);
         self.budget.app_time += started.elapsed();
-        self.budget.charge(id, &params, copies)?;
+        let cost = self.budget.check(id, &params, copies)?;
         let started = web_time::Instant::now();
         let was = std::mem::replace(&mut self.app.automation_input, self.automation);
         let was_programmatic = std::mem::replace(&mut self.app.programmatic_playback, true);
@@ -271,6 +284,9 @@ impl ScriptCommands for AppCommands<'_> {
             Err(panic) => std::panic::resume_unwind(panic),
         };
         self.budget.app_time += started.elapsed();
+        if result.is_ok() {
+            self.budget.spend(cost);
+        }
         result
     }
 }
@@ -617,14 +633,24 @@ fn held(app: &PhotocraftApp) -> bool {
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {
     let Some(active) = app.scripts.run.take() else { return };
     // A run that ended at its dialog takes the dialog with it.
-    // A picker's late answer finds no run, and is nobody's.
-    if let Some(Open { kind, id: Some(id), .. }) = active.dialog {
-        app.framework.dialogs.cancel_by_id(ctx, id);
-        // An alert's or a confirmation's result is kept by its instance, and nothing else takes
-        // it; a prompt's goes to its family, which finds no run to answer.
-        if kind != ScriptDialog::Prompt {
-            let _ = app.framework.dialogs.take_by_id::<StandardPrompt>(id);
+    match active.dialog {
+        Some(Open { kind, id: Some(id), .. }) => {
+            app.framework.dialogs.cancel_by_id(ctx, id);
+            // An alert's or a confirmation's result is kept by its instance, and nothing else
+            // takes it; a prompt's goes to its family, which finds no run to answer.
+            if kind != ScriptDialog::Prompt {
+                let _ = app.framework.dialogs.take_by_id::<StandardPrompt>(id);
+            }
         }
+        // Its file picker too: closed where the platform can close it. One that stays on screen
+        // answers nobody, and the user is told so here rather than finding their choice unused.
+        Some(Open { kind, id: None, .. }) if kind.picker() => {
+            app.abandon_file_dialog();
+            let template = "Script {name} ended while its file dialog was open: nothing chosen there is used.";
+            app.scripts.log_line(&crate::i18n::fmt(tl!(template), &[("name", &active.name)]));
+            app.scripts.output_open = true;
+        }
+        _ => {}
     }
     match &result {
         Ok(()) => {

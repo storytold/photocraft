@@ -105,7 +105,7 @@ pub const PREFS: &[&str] = &["unitsAndRulers.rulers", "unitsAndRulers.typeUnits"
 pub const UNIT_NAMES: &[&str] = &["pixels", "inches", "cm", "mm", "points", "picas", "percent"];
 
 const ANCHORS: &[&str] = &["topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight"];
-const RESAMPLE: &[&str] = &["automatic", "preserveDetails", "bicubicSmoother", "bicubicSharper", "bicubic", "bilinear", "nearest"];
+const RESAMPLE: &[&str] = &["none", "automatic", "preserveDetails", "bicubicSmoother", "bicubicSharper", "bicubic", "bilinear", "nearest"];
 
 type Spec = (&'static str, &'static [(&'static str, Param, Need)]);
 

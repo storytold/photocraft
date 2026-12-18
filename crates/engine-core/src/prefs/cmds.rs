@@ -88,6 +88,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // All or nothing: validate against a scratch copy first.
     let (saved_prefs, saved_color) = (s.prefs().clone(), s.color().settings.clone());
+    let option_keys = crate::script_options_cmds::key_count(s);
     let mut color_changed = false;
     for (path, v) in &changes {
         match super::saved::set_pref(s, path, v.clone(), false) {
@@ -98,6 +99,13 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, e));
             }
         }
+    }
+    // Scripts' custom options count this session's keys with the persistent ones, as
+    // `scripts.customOptions.put` does; the preferences alone can't see those.
+    if let Some(why) = crate::script_options_cmds::keys_over_limit(s, option_keys) {
+        s.prefs.edit(|p| *p = saved_prefs);
+        s.color_mut().settings = saved_color;
+        return Err(bad(cmd, why));
     }
     // Preserve the historical API: a client setting writeXmpSidecars still means that
     // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
