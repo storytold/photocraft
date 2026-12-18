@@ -49,11 +49,17 @@ pub(crate) fn retarget_inputs(doc: &mut super::Document, from: LayerId, to: Laye
     for id in ids {
         let Some(layer) = doc.layer_mut(id) else { continue };
         let LayerContent::Smart(sm) = &mut layer.content else { continue };
-        for filter in sm.smart_filters.iter_mut().filter(|filter| filter.params["__mockupSurface"] == true) {
-            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
-                if filter.params[key].as_u64() == Some(from.0) {
-                    filter.params[key] = json!(to.0);
-                }
+        retarget_filter_inputs(&mut sm.smart_filters, from, to);
+    }
+}
+
+/// Points the live mockup inputs of `filters` that name layer `from` at layer `to`: filters held outside the
+/// document (a smart filter drop's captured filters, #12991) follow a replaced layer as [`retarget_inputs`] does.
+pub(crate) fn retarget_filter_inputs(filters: &mut [SmartFilter], from: LayerId, to: LayerId) {
+    for filter in filters.iter_mut().filter(|filter| filter.params["__mockupSurface"] == true) {
+        for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+            if filter.params[key].as_u64() == Some(from.0) {
+                filter.params[key] = json!(to.0);
             }
         }
     }

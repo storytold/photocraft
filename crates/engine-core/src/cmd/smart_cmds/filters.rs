@@ -1,8 +1,8 @@
 use super::rendering::{refresh_or_fail, refresh_or_fail_in};
 use super::source::source_bytes;
 use super::{
-    BlendMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param, other,
-    parse_blend,
+    BlendMode, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param,
+    other, parse_blend,
 };
 
 pub(super) fn smart(doc: &Document, id: LayerId) -> Result<&SmartObject> {
@@ -357,10 +357,26 @@ pub(super) fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// Whether smart filters dragged from another layer can land on layer `id`: a smart object takes them as it is, and
+/// a pixel, type, shape or fill layer is converted to a smart object as they land (#12991), where Convert to Smart
+/// Object is available (not in Bitmap or Indexed Color mode).
+pub fn takes_smart_filters(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)) || converts_for_smart_filters(doc, l))
+}
+
+/// A layer that a smart filter drop converts to a smart object first (#12991).
+fn converts_for_smart_filters(doc: &Document, l: &Layer) -> bool {
+    l.frame.is_none()
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed)
+        && matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_))
+}
+
 /// Dragging smart filters onto another smart object in the Layers panel (#4271): they move there,
 /// or are copied with `copy` (⌥-drag in Photoshop). One filter (`filter`) lands on top of the
 /// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
-/// mask when the target has none. Both smart objects are re-rendered in one undo step.
+/// mask when the target has none. Both smart objects are re-rendered in one undo step. A pixel,
+/// type, shape or fill target is converted to a smart object first, in the same undo step, as
+/// the reference application does (#12991).
 pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.transfer";
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
@@ -376,8 +392,15 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let src = smart(doc, from)?;
-    let dst = smart(doc, to).map_err(|_| bad(CMD, "smart filters can only be dropped on a smart object"))?;
-    refuse_kept_filter(dst, None)?;
+    let target = doc.layer(to).ok_or(EngineError::NoLayer(to))?;
+    let convert = !matches!(target.content, LayerContent::Smart(_));
+    if convert {
+        if !converts_for_smart_filters(doc, target) {
+            return Err(bad(CMD, "smart filters can only be dropped on a smart object or on a layer Convert to Smart Object takes"));
+        }
+    } else {
+        refuse_kept_filter(smart(doc, to)?, None)?;
+    }
     if !copy {
         refuse_kept_filter(src, None)?;
     }
@@ -389,7 +412,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64().map(|i| i as usize).filter(|i| *i < n).ok_or_else(|| bad(CMD, format!("`filter` must be 0..{n} (0 = bottom filter)")))?),
     };
-    let (filters, mask) = match index {
+    let (mut filters, mask) = match index {
         Some(i) => (vec![src.smart_filters[i].clone()], None),
         None => (src.smart_filters.clone(), src.filter_mask.clone()),
     };
@@ -399,10 +422,25 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         (false, true) => "Move Smart Filter",
         (false, false) => "Move Smart Filters",
     };
-    crate::jobs::edit_job(
+    // The layer selection as the drop found it: the edit's own selection fix-up runs before `finish` and would drop
+    // the replaced layer (or the rest of a multi-selection), so the converted layer takes its place in this one.
+    let selection = s.active().map(|st| st.selected_layers.clone()).unwrap_or_default();
+    crate::jobs::edit_job_then(
         s,
         label,
-        move |doc, _, ctx| {
+        move |doc, active, ctx| {
+            let to = if convert {
+                let smart = super::placing::convert_layer(doc, to)?;
+                if *active == Some(to) {
+                    *active = Some(smart);
+                }
+                // The conversion retargets the mockup inputs of filters in the document; these were captured
+                // before it, so they follow too (a mockup filter dropped on its own base is then a cycle).
+                super::mockup::retarget_filter_inputs(&mut filters, to, smart);
+                smart
+            } else {
+                to
+            };
             let dst = smart_mut(doc, to)?;
             dst.smart_filters.extend(filters);
             if dst.filter_mask.is_none() {
@@ -429,8 +467,18 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
             for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
                 refresh_or_fail_in(doc, id, ctx)?;
             }
-            Ok(())
+            Ok(to)
         },
-        move |()| json!({"from": from.0, "to": to.0}),
+        move |s, target| {
+            if target != to
+                && let Some(st) = s.active()
+            {
+                // The converted layer keeps its place in the layer selection, as Convert to Smart Object's result does.
+                let selection = selection.into_iter().map(|id| if id == to { target } else { id }).collect();
+                let active = st.active_layer;
+                crate::layer_multi_cmds::reselect(s, selection, active);
+            }
+            Ok(json!({"from": from.0, "to": target.0, "converted": target != to}))
+        },
     )
 }
