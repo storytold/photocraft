@@ -183,10 +183,22 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
     let mut pending = params(&before, live_id);
     pending["__mockupPendingCalibration"] = json!(true);
     assert_eq!(pending, params(&doc, live_id));
-    let mut recovered = super::filters::smart(&doc, live_id).unwrap().clone();
-    mockup::retry_pending_calibration(&doc, live_id, &mut recovered, &ctx).unwrap();
-    assert!(recovered.smart_filters[0].params["__mockupPendingCalibration"].is_null());
-    assert_ne!(params(&before, live_id), recovered.smart_filters[0].params);
+    let mut recovered = crate::session();
+    recovered.execute("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": 8})).unwrap();
+    recovered
+        .edit("Pending mockup fixture", |draft, active| {
+            draft.layers = doc.layers.clone();
+            *active = Some(live_id);
+            Ok(())
+        })
+        .unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="red"/></svg>"#;
+    super::replace_contents_bytes(&mut recovered, live_id, "artwork.svg", svg.to_vec()).unwrap();
+    let recovered_params = params(&recovered.active().unwrap().doc, live_id);
+    assert!(recovered_params["__mockupPendingCalibration"].is_null());
+    let old_map = photocraft_io::smart_map::displace_embedded_map(&pending).unwrap();
+    let new_map = photocraft_io::smart_map::displace_embedded_map(&recovered_params).unwrap();
+    assert_ne!(old_map.data, new_map.data);
     assert_ne!(before.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0), doc.layer(depth_id).unwrap().surface().unwrap().rgba(0, 0));
 
     let ctx = crate::jobs::JobCtx::new();

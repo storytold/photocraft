@@ -101,7 +101,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if matches!(new, SmartSource::Linked { .. }) {
                 refresh_link_or_fail(doc, instance, false)?;
             } else {
-                refresh_or_fail(doc, instance)?;
+                refresh_embedded_replacement(doc, instance)?;
             }
         }
         Ok((doc.id, contents_id, changed, warnings))
@@ -453,6 +453,17 @@ pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: S
     sm.warp = None;
     sm.stack_mode = None;
     detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+    refresh_embedded_replacement(doc, id)
+}
+
+/// A replacement source can make a previously failed calibration renderable.
+fn refresh_embedded_replacement(doc: &mut Document, id: LayerId) -> Result<()> {
+    let sm = smart(doc, id)?;
+    if sm.smart_filters.iter().any(|filter| filter.params["__mockupPendingCalibration"] == true) {
+        let mut updated = sm.clone();
+        super::mockup::retry_pending_calibration(doc, id, &mut updated, &crate::jobs::JobCtx::new())?;
+        *smart_mut(doc, id)? = updated;
+    }
     refresh_or_fail(doc, id)
 }
 
