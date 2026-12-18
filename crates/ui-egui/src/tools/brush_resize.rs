@@ -12,7 +12,7 @@ use craft::behavior::{CancelReason, GesturePhase, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
-use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeStep, TipFalloff};
+use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeAxes, ResizeChords, ResizeStep, TipFalloff};
 use craft::ui::contract::Show as _;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
@@ -146,16 +146,16 @@ impl PaintResize {
     /// resizing, erasing or opening a menu (#17696).
     pub(crate) fn takes(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> bool {
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
-            return BrushResize::chord(button, mods);
+            return ResizeChords::AltDrag.axes(button, mods).is_some();
         }
-        applies(app) && BrushResize::takes(button, mods)
+        applies(app) && ResizeChords::AltDrag.takes(button, mods)
     }
 
     /// Whether a press of `button` with `mods` on the painting `tool` is the resize gesture's chord (Ctrl+Alt with the
     /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in. Block mode
     /// stays a chord here so the press reaches [`press`](Self::press), which claims it without resizing (#17696).
     pub(crate) fn chord(tool: Tool, button: PointerButton, mods: Mods) -> bool {
-        brushlike(tool) && BrushResize::chord(button, mods)
+        brushlike(tool) && ResizeChords::AltDrag.axes(button, mods).is_some()
     }
 
     /// Whether a resize runs.
@@ -166,7 +166,7 @@ impl PaintResize {
     /// A press: begins a resize when it is the gesture's chord on a tool it resizes, and says whether it did, so the
     /// tool paints nothing. In the Eraser's Block mode the chord is claimed without beginning a resize (#17696).
     pub(crate) fn press(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
-        if !BrushResize::chord(pointer.button, pointer.mods) {
+        if ResizeChords::AltDrag.axes(pointer.button, pointer.mods).is_none() {
             return false;
         }
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
@@ -191,7 +191,7 @@ impl PaintResize {
         // level as `f32`, where 38 % is a hair below 0.38, which would round a 25.5 % result down.
         let level = (f64::from(level) * 100.0).round() / 100.0;
         let start = BrushDimensions::new(f64::from(brush.size), level);
-        if self.resize.begin(&space.view, pointer.pos, start, &options(app)).is_none() {
+        if self.resize.begin(&space.view, pointer.pos, ResizeAxes::DiameterLevel, start, &options(app)).is_none() {
             return false;
         }
         self.key += 1;
@@ -219,7 +219,7 @@ impl PaintResize {
     fn end_at_last(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let step = match self.last.take() {
-            Some(at) => self.resize.finish(&space.view, at),
+            Some(at) => self.resize.finish(&space.view, at, cx.mods),
             None => self.resize.cancel(),
         };
         self.apply(app, step);
@@ -244,7 +244,7 @@ impl PaintResize {
             return;
         }
         let Some(space) = cx.space() else { return };
-        let step = self.resize.track(&space.view, pointer.pos);
+        let step = self.resize.track(&space.view, pointer.pos, pointer.mods);
         self.last = Some(pointer.pos);
         self.apply(app, step);
         self.hud(app, cx);
@@ -258,7 +258,7 @@ impl PaintResize {
         }
         self.last = None;
         let Some(space) = cx.space() else { return };
-        let step = self.resize.finish(&space.view, pointer.pos);
+        let step = self.resize.finish(&space.view, pointer.pos, pointer.mods);
         self.apply(app, step);
     }
 

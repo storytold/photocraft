@@ -559,7 +559,8 @@ impl Ex<'_> {
         }
         // A cleared legacy style has no modern block or raw style to signal the edit.
         let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
-        let drop_legacy = has_modern_effects || fx.psd_raw.is_some() || cleared;
+        let keep_with_modern = !l.is_group() && (fx.psd_raw.is_some() || multi) && legacy_effects_current(l);
+        let drop_legacy = if has_modern_effects { !keep_with_modern } else { cleared };
         blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
         for block in &mut blocks {
             align_layer_block(block);

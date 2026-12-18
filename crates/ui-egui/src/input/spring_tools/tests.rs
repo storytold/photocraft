@@ -325,6 +325,9 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
         app
     });
     h.run_steps(6);
+    // The floating view at 100 %, above its Fit, so the bird's eye view has a zoom out to show.
+    h.state_mut().ui.views[0].zoom = 1.0;
+    h.run_steps(3);
     let window = h.state().ui.document_windows.floating[0].0.id;
     let host = CanvasHost { idx: 0, window: Some(window), view: 0 };
     let view = |h: &Harness<'_, Box<PhotocraftApp>>| ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;

@@ -151,6 +151,9 @@ fn moved_menu_commands_keep_the_menu_key_rule() {
     let row = keymap.bindable(&panel).expect("the Layers filter control is catalogued");
     assert_eq!(super::shortcuts::category_of(row), super::shortcuts::PANEL_AREA);
     assert!(!photocraft_engine::prefs::is_menu_command(&panel.id));
+    let moved_menu = keymap.bindable(&CommandRef::new("layer.mergeVisible")).expect("the Layers menu command is catalogued");
+    assert_eq!(super::shortcuts::category_of(moved_menu), super::shortcuts::PANEL_AREA);
+    assert!(super::shortcuts::menu_command_key(moved_menu, &Binding::parse("A").unwrap(), keymap.platform()).is_err());
     assert!(accept(h.state(), "layer.mergeVisible", "A").is_err());
     assert!(accept(h.state(), "layer.mergeVisible", "Ctrl+A").is_ok());
     assert!(accept(h.state(), "layer.mergeVisible", "F12").is_ok());
