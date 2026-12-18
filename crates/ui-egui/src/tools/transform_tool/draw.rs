@@ -92,8 +92,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
     }
-    if need_warp {
-        begin::enter_warp(app, ui.ctx());
+    if need_warp && let Err(error) = begin::enter_warp(app, ui.ctx()) {
+        app.ui.status = error;
     }
     if let Some((events, split)) = &mesh {
         warp::grid_edit(app, events, *split);

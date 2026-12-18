@@ -31,9 +31,6 @@ const OPACITY_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
 const TOLERANCE_TRAVEL: f32 = 400.0;
-/// The overlay alpha of the preview tint.
-const TINT_ALPHA: u8 = 110;
-
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
 #[derive(Default)]
@@ -124,7 +121,8 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
         let travel = if app.session.prefs().tools.disable_brush_opacity_on_hud { 0.0 } else { OPACITY_TRAVEL };
         options.level(BrushLevel::Opacity).travel(travel)
     };
-    // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
+    // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable. Opaque, as in
+    // Photoshop: a hard tip previews solid, and only the falloff fades a soft one (#14058).
     let [r, g, b] =
         crate::color_picker_ui::parse_hex(&app.session.prefs().cursors.brush_preview_color).map_or([255, 0, 0], |c| c.map(|v| (v * 255.0).round() as u8));
     // The Brush judges each movement on its own and clamps the vertical value as it goes (#17614); the other tools'
@@ -132,7 +130,7 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = options.step_by_axis(app.ui.tool == Tool::Brush);
     // The diameter keeps the fraction a zoom other than 100 % gives it (#16793: 100 + 2 x 50 / 0.52 px).
     let options = options.fractional(true);
-    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
+    options.tint(DataColor::new(egui::Color32::from_rgb(r, g, b)))
 }
 
 impl PaintResize {
