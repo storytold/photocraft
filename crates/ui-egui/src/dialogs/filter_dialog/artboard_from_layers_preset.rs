@@ -53,12 +53,10 @@ fn size_of(name: &str) -> Option<(i64, i64)> {
 pub(crate) fn reconcile(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(COMMAND)) else { return };
     let mut fields = dialog.fields().clone();
-    let before = fields.clone();
     derive(&mut fields);
     for key in ["width", "height", KEY, APPLIED] {
-        if fields.get(key) != before.get(key)
-            && let Some(value) = fields.get(key).cloned()
-        {
+        let changed = fields.get(key) != dialog.fields().get(key);
+        if changed && let Some(value) = fields.get(key).cloned() {
             dialog.set_field(key, value);
         }
     }
