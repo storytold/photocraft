@@ -172,14 +172,17 @@ fn an_imported_out_of_range_fill_keeps_its_fields_when_the_phase_changes() {
 }
 
 #[test]
-fn a_canvas_drag_needs_a_linked_editable_pattern_target() {
+fn a_canvas_drag_needs_an_editable_pattern_target() {
     let mut app = app();
     let id = app.run(cmds::CREATE, json!({"pattern": "Checkerboard"})).unwrap()["layer"].as_u64().unwrap();
     let dialog = open(&mut app).unwrap();
-    assert!(drag_target(&app).is_some());
-    // Unlinked: the pattern does not follow the pointer.
+    let linked = drag_target(&app);
+    assert!(linked.is_some());
+    // Unlinked, the pattern still follows the pointer, but a gesture started linked does not carry over.
     set(&mut app, dialog, "link", json!(false));
-    assert!(drag_target(&app).is_none());
+    let unlinked = drag_target(&app);
+    assert!(unlinked.is_some());
+    assert_ne!(unlinked, linked);
     set(&mut app, dialog, "link", json!(true));
     assert!(drag_target(&app).is_some());
     // A wrong kind (the Background) is not a Pattern Fill.

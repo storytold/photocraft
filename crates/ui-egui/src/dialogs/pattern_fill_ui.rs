@@ -183,26 +183,28 @@ fn context_ok(app: &PhotocraftApp, session: &Session) -> bool {
     target_is_active(app, session) && insertion_unchanged(app, session)
 }
 
-/// What a linked canvas drag moves: the Pattern Fill layer being edited, or the layer a new fill
+/// What a canvas drag moves: the Pattern Fill layer being edited, or the layer a new fill
 /// would be inserted above. A gesture keeps the target it started on, so a changed target (another
-/// layer, another pattern, unlinking) ends it instead of moving something else.
+/// layer, another pattern, toggling Link with Layer, which moves the phase's origin) ends it instead of
+/// moving something else.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DragTarget {
     document: DocId,
     kind: Target,
     pattern: String,
+    link: bool,
     layer: Option<LayerId>,
 }
 
-/// The target a canvas drag moves, when the open dialog is a linked Pattern Fill that can move one:
+/// The target a canvas drag moves, when the open dialog is a Pattern Fill that can move one, linked or not:
 /// the document is active, the phase is within what the engine accepts, and (for an edit) the layer
-/// still exists, is a linked Pattern Fill and is not pixel-locked, directly or through a group. A new
+/// still exists, is a Pattern Fill and is not pixel-locked, directly or through a group. A new
 /// fill may be inserted above a locked layer, as the command allows, but its insertion layer must
 /// still be the one the dialog opened on.
 pub(crate) fn drag_target(app: &PhotocraftApp) -> Option<DragTarget> {
     let session = app.pattern_fill.session.as_ref()?;
     let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
-    if !context_ok(app, session) || !options.phase.iter().all(|v| v.is_finite() && v.abs() <= MAX_PHASE) || !options.link {
+    if !context_ok(app, session) || !options.phase.iter().all(|v| v.is_finite() && v.abs() <= MAX_PHASE) {
         return None;
     }
     let st = app.session.active()?;
@@ -217,7 +219,7 @@ pub(crate) fn drag_target(app: &PhotocraftApp) -> Option<DragTarget> {
         }
         Target::Create { .. } => st.active_layer,
     };
-    Some(DragTarget { document: session.document, kind: session.target, pattern: options.pattern.clone(), layer })
+    Some(DragTarget { document: session.document, kind: session.target, pattern: options.pattern.clone(), link: options.link, layer })
 }
 
 /// A held pattern drag, kept by the canvas tool between press and release. The phase is `base` plus the
