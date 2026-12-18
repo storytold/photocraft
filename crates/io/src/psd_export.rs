@@ -59,9 +59,12 @@ pub struct PsdExportOptions {
     pub size_limit_psb: bool,
     /// Matte the merged image against white where it is translucent, as Photoshop does
     /// (`false` keeps straight colour under the alpha: for containers that store the composite
-    /// with its own alpha, such as a layered TIFF).
+    /// with its own alpha, such as a layered TIFF). Does not apply to a merged image written back
+    /// by `keep_opened_merged`.
     pub merged_matte: bool,
-    /// Compression of the merged image (32-bit float documents are always written raw).
+    /// Compression of the merged image (32-bit float documents are always written raw). Does not
+    /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
+    /// compression (raw only, for 32-bit float).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -83,6 +86,11 @@ pub struct PsdExportOptions {
     /// Write the document's ICC profile (resource 1039). Off leaves it out of the file only: the
     /// document's colours are still read through it (a CMYK document's layers and merged image).
     pub embed_icc: bool,
+    /// Write back the merged image of the PSD/PSB the document was opened from while the document
+    /// still shows what it showed then (#4089). A writer that reads the merged image as raw
+    /// planes of its own (the layered TIFF) turns this off. It takes precedence over
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    pub keep_opened_merged: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -97,6 +105,7 @@ impl Default for PsdExportOptions {
             read_linked_files: true,
             stage_on_scratch_from: None,
             embed_icc: true,
+            keep_opened_merged: true,
         }
     }
 }
@@ -625,6 +634,22 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        // PSD has no setting for it (#19136): the lines after the first reopen on the path's upper run.
+        // Only horizontal text with something after its first line break (a paragraph or a forced line break) has
+        // lines on the lower half to lose.
+        let breaks = ['\n', '\r', '\u{3}'];
+        if matches!(&t.shape, photocraft_doc::text::TextShape::Path { path, lower_half: true, .. } if path.closed)
+            && t.orientation != photocraft_doc::text::Orientation::Vertical
+            && t.text.split_once(breaks).is_some_and(|(_, rest)| rest.chars().any(|c| !c.is_whitespace() && !breaks.contains(&c)))
+        {
+            self.warnings.push(format!(
+                "layer \"{}\": path text with its lower lines on the lower half is saved as ordinary path text (PSD has no such setting)",
+                l.name
+            ));
+        }
+        if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
+            self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
+        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
@@ -764,6 +789,8 @@ impl Ex<'_> {
             // Photoshop's) reopen the layer as that kind and discard the pixels. A shape stroke
             // (`vstk`) beside a vector mask makes a shape too; without one, Photoshop keeps it on
             // pixel layers, so it stays. A vector mask (`vmsk`/`vsms`, `vogk`) stays.
+            // Left out before its blocks are built (`emit`).
+            LayerContent::Filter(_) => {}
             LayerContent::Raster(_) => {
                 let masked = l.vector_mask.is_some();
                 raw.retain(|(k, _)| !(RASTER_STALE_KEYS.contains(&k) || adjust_map::ADJUSTMENT_KEYS.contains(&k) || k == b"CgEd" || (k == b"vstk" && masked)));
@@ -1280,7 +1307,35 @@ impl Ex<'_> {
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
     /// it reports progress and returns `false` to stop early (a cancelled save, #3389).
     fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) {
+        // The layers clipped to a filter layer that was left out: saved unclipped, or they would
+        // clip to the layer beneath it.
+        let mut released = false;
         for l in layers {
+            // PSD has no filter layer: a filter there belongs to one Smart Object. The layer is
+            // left out and the save says so (#11408, docs/filter-layers.md).
+            if matches!(l.content, LayerContent::Filter(_)) {
+                self.warnings.push(format!("layer \"{}\": filter layers are not saved in PSD; it was left out", l.name));
+                // A filter layer clipped itself leaves the run it sits in as it is: released when
+                // that run's base was an omitted filter layer too.
+                if !l.clipped {
+                    released = true;
+                }
+                if !tick() {
+                    return;
+                }
+                continue;
+            }
+            let unclipped;
+            let l = if released && l.clipped {
+                self.warnings.push(format!("layer \"{}\": it was clipped to a filter layer, which is not saved in PSD; it was saved unclipped", l.name));
+                let mut free = l.clone();
+                free.clipped = false;
+                unclipped = free;
+                &unclipped
+            } else {
+                released = false;
+                l
+            };
             // Export a frame as ordinary editable groups, a vector clip and a separate border.
             // Photoshop's private native-frame metadata is deliberately not fabricated.
             let expanded;
@@ -1344,6 +1399,8 @@ impl Ex<'_> {
                     let r = self.record(l, extra, None);
                     self.records.push(r);
                 }
+                // Left out above.
+                LayerContent::Filter(_) => {}
                 LayerContent::Fill(f) => {
                     let px = self.fill_pixels(l, f);
                     let r = self.record(l, extra, Some(&px));

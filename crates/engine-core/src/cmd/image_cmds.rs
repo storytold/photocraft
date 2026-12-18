@@ -310,9 +310,10 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let (ow, oh) = (d.doc.size.width, d.doc.size.height);
     let resample = parse_resample(p.get("resample").and_then(Value::as_str).unwrap_or("bicubic"));
     // An Indexed Color document holds only its colour table's colours, and a save quantises to
-    // them: interpolation showed blends that the saved file didn't have (#6019).
+    // them: interpolation showed blends that the saved file didn't have (#6019). A Bitmap
+    // document likewise holds only black and white (#14791).
     let resample = match resample {
-        Method::Filter(_) | Method::Automatic if d.doc.mode == ColorMode::Indexed => Method::Filter(Resample::Nearest),
+        Method::Filter(_) | Method::Automatic if matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) => Method::Filter(Resample::Nearest),
         m => m,
     };
     let mut pw = p.get("width").and_then(Value::as_f64);
@@ -376,6 +377,9 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Image Size", |doc, _| {
+        // Image Size clears the active Ruler Tool line for both resampled and resolution-only
+        // changes, while keeping the measurement scale and logged rows (#16545).
+        doc.measurement.ruler = None;
         if let Some(r) = dpi {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
             crate::canvas_geom::set_resolution(doc, r as f32);
@@ -1533,7 +1537,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
-    s.edit("Bit Depth", |doc, active| {
+    // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
+    s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
         if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;

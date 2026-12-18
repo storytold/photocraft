@@ -130,6 +130,16 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
+        if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        if id == "layer.smartObjects.saveContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -435,7 +445,7 @@ impl PhotocraftApp {
                 }
                 let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
-                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                    crate::dialogs::alerts::alert(self, tl!("Quick Mask requires channels, and Bitmap documents have none."));
                 }
                 self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;
@@ -743,6 +753,10 @@ impl PhotocraftApp {
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
+        // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).
+        if self.type_layout.as_ref().is_some_and(|((doc, ..), _)| !ids.iter().any(|id| id.0 == *doc)) {
+            self.type_layout = None;
+        }
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));

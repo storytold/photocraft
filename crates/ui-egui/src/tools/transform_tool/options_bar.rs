@@ -16,7 +16,7 @@ use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
-use super::begin::{depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
+use super::begin::{apply_edit, depth_unavailable_interpolations, enter_warp, warp_refusal, warps_type};
 use super::commit::{cancel, commit};
 use super::warp::{edit_session_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
@@ -120,9 +120,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             ctx.request_repaint();
         }
-        let request = app.ui.transform.as_mut().and_then(|open| open.session.apply(edit, now));
-        if let Some(TransformRequest::NeedWarp { .. }) = request {
-            enter_warp(app, &ctx);
+        let request = apply_edit(app, edit, now);
+        if let Some(TransformRequest::NeedWarp { .. }) = request
+            && let Err(error) = enter_warp(app, &ctx)
+        {
+            app.ui.status = error;
         }
     }
     for edit in warp_out.edits {

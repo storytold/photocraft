@@ -40,6 +40,8 @@ mod gpu_picture;
 pub mod guide_select;
 #[cfg(test)]
 mod guide_snap_distance_tests;
+#[cfg(test)]
+mod guide_snap_selected_layer_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -65,6 +67,8 @@ mod rulers_corner_menu_tests;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
+#[cfg(test)]
+mod sampling_multichannel_alpha_tests;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
 pub mod snap_ui;
