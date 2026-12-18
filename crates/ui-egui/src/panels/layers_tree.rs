@@ -641,8 +641,8 @@ impl LayerTree for PhotoLayers {
                 // window edits it (#1755).
                 .filter_map(|c| {
                     let key = c.id.strip_prefix(ADJUSTMENT_PREFIX)?;
-                    let kind = AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key)?;
-                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
+                    let icon = adjustment_key_icon(key)?;
+                    Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(icon)))
                 })
                 .collect();
             adjustments.push(Entry::separator());
@@ -1212,17 +1212,33 @@ pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTar
         .collect()
 }
 
+/// The glyph of Clarity and Dehaze, which the Adjustments panel's kinds don't have yet: the catalog's contrast
+/// glyph, for the local contrast it adds (#22746).
+pub(super) const CLARITY_DEHAZE_ICON: &str = "contrast";
+
+/// The glyph of the `layer.newAdjustmentLayer.{key}` command in the footer menu: the Adjustments panel kind's, or the
+/// app's own for Clarity and Dehaze, which the panel doesn't have yet. None for RAW Develop (#1755), which the footer
+/// leaves out until the RAW Develop window edits it.
+fn adjustment_key_icon(key: &str) -> Option<IconId> {
+    match AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key) {
+        Some(kind) => Some(kind.icon()),
+        None => (key == "clarityDehaze").then(|| IconId::new(CLARITY_DEHAZE_ICON)),
+    }
+}
+
 /// The glyph `adj`'s Layers panel row shows: its Adjustments panel kind's, a camera for RAW Develop (#1755), which the
-/// Adjustments panel doesn't offer, and none (the generic glyph) for an adjustment kept as imported.
+/// Adjustments panel doesn't offer, the contrast glyph for Clarity and Dehaze, and none (the generic glyph) for an
+/// adjustment kept as imported.
 fn adjustment_icon(adj: &Adjustment) -> Option<IconId> {
     match adj {
         Adjustment::RawDevelop { .. } => Some(IconId::new("camera")),
+        Adjustment::ClarityDehaze { .. } => Some(IconId::new(CLARITY_DEHAZE_ICON)),
         _ => adjustment_kind(adj).map(AdjustmentKind::icon),
     }
 }
 
-/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop, which the
-/// Adjustments panel doesn't offer.
+/// The Adjustments panel's kind of `adj`; none for an adjustment kept as imported and for RAW Develop and Clarity and
+/// Dehaze, which the Adjustments panel doesn't offer.
 pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
     Some(match adj {
         Adjustment::BrightnessContrast { .. } => AdjustmentKind::BrightnessContrast,
@@ -1241,7 +1257,7 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
         Adjustment::Threshold { .. } => AdjustmentKind::Threshold,
         Adjustment::GradientMap { .. } => AdjustmentKind::GradientMap,
         Adjustment::SelectiveColor { .. } => AdjustmentKind::SelectiveColor,
-        Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
+        Adjustment::ClarityDehaze { .. } | Adjustment::RawDevelop { .. } | Adjustment::Unsupported { .. } => return None,
     })
 }
 

@@ -16,6 +16,8 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "clarity_dehaze_ui_tests.rs"]
+mod clarity_dehaze_ui_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 #[path = "levels_auto_history_tests.rs"]
@@ -25,7 +27,7 @@ mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
 mod vibrance_white_balance_ui_tests;
 
-const ALL_KINDS: [&str; 16] = [
+const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -42,10 +44,11 @@ const ALL_KINDS: [&str; 16] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "clarityDehaze",
 ];
 
 /// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
-const SLIDER_KINDS: [&str; 11] = [
+const SLIDER_KINDS: [&str; 12] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -57,6 +60,7 @@ const SLIDER_KINDS: [&str; 11] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "clarityDehaze",
 ];
 
 fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
@@ -163,6 +167,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
         "gradientMap" => json!({"reverse": true}),
         "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
         "colorLookup" => json!({"lut": "warm"}),
+        "clarityDehaze" => json!({"clarity": 40, "dehaze": 20}),
         other => panic!("unhandled adjustment kind: {other}"),
     })
 }

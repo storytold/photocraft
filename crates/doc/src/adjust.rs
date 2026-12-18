@@ -374,6 +374,15 @@ pub enum Adjustment {
         relative: bool,
         adjustments: [[f32; 4]; 9],
     },
+    /// Clarity and Dehaze (#22746), each -100..=100 (0 = none). Clarity raises (or, negative,
+    /// lowers) local contrast in the midtones; Dehaze removes (or, negative, adds) haze. Unlike
+    /// the other kinds a pixel's result reads other pixels: Clarity its neighbours, so the
+    /// compositor renders a margin around every tile, and Dehaze the whole image's brightest
+    /// colour (`photocraft_compose::adjust::spatial_reach`).
+    ClarityDehaze {
+        clarity: f32,
+        dehaze: f32,
+    },
     /// RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, applied to
     /// the composite below and editable later. Boxed: the settings are far larger than any other
     /// adjustment's.
@@ -411,8 +420,18 @@ impl Adjustment {
             Adjustment::Threshold { .. } => "Threshold",
             Adjustment::GradientMap { .. } => "Gradient Map",
             Adjustment::SelectiveColor { .. } => "Selective Color",
+            Adjustment::ClarityDehaze { .. } => "Clarity and Dehaze",
             Adjustment::RawDevelop { .. } => "RAW Develop",
             Adjustment::Unsupported { .. } => "Adjustment",
+        }
+    }
+
+    /// The name a new layer of this kind gets (before its number): the layer label, except that the
+    /// reference application names a Clarity and Dehaze layer "Clarity and dehaze 1".
+    pub fn layer_name(&self) -> &str {
+        match self {
+            Adjustment::ClarityDehaze { .. } => "Clarity and dehaze",
+            _ => self.layer_label(),
         }
     }
 
