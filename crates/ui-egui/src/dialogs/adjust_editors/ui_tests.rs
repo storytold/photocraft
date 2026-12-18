@@ -1011,7 +1011,7 @@ fn levels_handles_in_properties_follow_a_drag() {
 /// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.
 #[test]
 fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
-    let mut h = app_harness("invert", "rgb", 8);
+    let h = app_harness("invert", "rgb", 8);
     assert!(label_rect(&h, "Invert").is_some(), "Invert adjustment header remains visible");
     assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).count(), 1);
     assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).count(), 1);
