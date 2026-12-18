@@ -143,6 +143,10 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     if matches!(adj, Adjustment::HueSaturation { .. }) {
         params["colorizeValues"] = Value::Null;
     }
+    // Photo Filter's Reset leaves Preserve Luminosity as the layer has it, as the reference application does (#25850).
+    if let Adjustment::PhotoFilter { preserve_luminosity, .. } = adj {
+        params["preserveLuminosity"] = json!(*preserve_luminosity);
+    }
     // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
     // layer has to go back to point curves too, as in `commit`.
     if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
@@ -412,3 +416,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record
         },
     }
 }
+
+#[cfg(test)]
+#[path = "photo_filter_layer_reset_tests.rs"]
+mod photo_filter_layer_reset_tests;
