@@ -938,7 +938,7 @@ impl Default for FileHandling {
             pdf_last_page: 0,
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
-            maximize_psd_compatibility: Ask::Always,
+            maximize_psd_compatibility: Ask::Ask,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -2689,6 +2689,10 @@ impl Session {
 #[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]
 mod artboard_guides_prefs_tests;
+
+#[cfg(test)]
+#[path = "prefs/maximize_default_tests.rs"]
+mod maximize_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
