@@ -180,9 +180,10 @@ fn droplet_output_row() -> Param {
     .enabled_when("destination", "folder")
 }
 
-/// A chosen folder as the dialog shows it: its path with a trailing path separator.
+/// A chosen folder as the dialog shows it: its path with a trailing path separator. `\` counts as one
+/// only where the platform says so (Windows); elsewhere it is a file name character.
 pub(crate) fn folder_label(path: &str) -> String {
-    if path.ends_with(['/', '\\']) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
+    if path.chars().next_back().is_some_and(std::path::is_separator) { path.to_owned() } else { format!("{path}{}", std::path::MAIN_SEPARATOR) }
 }
 
 /// Create Droplet's Choose…: the folder picker titled as the reference titles it; the chosen folder becomes `output`.

@@ -178,3 +178,17 @@ fn ok_without_a_chosen_folder_keeps_the_default_output() {
     assert!(h.query_all_by_label_contains("You must choose a destination folder.").count() > 0);
     assert!(!path.exists(), "nothing is written");
 }
+
+/// The label ends in a separator by the platform's rule: `\` is a separator on Windows only, so on
+/// other platforms a path ending in `\` still gets `/` added.
+#[test]
+fn folder_label_uses_the_platform_separator_rule() {
+    use crate::dialogs::file_forms::folder_label;
+    assert_eq!(folder_label("out/dir/"), "out/dir/");
+    assert_eq!(folder_label("out/dir"), format!("out/dir{MAIN_SEPARATOR}"));
+    if cfg!(windows) {
+        assert_eq!(folder_label(r"C:\out\dir\"), r"C:\out\dir\");
+    } else {
+        assert_eq!(folder_label("/tmp/output\\"), "/tmp/output\\/", "`\\` is a file name character here");
+    }
+}
