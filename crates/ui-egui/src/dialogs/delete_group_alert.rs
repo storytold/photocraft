@@ -5,7 +5,8 @@
 //! The prompt is a `StandardPrompt` on the dialog host and the held delete travels in its tag:
 //! `ui.dialog.confirm` deletes the group and its contents, `ui.dialog.set` with
 //! `"choice": "alternate"` then `ui.dialog.confirm` deletes only the group, and `ui.dialog.cancel`
-//! deletes nothing. Scripted `layer.delete` never asks; its `groupOnly` param picks Group Only.
+//! deletes nothing. Scripted `layer.delete` never asks, whether it comes as injected input or as the
+//! control channel's `engine.execute`; its `groupOnly` param picks Group Only.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{LayerContent, LayerId};
@@ -41,9 +42,10 @@ fn target_group(app: &PhotocraftApp, params: &Value) -> Option<(LayerId, String)
 }
 
 /// Opens the alert when a person deletes one group that has layers in it; `None` lets the delete
-/// run (or the next question ask) as before.
+/// run (or the next question ask) as before. `engine.execute` is a script, not a person: it would
+/// get the question's id as its result and every later command refused behind the open question.
 pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<Result<Value, String>> {
-    if app.automation_input || command != COMMAND || params.get("groupOnly").is_some() {
+    if app.automation_input || app.programmatic_playback || command != COMMAND || params.get("groupOnly").is_some() {
         return None;
     }
     let (group, name) = target_group(app, params)?;

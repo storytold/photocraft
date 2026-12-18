@@ -1,4 +1,6 @@
 use super::customize::{keyboard_shortcuts, menus};
+use super::files::{file_target, writable};
+use super::toolbar_presets;
 use super::validate::{GRIDLINE_EVERY, SECTIONS, check_gridline_range, get_path, keyed};
 use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization, Value, json};
 use crate::color_cmds::ColorExt;
@@ -23,6 +25,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
@@ -36,6 +39,8 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
+    "edit.menus.switchSet",
+    "layer.smartObjects.convertToLayers.retainTransforms",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -146,7 +151,15 @@ fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, g
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
 fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p.get("path").or_else(|| p.get("section")).and_then(Value::as_str);
+    let path = p.get("path");
+    let section = p.get("section");
+    if [path, section].into_iter().flatten().any(|value| !value.is_null() && !value.is_string()) {
+        return Err(bad("prefs.reset", "`path` or `section` must be a string"));
+    }
+    let path = path.and_then(Value::as_str).or_else(|| section.and_then(Value::as_str));
+    if path == Some("") {
+        return Err(bad("prefs.reset", "the selected preference path must not be empty"));
+    }
     if !path.is_some_and(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         let mut candidate = s.prefs().clone();
         candidate.reset(path).map_err(|e| bad("prefs.reset", e))?;
@@ -221,9 +234,44 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the four Show flags. Returns the resulting layout and
-/// the flags in force.
+/// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
+/// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
+/// flags, where they aren't given too, and its tool letters, taken with no conflict check);
+/// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
+/// one. A `hidden` list given with lists or a preset moves its tools to Extra Tools after them.
+/// A preset that can't be read or written changes nothing; `apply: false` keeps no setting.
+/// Returns the resulting layout and the flags in force.
 fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "edit.toolbar";
+    let preset = match p.get("loadPreset").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v @ Value::Object(_)) => {
+            let (bytes, _) = crate::preset_import_cmds::file_bytes_limited(v, cmd, ".tbr file", toolbar_presets::MAX_BYTES)?;
+            Some(toolbar_presets::read(&bytes).map_err(|e| bad(cmd, e))?)
+        }
+        Some(_) => return Err(bad(cmd, "`loadPreset` is {\"path\": …} or {\"data\": base64}")),
+    };
+    let save = file_target(cmd, p.get("savePreset"))?;
+    // Tool letters taken as a preset's are (`""`: none): the Customize Toolbar dialog saves the
+    // letters it shows this way.
+    let letters = match p.get("letters").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::Object(given)) => Some(
+            given
+                .iter()
+                .map(|(name, letter)| {
+                    let tool = ToolbarCustomization::tool_name(name).ok_or_else(|| bad(cmd, format!("`letters`: `{name}` is not a tool")))?;
+                    let letter = match letter.as_str() {
+                        Some("") => None,
+                        Some(text) => Some(toolbar_presets::letter(text).ok_or_else(|| bad(cmd, format!("`letters`: `{text}` is not a letter A-Z")))?),
+                        None => return Err(bad(cmd, format!("`letters`: the letter of `{name}` is a string"))),
+                    };
+                    Ok((tool, letter))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        Some(_) => return Err(bad(cmd, "`letters` maps tool names to a letter, or \"\" for none")),
+    };
     let ids = |k: &str| -> Option<Vec<String>> { p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
     // A list of groups; a bare name is a group of one.
     let groups = |k: &str| -> Result<Option<Vec<Vec<String>>>> {
@@ -236,13 +284,30 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         };
         list.iter().map(group).collect::<Result<Vec<Vec<String>>>>().map(Some)
     };
-    let (toolbar, extras) = (groups("toolbar")?, groups("extras")?);
-    s.edit_prefs(|pr| {
+    let (given_toolbar, given_extras) = (groups("toolbar")?, groups("extras")?);
+    // Tools a given extras list names leave any toolbar that wasn't given too, the preset's or the
+    // current one; a given toolbar keeps them, as a tool listed twice keeps its toolbar place.
+    let named: Vec<String> = given_extras.iter().flatten().flatten().filter_map(|n| ToolbarCustomization::tool_name(n)).collect();
+    let without_named = |groups: &[Vec<String>]| -> Vec<Vec<String>> {
+        groups.iter().map(|g| g.iter().filter(|t| ToolbarCustomization::tool_name(t).is_none_or(|t| !named.contains(&t))).cloned().collect()).collect()
+    };
+    let toolbar = given_toolbar.or_else(|| preset.as_ref().map(|preset| without_named(&preset.toolbar)));
+    let extras = given_extras.or_else(|| preset.as_ref().map(|preset| preset.extras.clone()));
+    let mut next = s.prefs().clone();
+    {
+        let pr = &mut next;
         if p.get("reset").and_then(Value::as_bool) == Some(true) {
             pr.toolbar = ToolbarCustomization::default();
         }
         if let Some(h) = ids("hidden") {
             pr.toolbar.hidden = h;
+        }
+        // A preset's Show flags come first, so the ones given here still win.
+        if let Some(preset) = &preset {
+            pr.toolbar.show_more = preset.show_more;
+            pr.toolbar.show_colors = preset.show_colors;
+            pr.toolbar.show_quick_mask = preset.show_quick_mask;
+            pr.toolbar.show_screen_mode = preset.show_screen_mode;
         }
         // The four Show flags (#14622): each one given is stored as given, after `reset` has put
         // every one back on.
@@ -258,28 +323,58 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if toolbar.is_some() || extras.is_some() {
             let current = pr.toolbar.layout();
-            // Tools a new extras list names leave the current toolbar for it.
-            let named: Vec<String> = extras.iter().flatten().flatten().filter_map(|n| ToolbarCustomization::tool_name(n)).collect();
-            let toolbar =
-                toolbar.clone().unwrap_or_else(|| current.toolbar.iter().map(|g| g.iter().filter(|t| !named.contains(t)).cloned().collect()).collect());
+            let toolbar = toolbar.clone().unwrap_or_else(|| without_named(&current.toolbar));
             let extras = extras.clone().unwrap_or(current.extras);
-            // The new layout holds the hidden tools now; keep it as it was given.
-            let layout = ToolbarCustomization { toolbar: Some(toolbar), extras: Some(extras), ..Default::default() }.layout();
+            // The new layout holds the hidden tools now: a `hidden` list given too moves its tools
+            // to the extras, after the lists (and a preset's) are taken; without one the layout is
+            // kept as it was given.
+            let hidden = ids("hidden").unwrap_or_default();
+            let layout = ToolbarCustomization { toolbar: Some(toolbar), extras: Some(extras), hidden, ..Default::default() }.layout();
             pr.toolbar.hidden.clear();
             pr.toolbar.toolbar = Some(layout.toolbar);
             pr.toolbar.extras = Some(layout.extras);
         }
-    });
-    let custom = s.prefs().toolbar.clone();
+        if let Some(preset) = &preset {
+            toolbar_presets::apply_letters(pr, &preset.letters);
+        }
+        if let Some(letters) = &letters {
+            toolbar_presets::apply_letters(pr, letters);
+        }
+    }
+    let custom = &next.toolbar;
     let layout = custom.layout();
-    Ok(json!({
+    let mut out = json!({
         "toolbar": layout.toolbar,
         "extras": layout.extras,
         "showMore": custom.show_more,
         "showColors": custom.show_colors,
         "showQuickMask": custom.show_quick_mask,
         "showScreenMode": custom.show_screen_mode,
-    }))
+    });
+    // Written before the change is kept, so a target that can't be written changes nothing.
+    if let Some(target) = save {
+        let bytes = toolbar_presets::write(&next).map_err(|e| bad(cmd, e))?;
+        match target {
+            None => out["preset"] = json!(photocraft_paint::tile::b64_encode(&bytes)),
+            Some(path) => {
+                writable(&path).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                toolbar_presets::write_file(&path, &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                out["presetPath"] = json!(path);
+            }
+        }
+    }
+    // The letters the call set (a preset's, then the given ones), as they are now: a caller showing
+    // the result leaves every other tool's letter alone.
+    let set: Vec<&str> = preset.iter().flat_map(|p| &p.letters).chain(letters.iter().flatten()).map(|(tool, _)| tool.as_str()).collect();
+    if preset.is_some() || letters.is_some() {
+        out["letters"] = toolbar_presets::letters(&next, &set);
+    }
+    // `apply: false` previews: the reply (and a preset written) say what the call would leave, and
+    // nothing is kept. The Customize Toolbar dialog shows a loaded preset this way until Done.
+    if p.get("apply").and_then(Value::as_bool) != Some(false) {
+        s.edit_prefs(|pr| *pr = next);
+    }
+    Ok(out)
 }
 
 macro_rules! spec {
@@ -322,7 +417,15 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_set,
             false
         ),
-        spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        spec!(
+            "prefs.reset",
+            "Reset Preferences",
+            [],
+            None,
+            r##"{"path":str? (section or dotted key),"section":str? (same selector, used when path is omitted or null)}. Reset everything when both selectors are omitted or null."##,
+            prefs_reset,
+            false
+        ),
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
@@ -337,6 +440,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.general", "General…", Some("Cmd+K")),
         section!("edit.preferences.interface", "Interface…"),
         section!("edit.preferences.workspace", "Workspace…"),
+        section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
         section!("edit.preferences.historyLog", "History Log…"),
         section!("edit.preferences.fileHandling", "File Handling…"),
@@ -357,7 +461,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Keyboard Shortcuts…",
             ["Edit"],
             Some("Cmd+Alt+Shift+K"),
-            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
+            r##"{"set":{"<command id>|tools.temporary.hand|zoomIn|zoomOut":"Cmd+Shift+X"|""(remove)|null(default)}?,"alternates":{"<command id>":["F3",…]|[](none)|null(default)}?,"reset":true|["<id>",…]?,"removeConflicts":bool=true,"allowUnknown":bool=false (bind ids that are not registered commands, such as actions.play:<name>),"checkMenuKeys":bool=true (false skips the rule that a menu command's key in `set`, `alternates` or `sets` holds Ctrl/Cmd or an F-key, and that a tool's key is a letter A-Z; the Keyboard Shortcuts dialog checks each key as it is typed and sends false with its OK, so keys from an imported .kys keep their handling),"applyToAll":bool=false (Apply to All Commands: a key a tool gets in `set` also goes to the same tool inside every workspace, Select and Mask and Content-Aware Fill, taken from the workspace's other keys; the reply's changedInUse names those, as "Taskspaces > <workspace> > <command>"),"filter":str?,"list":bool=false,"importKys":"<.kys XML>"|{"path":".kys"}?,"useSet":"<name>"|""(defaults)?,"saveSet":"<name>"?,"deleteSet":"<name>"?,"sets":{"<name>":{"shortcuts":{…},"alternateShortcuts":{…}}}?,"activeSet":"<name>"|""?,"exportKys":true|{"path":".kys"}?,"summarize":true|{"mac":bool,"path":".html"}?} (with a path the file is written and the reply has kysPath/htmlPath instead of kys/html)"##,
             keyboard_shortcuts,
             true
         ),
@@ -366,7 +470,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Menus…",
             ["Edit"],
             Some("Cmd+Alt+Shift+M"),
-            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"red|orange|yellow|green|blue|violet|gray|none"}?,"reset":bool=false}"##,
+            r##"{"hide":["<id>",…]?,"show":["<id>",…]?,"color":{"<id>":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"}? (a colour other than none only for an id the menus list),"reset":bool=false,"useSet":"<name>"|""(the built-in set)? (loads it before the other changes),"saveSet":"<name>"? (saves the menus as they end up and uses it; New is a saveSet under a fresh name),"deleteSet":"<name>"?,"sets":{"<name>":{"hidden":[…],"colors":{…}}}? (replaces every saved set, as the dialog's OK does),"activeSet":"<name>"|""?} → the menus as they now are, plus sets, activeSet, defaultsName and modified (the menus differ from the set in use: the dialog marks it "(modified)"). <id>: a command id, a submenu id ("Edit > Paste Special") or a panel menu item id ("panel:<panel>/<command key>", "panel:info/info.colorSamplers")"##,
             menus,
             true
         ),
@@ -385,7 +489,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false}"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),

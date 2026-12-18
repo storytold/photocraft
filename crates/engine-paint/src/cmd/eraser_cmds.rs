@@ -18,7 +18,7 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::Stroke;
 use photocraft_paint::bg_erase::{BgEraseSettings, apply_background_eraser, background_eraser_effect, background_eraser_stroke};
-use photocraft_paint::replace::{Limits, Sampling};
+use photocraft_paint::replace::{Limits, Sampling, ToleranceControl};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -167,13 +167,28 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's Spread distance is measured for 8-bit RGB (#11995), 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::F32)) || cmyk8 {
+    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
+    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
+    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+        sel::ColorDistance::HalvedPairs
+    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
     };
-    let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
+    let lab_stored = !sample_all
+        && mode == ColorMode::Lab
+        && depth == SampleType::U8
+        && s.active().and_then(|d| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.format().mode == ColorMode::Lab);
+    // #20165: 32-bit Grayscale keeps its linear levels but no longer clamps values above 1.0. Sample
+    // All Layers there was not measured and keeps the 8-bit composite.
+    let gray32 = !sample_all && mode == ColorMode::Grayscale && depth == SampleType::F32;
+    let region = if gray32 {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        sel::wand_region_levels_by(&sel::float_gray_levels_image(surf, area), area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
         let (area, img) = if sample_all {
             let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -187,6 +202,18 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             (area, sel::float_rgb_levels_image(surf, area))
         };
         sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else if lab_stored {
+        // #18067/#23972: the active-layer Lab case compares stored levels with the reference's
+        // halved-pair distance (every channel within T and every halved pair within ⌊T/2⌋), not
+        // Spread: opposite changes do not add up the way spread counts them.
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        let data = sel::stored_levels_planes(surf, area);
+        let pixels = sel::WandPixels { area, data: &data, channels: surf.channels(), alpha: surf.format().alpha.then_some(3) };
+        let mut matcher = sel::WandMatch::new(tolerance, contiguous, anti_alias, sel::WandBound::AtMost);
+        matcher.distance = sel::ColorDistance::HalvedPairs;
+        sel::wand_region_on(&pixels, (x, y), &matcher)
     } else {
         let (area, img) = if sample_all {
             crate::selection_cmds::sample_rgba8(s, true)?
@@ -201,9 +228,21 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
             (area, img)
         };
-        sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+        let rgb8 = mode == ColorMode::Rgb && depth == SampleType::U8;
+        let mut region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias && !rgb8, None, distance);
+        if anti_alias
+            && rgb8
+            && let Some(ref mut region) = region
+        {
+            photocraft_algo::erase::apply_anti_alias_fringe(&img, area, (x, y), tolerance, region);
+        }
+        region
     };
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
+    // A region wholly outside the selection erases nothing and records no history step (#11997).
+    if s.active().and_then(|d| d.doc.selection.as_ref()).is_some_and(|m| !photocraft_algo::erase::region_selected(&region, m)) {
+        return Ok(damage(s, Rect::EMPTY, false));
+    }
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
     let dmg = s.edit("Magic Eraser", |doc, _| {
@@ -264,7 +303,8 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
     match (&layer.content, target) {
         (LayerContent::Raster(_), Target::Mask) => {
             if layer.mask.is_none() {
-                Some(MISSING_LAYER_MASK)
+                // A 32-bit document is refused for its depth first, as the live stroke does (#11912).
+                measured_depth.then_some(MISSING_LAYER_MASK)
             } else {
                 (measured_depth && matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)).then_some(CHANNEL_TARGET_REFUSED)
             }
@@ -284,8 +324,35 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
 
 /// The stroke, settings, layer and colour-channel target of a `paint.backgroundEraser` (shared by
 /// the command and its live preview), after the same checks.
+/// The reference's alert for a Background Eraser stroke in a 32-bit document (#11912), measured: one alert with OK.
+pub const BACKGROUND_ERASER_32BIT_ERROR: &str =
+    "Could not use the background eraser because it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).";
+/// Its alert in a Bitmap document (#11912).
+pub const BACKGROUND_ERASER_BITMAP_ERROR: &str =
+    "Could not use the background eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+/// The command's refusal in an Indexed Color document (#11912). The reference shows no alert there: the cursor is a
+/// "no" sign and a press does nothing, so this text is only the command's answer.
+pub const BACKGROUND_ERASER_INDEXED_ERROR: &str = "the background eraser does not work with Indexed Color images";
+
+/// Why the Background Eraser can't work in `doc` (#11912): a 32-bit or Bitmap document (an alert each), or Indexed
+/// Color (no alert). 8- and 16-bit RGB, Grayscale, CMYK and Lab erase; Duotone and Multichannel aren't measured and
+/// keep erasing.
+pub fn background_eraser_refusal(doc: &Document) -> Option<&'static str> {
+    match doc.mode {
+        ColorMode::Indexed => Some(BACKGROUND_ERASER_INDEXED_ERROR),
+        ColorMode::Bitmap => Some(BACKGROUND_ERASER_BITMAP_ERROR),
+        // Only the measured modes: a 32-bit Duotone or Multichannel document isn't, and keeps erasing (CodeRabbit on #16273).
+        ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab if doc.depth == SampleType::F32 => Some(BACKGROUND_ERASER_32BIT_ERROR),
+        _ => None,
+    }
+}
+
 fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSettings, LayerId, Option<crate::color_channels::ColorChannels>)> {
     const CMD: &str = "paint.backgroundEraser";
+    // Refused before anything is read or sampled, so the live stroke never draws either (#11912).
+    if let Some(why) = s.active().and_then(|d| background_eraser_refusal(&d.doc)) {
+        return Err(EngineError::Other(why.into()));
+    }
     let pts = crate::brush_cmds::parse_points(p, CMD)?;
     if pts.iter().any(|q| !q.x.is_finite() || !q.y.is_finite() || q.x.abs() > 1e7 || q.y.abs() > 1e7) {
         return Err(bad(CMD, "`points` must be finite canvas coordinates"));
@@ -297,6 +364,7 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         sampling: enum_param(p, CMD, "sampling", Sampling::Continuous, "continuous|once|backgroundSwatch")?,
         limits: enum_param(p, CMD, "limits", Limits::Contiguous, "discontiguous|contiguous|findEdges")?,
         tolerance: number(p, CMD, "tolerance", 50.0, 1.0..=100.0)? as f32 / 100.0,
+        tolerance_control: enum_param(p, CMD, "toleranceControl", ToleranceControl::Off, "off|penPressure|stylusWheel")?,
         protect_foreground: flag(p, "protectForegroundColor", false),
         foreground: s.tools.foreground,
         background: s.tools.background,
@@ -320,7 +388,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     if d.doc.mode == ColorMode::Rgb && colors.is_some_and(|c| c.len() < d.doc.mode.color_channels()) {
         return Err(EngineError::Other(CHANNEL_TARGET_REFUSED.into()));
     }
-    Ok((Stroke { brush, points: pts }, bs, id, colors))
+    let stroke = Stroke { brush, points: pts };
+    // The working copy is dense over the stroke's bounds (#8666).
+    crate::retouch_cmds::reject_huge_stroke(CMD, &stroke)?;
+    // `apply_dab_stroke` reads the full rendered dab rectangle, which the point estimate undercounts.
+    crate::retouch_cmds::reject_huge_extent(CMD, &stroke, 0, crate::retouch_cmds::MAX_STROKE_PIXELS)?;
+    Ok((stroke, bs, id, colors))
 }
 
 /// `paint.backgroundEraser`: a stroke erasing colours similar to the sampled one.
@@ -343,7 +416,7 @@ fn background_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         let surf = l.surface_mut().ok_or_else(|| bad(CMD, "not a pixel layer"))?;
         if let Some(colors) = colors {
             let effect = selected_background_effect(surf, &bs, colors, bg);
-            photocraft_paint::retouch::apply_dab_stroke(surf, &background_eraser_stroke(&stroke), selection.as_ref(), false, 0, effect)
+            photocraft_paint::retouch::apply_background_eraser_dab_stroke(surf, &background_eraser_stroke(&stroke), selection.as_ref(), bs.limits, effect)
                 .map_err(|e| bad(CMD, e.to_string()))
         } else {
             apply_background_eraser(surf, &stroke, &bs, selection.as_ref()).map_err(|e| bad(CMD, e.to_string()))
@@ -415,17 +488,20 @@ pub fn live_background_eraser(s: &Session, p: &Value) -> Result<crate::retouch_c
     // lock is off.
     let points = std::mem::take(&mut stroke.points);
     if let Some(colors) = colors {
-        let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target":colors.params()}), stroke, Some(id), 0, |pre| {
-            selected_background_effect(pre, &bs, colors, bg)
-        })?
-        .unlocked();
+        let mut live =
+            crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"target": colors.params(), "limits": bs.limits}), stroke, Some(id), 0, |pre| {
+                selected_background_effect(pre, &bs, colors, bg)
+            })?
+            .unlocked();
         live.push(&points)?;
         return live.with_tail_preview();
     }
-    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({}), stroke, Some(id), 0, |pre| match background_eraser_effect(pre, &bs) {
-        Some(effect) => Box::new(effect),
-        // No alpha: the commit erases nothing either.
-        None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+    let mut live = crate::retouch_cmds::LiveDab::with_effect_on(doc, CMD, &json!({"limits": bs.limits}), stroke, Some(id), 0, |pre| {
+        match background_eraser_effect(pre, &bs) {
+            Some(effect) => Box::new(effect),
+            // No alpha: the commit erases nothing either.
+            None => Box::new(|_: &mut photocraft_paint::retouch::Region, _: &photocraft_paint::retouch::Footprint| {}),
+        }
     })?
     .unlocked();
     live.push(&points)?;
@@ -450,7 +526,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Background Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
+            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"toleranceControl":"off|penPressure|stylusWheel"="off","protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
             enabled: background_eraser_enabled,
             run: background_eraser,
             journal: true,
@@ -459,11 +535,17 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod magic_eraser_anti_alias_tests;
+#[cfg(test)]
 mod magic_eraser_cmyk_levels_tests;
 #[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
 mod magic_eraser_float_levels_tests;
+#[cfg(test)]
+mod magic_eraser_halved_rule_tests;
+#[cfg(test)]
+mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
@@ -485,3 +567,7 @@ mod two_channel_target_tests;
 #[cfg(test)]
 #[path = "background_eraser_mask_alpha_target_tests.rs"]
 mod mask_alpha_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_mode_refusal_tests.rs"]
+mod background_eraser_mode_refusal_tests;

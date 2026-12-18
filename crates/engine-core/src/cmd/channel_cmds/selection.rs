@@ -158,6 +158,10 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
     if p.get("channel").is_none() {
         return Err(bad(cmd, "missing `channel`"));
     }
+    // Loading "the target" has no single channel to load while every ink is targeted (#19850).
+    if p.get("channel").and_then(Value::as_str) == Some("targeted") || p.get("channel") == Some(&json!({"targeted": true})) {
+        s.documents()[doc_index(s, p, "document")?].channel_view.refuse_all_inks(cmd)?;
+    }
     // `"targeted"`: the Channels panel's target, as a Photoshop action's "load the target
     // channel" step records it.
     let mut targeted = p.clone();
@@ -260,7 +264,7 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Res
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
-pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Quick Mask requires channels, and Bitmap documents have none.";
 
 /// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
 pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
@@ -350,6 +354,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let v = &mut st.channel_view;
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
+            v.all_inks_before_quick_mask = ink && v.all_inks;
+            v.all_inks = false;
             changed = ink;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
@@ -364,7 +370,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // selected"; the reply says so for the UI's warning (#17492).
         let before = super::view_before_step(s);
         // Taken before the edit: `fix_view` drops it once Quick Mask is off.
-        let ink = s.active_mut().and_then(|st| st.channel_view.before_quick_mask.take());
+        let (ink, every_ink) = s
+            .active_mut()
+            .map_or((None, false), |st| (st.channel_view.before_quick_mask.take(), std::mem::take(&mut st.channel_view.all_inks_before_quick_mask)));
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
@@ -374,16 +382,25 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e) => {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
+                    st.channel_view.all_inks_before_quick_mask = every_ink;
                 }
                 return Err(e);
             }
         };
+        // A mode change out of Multichannel drops the inks; the stale index would name an
+        // unrelated alpha channel (#20747).
+        // The exit consumed the saved ink, so its view is kept for undo even when the ink is gone.
         if let Some(ink) = ink
             && let Some(st) = s.active_mut()
-            && st.channel_view.target == ChannelTarget::Composite
         {
-            st.channel_view.target = ink;
-            super::fix_view(st);
+            if st.channel_view.target == ChannelTarget::Composite
+                && st.doc.mode == ColorMode::Multichannel
+                && matches!(ink, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
+            {
+                st.channel_view.target = ink;
+                st.channel_view.all_inks = every_ink;
+                super::fix_view(st);
+            }
             super::keep_view_for_undo_and_redo(s, before);
         }
         if no_pixels {
