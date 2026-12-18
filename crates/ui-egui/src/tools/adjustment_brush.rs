@@ -21,14 +21,28 @@ use super::option_cells;
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
 
-/// The kind a stroke paints: the dropdown's entry, or the first offered one when the document's
-/// colour mode or bit depth greys it.
+fn stored_kind(app: &PhotocraftApp) -> &'static str {
+    ab::entry_of(&app.ui.tool_options.adjustment_brush_kind).map_or(ab::DEFAULT_KIND, |entry| entry.kind)
+}
+
+/// The first offered entry is still used for the task bar and the legacy fallback cases.
 pub fn kind(app: &PhotocraftApp) -> &'static str {
-    let stored = ab::entry_of(&app.ui.tool_options.adjustment_brush_kind).map_or(ab::DEFAULT_KIND, |e| e.kind);
+    let stored = stored_kind(app);
     match app.session.active() {
         Some(st) => ab::offered_kind(stored, st.doc.mode, st.doc.depth),
         None => stored,
     }
+}
+
+/// These measured mode changes keep the chosen entry visible but refuse to paint with it (#25443).
+fn unavailable_kind(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_doc::{ColorMode, SampleType};
+
+    let st = app.session.active()?;
+    let (mode, depth) = (st.doc.mode, st.doc.depth);
+    let stored = stored_kind(app);
+    let measured = matches!((stored, mode, depth), ("colorVibrance" | "grain", ColorMode::Grayscale, _) | ("colorVibrance", ColorMode::Rgb, SampleType::F32));
+    (measured && !ab::enabled_in(stored, mode, depth)).then_some(stored)
 }
 
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
@@ -153,6 +167,10 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         return false;
     }
     follow_active_layer(app);
+    if unavailable_kind(app).is_some() {
+        crate::dialogs::alerts::alert(app, tl!("The selected adjustment is unavailable in this image mode."));
+        return true;
+    }
     let choose = app.ui.tool_options.adjustment_brush_choose_object;
     let mut p = json!({
         "kind": kind(app),
@@ -220,10 +238,10 @@ fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleTy
 
 /// The Adjustment dropdown named `name`, over the tool's kind: the options bar's and the task bar's.
 /// Choosing an entry is no history state; a greyed entry can't be picked.
-fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str) {
+fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str, selected: &'static str) {
     let (mode, depth) = app.session.active().map_or((photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8), |st| (st.doc.mode, st.doc.depth));
     let entries = kind_entries(mode, depth);
-    let picked = Select::new(name.to_owned(), Bind::given(kind(app)), &entries).show(ui).events.committed().copied();
+    let picked = Select::new(name.to_owned(), Bind::given(selected), &entries).show(ui).events.committed().copied();
     if let Some(k) = picked.filter(|k| ab::enabled_in(k, mode, depth)) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
@@ -275,7 +293,8 @@ pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) ->
 
 fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     follow_active_layer(app);
-    kind_select(ui, app, tl!("Adjustment"));
+    let selected = kind(app);
+    kind_select(ui, app, tl!("Adjustment"), selected);
     // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
     ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
         .icon(IconId::new("square-dashed-mouse-pointer"))
@@ -301,7 +320,8 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         return false;
     }
     follow_active_layer(app);
-    kind_select(ui, app, tl!("Adjustment:"));
+    let selected = unavailable_kind(app).unwrap_or_else(|| kind(app));
+    kind_select(ui, app, tl!("Adjustment:"), selected);
     let modes = [
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
@@ -409,3 +429,7 @@ mod adjustment_brush_choose_rect_tests;
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]
 mod adjustment_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_greyed_entry_tests.rs"]
+mod adjustment_brush_greyed_entry_tests;

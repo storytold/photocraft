@@ -30,8 +30,30 @@ impl craft::ui::contract::DropTarget<craft::ui::contract::OsFiles> for LayersFil
     }
 }
 
-/// Draw the active document's Layers panel and record where it is for files dropped on it.
+/// In Quick Mask the active layer's row takes the Quick Mask overlay colour at the overlay's opacity over its
+/// selection fill, also with a layer mask on that layer (#17796). Several selected layers were not measured: their rows
+/// keep the plain selection fill, as out of Quick Mask.
+pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<craft::ui::style::DataColor> {
+    let mask = st.doc.quick_mask.as_ref()?;
+    if st.selected_layers().len() > 1 {
+        return None;
+    }
+    let [r, g, b, _] = mask.color.to_rgba8();
+    let alpha = (mask.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
+}
+
+/// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
+/// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
+/// the two fields. Files dropped from the OS onto the panel are placed beside its rows.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let keys = |set: &mut craft::ui::runtime::env::Overrides| {
+        set.values.set(craft::ui::text::NumberKeys::Bar);
+    };
+    with_env(ui, keys, |ui| layers_body(app, ui));
+}
+
+fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
@@ -47,6 +69,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
     let Some(st) = app.session.active_tracked() else {
+        app.drop_layers = None;
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
         with_env(
@@ -56,29 +79,54 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 set.id_salt = Some(egui::Id::unique("layers-without-document"));
             },
             |ui| {
-                let _ =
-                    LayersPanel::new(&TREE).settings(&app.ui.layers_settings).filter(Bind::given(app.ui.layer_filter.clone())).footer(disabled_footer).show(ui);
+                let _ = LayersPanel::new(&TREE)
+                    .settings(&app.ui.layers_settings)
+                    .filter(Bind::given(app.ui.layer_filter.clone()))
+                    .filter_switch(Bind::given(!app.ui.layer_filter_off))
+                    .footer(disabled_footer)
+                    .show(ui);
             },
         );
         return;
     };
     // A pending crop lists its own rows in place of the layers (#17661).
     if let Some(rows) = crate::layer_row_ui::CropRows::of(app) {
+        app.drop_layers = None;
         crop_rows(app, ui, st, rows);
         return;
     }
     // While the drag shows another document, its rows take no drop.
     let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
     let settings = &app.ui.layers_settings;
-    // The tree borrows the app for the pass, so the filter is bound through a copy and stored back after it.
+    // The tree borrows the app for the pass, so the filter and its switch (#18186) are bound through copies and stored
+    // back after it.
     let mut filter = app.ui.layer_filter.clone();
     let before = filter.clone();
+    let mut on = !app.ui.layer_filter_off;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    let model = layers_tree::model(app, st, &filter, foreign, picked);
+    let model = layers_tree::model(app, st, crate::layer_filter_ui::listing(&app.ui), foreign, picked);
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    let hold = transform_hold(app);
+    // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
+    let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
+    let mut panel = LayersPanel::new(tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::bound(&mut filter))
+        .filter_switch(Bind::bound(&mut on))
+        // An on filter that lists no row says so, as Selected with nothing selected does (#10882).
+        .no_matches_message(tl!("No layers match the filter."))
+        .document(st.doc.id)
+        .hover_tint(tint)
+        .blend_controls_enabled(!hold.blend)
+        .fill_enabled(!hold.fill)
+        .filter_controls_enabled(!hold.filter)
+        .lock_buttons_enabled(!hold.locks);
+    if let Some(tint) = quick_mask_row_tint(st) {
+        panel = panel.selected_tint(tint);
+    }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -98,7 +146,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
-    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
@@ -124,8 +173,15 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.find_layers_focus = false;
         app.layers_rename = None;
     }
-    if filter != before {
+    if filter != before || on == app.ui.layer_filter_off {
+        let was = crate::layer_filter_ui::selected::isolating(&app.ui);
         app.ui.layer_filter = filter;
+        app.ui.layer_filter_off = !on;
+        // Starting or ending Selected, by its type or the switch, takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, was) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
     // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
     if out.requests_taken {
@@ -136,43 +192,127 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
-    // Files dropped from the OS are placed beside a row, like a layer dropped from inside the list.
-    // The panel reports the hovered row (not per-row rects), so a drop over a row goes directly
-    // above it, a drop in the empty space below the list goes below the last listed row, and a
-    // drop with no listed rows falls back to above the active layer.
-    if ctx.viewport_id() == egui::ViewportId::ROOT && ui.layer_id().order == egui::Order::Background {
+    // Record the Layers panel's geometry and last listed row for external file drops. Both docked
+    // (`Background`) and floating in-root (`Middle`) Layers panels take drops; `finish_external_drop`
+    // (called from `panel_docking::show` outside `DockArea` / `MemoView`) refreshes `frame`/`slots`
+    // and registers `zone_target` on every visible frame, including memoized replays (#24071).
+    if waiting || ctx.viewport_id() != egui::ViewportId::ROOT || !matches!(ui.layer_id().order, egui::Order::Background | egui::Order::Middle) {
+        app.drop_layers = None;
+    } else {
         let list = out.response.rect.intersect(ui.clip_rect());
-        let slots = out.hovered.map(|id| vec![(list, id)]).unwrap_or_default();
-        let last = last_listed_row(&**tree, &app.ui.layer_filter, None);
-        app.drop_layers = Some(crate::file_open::DropLayers { doc: doc_id, frame: ctx.cumulative_frame_nr(), list, slots, last });
-        let zone = craft::ui::contract::DropZone::new(ui.layer_id(), list);
-        if let Some((files, at)) = craft::ui::runtime::drag::zone_target(ui, egui::Id::unique("layers-file-drop"), zone, &LayersFileDrop(list)) {
-            let slot = app.layers_drop_at(&ctx, at).flatten();
-            app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Layers(slot));
-        }
+        let hovered = app.hover_layer.filter(|&id| app.session.active().is_some_and(|st| st.doc.layer(id).is_some()));
+        let slots = hovered.map(|id| vec![(list, id)]).unwrap_or_default();
+        let last = last_listed_row(&**tree, crate::layer_filter_ui::listing(&app.ui), None);
+        app.drop_layers = Some(crate::file_open::DropLayers { doc: doc_id, frame: ctx.cumulative_frame_nr(), layer: Some(ui.layer_id()), list, slots, last });
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
 }
 
+/// Keeps the Layers panel's external file drop zone live on every visible pass, including
+/// `DockArea` / `MemoView` replays where `layers_body` did not re-run (#24071). Called outside
+/// `DockArea` from `panel_docking::show` while Layers is in front; hiding or tabbing away clears
+/// `app.drop_layers`. `zone_target` enforces layer stacking and blocks modals/covering overlays,
+/// and `DropLayers::layer` applies the same top-layer check for `drop_to` (web and window-wide drops).
+pub(super) fn finish_external_drop(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let Some(active_doc) = app.session.active().map(|st| st.doc.id) else {
+        app.drop_layers = None;
+        return;
+    };
+    let hovered = app.hover_layer.filter(|&id| app.session.active().is_some_and(|st| st.doc.layer(id).is_some()));
+    let (layer, list) = match app.drop_layers.as_mut() {
+        Some(dl) if dl.doc == active_doc => {
+            let Some(layer) = dl.layer else { return };
+            dl.frame = ctx.cumulative_frame_nr();
+            dl.slots = hovered.map(|id| vec![(dl.list, id)]).unwrap_or_default();
+            (layer, dl.list)
+        }
+        _ => return,
+    };
+    let zone = craft::ui::contract::DropZone::new(layer, list);
+    if let Some((files, at)) = craft::ui::runtime::drag::zone_target(ui, egui::Id::unique("layers-file-drop"), zone, &LayersFileDrop(list)) {
+        let slot = app.layers_drop_at(&ctx, at).flatten();
+        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Layers(slot));
+    }
+}
+
 /// The bottom-most visible row `tree` lists under `parent`, in panel order: a listed layer, then
-/// the rows of an open group. Used when a file is dropped in the empty space below the last row.
+/// the rows of an open group, bounded at [`photocraft_doc::MAX_GROUP_DEPTH`] so deeply nested or
+/// malformed trees never overflow the stack. Used when a file is dropped in the empty space below
+/// the last row.
 fn last_listed_row(
     tree: &impl LayerTree<Id = photocraft_doc::LayerId>,
     filter: &craft::layers::ui::filter::LayerFilter,
     parent: Option<&photocraft_doc::LayerId>,
+) -> Option<photocraft_doc::LayerId> {
+    last_listed_row_within(tree, filter, parent, 0)
+}
+
+fn last_listed_row_within(
+    tree: &impl LayerTree<Id = photocraft_doc::LayerId>,
+    filter: &craft::layers::ui::filter::LayerFilter,
+    parent: Option<&photocraft_doc::LayerId>,
+    depth: usize,
 ) -> Option<photocraft_doc::LayerId> {
     let mut last = None;
     for id in tree.children(parent) {
         if tree.listed(&id, filter) {
             last = Some(id);
         }
-        if tree.is_open(&id)
-            && let Some(child) = last_listed_row(tree, filter, Some(&id))
+        if depth < photocraft_doc::MAX_GROUP_DEPTH
+            && tree.is_open(&id)
+            && let Some(child) = last_listed_row_within(tree, filter, Some(&id), depth + 1)
         {
             last = Some(child);
         }
     }
     last
+}
+
+/// What a layer Free Transform holds in the Layers panel's header; the rows and the footer stay live.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct TransformHold {
+    /// Blend mode, Opacity and Fill (and with them the whole header's look of a held live shape).
+    pub blend: bool,
+    /// Fill alone.
+    pub fill: bool,
+    /// The filter bar: the Kind filter and its on/off switch.
+    pub filter: bool,
+    /// The Lock caption and its buttons.
+    pub locks: bool,
+}
+
+/// What the open layer Free Transform holds in the header. A live shape's box holds the whole header from the moment
+/// it opens (#17889). Once the box has been changed, a pixel, type or linked smart object layer's box holds the filter
+/// bar and the lock row, and a linked smart object's its Fill as well; blend mode and Opacity stay editable (#20038).
+/// An unchanged box holds nothing there, and the other kinds (embedded smart objects among them) keep the header.
+/// The preview identifies its document: another active document must not inherit the held header.
+/// Selection outlines, masks/channels and path transforms keep their existing panel behavior.
+pub(super) fn transform_hold(app: &PhotocraftApp) -> TransformHold {
+    use photocraft_doc::{LayerContent, SmartSource};
+    let (Some(transform), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else {
+        return TransformHold::default();
+    };
+    let layer_box =
+        preview.session == transform.id && preview.doc.id == st.doc.id && !transform.selection && transform.target.is_none() && transform.path.is_none();
+    let Some(layer) = st.doc.layer(photocraft_doc::LayerId(transform.layer)).filter(|_| layer_box) else {
+        return TransformHold::default();
+    };
+    // A box over several layers holds the whole header when any of them is a live shape, not only the primary one.
+    let live_shape =
+        |id: &u64| st.doc.layer(photocraft_doc::LayerId(*id)).is_some_and(|layer| matches!(&layer.content, LayerContent::Shape(shape) if shape.live.is_some()));
+    if transform.layers.iter().any(live_shape) {
+        return TransformHold { blend: true, fill: true, filter: true, locks: true };
+    }
+    // Content-Aware Scale's box is not Free Transform's: it keeps the header as before.
+    let changed = || transform.content_aware.is_none() && !transform.untouched();
+    let row = TransformHold { filter: true, locks: true, ..TransformHold::default() };
+    match &layer.content {
+        LayerContent::Shape(shape) if shape.live.is_some() => TransformHold { blend: true, fill: true, filter: true, locks: true },
+        LayerContent::Raster(_) | LayerContent::Text(_) if changed() => row,
+        LayerContent::Smart(smart) if matches!(smart.source, SmartSource::Linked { .. }) && changed() => TransformHold { fill: true, ..row },
+        _ => TransformHold::default(),
+    }
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
@@ -321,6 +461,7 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::given(app.ui.layer_filter.clone()))
+        .filter_switch(Bind::given(!app.ui.layer_filter_off))
         .filter_enabled(false)
         .footer(disabled_footer)
         .document(st.doc.id)
@@ -354,5 +495,33 @@ fn disabled_footer(ui: &mut egui::Ui) {
 mod no_document_tests;
 
 #[cfg(test)]
+#[path = "layers_quick_mask_tint_tests.rs"]
+mod quick_mask_tint_tests;
+
+#[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_shape_transform_greyed_tests.rs"]
+mod shape_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_transform_greyed_after_change_tests.rs"]
+mod transform_greyed_after_change_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_name_middle_ellipsis_tests.rs"]
+mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_remove_wait_paint_tests.rs"]
+mod remove_wait_paint_tests;
+
+#[cfg(test)]
+#[path = "layers_external_drop_tests.rs"]
+mod external_drop_tests;
