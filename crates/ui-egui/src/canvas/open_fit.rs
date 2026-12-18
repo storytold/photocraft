@@ -43,7 +43,7 @@ fn get(ctx: &Context, canvas: Id) -> Option<Fitted> {
 /// Every pass, before any canvas: input anywhere in the window (a panel, a menu, a dialog) ends every open fit, also
 /// those of canvases this pass replays without running them.
 pub(crate) fn each_pass(ctx: &Context) {
-    if ctx.input(used) {
+    if user_input(ctx) {
         ctx.data_mut(|d| d.remove::<Fits>(key()));
     }
 }
@@ -54,7 +54,7 @@ pub(crate) fn each_pass(ctx: &Context) {
 pub(super) fn before_pass(ctx: &Context, canvas: Id, view: &mut View, size: Vec2, ppp: f32) {
     let Some(fitted) = get(ctx, canvas) else { return };
     let kept = view.pending.is_empty() && view.zoom == fitted.zoom && view.center == fitted.center && view.rotation == fitted.rotation;
-    if !kept || ctx.input(used) {
+    if !kept || user_input(ctx) {
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Fits>(key()).remove(&canvas));
     } else if moved(window(ctx), fitted.window) || ppp != fitted.ppp || (fitted.frame == ctx.cumulative_frame_nr() && moved(size, fitted.canvas)) {
         view.pending.push(ViewRequest::Open);
@@ -64,7 +64,7 @@ pub(super) fn before_pass(ctx: &Context, canvas: Id, view: &mut View, size: Vec2
 /// After the canvas's pass over a canvas of `size` points ran `ran`: a pass whose last request was the open fit notes
 /// the window, the canvas and the view it gave, unless the user already worked in the window in that pass.
 pub(super) fn after_pass(ctx: &Context, canvas: Id, ran: &[ViewRequest], view: &View, size: Vec2, ppp: f32) {
-    if ran.last() == Some(&ViewRequest::Open) && !ctx.input(used) {
+    if ran.last() == Some(&ViewRequest::Open) && !user_input(ctx) {
         let fitted =
             Fitted { window: window(ctx), canvas: size, frame: ctx.cumulative_frame_nr(), ppp, zoom: view.zoom, center: view.center, rotation: view.rotation };
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Fits>(key()).insert(canvas, fitted));
@@ -81,21 +81,28 @@ fn window(ctx: &Context) -> Vec2 {
     ctx.viewport_rect().size()
 }
 
-/// Whether this pass's input is the user's work: a key, a clipboard key, a button press, a scroll or a pinch. Reads the pass's raw
+/// Whether this pass's input is the user's work, a key the runtime routed before egui read its input (a bare Tab) included.
+fn user_input(ctx: &Context) -> bool {
+    let keyed = craft::ui::runtime::keys::keyed(ctx);
+    ctx.input(|input| used(keyed, input))
+}
+
+/// Whether this pass's raw input is the user's work: a key, a clipboard key, a button press, a scroll or a pinch. Reads the pass's raw
 /// events, which keep a key a shortcut consumed before the canvas ran (Enter closing the gradient picker).
-fn used(input: &InputState) -> bool {
-    input.raw.events.iter().any(|event| {
-        matches!(
-            event,
-            Event::Key { pressed: true, .. }
-                | Event::PointerButton { pressed: true, .. }
-                | Event::Text(_)
-                | Event::MouseWheel { .. }
-                | Event::Zoom(_)
-                | Event::Copy
-                | Event::Cut
-                | Event::Paste(_)
-                | Event::PasteImage(_)
-        )
-    })
+fn used(keyed: bool, input: &InputState) -> bool {
+    keyed
+        || input.raw.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key { pressed: true, .. }
+                    | Event::PointerButton { pressed: true, .. }
+                    | Event::Text(_)
+                    | Event::MouseWheel { .. }
+                    | Event::Zoom(_)
+                    | Event::Copy
+                    | Event::Cut
+                    | Event::Paste(_)
+                    | Event::PasteImage(_)
+            )
+        })
 }

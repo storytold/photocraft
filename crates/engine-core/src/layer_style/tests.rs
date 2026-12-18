@@ -256,6 +256,23 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+/// A legacy `lrFX` block kept beside a modern style goes with the style it described: it parses to nothing for a bevel,
+/// so the export could not tell the style was cleared and would write the bevel back.
+#[test]
+fn clearing_the_style_drops_the_kept_legacy_block() {
+    let mut s = session();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("Keep lrFX", |doc, _| {
+        doc.layer_mut(id).unwrap().psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.clear", json!({})).unwrap();
+    let d = s.active().unwrap();
+    assert!(!d.doc.layer(id).unwrap().psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+}
+
 /// #3102: an effect row dropped on the Delete button deletes only that effect, in one step.
 #[test]
 fn clear_one_effect_by_index() {
