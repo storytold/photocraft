@@ -214,7 +214,8 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
         p["output"] = json!(text(o, "--out")?);
     }
     let mut s = photocraft_engine::Session::new();
-    let r = s.execute("file.automate.runDroplet", p)?;
+    let id = "file.automate.runDroplet";
+    let r = s.execute(id, p)?;
     for f in r["files"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "ok    {}", f.as_str().unwrap_or_default());
     }
@@ -232,6 +233,13 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
     let errors = r["errors"].as_array().cloned().unwrap_or_default();
     for e in &errors {
         let _ = writeln!(err, "FAIL  {}: {}", e["file"].as_str().unwrap_or_default(), e["error"].as_str().unwrap_or_default());
+    }
+    // The log can fail independently of the files. Keep the file count when both fail.
+    if let Some(message) = photocraft_engine::actions_cmds::nested_failure(id, &r) {
+        if errors.is_empty() {
+            return Err(CliError::Other(message));
+        }
+        let _ = writeln!(err, "error: {message}");
     }
     if errors.is_empty() { Ok(()) } else { Err(CliError::FilesFailed(errors.len())) }
 }

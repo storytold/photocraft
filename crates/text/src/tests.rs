@@ -3366,7 +3366,7 @@ fn type_on_a_path_follows_the_curve() {
     assert!(flat.width() > flat.height() * 3, "{flat:?}");
 
     let mut down = straight.clone();
-    down.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 400.0)]), start: 0.0, end: None, flip: false };
+    down.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 400.0)]), start: 0.0, end: None, flip: false, lower_half: false };
     let r = ink(&mut eng, &down);
     assert!(r.height() > r.width() * 3, "vertical path gives tall ink: {r:?}");
     assert!(r.height() >= flat.width() - 8, "arc length is preserved: {r:?} vs {flat:?}");
@@ -3398,17 +3398,17 @@ fn type_on_a_path_follows_the_curve() {
         ..Default::default()
     };
     let mut curved = straight.clone();
-    curved.shape = TextShape::Path { path: arc.clone(), start: 0.0, end: None, flip: false };
+    curved.shape = TextShape::Path { path: arc.clone(), start: 0.0, end: None, flip: false, lower_half: false };
     let c = ink(&mut eng, &curved);
     assert!(c.height() > flat.height() * 2, "curved ink is taller: {c:?} vs {flat:?}");
 
     // A path too short for the text hides the glyphs past its end.
     let mut short = straight.clone();
-    short.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (30.0, 0.0)]), start: 0.0, end: None, flip: false };
+    short.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (30.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
     assert!(ink(&mut eng, &short).width() < flat.width() / 2);
     // A degenerate path falls back to straight point text instead of failing.
     let mut dot = straight.clone();
-    dot.shape = TextShape::Path { path: Subpath::polyline(&[(5.0, 5.0), (5.0, 5.0)]), start: 0.0, end: None, flip: false };
+    dot.shape = TextShape::Path { path: Subpath::polyline(&[(5.0, 5.0), (5.0, 5.0)]), start: 0.0, end: None, flip: false, lower_half: false };
     assert_eq!(ink(&mut eng, &dot), flat);
 }
 
@@ -4377,7 +4377,7 @@ fn path_range_alignment_uses_measured_advance() {
                     };
                     let start = if closed { 390.0 } else { 20.0 };
                     let mut t = styled("Alignment   ", CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale: 1.5, ..Default::default() });
-                    t.shape = TextShape::Path { path, start, end: Some(start + span), flip };
+                    t.shape = TextShape::Path { path, start, end: Some(start + span), flip, lower_half: false };
                     let t = with_para(t, ParagraphStyle { align, ..Default::default() });
                     let l = e.layout(&t, 72.0);
                     let line = &l.lines[0];
@@ -4396,7 +4396,7 @@ fn path_overflow_matches_visible_glyph_clipping() {
     let mut engine = TextEngine::new();
     for flip in [false, true] {
         let mut text = point("Overflow", 20.0);
-        text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (500.0, 0.0)]), start: 0.0, end: Some(500.0), flip };
+        text.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (500.0, 0.0)]), start: 0.0, end: Some(500.0), flip, lower_half: false };
         let layout = engine.layout(&text, 72.0);
         assert!(!crate::render::path_overflows(&layout, &text.shape));
         if let TextShape::Path { end, .. } = &mut text.shape {
@@ -4429,7 +4429,7 @@ fn path_decoration_draw_bounds_respect_explicit_ranges() {
                 Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)])
             };
             let start = if closed { 390.0 } else { 20.0 };
-            let shape = |end| TextShape::Path { path: path.clone(), start, end, flip };
+            let shape = |end| TextShape::Path { path: path.clone(), start, end, flip, lower_half: false };
             let bounds = |l: &crate::TextLayout, end| {
                 let warp = crate::warp::Warp::on_path(&shape(end)).unwrap();
                 crate::render::ink_rect_warped(l, &Affine::IDENTITY, Some(&warp))
@@ -4459,7 +4459,7 @@ fn vertical_path_range_alignment_renders_and_shifts_properly() {
     for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
         let mut text = point("TEST", 20.0);
         text.orientation = Orientation::Vertical;
-        text.shape = TextShape::Path { path: path.clone(), start, end: Some(start + span), flip: false };
+        text.shape = TextShape::Path { path: path.clone(), start, end: Some(start + span), flip: false, lower_half: false };
         text = with_para(text, ParagraphStyle { align, ..Default::default() });
         let layout = engine.layout(&text, 72.0);
         let warp = crate::render::layout_deform(&layout, &text);
@@ -4488,7 +4488,7 @@ fn vertical_path_flip_reverses_placement() {
 
     let mut text_normal = point("FLIP", 20.0);
     text_normal.orientation = Orientation::Vertical;
-    text_normal.shape = TextShape::Path { path: path.clone(), start: 50.0, end: Some(350.0), flip: false };
+    text_normal.shape = TextShape::Path { path: path.clone(), start: 50.0, end: Some(350.0), flip: false, lower_half: false };
     let l_normal = engine.layout(&text_normal, 72.0);
     let warp_normal = crate::render::layout_deform(&l_normal, &text_normal);
     let rect_normal = crate::render::ink_rect_warped(&l_normal, &Affine::IDENTITY, warp_normal.as_ref());
@@ -4496,7 +4496,7 @@ fn vertical_path_flip_reverses_placement() {
 
     let mut text_flipped = point("FLIP", 20.0);
     text_flipped.orientation = Orientation::Vertical;
-    text_flipped.shape = TextShape::Path { path: path.clone(), start: 50.0, end: Some(350.0), flip: true };
+    text_flipped.shape = TextShape::Path { path: path.clone(), start: 50.0, end: Some(350.0), flip: true, lower_half: false };
     let l_flipped = engine.layout(&text_flipped, 72.0);
     let warp_flipped = crate::render::layout_deform(&l_flipped, &text_flipped);
     let rect_flipped = crate::render::ink_rect_warped(&l_flipped, &Affine::IDENTITY, warp_flipped.as_ref());
@@ -4517,7 +4517,7 @@ fn vertical_path_seam_and_caret_projection() {
     let start = 390.0_f32;
     let mut text = point("SEAM", 12.0);
     text.orientation = Orientation::Vertical;
-    text.shape = TextShape::Path { path: path.clone(), start, end: Some(start + 80.0), flip: false };
+    text.shape = TextShape::Path { path: path.clone(), start, end: Some(start + 80.0), flip: false, lower_half: false };
     let layout = engine.layout(&text, 72.0);
     let warp = crate::render::layout_deform(&layout, &text).unwrap();
     let rect = crate::render::ink_rect_warped(&layout, &Affine::IDENTITY, Some(&warp));
@@ -4541,7 +4541,7 @@ fn vertical_path_decoration_clipping_and_warp() {
     use photocraft_geom::Affine;
 
     let path = Subpath::polyline(&[(0.0, 0.0), (0.0, 200.0)]);
-    let shape = TextShape::Path { path, start: 20.0, end: Some(60.0), flip: false };
+    let shape = TextShape::Path { path, start: 20.0, end: Some(60.0), flip: false, lower_half: false };
     let warp = crate::warp::Warp::on_path_oriented(&shape, 0.0, true).unwrap();
     let layout =
         crate::TextLayout { vertical: true, decorations: vec![DecorationRect { x0: -5.0, x1: -3.0, y0: -10.0, y1: 50.0, style: 0 }], ..Default::default() };
