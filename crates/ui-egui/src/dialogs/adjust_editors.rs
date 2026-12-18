@@ -557,18 +557,31 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
 pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
     let AdjustValue::Exposure { values } = value else { return false };
     let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, fields, values, "exposure")
+}
+
+/// The modal Posterize controls: the Levels field and slider, as in Properties.
+pub(crate) fn posterize_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Posterize { values } = value else { return false };
+    let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+    side_dialog_rows(ui, fields, values, "levels")
+}
+
+/// The slider rows of a side-button adjustment dialog; the `select_key` field selects its text on focus.
+fn side_dialog_rows(ui: &mut Ui, fields: impl IntoIterator<Item = AdjustField>, values: &mut [f64], select_key: &str) -> bool {
     let mut submitted = false;
     with_env(
         ui,
         |scope| scope.wheel = Some(WheelScope::Free),
         |ui| {
             for (field, value) in fields.into_iter().zip(values) {
-                let step = field.step.unwrap_or(0.01);
+                // The row's own step, as `AdjustSliders` takes it: 0.01 for a range 10 wide or less, else 1 (Levels).
+                let step = field.step.unwrap_or(if field.range.end() - field.range.start() <= 10.0 { 0.01 } else { 1.0 });
                 let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
                     .id_salt(field.key)
                     .step(step)
                     .wheel_step(step.max(0.01));
-                let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
+                let slider = if field.key == select_key { slider.select_on_focus() } else { slider };
                 let edit = slider.show(ui).edit;
                 submitted |= edit.submitted && !edit.unparsed;
             }
@@ -579,6 +592,9 @@ pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool
 
 #[cfg(test)]
 mod exposure_layout_tests;
+
+#[cfg(test)]
+mod posterize_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
