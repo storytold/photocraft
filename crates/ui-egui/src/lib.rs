@@ -720,6 +720,8 @@ pub struct PhotocraftApp {
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
     /// again every frame (#5400).
     pub(crate) type_layout: Option<TypeLayouts>,
+    /// The current Type session and its history rows. Other commands can separate two Type steps.
+    pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,

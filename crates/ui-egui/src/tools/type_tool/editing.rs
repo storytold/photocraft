@@ -52,6 +52,10 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
         && !shows_own_layout(&doc, t)
     {
         app.run("type.edit", json!({"layer": id.0, "coalesce": key}))?;
+        // The editor is installed after this command re-renders the imported text.
+        if latest_step_matches(app, key) {
+            app.recorded_type_edit = current_row_id(app).map(|row| (key.to_owned(), vec![row]));
+        }
     }
     focus_editor(ctx);
     Ok(())
@@ -470,6 +474,12 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    // An undone step still counts while it is available to redo.
+    let recorded = app
+        .recorded_type_edit
+        .take()
+        .is_some_and(|(key, rows)| key == ed.session && app.session.active().is_some_and(|st| rows.iter().any(|&id| st.history.row_of(id).is_some())))
+        || latest_step_matches(app, &ed.session);
     app.ui.type_mask_layer_changes = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
@@ -535,7 +545,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = error;
             app.ui.status_error = true;
         }
-    } else if ends_an_edit && worked_on_layer(app, &ed) && !session_recorded(app, &ed) {
+    } else if ends_an_edit && worked_on_layer(app, &ed) && !recorded {
         // Ending an edit of an existing layer is a step of its own even when the session changed
         // nothing (#12050), so the History list shows the edit the user just ended. The Cancel
         // button ends through `cancel`, which never runs this.
@@ -557,23 +567,53 @@ fn mask_operation(mode: Option<MaskSelectionMode>) -> &'static str {
 /// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ character toggles are one
 /// history step per press (their place in the reference application's one-state rule is not
 /// measured, #17904), so each press takes a fresh key and no two presses share a state. The key
-/// still names the session, which is how [`session_recorded`] knows the session already opened a
+/// still names the session, which is how [`remember_history_step`] knows the session already opened a
 /// state and must not add an empty one when the edit ends (#12050).
 fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
 
-/// Has this session opened a history state of its own? Its typing carries the session's key, and
-/// its one-step-per-press keys ([`session_step_key`]) carry that key with a press number, so the
-/// state they leave names the session that made it. Ending such a session adds nothing: the undo
-/// step the user just made is already there, and an empty state behind it would be a History row
-/// that undoes nothing. A state left by an *earlier* session carries that session's key, so a
-/// later unchanged edit of the same layer still records its own (#12050).
-fn session_recorded(app: &PhotocraftApp, ed: &TextEdit) -> bool {
-    app.session.active().is_some_and(|st| recorded_in(st, ed))
+/// Remember a Type edit's history step even if a later command changes the coalescing key.
+pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
+    if let Some(ed) = &app.ui.text_edit
+        && !ed.created
+        && ed.document.is_none_or(|doc| active_doc_id(app) == Some(doc))
+        && latest_step_matches(app, &ed.session)
+        && let Some(st) = app.session.active()
+        && let Some(row) = st.history.row_id(st.history.past_len())
+    {
+        let Some((_, rows)) = app.recorded_type_edit.as_mut().filter(|(key, _)| *key == ed.session) else {
+            app.recorded_type_edit = Some((ed.session.clone(), vec![row]));
+            return;
+        };
+        // Coalesced keystrokes share a row. Undo can discard the newest step
+        // while the history limit can evict the oldest, so remember both.
+        if rows.last() == Some(&row) {
+            return;
+        }
+        if rows.len() > st.history.max_states {
+            let kept: std::collections::HashSet<_> = st.history.kept_ids().collect();
+            rows.retain(|id| kept.contains(id));
+        }
+        rows.push(row);
+    }
 }
 
-/// [`session_recorded`] for the document `st`.
+/// The id of the active document's current history state.
+fn current_row_id(app: &PhotocraftApp) -> Option<u64> {
+    let history = &app.session.active()?.history;
+    history.row_id(history.past_len())
+}
+
+fn latest_step_matches(app: &PhotocraftApp, session: &str) -> bool {
+    app.session
+        .active()
+        .and_then(|st| st.coalesce.as_deref())
+        .and_then(|key| key.strip_prefix(session))
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+}
+
+/// Has this session opened a history state of its own in the document `st`?
 fn recorded_in(st: &photocraft_engine::DocState, ed: &TextEdit) -> bool {
     let pressed = format!("{}-", ed.session);
     st.coalesce.as_deref().is_some_and(|k| k == ed.session || k.starts_with(pressed.as_str()))
@@ -729,6 +769,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     crate::type_box_preview::discard(app);
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
+    app.recorded_type_edit = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -776,7 +817,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
 /// deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
-        if !session_recorded(app, ed) {
+        if !latest_step_matches(app, &ed.session) {
             return;
         }
         let layer = LayerId(ed.layer);
