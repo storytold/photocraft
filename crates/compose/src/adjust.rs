@@ -21,7 +21,8 @@ pub mod vibrance_modern;
 use channels::lab_denorm;
 pub use channels::{
     LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
-    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, mix_inks, stored_channel_adjustment, stored_channels, threshold_white,
+    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, legacy_brightness_contrast_params, mix_inks, stored_channel_adjustment, stored_channels,
+    threshold_white,
 };
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
 use color::gradient;
@@ -130,16 +131,14 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
         Adjustment::Threshold { level } => map_rgb(buf, |c| [if threshold_white(c, *level, depth) { 1.0 } else { 0.0 }; 3]),
         Adjustment::Posterize { levels } => map_rgb(buf, |c| c.map(|v| posterize_in(v, *levels, depth))),
         Adjustment::BrightnessContrast { brightness, contrast, legacy: true } => {
-            // Legacy: contrast scales around 128/255, with brightness added before it when
-            // contrast is raised and after it when contrast is lowered. Measured on Photoshop
-            // 27.11, brightness +40 with contrast +30 maps 128 to 185 (brightness first), while
-            // the corpus's brightness -23 with contrast -26 (psd-tools) needs contrast first;
-            // contrast 80 keeps 128 at 128 (a 0.5 pivot moved it to 130).
+            // Legacy: adjustment layers (`Some(depth)`) pivot contrast around 127/255 (with
+            // Contrast 100 as a clean cut in 8/16-bit and unclipped in 32-bit); unrounded calls
+            // (`None`, e.g. the destructive command before #14346) keep `LEGACY_PIVOT`.
             if depth == Some(SampleType::F32) {
                 let f = legacy_brightness_contrast_hdr(*brightness, *contrast);
                 map_rgb(buf, |px| px.map(&f));
             } else {
-                let f = legacy_brightness_contrast(*brightness, *contrast);
+                let f = legacy_brightness_contrast(*brightness, *contrast, depth);
                 map_rgb(buf, |px| px.map(&f))
             }
         }
@@ -489,6 +488,8 @@ mod lookup_tests {
 }
 
 #[cfg(test)]
+mod brightness_contrast_layer_legacy_pivot_tests;
+#[cfg(test)]
 mod curves_channel_composite_tests;
 #[cfg(test)]
 mod gradient_map_grayscale_tests;
@@ -498,9 +499,11 @@ mod tone_tests;
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
 
-/// Legacy Brightness/Contrast scales contrast around 128 of 255 (contrast 80 keeps 128 at 128,
-/// measured on Photoshop 27.11; a 0.5 pivot moved it to 130).
+/// Legacy Brightness/Contrast unrounded/destructive pivot (128 of 255).
 pub const LEGACY_PIVOT: f32 = 128.0 / 255.0;
+
+/// Legacy Brightness/Contrast adjustment-layer pivot (127 of 255, #25569).
+pub const LEGACY_LAYER_PIVOT: f32 = 127.0 / 255.0;
 
 #[cfg(test)]
 mod lut3d_guard_tests {
