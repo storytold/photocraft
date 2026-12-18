@@ -35,7 +35,7 @@ fn recent(app: &PhotocraftApp) -> Vec<String> {
         .recent
         .iter()
         .map(|entry| match &entry.key {
-            BrushKey::Preset(name) => name.clone(),
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => name.clone(),
             BrushKey::Folder { group, .. } => format!("folder {group}"),
         })
         .collect()

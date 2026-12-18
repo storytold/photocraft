@@ -4439,7 +4439,8 @@ fn soft_shapes_match_the_cpu() {
 }
 
 /// A stack of `n` noise layers over an opaque background, cycling Normal, Multiply and Screen,
-/// every third one with a Multiply drop shadow: affine in its backdrop all the way up.
+/// the Normal ones with a Multiply drop shadow: affine in its backdrop all the way up. A
+/// Multiply or Screen layer with effects is premerged, which the cache refuses (#23887).
 fn affine_stack(depth: SampleType, n: u32) -> Document {
     let mut d = Document::new("suffix", Size::new(320, 180), ColorMode::Rgb, depth);
     let fmt = d.pixel_format();
@@ -4448,7 +4449,7 @@ fn affine_stack(depth: SampleType, n: u32) -> Document {
         let mut l = noise_layer("layer", fmt, Rect::new(10 * i as i32, 0, 320, 180), 10 + i, 0.15);
         l.blend = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen][i as usize % 3];
         l.opacity = 0.6 + 0.03 * i as f32;
-        if i % 3 == 2 {
+        if i % 3 == 0 {
             l.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 135.0, 6.0, 8.0, 0.0))];
         }
         d.layers.push(l);
@@ -4505,9 +4506,12 @@ fn stacks_that_arent_affine_in_their_backdrop_are_never_cached() {
     adjusted.layers.insert(8, Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)));
     let mut blend_if = affine_stack(SampleType::U8, 12);
     blend_if.layers[10].blend_if.set(0, [photocraft_doc::BlendRange::FULL, photocraft_doc::BlendRange { black: [30, 140], white: [150, 230] }]);
+    // A Screen layer with an effect is premerged with its backdrop (#23887).
+    let mut premerged = affine_stack(SampleType::U8, 12);
+    premerged.layers[9].effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 135.0, 6.0, 8.0, 0.0))];
     // One layer above the edited one: a single pass, not worth three renders.
     let short = affine_stack(SampleType::U8, 5);
-    for (what, mut doc) in [("overlay", overlay), ("adjustment", adjusted), ("blend if", blend_if), ("few passes", short)] {
+    for (what, mut doc) in [("overlay", overlay), ("adjustment", adjusted), ("blend if", blend_if), ("premerged", premerged), ("few passes", short)] {
         check(&mut g, &doc, what);
         for opacity in [0.5, 0.8, 0.3] {
             doc.layers[4].opacity = opacity;

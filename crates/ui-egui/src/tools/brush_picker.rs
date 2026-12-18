@@ -120,7 +120,7 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let current = current_key(tools)
         .filter(|_| owns_brush)
         .map(|key| RecentBrush::new(key).size(f64::from(tools.brush.size)).tool(RecentTool::new(tool.id(), tl!(tool.label()), crate::icons::tool_icon(tool))));
-    let exists = |key: &BrushKey| matches!(key, BrushKey::Preset(name) if tools.presets.iter().any(|p| &p.name == name));
+    let exists = |key: &BrushKey| key.preset_name().is_some_and(|(name, nth)| tools.presets.iter().filter(|p| p.name == name).nth(nth).is_some());
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.note_recent(current, exists) {
         *app.ui.brush_picker_state = state;
@@ -330,7 +330,7 @@ fn remember_before_pick(app: &PhotocraftApp, ctx: &egui::Context) {
 fn restore_before_pick(app: &mut PhotocraftApp, ctx: &egui::Context, preset: Option<&BrushKey>) {
     let Some(before) = ctx.data_mut(|data| data.remove_temp::<BeforePick>(before_pick_id())) else { return };
     let named = match preset {
-        Some(BrushKey::Preset(name)) => Some(name.clone()),
+        Some(key) if key.preset_name().is_some() => key.preset_name().map(|(name, _)| name.to_string()),
         _ => before.preset.clone(),
     };
     let known = named.as_ref().filter(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
