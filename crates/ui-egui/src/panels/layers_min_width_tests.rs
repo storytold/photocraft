@@ -28,7 +28,8 @@ fn harness(app: Box<PhotocraftApp>, size: egui::Vec2) -> Harness<'static, Box<Ph
 fn assert_layers_header_intact(h: &Harness<'_, Box<PhotocraftApp>>, context: &str) {
     let pane = probe::group_rect(h, "layers").unwrap_or_else(|| panic!("{context}: Layers panel rect"));
 
-    let filter_type = h.get_by_role_and_label(Role::ComboBox, "Filter type").rect();
+    // The select is named after the type it shows; the filter is Kind here.
+    let filter_type = h.get_by_role_and_label(Role::ComboBox, "Kind filter type").rect();
     assert!(pane.contains_rect(filter_type), "{context}: Filter type {filter_type:?} must stay inside {pane:?}");
 
     for name in ["Filter for pixel layers", "Filter for adjustment layers", "Filter for type layers", "Filter for shape layers", "Filter for smart objects"] {

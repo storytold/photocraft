@@ -145,8 +145,9 @@ fn pen_samples_reach_the_brush_stroke() {
     };
     near(&p["points"][0], [10.0, 40.0, f64::from(0.2f32), 40.0, 0.0, 30.0]);
     near(&p["points"][1], [100.0, 40.0, f64::from(0.9f32), 10.0, -5.0, 60.0]);
-    // A mouse stroke stays at full pressure with no tilt.
-    app.stylus.feed.set(None);
+    // A mouse stroke stays at full pressure with no tilt. The pen has left the tablet, and the library takes a
+    // reading-less batch as unknown origin unless the mouse is named, so the stroke names it.
+    app.stylus.feed.source().set_with_verified_kind(None, Some(craft::behavior::PointerKind::Mouse));
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Up { x: 90.0, y: 60.0 }, m);
     let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").cloned().unwrap();
