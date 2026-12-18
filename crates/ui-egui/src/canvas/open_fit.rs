@@ -33,7 +33,7 @@ struct Fitted {
 type Fits = HashMap<Id, Fitted>;
 
 fn key() -> Id {
-    Id::new("photocraft open fits")
+    Id::unique("photocraft open fits")
 }
 
 fn get(ctx: &Context, canvas: Id) -> Option<Fitted> {
