@@ -60,25 +60,26 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         alone.advanced.knockout = Knockout::None;
         alone.blend_if = Default::default();
         alone.excluded_channels = 0;
-        let mut data = Vec::new();
+        let mut px = Surface::new(fmt);
         if !area.is_empty() {
+            // The render buffer and its conversion, checked before either is allocated.
+            crate::allocation::check_dense(area, 16 + 4 * fmt.channels() as u64, "Rasterize Layer Style")?;
             // Render the layer on its own with the document's settings (mode, depth, global
             // light, patterns), then put the real stack back.
             let stack = std::mem::replace(&mut doc.layers, vec![alone].into());
             let buf = photocraft_compose::render(doc, area);
             doc.layers = stack;
-            let n = fmt.channels();
-            data = vec![0.0f32; buf.px.len() * n];
-            // Separate CMYK through the document's profile, the one the render read it with.
-            photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
-                for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    from_rgba_into(&fmt, *p, out);
-                }
-            });
-        }
-        let mut px = Surface::new(fmt);
-        if !area.is_empty() {
-            px.write_region(area, &data);
+            if !buf.rect.is_empty() {
+                let n = fmt.channels();
+                let mut data = vec![0.0f32; buf.px.len() * n];
+                // Separate CMYK through the document's profile, the one the render read it with.
+                photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
+                    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
+                        from_rgba_into(&fmt, *p, out);
+                    }
+                });
+                px.write_region(buf.rect, &data);
+            }
         }
         px.prune();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
