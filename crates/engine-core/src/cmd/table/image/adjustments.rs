@@ -1,4 +1,4 @@
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
@@ -105,6 +105,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "gradientMap" => |s| {
+                    has_doc(s)?;
+                    let depth = s.active().map(|d| d.doc.depth);
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Rgb if depth == Some(SampleType::F32) => Err("not available in 32-bit RGB documents".into()),
                         _ => Ok(()),
                     }
                 },
@@ -309,3 +320,7 @@ fn lookup_defaults(p: &Value) -> Value {
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "gradient_map_layer_modes_tests.rs"]
+mod gradient_map_layer_modes_tests;
