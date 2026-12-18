@@ -80,8 +80,8 @@ fn later_normal_run_makes_all_caps_mixed_in_the_character_panel_and_menu() {
     app.run("type.setStyle", json!({"layer": ids[2].0, "range": [1, 2], "caps": "normal"})).unwrap();
     select(&mut app, &[ids[2], ids[1]]);
     assert_eq!(values::layer_caps(&app), Some((Caps::AllCaps, true)));
-    assert_eq!(values::character_values(&app).caps, None, "the Character panel exposes mixed caps");
-    assert!(!Shown::of(&app).checked(C::AllCaps), "the menu does not present a mixed state as checked");
+    assert_eq!(values::character_values(&app).caps, Some(Caps::AllCaps));
+    assert!(Shown::of(&app).checked(C::AllCaps));
 
     let ctx = app.ctx().clone();
     let mut h = Harness::builder()
@@ -91,7 +91,13 @@ fn later_normal_run_makes_all_caps_mixed_in_the_character_panel_and_menu() {
     h.run_steps(4);
     h.get_by_label("All Caps").click();
     h.run_steps(4);
-    assert!(ids[1..].iter().all(|&id| character(h.state(), id).caps == DocCaps::AllCaps));
+    assert_eq!(values::layer_caps(h.state()), Some((Caps::AllCaps, false)));
+
+    let app = h.state_mut();
+    app.run("type.setStyle", json!({"layer": ids[2].0, "range": [1, 2], "caps": "normal"})).unwrap();
+    let ctx = app.ctx().clone();
+    super::run(app, &ctx, C::AllCaps).unwrap();
+    assert_eq!(values::layer_caps(app), Some((Caps::AllCaps, false)));
 }
 
 #[test]

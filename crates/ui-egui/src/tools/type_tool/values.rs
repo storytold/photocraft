@@ -281,8 +281,8 @@ fn show_layer_toggles(app: &PhotocraftApp, chars: &[CharStyle], values: &mut Cha
     values.faux_bold = Some(chars.iter().any(|c| c.faux_bold));
     values.faux_italic = Some(chars.iter().any(|c| c.faux_italic));
     values.underline = Some(chars.iter().any(|c| c.underline));
-    if let Some((caps, mixed)) = layer_caps(app) {
-        values.caps = if mixed { None } else { Some(caps) };
+    if layer_caps(app).is_some_and(|(caps, _)| caps == Caps::AllCaps) {
+        values.caps = Some(Caps::AllCaps);
     }
 }
 
