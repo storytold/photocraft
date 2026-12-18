@@ -980,6 +980,141 @@ fn replace_contents_and_via_copy_keep_a_psd_placed_layer_in_its_frame() {
     assert!(same_frame(after, before), "the copy re-renders at {after:?}, the original stands at {before:?}");
 }
 
+/// Convert to Layers on a PSD placed layer whose stored size (`Sz  `) differs from its contents'
+/// pixel size places the unpacked layers in the frame the file showed, both when keeping the
+/// transform and when centring unscaled contents with `retainTransforms: false`, and checks
+/// `asks_to_retain_transforms` against the restated pixel placement (#25526).
+#[test]
+fn convert_to_layers_keeps_a_psd_placed_layer_in_its_frame() {
+    // Scaled affine placement.
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    let own = shown(&s.active().unwrap().doc, id);
+    s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let back = photocraft_io::import("mockup.psd", &with_stored_size_scaled(&s.active().unwrap().doc, 2.0)).unwrap().document;
+    let (bid, _) = smart(&back);
+    let before = shown(&back, bid);
+
+    let mut s_keep = Session::new();
+    s_keep.add_document(back.clone(), None);
+    let out = s_keep.execute("layer.smartObjects.convertToLayers", json!({"layer": bid})).unwrap()["layer"].as_u64().unwrap();
+    let after = s_keep.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert!(same_frame(after, before), "converted layer lands at {after:?}, the file showed it at {before:?}");
+
+    // `retainTransforms: false` centres the unscaled contents on the displayed frame, not on the
+    // un-restated stored-size placement.
+    let mut s_drop = Session::new();
+    s_drop.add_document(back, None);
+    let out = s_drop.execute("layer.smartObjects.convertToLayers", json!({"layer": bid, "retainTransforms": false})).unwrap()["layer"].as_u64().unwrap();
+    let dropped = s_drop.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert_eq!((dropped.width(), dropped.height()), (own.width(), own.height()));
+    let centre = |r: Rect| (f64::from(r.x0 + r.x1) / 2.0, f64::from(r.y0 + r.y1) / 2.0);
+    let (cx, cy) = centre(dropped);
+    let (bx, by) = centre(before);
+    assert!((cx - bx).abs() <= 1.0 && (cy - by).abs() <= 1.0, "centred at ({cx}, {cy}), displayed frame centred at ({bx}, {by})");
+
+    // Moved-only placement whose stored `Sz  ` differs from pixel size: not transformed in source
+    // pixels, so `asks_to_retain_transforms` stays false and Convert to Layers keeps the frame.
+    let mut s_move = session(8);
+    s_move.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s_move.execute("layer.translate", json!({"dx": 10, "dy": 4})).unwrap();
+    let back_move = photocraft_io::import("moved.psd", &with_stored_size_scaled(&s_move.active().unwrap().doc, 2.0)).unwrap().document;
+    let (mid, _) = smart(&back_move);
+    let before_move = shown(&back_move, mid);
+    assert!(
+        !photocraft_engine::smart_cmds::asks_to_retain_transforms(&back_move, back_move.layer(photocraft_doc::LayerId(mid)).unwrap()),
+        "a moved-only PSD placed layer is not transformed once restated in source pixels"
+    );
+    let mut s_move2 = Session::new();
+    s_move2.add_document(back_move, None);
+    let out = s_move2.execute("layer.smartObjects.convertToLayers", json!({"layer": mid})).unwrap()["layer"].as_u64().unwrap();
+    let after_move = s_move2.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert!(same_frame(after_move, before_move), "moved layer lands at {after_move:?}, the file showed it at {before_move:?}");
+
+    // Distort / projective placement with scaled `Sz  `.
+    let mut s_persp = session(8);
+    s_persp.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = s_persp.active().unwrap().active_layer.unwrap().0;
+    let rect = shown(&s_persp.active().unwrap().doc, id);
+    let (x0, y0, x1, y1) = (f64::from(rect.x0), f64::from(rect.y0), f64::from(rect.x1), f64::from(rect.y1));
+    let quad = [[x0 + 4.0, y0 + 2.0], [x1 - 2.0, y0 + 4.0], [x1, y1 - 2.0], [x0 + 2.0, y1]];
+    s_persp.execute("edit.transform", json!({"layer": id, "rect": [x0, y0, x1, y1], "quad": quad})).unwrap();
+    let back_persp = photocraft_io::import("persp.psd", &with_stored_size_scaled(&s_persp.active().unwrap().doc, 2.0)).unwrap().document;
+    let (pid, _) = smart(&back_persp);
+    let before_persp = shown(&back_persp, pid);
+    let mut s_persp2 = Session::new();
+    s_persp2.add_document(back_persp, None);
+    let out = s_persp2.execute("layer.smartObjects.convertToLayers", json!({"layer": pid})).unwrap()["layer"].as_u64().unwrap();
+    let after_persp = s_persp2.active().unwrap().doc.layer(photocraft_doc::LayerId(out)).unwrap().surface().unwrap().content_bounds();
+    assert!(same_frame(after_persp, before_persp), "distorted layer lands at {after_persp:?}, the file showed it at {before_persp:?}");
+}
+
+/// Convert to Layers embeds nested PSD placed layers and drops their `SoLd` records: a nested
+/// placed layer whose stored `Sz  ` differs from its contents' pixel size must have its placement
+/// restated in source pixels before its record is dropped (#25526).
+#[test]
+fn convert_to_layers_restates_nested_psd_placed_layer_when_embedding() {
+    let mut inner = session(8);
+    inner.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let inner_id = inner.active().unwrap().active_layer.unwrap().0;
+    inner.execute("edit.transform", json!({"layer": inner_id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
+    let inner_psd = with_stored_size_scaled(&inner.active().unwrap().doc, 2.0);
+    let inner_back = photocraft_io::import("inner.psd", &inner_psd).unwrap().document;
+    let (inner_bid, _) = smart(&inner_back);
+    let inner_before = shown(&inner_back, inner_bid);
+
+    // Outer document placing `inner.psd` (96x64) at (12, 8) at 1:1 scale.
+    let make_outer = || {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 160, "height": 120})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(12, 8, 12 + W, 8 + H), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let outer_id = s.active().unwrap().active_layer.unwrap();
+        photocraft_engine::smart_cmds::replace_contents_bytes(&mut s, outer_id, "inner.psd", inner_psd.clone()).unwrap();
+        (s, outer_id.0)
+    };
+
+    // Whole-pixel shift path: `embed_nested` embeds and detaches the nested PSD smart object;
+    // re-rendering it afterwards must keep it in the frame it occupied.
+    let (mut s_shift, outer_id) = make_outer();
+    let expected_shift = Rect::new(inner_before.x0 + 12, inner_before.y0 + 8, inner_before.x1 + 12, inner_before.y1 + 8);
+    s_shift.execute("layer.smartObjects.convertToLayers", json!({"layer": outer_id})).unwrap();
+    let doc = &s_shift.active().unwrap().doc;
+    let (nested_id, nested_sm) = smart(doc);
+    assert!(nested_sm.psd_raw.is_none(), "embed_nested detached the nested PSD record");
+    assert!(matches!(nested_sm.source, SmartSource::Embedded { .. }), "embed_nested embedded the nested source");
+    let mut nested = doc.layer(photocraft_doc::LayerId(nested_id)).unwrap().clone();
+    assert!(refresh_layer(doc, &mut nested).unwrap());
+    let LayerContent::Smart(refreshed) = &nested.content else { panic!("smart") };
+    let after_shift = refreshed.cache.as_ref().unwrap().content_bounds();
+    assert!(same_frame(after_shift, expected_shift), "nested smart object re-renders at {after_shift:?}, expected {expected_shift:?}");
+
+    // Scaled outer placement: `place` transforms and immediately re-renders the nested smart object.
+    let (mut s_scale, outer_id) = make_outer();
+    s_scale.execute("edit.transform", json!({"layer": outer_id, "scaleX": 80, "scaleY": 80})).unwrap();
+    let outer_before = shown(&s_scale.active().unwrap().doc, outer_id);
+    s_scale.execute("layer.smartObjects.convertToLayers", json!({"layer": outer_id})).unwrap();
+    let doc = &s_scale.active().unwrap().doc;
+    let (_, nested_sm) = smart(doc);
+    let after_scale = nested_sm.cache.as_ref().unwrap().content_bounds();
+    // The nested smart object sits inside the outer smart object's frame; its size should be ~80%
+    // of `inner_before`, not halved again by the un-restated stored size.
+    let want_w = (f64::from(inner_before.width()) * 0.8).round() as u32;
+    let want_h = (f64::from(inner_before.height()) * 0.8).round() as u32;
+    assert!(
+        after_scale.width().abs_diff(want_w) <= 2 && after_scale.height().abs_diff(want_h) <= 2,
+        "scaled nested smart object is {}x{}, expected ~{want_w}x{want_h} inside {outer_before:?}",
+        after_scale.width(),
+        after_scale.height()
+    );
+}
+
 /// #10518: a PSD opened in a fresh session with an original smart object ("Design") and two
 /// copies of it, both named "Fold", whose warp is stored in a style PhotoCraft can't read.
 /// Returns the session, the import warnings, the copies' ids and the original's id.
