@@ -5,11 +5,8 @@ use egui_kittest::{Harness, kittest::Queryable};
 
 fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.ui.tool = crate::state::Tool::Brush;
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(vec2(1200.0, 900.0))
-        .with_max_steps(64)
-        .build_eframe(move |_cc| app);
+    let builder = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0));
+    let mut h = builder.with_max_steps(64).build_eframe(move |_cc| app);
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
     h.run_steps(8);
     h
