@@ -915,9 +915,9 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
     assert_eq!(rgba(&s, 44, 16), right);
-    // Clusters need a place to be near.
-    let err = s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap_err();
-    assert!(err.to_string().contains("points"), "{err}");
+    // Without clicked points, localized clusters apply with the sample colour (#26047);
+    // malformed points are still refused.
+    s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
     let err = s.execute("image.adjustments.replaceColor", json!({"points": [[1]]})).unwrap_err();
     assert!(err.to_string().contains("bad point"), "{err}");
 }
