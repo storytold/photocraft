@@ -1,0 +1,75 @@
+//! #25755: a flat Match Color source must not erase target detail.
+
+use super::{LabStats, MatchColor, lab_stats, match_color};
+use std::collections::BTreeSet;
+
+const FLAT: [u8; 3] = [40, 60, 160];
+const COLOR_STRIPS: [[u8; 3]; 17] = [
+    [255, 0, 0],
+    [255, 255, 0],
+    [0, 255, 0],
+    [0, 255, 255],
+    [0, 0, 255],
+    [255, 0, 255],
+    [200, 50, 50],
+    [220, 200, 40],
+    [50, 200, 50],
+    [40, 190, 210],
+    [50, 50, 200],
+    [200, 60, 190],
+    [255, 128, 0],
+    [30, 60, 90],
+    [128, 128, 128],
+    [240, 230, 220],
+    [40, 30, 20],
+];
+
+fn pixel([r, g, b]: [u8; 3]) -> [f32; 4] {
+    [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0]
+}
+
+fn keeps_strip_detail(source: &LabStats) {
+    // All rows contribute to the target statistics. The measured acceptance checks the color row.
+    let mut target: Vec<_> = (0..16).map(|i| pixel([i * 16; 3])).chain([pixel([255; 3])]).chain(COLOR_STRIPS.map(pixel)).collect();
+    let before = target.clone();
+    let stats = lab_stats(&target, None).unwrap();
+    match_color(&mut target, &stats, Some(source), &MatchColor::default());
+
+    let colors: BTreeSet<[u8; 3]> = target[17..].iter().map(|p| std::array::from_fn(|i| (p[i] * 255.0).round() as u8)).collect();
+    assert_eq!(colors.len(), COLOR_STRIPS.len(), "each measured color strip keeps a distinct 8-bit result");
+    assert!(!colors.contains(&FLAT), "no color strip collapses to the flat source mean");
+    assert_ne!(target, before, "the selected source still influences the match");
+}
+
+#[test]
+fn flat_selected_source_preserves_target_strip_detail() {
+    let swatch = pixel(FLAT);
+    let source_document = [swatch, pixel([90, 140, 220])];
+    let selected_source = lab_stats(&source_document, Some(&[1.0, 0.0])).unwrap();
+    assert!(selected_source.std.iter().all(|std| *std <= 1.0e-4));
+    keeps_strip_detail(&selected_source);
+
+    let flat_document = [swatch; 8];
+    let document_source = lab_stats(&flat_document, None).unwrap();
+    assert!(document_source.std.iter().all(|std| *std <= 1.0e-4));
+    keeps_strip_detail(&document_source);
+}
+
+#[test]
+fn flat_saturated_source_keeps_rgb_output_in_gamut() {
+    let mut pixels: Vec<[f32; 4]> = (0..17)
+        .map(|i| {
+            let level = 0.35 + i as f32 * 0.015;
+            [level, level * 0.98, level * 0.96, 1.0]
+        })
+        .collect();
+    let target = lab_stats(&pixels, None).unwrap();
+    let source_pixel = [[0.96, 0.98, 0.03, 1.0]];
+    let source = lab_stats(&source_pixel, None).unwrap();
+
+    match_color(&mut pixels, &target, Some(&source), &MatchColor::default());
+
+    assert!(pixels.iter().flatten().all(|value| value.is_finite()));
+    assert!(pixels.iter().all(|pixel| pixel[..3].iter().all(|channel| (0.0..=1.0).contains(channel))));
+    assert!(pixels.windows(2).any(|pair| pair[0][..3] != pair[1][..3]), "RGB gamut clipping may reduce detail but must not collapse the entire strip");
+}

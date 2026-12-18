@@ -170,9 +170,14 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
     let src = source.copied().unwrap_or(*target);
     let lum = o.luminance / 100.0;
     let inten = o.intensity / 100.0;
-    let fade = (o.fade / 100.0).clamp(0.0, 1.0);
+    let fade = if source.is_some() { (o.fade / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if fade == 1.0 {
+        return;
+    }
+    // A nearly flat source cannot supply useful contrast. Shift that channel's mean
+    // but retain the target's deviations, just as for a nearly flat target.
     let scale = |k: usize| {
-        if target.std[k] > 1e-4 { src.std[k] / target.std[k] } else { 1.0 }
+        if target.std[k] > 1e-4 && src.std[k] > 1e-4 { src.std[k] / target.std[k] } else { 1.0 }
     };
     let mut dst_mean = src.mean;
     if o.neutralize {
@@ -571,3 +576,11 @@ mod tests {
 
 #[cfg(test)]
 mod hdr_toning_range_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_flat_source_tests.rs"]
+mod match_color_flat_source_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_fade_none_tests.rs"]
+mod match_color_fade_none_tests;
