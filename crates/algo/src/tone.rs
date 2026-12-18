@@ -123,6 +123,7 @@ pub struct LabStats {
 pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     let mut sum = [0.0f64; 3];
     let mut sq = [0.0f64; 3];
+    let mut reference = None;
     let mut wsum = 0.0f64;
     for (i, q) in px.iter().enumerate() {
         let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0)));
@@ -130,16 +131,19 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
             continue;
         }
         let lab = srgb_to_lab([q[0], q[1], q[2]]);
+        let reference = *reference.get_or_insert(lab.map(f64::from));
         for k in 0..3 {
-            sum[k] += w * f64::from(lab[k]);
-            sq[k] += w * f64::from(lab[k]) * f64::from(lab[k]);
+            let delta = f64::from(lab[k]) - reference[k];
+            sum[k] += w * delta;
+            sq[k] += w * delta * delta;
         }
         wsum += w;
     }
     if wsum <= 0.0 {
         return None;
     }
-    let mean: [f32; 3] = std::array::from_fn(|k| (sum[k] / wsum) as f32);
+    let reference = reference.expect("positive weight has a contributing pixel");
+    let mean: [f32; 3] = std::array::from_fn(|k| (reference[k] + sum[k] / wsum) as f32);
     let std = std::array::from_fn(|k| ((sq[k] / wsum - (sum[k] / wsum).powi(2)).max(0.0).sqrt()) as f32);
     Some(LabStats { mean, std })
 }

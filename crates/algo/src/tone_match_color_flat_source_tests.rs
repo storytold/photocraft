@@ -73,3 +73,17 @@ fn flat_saturated_source_keeps_rgb_output_in_gamut() {
     assert!(pixels.iter().all(|pixel| pixel[..3].iter().all(|channel| (0.0..=1.0).contains(channel))));
     assert!(pixels.windows(2).any(|pair| pair[0][..3] != pair[1][..3]), "RGB gamut clipping may reduce detail but must not collapse the entire strip");
 }
+
+#[test]
+fn large_flat_rgb_source_has_exactly_zero_lab_deviation() {
+    // A million ordinary 8-bit pixels exercises the cancellation in E[x²] - E[x]².
+    let flat = pixel(FLAT);
+    let source = vec![flat; 1_000_000];
+    let stats = lab_stats(&source, None).unwrap();
+    assert_eq!(stats.std, [0.0; 3], "identical source pixels have no channel deviation");
+
+    // Centering must not classify a real, low-contrast change as flat.
+    let gradient = [pixel(FLAT), pixel([41, 60, 160])];
+    let gradient_stats = lab_stats(&gradient, None).unwrap();
+    assert!(gradient_stats.std[0] > 0.0, "a real luminance difference retains nonzero deviation");
+}
