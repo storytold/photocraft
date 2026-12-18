@@ -44,6 +44,9 @@ pub struct ChannelView {
     /// `all_inks` as it was when Quick Mask was entered, so leaving it gives every ink back (#19850).
     #[serde(skip)]
     pub all_inks_before_quick_mask: bool,
+    /// Ink visibility as it was on entering Multichannel Quick Mask, restored with its target.
+    #[serde(skip)]
+    pub alpha_visible_before_quick_mask: Option<Vec<bool>>,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
     /// The adjustment layer whose own icon, not its mask, is the Layers panel's target (the
