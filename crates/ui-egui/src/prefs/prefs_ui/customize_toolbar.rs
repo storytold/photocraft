@@ -1115,6 +1115,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
             }
         }
+        // Written now, so a crash right after Done loses neither the layout nor the letters (nor the layout alone when
+        // the letters were refused). A failed write stays pending in the store, which retries it and posts the usual
+        // "couldn't save" notice.
+        let _ = super::save_preferences(app);
         if let Err(error) = done {
             crate::notices::error(app, error.to_string());
         }
@@ -1179,6 +1183,10 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
 #[cfg(test)]
 #[path = "../../customize_toolbar_dialog_tests.rs"]
 mod customize_toolbar_dialog_tests;
+
+#[cfg(test)]
+#[path = "customize_toolbar_done_saves_now_tests.rs"]
+mod customize_toolbar_done_saves_now_tests;
 
 #[cfg(test)]
 #[path = "../../customize_toolbar_presets_tests.rs"]

@@ -395,24 +395,29 @@ fn set_lut_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(
 ///
 /// The picker is a `Param::custom` row and the spec's `lut` choice row is dropped, so none of those keys is ever
 /// remembered: an OK with a built-in look or a LUT file leaves the next opening at "no LUT", as the reference
-/// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
+/// application does (#14422). Dither is remembered; hidden Interpolation always opens at its schema default so stale
+/// remembered choices cannot silently change a fresh ordinary dialog. Explicit script and recorded-step values still
+/// reach the command.
 ///
 /// The dialog shows the 3D LUT File row, Dither and Preview, as the reference application's does (#14420):
 /// Interpolation, Data, Data Encoding, File Name and Lut Format are rows that are never shown, so their values, a
-/// recorded step's and a script's included, still reach the command. Interpolation is remembered between openings
-/// although its row is hidden, as it was before. A script's value for Interpolation, Data Encoding or Lut Format
+/// recorded step's and a script's included, still reach the command. Interpolation is not remembered between ordinary
+/// dialog openings. A script's value for Interpolation, Data Encoding or Lut Format
 /// must be one of the choices the command takes, as it was when those rows were shown.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
     for p in params.iter_mut().filter(|p| matches!(p.key.as_str(), "interpolation" | "data" | "dataEncoding" | "fileName" | "lutFormat")) {
         p.shown = false;
+        if p.key == "interpolation" {
+            *p = p.clone().not_remembered();
+        }
     }
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
     let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, _| {
-        let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
+        let mut picker = LutPicker::new(Bind::given(lut_choice(fields))).load_prompt();
         if let Some(folder) = &folder {
             picker = picker.folder(folder.clone());
         }
