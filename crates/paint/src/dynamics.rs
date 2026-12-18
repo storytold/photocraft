@@ -1457,14 +1457,72 @@ struct BackgroundEraserStamp {
 }
 
 impl BackgroundEraserStamp {
+    fn local(&self, at: Point) -> (f64, f64) {
+        let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
+        (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin)
+    }
+
     fn reaches_half_tip(&self, at: Point) -> bool {
         let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
         let distance_squared = dx * dx + dy * dy;
-        let (along, across) = (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin);
+        let (along, across) = self.local(at);
         // Divide the right side by distance_squared to get the ellipse's squared half-extent in this direction.
         // A relative tolerance keeps decimal spacing on the nominal grid at the exact half-tip boundary.
         let extent_times_distance = (self.radius * along).powi(2) + (self.short_radius * across).powi(2);
         distance_squared > 0.0 && distance_squared.powi(2) * Self::EDGE_TOLERANCE >= extent_times_distance
+    }
+
+    /// Whether any point on the straight segment `[from, to]` reaches past the half-tip boundary.
+    /// Along `[from, to]`, `EDGE_TOLERANCE * u(t)^2 - (r^2 a(t)^2 + s^2 b(t)^2)` is a quartic in
+    /// `t` with positive leading term, so any interior maximum on `(0, 1)` is a real root of its
+    /// cubic derivative.
+    fn segment_reaches_half_tip(&self, from: Point, to: Point) -> bool {
+        if self.reaches_half_tip(from) || self.reaches_half_tip(to) {
+            return true;
+        }
+        let (a0, b0) = self.local(from);
+        let (a1, b1) = self.local(to);
+        let (da, db) = (a1 - a0, b1 - b0);
+        let u2 = da * da + db * db;
+        if !u2.is_finite() || u2 <= 0.0 {
+            return false;
+        }
+        let u0 = a0 * a0 + b0 * b0;
+        let u1 = 2.0 * (a0 * da + b0 * db);
+        let e = Self::EDGE_TOLERANCE;
+        let r2 = self.radius * self.radius;
+        let s2 = self.short_radius * self.short_radius;
+        let c3 = 2.0 * e * u2 * u2;
+        if !c3.is_finite() || c3 <= 0.0 {
+            return false;
+        }
+        let c2 = 3.0 * e * u1 * u2;
+        let c1 = e * (2.0 * u0 * u2 + u1 * u1) - (r2 * da * da + s2 * db * db);
+        let c0 = e * u0 * u1 - (r2 * a0 * da + s2 * b0 * db);
+        let (a, b, c) = (c2 / c3, c1 / c3, c0 / c3);
+        let p = b - a * a / 3.0;
+        let q = (2.0 * a * a * a) / 27.0 - (a * b) / 3.0 + c;
+        let disc = (q * 0.5).powi(2) + (p / 3.0).powi(3);
+        if !p.is_finite() || !q.is_finite() || !disc.is_finite() {
+            return false;
+        }
+        let at_root = |y: f64| {
+            let t = y - a / 3.0;
+            t > 0.0 && t < 1.0 && self.reaches_half_tip(Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+        };
+        if disc > 0.0 || p >= 0.0 {
+            let s = disc.max(0.0).sqrt();
+            at_root((-q * 0.5 + s).cbrt() + (-q * 0.5 - s).cbrt())
+        } else {
+            let r = (-p / 3.0).sqrt();
+            let denom = r * r * r;
+            if denom == 0.0 {
+                return at_root(0.0);
+            }
+            let phi = ((-q * 0.5) / denom).clamp(-1.0, 1.0).acos() / 3.0;
+            let step = 2.0 * std::f64::consts::FRAC_PI_3;
+            at_root(2.0 * r * phi.cos()) || at_root(2.0 * r * (phi - step).cos()) || at_root(2.0 * r * (phi + step).cos())
+        }
     }
 
     const EDGE_TOLERANCE: f64 = 1.0 + 4e-6;
@@ -1553,15 +1611,6 @@ impl BackgroundEraserSpacing {
         // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
         // 10 % drifts the summed nominal pitch past an end it divides exactly.
         let end = len + (len * GRID_END_SLACK).max(1e-9);
-        if walker.step >= walker.max_steps {
-            if walker.next_at <= end {
-                walker.dropped = true;
-                walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
-            } else {
-                walker.next_at -= len;
-            }
-            return;
-        }
         let constant = Self::constant_pitch(brush, &from, &point, self.nominal_step);
         let before = walker.step;
         for _ in 0..MAX_BACKGROUND_CANDIDATES_PER_SEGMENT {
@@ -1569,12 +1618,19 @@ impl BackgroundEraserSpacing {
                 walker.next_at -= len;
                 return;
             }
-            if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
-                break;
-            }
             let candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
-            let accepted = self.stamp(walker, builder, candidate, dabs);
+            let reaches = self.last.as_ref().is_none_or(|last| last.reaches_half_tip(Point::new(candidate.x, candidate.y)));
+            let accepted = if reaches {
+                if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
+                    walker.dropped = true;
+                    walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
+                    return;
+                }
+                self.stamp(walker, builder, candidate, dabs)
+            } else {
+                false
+            };
             let advance = if !accepted && constant {
                 // Beyond this segment the pointer direction and pitch can both change.
                 let after_end = (((end - walker.next_at) / pitch).floor() as u64).saturating_add(1);
@@ -1591,7 +1647,11 @@ impl BackgroundEraserSpacing {
         }
         // A guarded segment drops its remaining work and restarts from its endpoint, like the ordinary walker.
         if walker.next_at <= end {
-            walker.dropped = true;
+            let next_candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
+            if self.last.as_ref().is_none_or(|last| last.segment_reaches_half_tip(Point::new(next_candidate.x, next_candidate.y), Point::new(point.x, point.y)))
+            {
+                walker.dropped = true;
+            }
             walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
         } else {
             walker.next_at -= len;
@@ -2048,6 +2108,47 @@ mod walker_budget_tests {
         capped.finish(&mut dabs, &mut dual);
         assert_eq!(dabs.len(), 1);
         assert!(capped.dabs_dropped(), "speed-spacing stroke stopped by step budget reports dropped dabs");
+    }
+
+    #[test]
+    fn background_eraser_half_tip_rejected_candidates_are_not_reported_as_dropped() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 0.25,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let run = |xs: &[f64], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0).for_background_eraser();
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let pts: Vec<_> = xs.iter().map(|&x| StrokePoint::new(x, 0.0, 1.0)).collect();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        // At size=2, spacing=0.25 (pitch 0.5, half-tip radius 1.0), x=0.5 is rejected by half-tip.
+        assert_eq!(run(&[0.0, 0.25, 0.5], None), (1, false));
+        assert_eq!(run(&[0.0, 0.25, 0.5], Some(1)), (1, false), "half-tip rejected candidate at x=0.5 must not be flagged as dropped");
+
+        // Reaching x=1.5 passes the due candidate at x=1.0, which clears half-tip and is dropped by budget 1.
+        let (unrestricted_count, unrestricted_dropped) = run(&[0.0, 0.25, 0.5, 1.5], None);
+        assert!(unrestricted_count > 1 && !unrestricted_dropped);
+        assert_eq!(run(&[0.0, 0.25, 0.5, 1.5], Some(1)), (1, true), "reachable candidate at x=1.0 past budget 1 must be flagged as dropped");
+
+        // Flattened tip (pinched hippopede): chords whose endpoints are both inside the rejected region
+        // still detect crossing outside — both across the minor axis and wholly inside Quadrant I.
+        let flat = BackgroundEraserStamp { at: Point::new(0.0, 0.0), radius: 10.0, short_radius: 1.0, sin: 0.0, cos: 1.0 };
+        assert!(!flat.reaches_half_tip(Point::new(-5.0, 2.0)));
+        assert!(!flat.reaches_half_tip(Point::new(5.0, 2.0)));
+        assert!(flat.segment_reaches_half_tip(Point::new(-5.0, 2.0), Point::new(5.0, 2.0)));
+        assert!(!flat.reaches_half_tip(Point::new(2.0, -4.0)));
+        assert!(!flat.reaches_half_tip(Point::new(0.001, -0.999)));
+        assert!(flat.segment_reaches_half_tip(Point::new(2.0, -4.0), Point::new(0.001, -0.999)));
+        assert!(!flat.segment_reaches_half_tip(Point::new(-2.0, 0.2), Point::new(2.0, 0.2)));
     }
 }
 
