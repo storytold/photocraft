@@ -150,35 +150,34 @@ fn overlapping_ranges_past_the_limit_keep_their_summed_factor() {
     for range in &mut ranges[3..5] {
         *range = HueRange { hue: 0.0, saturation: 99.0, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
     }
-    let factor = table_factor(hue_range_tables(&ranges)[1][row(240.0)]);
+    let factor = table_factor(hue_range_tables(&ranges, false)[1][row(240.0)]);
     assert!((factor - 199.0).abs() < 0.5, "{factor}");
 }
 
-/// A range alone fades in towards the saturation it has where it covers fully, so a +100 range
-/// doesn't jump from the limited factor it adds over others to its full one at the fade's end.
-/// Not measured; the fade's own continuity.
+/// A 32-bit document scales a range's saturation in its own steps, and nothing shows how ranges
+/// combine there, so they still add as amounts: two +99 ranges over the same hues store 1.98.
 #[test]
-fn a_lone_range_fades_into_its_full_saturation() {
+fn thirty_two_bit_ranges_still_add_their_amounts() {
     let mut ranges = HueRange::defaults();
-    ranges[0].saturation = 100.0;
-    let table = hue_range_tables(&ranges);
-    let (full, fading) = (row(15.0) - 1, row(15.0) + 1);
-    assert_eq!(table_factor(table[1][full]), 512.0);
-    let factor = table_factor(table[1][fading]);
-    assert!(factor > 0.99 * 512.0, "{factor}");
+    for range in &mut ranges[3..5] {
+        *range = HueRange { hue: 0.0, saturation: 99.0, lightness: 0.0, bounds: [188.0, 195.0, 286.0, 294.0] };
+    }
+    let stored = hue_range_tables(&ranges, true)[1][row(240.0)];
+    assert!((stored - 1.98).abs() < 1e-5, "{stored}");
 }
 
-/// The limit eases from a lone range's 512 to the 128 of ranges that add as a second range fades
-/// in, so two +100 ranges meeting don't jump where the second starts. Not measured; the table's
-/// own continuity.
+/// Raising another range's saturation never lowers the saturation where the two overlap:
+/// Magentas +10 over the fade of Reds +100 only adds to it.
 #[test]
-fn a_second_range_eases_the_limit_in() {
+fn raising_an_overlapping_range_never_lowers_saturation() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
-    ranges[1].saturation = 100.0;
-    let table = hue_range_tables(&ranges);
-    let (before, after) = (table_factor(table[1][row(15.0) - 1]), table_factor(table[1][row(15.0) + 1]));
-    assert!(after > 0.99 * before, "{before} then {after}");
+    let alone = hue_range_tables(&ranges, false)[1].clone();
+    ranges[5].saturation = 10.0;
+    let both = hue_range_tables(&ranges, false)[1].clone();
+    for (k, (a, b)) in alone.iter().zip(&both).enumerate() {
+        assert!(table_factor(*b) >= table_factor(*a) * (1.0 - 1e-6), "row {k}: {} then {}", table_factor(*a), table_factor(*b));
+    }
 }
 
 /// A range that changes only hue or lightness leaves saturation alone, also where it overlaps
@@ -187,10 +186,10 @@ fn a_second_range_eases_the_limit_in() {
 fn hue_and_lightness_edits_leave_another_ranges_saturation_alone() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = 100.0;
-    let alone = hue_range_tables(&ranges)[1].clone();
+    let alone = hue_range_tables(&ranges, false)[1].clone();
     ranges[1].hue = 1.0;
     ranges[2].lightness = 10.0;
-    assert_eq!(hue_range_tables(&ranges)[1], alone);
+    assert_eq!(hue_range_tables(&ranges, false)[1], alone);
 }
 
 #[test]
