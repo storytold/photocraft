@@ -14,6 +14,7 @@ pub(crate) const PREF: &str = "view.screenMode.fullScreen.notice";
 
 pub(crate) struct PendingFullScreen {
     previous: ScreenMode,
+    #[cfg(not(target_arch = "wasm32"))]
     waited_reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
 }
 
@@ -119,15 +120,17 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let waited_reply = app.full_screen_wait_reply.take();
-    #[cfg(target_arch = "wasm32")]
-    let waited_reply = None;
     let prompt = StandardPrompt::custom(tl!("Press Tab to show or hide the panels. Move the pointer to a screen edge to reveal a hidden panel."))
         .title(tl!("Message"))
         .paragraph(tl!("Press F or Escape to return to Standard Screen Mode."))
         .button(PromptChoice::Proceed, tl!("Full Screen"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .dont_show_again()
-        .tag(PendingFullScreen { previous: app.ui.view.screen_mode, waited_reply });
+        .tag(PendingFullScreen {
+            previous: app.ui.view.screen_mode,
+            #[cfg(not(target_arch = "wasm32"))]
+            waited_reply,
+        });
     // Keep this notice unchecked after Reset All Warning Dialogs as well.
     let id = alerts::open_prompt(app, prompt)?;
     let _ = alerts::take_restored(app, PREF);

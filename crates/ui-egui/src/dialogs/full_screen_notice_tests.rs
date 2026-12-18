@@ -214,10 +214,9 @@ fn explicit_menu_automation_returns_an_answerable_prompt_without_waiting() {
 #[test]
 fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
     for command_method in ["engine.execute", "ui.menu.invoke"] {
-        for (answer_method, expected_mode, expected_ok) in [
-            ("ui.dialog.confirm", ScreenMode::FullScreen, true),
-            ("ui.dialog.cancel", ScreenMode::Standard, false),
-        ] {
+        for (answer_method, expected_mode, expected_ok) in
+            [("ui.dialog.confirm", ScreenMode::FullScreen, true), ("ui.dialog.cancel", ScreenMode::Standard, false)]
+        {
             let (requests, rx) = std::sync::mpsc::channel();
             let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
             let params = if command_method == "engine.execute" {
@@ -262,10 +261,7 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
 
     let (requests, rx) = std::sync::mpsc::channel();
     let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
-    let (request, reply) = crate::ControlRequest::new(
-        "engine.execute",
-        json!({"command":"view.screenMode.fullScreen","wait":false}),
-    );
+    let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"view.screenMode.fullScreen","wait":false}));
     requests.send(request).unwrap();
     let ctx = h.ctx.clone();
     h.state_mut().drain_control(&ctx);
