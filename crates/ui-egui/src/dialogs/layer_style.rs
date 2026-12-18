@@ -49,6 +49,8 @@ mod bevel_range_alert_tests;
 mod bevel_reset_angle_tests;
 #[cfg(test)]
 mod blend_mode_list_tests;
+#[cfg(test)]
+mod channel_names_tests;
 pub(crate) mod color_picker;
 mod contour;
 #[cfg(test)]
@@ -466,20 +468,48 @@ pub(crate) fn draft_of(layer: &Layer, light: f32, mode: photocraft_color::ColorM
     LayerStyle { effects, blending, global_light: light }
 }
 
-/// Colour channel names of a document mode, as Blending Options lists them (Channels, Blend If).
+/// The Channels check boxes of a document mode on the Blending Options page, as the reference application names
+/// them (#14858). A Grayscale document shows the "Channels:" label with no check box while its one channel blends;
+/// `open` keeps a "Gray" check box for a layer whose channel is excluded, so the user can turn it back on.
 pub fn channel_names(mode: photocraft_color::ColorMode) -> Vec<&'static str> {
     use photocraft_color::ColorMode as M;
     match mode {
         M::Rgb | M::Indexed | M::Multichannel => vec!["R", "G", "B"],
         M::Cmyk => vec!["C", "M", "Y", "K"],
-        M::Lab => vec!["L", "a", "b"],
+        M::Lab => vec!["L", "A", "B"],
+        M::Grayscale => Vec::new(),
         _ => vec!["Gray"],
     }
 }
 
+/// The number of colour channels the Blending Options of a `mode` document cover: one per Channels flag, and the
+/// Blend If entries after Gray.
+fn blending_channels(mode: photocraft_color::ColorMode) -> usize {
+    match mode {
+        photocraft_color::ColorMode::Grayscale => 1,
+        _ => channel_names(mode).len(),
+    }
+}
+
+/// The Blend If list of a `mode` document, in the reference application's order and words (#14858): each entry's
+/// value is its range index in the command's form ([`set_blending_fields`]). Lab lists no Gray: the layer's Gray
+/// range stays in the style as it was. `None` for the modes the reference was not measured in (Indexed, Bitmap,
+/// Multichannel, Duotone), which keep the names the channel names give.
+fn blend_if_entries(mode: photocraft_color::ColorMode) -> Option<Vec<Entry<usize>>> {
+    use photocraft_color::ColorMode as M;
+    let names: Vec<String> = match mode {
+        M::Rgb => [tl!("Gray"), tl!("Red"), tl!("Green"), tl!("Blue")].map(String::from).into(),
+        M::Cmyk => [tl!("Gray"), tl!("Cyan"), tl!("Magenta"), tl!("Yellow"), tl!("Black")].map(String::from).into(),
+        M::Lab => return Some(vec![Entry::new(1, tl!("Lightness").to_string()), Entry::new(2, "a".to_string()), Entry::new(3, "b".to_string())]),
+        M::Grayscale => return Some(vec![Entry::new(1, tl!("Gray").to_string())]),
+        _ => return None,
+    };
+    Some(names.into_iter().enumerate().map(|(channel, name)| Entry::new(channel, name)).collect())
+}
+
 /// Reads `layer`'s Blending Options of a `mode` document into `b`.
 pub(crate) fn set_blending_fields(b: &mut Blending, layer: &Layer, mode: photocraft_color::ColorMode) {
-    let n = channel_names(mode).len();
+    let n = blending_channels(mode);
     let a = &layer.advanced;
     // Blend If entries in the command's form: index 0 is Gray for colour documents; a one-channel
     // document's Gray is its channel's own entry (index 1).
@@ -575,9 +605,24 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let fill = stroke_fill::shown(&draft).unwrap_or(stroke_fill::COLOR);
     stroke_fill::configure_all(&mut specs, fill);
     app.opened_on_satin = matches!(draft.page, LayerStylePage::Effect(id) if draft.style.effect(id).is_some_and(|effect| effect.kind == EffectKind::Satin));
-    let channels = channel_names(mode).into_iter().map(String::from).collect();
+    // A Grayscale page shows no check box while its one channel blends; a layer whose channel a script or a file
+    // excluded keeps its "Gray" check box, so the user can turn it back on.
+    let channels = if mode == photocraft_color::ColorMode::Grayscale && layer.excluded_channels & 1 != 0 {
+        vec!["Gray".to_string()]
+    } else {
+        channel_names(mode).into_iter().map(String::from).collect()
+    };
+    let blend_if = blend_if_entries(mode);
+    if mode == photocraft_color::ColorMode::Lab {
+        // The Lab list has no Gray and opens on Lightness, the style's entry after Gray.
+        draft.blend_if_channel = draft.style.blending.blend_if.iter().position(|entry| entry.channel == 1).unwrap_or_default();
+    }
     let ctx = app.ctx().clone();
-    let hosted = HostedLayerStyle::new(tl!("Layer Style").to_string(), draft, channels)
+    let mut hosted = HostedLayerStyle::new(tl!("Layer Style").to_string(), draft, channels);
+    if let Some(entries) = blend_if {
+        hosted = hosted.blend_if_entries(entries);
+    }
+    let hosted = hosted
         .specs(specs)
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
