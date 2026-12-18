@@ -164,6 +164,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             "Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none",
         ));
     }
+    if alpha_paint.is_some() && (preserve || id.is_some_and(|id| st.doc.effective_locks(id).transparency)) {
+        return Err(bad("Behind and Clear cannot change locked or preserved transparency"));
+    }
     if greyed_contents(st.doc.mode).contains(&contents) {
         let label = match contents {
             "contentAware" => "Content-Aware",
@@ -407,11 +410,7 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
-                // With the alpha kept there is nothing for them to change (as on the Brush).
-                if !(how.preserve || lock) {
-                    alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity)?;
-                }
-                return Ok(());
+                return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
             blend_into(
                 surf,

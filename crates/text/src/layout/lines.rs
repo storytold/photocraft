@@ -374,6 +374,25 @@ enum Rounding {
     Positions,
 }
 
+/// Translates a line's placed clusters, glyphs and decorations along the line axis.
+fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertical: bool, shift: f32) {
+    for c in &mut out.clusters[c0..] {
+        c.x += shift;
+    }
+    for g in &mut out.glyphs[g0..] {
+        g.x += shift;
+    }
+    for d in &mut out.decorations[d0..] {
+        if vertical {
+            d.y0 += shift;
+            d.y1 += shift;
+        } else {
+            d.x0 += shift;
+            d.x1 += shift;
+        }
+    }
+}
+
 /// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
 /// decorations from `d0`); returns what was added to the line's length. With `px` (fractional
 /// widths off), each cluster moves by a whole number of steps of `px`, except the last, which
@@ -784,11 +803,7 @@ impl Para<'_> {
         }
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
         let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
-        let mut dx = self.line_start(f, m.offset, adv, line_kern + growth);
-        if env.wraps && f.last && f.rtl && self.ps.align == TextAlign::JustifyAll {
-            // Parley right-aligns the last line before the word spaces expand.
-            dx -= (m.offset + m.trailing_whitespace).max(0.0) * self.break_scale;
-        }
+        let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
         let mut state =
@@ -809,7 +824,7 @@ impl Para<'_> {
             // cluster fallback for unbroken text, including scripts without
             // spaces. Outer blanks and tabs are not justification opportunities.
             let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
-            state.extra += if spread == 0.0 && !self.text_of(line.text_range()).chars().any(char::is_whitespace) {
+            state.extra += if spread == 0.0 && !self.text_of(line.text_range()).contains([' ', '\t']) {
                 justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel)
             } else {
                 spread
@@ -821,12 +836,23 @@ impl Para<'_> {
             let slack = self.justify_avail(f) - (adv + state.extra);
             state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
         }
-        self.follow_justified_text(&mut out.glyphs[g0..], &mut out.decorations[d0..], &state.owners, &slots, env.vertical, state.extra - extra_before);
+        let justified_added = state.extra - extra_before;
+        self.follow_justified_text(&mut out.glyphs[g0..], &mut out.decorations[d0..], &state.owners, &slots, env.vertical, justified_added);
+        // Parley start-aligns lines it leaves unjustified, placing an RTL line at the right edge;
+        // once justification stretches it, pull its start back to the box's left edge so it fills
+        // the box instead of overflowing past the right edge.
+        let rtl_shift = if f.rtl && justified_added > 0.0 {
+            let shift = -(m.offset + m.trailing_whitespace) * self.break_scale;
+            shift_line(out, (c0, g0, d0), env.vertical, shift);
+            shift
+        } else {
+            0.0
+        };
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
         }
         let lr = line.text_range();
-        let x0 = dx + m.offset;
+        let x0 = dx + m.offset + rtl_shift;
         out.lines.push(LineInfo {
             range: self.map_offset(lr.start)..self.map_offset(lr.end).min(self.content_end),
             baseline: f.baseline,

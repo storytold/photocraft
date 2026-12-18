@@ -88,7 +88,7 @@ pub(crate) fn listed_filter(app: &PhotocraftApp) -> Option<crate::smart_ui::Filt
     }
     let st = app.session.active()?;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked).selected_filter()
+    PhotoLayers::new(app, st, crate::layer_filter_ui::listing(&app.ui), false, picked).selected_filter()
 }
 
 /// What the Layers panel's model is built from ([`PhotoLayers::new`]): the document as the session tracks it, whose
@@ -266,7 +266,7 @@ impl PhotoLayers {
             selected: st.selected_layers().to_vec(),
             isolated_layers: st.isolated_layers.clone(),
             fx_collapsed: st.fx_collapsed.clone(),
-            filter: ui.layer_filter.clone(),
+            filter: crate::layer_filter_ui::listing(ui).clone(),
             target,
             mask_target: ui.mask_target,
             vector_mask_target: ui.vector_mask_target,
@@ -474,9 +474,11 @@ impl LayerTree for PhotoLayers {
             info.masks.push(MaskInfo::new(LayerPart::VectorMask, m.enabled, m.linked));
         }
         info.has_effects = !l.effects.items.is_empty();
+        // The missing font's warning sits on the thumbnail, not at the row's end (#20410); with No Thumbnails there is
+        // no thumbnail to carry it, so the row-end warning stays the visible sign there.
         info.warning = crate::layer_row_ui::unsupported_key(l)
             .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
-            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
+            .or_else(|| (self.no_thumbnails && self.missing_fonts.contains(id)).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }

@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 use craft::keymap::import::kys;
 use craft::keymap::import::{PlannedBinding, SkipReason};
@@ -380,6 +381,55 @@ fn apply_shortcut_changes(
 /// colours. Stored lower-case, as preferences saved with the first eight still are.
 pub const MENU_COLORS: [&str; 12] = ["none", "red", "orange", "yellow", "green", "seafoam", "blue", "indigo", "magenta", "fuchsia", "violet", "gray"];
 
+/// The ids of the menu catalog's rows (`crates/ui-egui/src/menu_catalog.rs`): the menu bar's items,
+/// live or not yet implemented, as the Menus tab lists them. The catalog belongs to the shell, a
+/// layer above, so its text is read here rather than its table; a row whose id is a constant (no
+/// quoted string) is a registered command, or one of [`STATE_ROWS`].
+fn catalog_ids() -> &'static HashSet<&'static str> {
+    static IDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+        include_str!("../../../ui-egui/src/menu_catalog.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("(&[") && line.ends_with("\"),"))
+            .filter_map(|line| line.strip_suffix("\"),")?.rsplit_once('"').map(|(_, id)| id))
+            .filter(|id| *id != "---")
+            .collect()
+    });
+    &IDS
+}
+
+/// Menu rows the shell adds with ids no table places in the menus: File › Open Recent's Clear Recent
+/// File List, the measurement scale's Default, and Step Forward / Step Backward in Edit while legacy
+/// undo shortcuts are on.
+const STATE_ROWS: [&str; 4] = ["file.clearRecent", "image.analysis.setMeasurementScale.default", "history.stepForward", "history.stepBackward"];
+
+/// Whether `id` is a menu row the shell makes from what the user has. Recent files and open
+/// documents are numbered by position (`file.openRecent.0`, `window.document.2`); saved workspaces,
+/// saved pixel aspect ratios and plug-in filters carry a name or id, which may be any text. The
+/// factory pixel aspect ratios are catalog rows.
+fn is_state_row(id: &str) -> bool {
+    let numbered = |prefix: &str| id.strip_prefix(prefix).is_some_and(|i| i.parse::<usize>().is_ok_and(|n| n.to_string() == i));
+    let named = |prefix: &str| id.strip_prefix(prefix).is_some_and(|name| !name.is_empty());
+    numbered("file.openRecent.")
+        || numbered("window.document.")
+        || named("window.workspace.")
+        || named("view.pixelAspectRatio.saved.")
+        || named("plugin.filter.")
+}
+
+/// Whether `id` is a row the Menus tab lists: a submenu or panel menu item id (checked above), or a
+/// plain id of the catalog, of a command or shell command placed in the menus, or of a row the shell
+/// adds ([`STATE_ROWS`], [`is_state_row`]).
+fn is_menu_row(id: &str) -> bool {
+    id.starts_with(PANEL_ITEM_PREFIX)
+        || id.contains('>')
+        || catalog_ids().contains(id)
+        || crate::registry::find(id).is_some_and(|c| !c.menu.is_empty())
+        || crate::shell_commands::SHELL_COMMANDS.iter().any(|c| c.0 == id && !c.2.is_empty())
+        || STATE_ROWS.contains(&id)
+        || is_state_row(id)
+}
+
 /// Edit › Menus: hide/show items and give them colours, and the named menu sets around them
 /// (`crate::menu_sets`: load one, save the menus as one, delete one, switch the one in use).
 pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
@@ -408,6 +458,13 @@ pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(id) = hide.iter().find(|id| !MenuCustomization::hideable(id)) {
         return Err(bad(cmd, format!("`{id}` can't be hidden")));
+    }
+    // Only an item the Menus tab lists takes a colour (#25067); "none" stays allowed for any id, so
+    // an entry stored before this check can still be cleared.
+    if let Some(m) = p.get("color").and_then(Value::as_object)
+        && let Some(id) = m.iter().find(|(id, v)| v.as_str().is_some_and(|c| c != "none") && !is_menu_row(id)).map(|(id, _)| id)
+    {
+        return Err(bad(cmd, format!("`{id}` is not a menu item, so it can't take a colour")));
     }
     // Every change lands at once, after all of it has been validated: a bad set name leaves the
     // menus and the saved sets as they were.
@@ -445,3 +502,7 @@ pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "edit_menus_color_params_tests.rs"]
+mod edit_menus_color_params_tests;
