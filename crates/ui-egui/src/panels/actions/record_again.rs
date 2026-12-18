@@ -1,5 +1,6 @@
 //! One editor owns one original step; previews and confirmation retain its authority.
 use craft::ui::dialog::DialogId;
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{
     actions_edit_cmds,
     doc::{DocId, LayerId},
@@ -15,6 +16,8 @@ pub(crate) struct Held {
     dialog: DialogId,
     selection: Value,
     command: String,
+    /// The recorded values the editor hides; its answer keeps them ([`crate::filter_dialog::hidden_values`]).
+    hidden: serde_json::Map<String, Value>,
     document: Option<(DocId, u64, Option<LayerId>)>,
     gate: Option<super::Gate>,
     automated: bool,
@@ -33,9 +36,9 @@ fn authorize(app: &PhotocraftApp, held: &Held, id: &str, params: &Value) -> Resu
 /// Refuse stale selection or a different document before preview or confirmation can edit it.
 fn unchanged(app: &PhotocraftApp, held: &Held) -> Result<(), String> {
     super::suspended_guard(app, COMMAND)?;
-    if held.selection.get("revision").and_then(Value::as_u64) != Some(app.session.actions.list.revision())
-        || app.session.actions.recording.is_some()
-        || app.session.actions.playing > 0
+    if held.selection.get("revision").and_then(Value::as_u64) != Some(app.session.actions().list.revision())
+        || app.session.recording.target.is_some()
+        || app.session.recording.playing > 0
     {
         return Err(tl!("The actions changed. Request Record Again again.").into());
     }
@@ -52,12 +55,13 @@ pub(super) fn open(app: &mut PhotocraftApp, action: usize, step: usize) -> Resul
         return Err(tl!("Confirm or cancel the pending Record Again editor first.").into());
     }
     app.held_record_again = None;
-    let selection = json!({"action": action, "step": step, "revision": app.session.actions.list.revision()});
+    let selection = json!({"action": action, "step": step, "revision": app.session.actions().list.revision()});
     let target = actions_edit_cmds::record_again_target(&app.session, &selection).map_err(|e| e.to_string())?;
     let gate = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
     let mut held = Held {
         dialog: DialogId::NULL,
         selection,
+        hidden: crate::filter_dialog::hidden_values(&target.command, &target.params),
         command: target.command,
         document: app.session.active().map(|s| (s.doc.id, s.revision, s.active_layer)),
         gate,
@@ -93,6 +97,9 @@ fn judge(app: &PhotocraftApp, held: &Held, command: &str, params: &Value) -> Res
     if command != held.command {
         return Err(tl!("The Record Again command changed.").into());
     }
+    let mut params = params.clone();
+    crate::filter_dialog::add_hidden_values(&mut params, &held.hidden);
+    let params = &params;
     let mut request = held.selection.clone();
     request["params"] = params.clone();
     authorize(app, held, COMMAND, &request)?;

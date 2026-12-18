@@ -25,7 +25,7 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
     let ro = b.roundness.clamp(0.0, 1.0).max(0.5 / (b.size / 2.0)).min(1.0);
     let (sn, cs) = b.angle.to_radians().sin_cos();
     let (fx, fy) = (if b.flip_x { -1.0 } else { 1.0 }, if b.flip_y { -1.0 } else { 1.0 });
-    match &b.tip {
+    match &*b.tip {
         TipShape::Round => {
             // The normal cursor is the 50 % contour, matching the plain-circle path (#2744):
             // the soft tip falls off as (1 - t²)⁴, not the old smoothstep midpoint.
@@ -48,6 +48,44 @@ pub fn tip_outline(b: &BrushSettings, full: bool) -> Option<Vec<Vec<[f32; 2]>>> 
             trace(t, if full { FULL_THRESHOLD } else { HALF_THRESHOLD }, (sn, cs, fx, fy, ro))
         }
     }
+}
+
+/// Translation from the legacy source-index contour to the renderer's supported nominal hotspot,
+/// in radius units. Only mixed-parity binary, static tips on U8/U16 native/enlarged paint paths
+/// need a change: even/even contours already carry the same half-texel registration. None keeps
+/// the legacy outline, including dynamic/retouch/downscaled and other unmeasured paths.
+/// The caller caches this with the outline; a cache miss can classify the source once, but never
+/// prepares a full mip pyramid merely to display a cursor.
+pub fn sampled_cursor_offset(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Option<[f32; 2]> {
+    let t = b.tip.bitmap()?;
+    if !t.is_valid() || t.width % 2 == t.height % 2 || !b.size.is_finite() || b.size <= 0.0 {
+        return None;
+    }
+    let pixel_hotspot = format.is_some_and(|f| matches!(f.sample, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16));
+    if !pixel_hotspot {
+        return None;
+    }
+    let b = b.bounded_for_render();
+    let mut d = crate::Dab::round(photocraft_geom::Point::new(0.0, 0.0), b.size / 2.0, 1.0);
+    d.angle = b.angle.to_radians();
+    d.roundness = b.roundness.clamp(0.01, 1.0);
+    d.flip_x = b.flip_x;
+    d.flip_y = b.flip_y;
+    // Check inexpensive eligibility before classifying source pixels. This preserves the other
+    // paths without a scan, and reuses an existing mip classification when one is already cached.
+    if !crate::render::sampled_pixel_hotspot_applies(&b, true, Some((t.width as usize, t.height as usize)), &d, false, pixel_hotspot) {
+        return None;
+    }
+    let binary = crate::mip_cache::cached_tip_binary(t).unwrap_or_else(|| t.data.iter().all(|value| *value == 0 || *value == u16::MAX));
+    if !binary {
+        return None;
+    }
+    let (w, h) = (t.width as f32, t.height as f32);
+    let (hx, hy) = crate::render::sampled_pixel_hotspot(w, h);
+    // trace() uses texel INDEX centres. Convert them to the sampler's EDGE-space before
+    // subtracting its exact hotspot; do not shift the already-correct even axis a second time.
+    let scale = 2.0 / w.max(h);
+    Some([(w * 0.5 + 0.5 - hx) * scale, (h * 0.5 + 0.5 - hy) * scale])
 }
 
 /// Trace the contour(s) above `thr` (resampled ~2x, capped at 160 px a side) and map them with
@@ -300,12 +338,12 @@ mod tests {
             let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
             (1.0 - (dx * dx + dy * dy).sqrt() / 16.0).clamp(0.0, 1.0)
         });
-        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(disc), ..Default::default() };
+        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(disc).into(), ..Default::default() };
         let rings = tip_outline(&b, false).expect("a sampled disc traces");
         assert!(rings.iter().all(|r| r.len() >= 3));
         assert!(rings.iter().flatten().all(|p| p[0].is_finite() && p[1].is_finite() && p[0].hypot(p[1]) <= 1.001));
         let blank = GrayTile::from_fn(8, 8, |_, _| 0.0);
-        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(blank), ..Default::default() };
+        let b = BrushSettings { size: 20.0, tip: TipShape::Sampled(blank).into(), ..Default::default() };
         assert!(tip_outline(&b, false).is_none());
     }
 

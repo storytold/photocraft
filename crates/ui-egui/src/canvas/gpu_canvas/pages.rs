@@ -3,6 +3,7 @@
 //! by the same tile pipeline. They live under their own key, never next to a texture set.
 
 use super::doc_textures::{catch_gpu_errors, init_buffer, tile_uniform};
+use super::residency::alloc_with_room;
 use super::resources::{DocTextures, Resources, Tile, f32_bytes};
 use super::texels::{texel_bytes, texels};
 use super::{GpuCanvas, Ordering, wgpu};
@@ -44,6 +45,10 @@ impl GpuCanvas {
     /// already resident: an edit's re-render, without a new texture. False when that page isn't
     /// held or `buf` falls outside it.
     pub fn update_page(&self, key: u64, page: u64, buf: &photocraft_compose::Buffer) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.update_page_unguarded(key, page, buf)).unwrap_or(false)
+    }
+
+    fn update_page_unguarded(&self, key: u64, page: u64, buf: &photocraft_compose::Buffer) -> bool {
         let (w, h) = (buf.rect.width(), buf.rect.height());
         if !self.health.is_ok() || w == 0 || h == 0 || buf.px.len() as u64 != u64::from(w) * u64::from(h) {
             return false;
@@ -72,6 +77,10 @@ impl GpuCanvas {
     }
 
     pub fn upload_page(&self, p: PageUpload<'_>) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_page_unguarded(p)).unwrap_or(false)
+    }
+
+    fn upload_page_unguarded(&self, p: PageUpload<'_>) -> bool {
         let PageUpload { key, page, size, depth, factor, core, buf } = p;
         let (w, h) = (buf.rect.width(), buf.rect.height());
         if !self.health.is_ok()
@@ -108,49 +117,55 @@ impl GpuCanvas {
         if held.saturating_add(bytes) > budget {
             return false;
         }
-        // Room among the other documents: those no window shows give theirs up first.
-        res.make_room(key, held + bytes);
         let rect = [x, y, dw, dh];
-        // A page the GPU refuses (out of memory) fails alone: it falls back to the CPU canvas
-        // instead of the uncaptured error disabling the GPU canvas for the session.
-        let ((texture, view, uniform, bind_group), error) = catch_gpu_errors(device, || {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("pc_viewport_page"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+        // Room among the other documents: those no window shows give theirs up first, strictly
+        // within the budget when the GPU refuses the page ([`alloc_with_room`]). A page the GPU
+        // still refuses (out of memory) fails alone: it falls back to the CPU canvas instead of
+        // the uncaptured error disabling the GPU canvas for the session.
+        let alloc = |res: &Resources| {
+            let (out, error) = catch_gpu_errors(device, || {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("pc_viewport_page"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                let uniform = init_buffer(
+                    device,
+                    "pc_viewport_page",
+                    &f32_bytes(&tile_uniform(rect, Some([core.x0, core.y0, core.x1, core.y1]))),
+                    wgpu::BufferUsages::UNIFORM,
+                );
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("pc_viewport_page"),
+                    layout: &res.tile_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
+                    ],
+                });
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    &texels(format, &buf.px),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * texel_bytes(format) as u32), rows_per_image: Some(h) },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+                (texture, view, uniform, bind_group)
             });
-            let view = texture.create_view(&Default::default());
-            let uniform = init_buffer(
-                device,
-                "pc_viewport_page",
-                &f32_bytes(&tile_uniform(rect, Some([core.x0, core.y0, core.x1, core.y1]))),
-                wgpu::BufferUsages::UNIFORM,
-            );
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pc_viewport_page"),
-                layout: &res.tile_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
-                ],
-            });
-            queue.write_texture(
-                texture.as_image_copy(),
-                &texels(format, &buf.px),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * texel_bytes(format) as u32), rows_per_image: Some(h) },
-                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            );
-            (texture, view, uniform, bind_group)
-        });
-        if let Some(e) = error {
-            log::warn!("a {w}×{h} viewport page couldn't be stored on the GPU: {e}");
-            return false;
-        }
+            error.map_or(Ok(out), Err)
+        };
+        let (texture, view, uniform, bind_group) = match alloc_with_room(res, |r, strict| r.make_room(key, held + bytes, strict), alloc) {
+            Ok(page) => page,
+            Err(e) => {
+                log::warn!("a {w}×{h} viewport page couldn't be stored on the GPU: {e}");
+                return false;
+            }
+        };
         let Some(d) = res.docs.get_mut(&key) else { return false };
         if let Some(i) = replaced {
             d.tiles.remove(i);

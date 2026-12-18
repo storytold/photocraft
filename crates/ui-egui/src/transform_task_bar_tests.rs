@@ -2,7 +2,7 @@
 
 use egui::{Key, Rect, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -42,7 +42,7 @@ fn harness_tool(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
                 let env = craft::ui::runtime::env::Env::of(ui);
                 SECTION_GAP.with(|x| x.set(env.tokens.space.gap.section));
                 HANDLE_SIDE.with(|x| x.set(env.tokens.size.handle.md));
-                crate::canvas::document_area(app, ui);
+                crate::canvas::testing::document_area(app, ui);
             });
         },
         app,
@@ -178,11 +178,14 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
         let actual = pixels(&toolbar);
         assert!(actual == pixels(&keys), "{label} should produce the same pixels as the key");
         assert_eq!(actual != original, edits != 0, "{label}");
-        assert_eq!(bar(&mut toolbar)["visible"], false);
+        // The transform bar is gone; the image layer's bar may show in its place (#16482).
+        let _ = bar(&mut toolbar);
+        assert!(toolbar.query_by_label("Rotate 90° Clockwise").is_none(), "{label} closes the transform bar");
+        assert!(!matches!(toolbar.state().ui.task_bar_track.context, crate::state::TaskBarContext::Transform { .. }), "{label}");
     }
 }
 
-/// The unpinned bar uses the current shared TaskBar section gap below the actual quad.
+/// The unpinned bar hangs the current shared TaskBar section gap below the actual quad, from its start edge.
 #[test]
 fn transform_task_bar_tracks_the_rotated_quad() {
     let mut h = open_box();
@@ -196,7 +199,8 @@ fn transform_task_bar_tracks_the_rotated_quad() {
         let anchor = Rect::from_points(&quad);
         let [x0, y0, x1, y1] = crate::transform_task_bar::shown_rect(app, &h.ctx).unwrap();
         let shown = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        assert!((shown.center().x - anchor.center().x).abs() <= 1.0, "{shown:?} below {anchor:?}");
+        // The bar starts a little before the box's start edge instead of centring on it (#16756).
+        assert!(shown.left() < anchor.left() && anchor.left() - shown.left() < shown.right() - anchor.right(), "{shown:?} below {anchor:?}");
         assert!((shown.top() - anchor.bottom() - SECTION_GAP.with(Cell::get)).abs() <= 1.0, "{shown:?} below {anchor:?}");
         assert_eq!(bar(&mut h)["visible"], true);
     }
@@ -226,22 +230,13 @@ fn transform_task_bar_keeps_warp_content_aware_scale_and_crop_separate() {
     assert_eq!(bar(&mut crop)["visible"], true);
 }
 
-/// The shared menu pins, resets and hides the bar, and the Window command restores it.
+/// The bar has no More menu (#16756): Window > Contextual Task Bar hides it and restores it.
 #[test]
-fn transform_task_bar_uses_the_shared_menu_and_window_toggle() {
+fn transform_task_bar_hides_and_returns_through_the_window_toggle() {
     let mut h = open_box();
-    click(&mut h, "More options");
-    click(&mut h, "Pin bar position");
-    assert_eq!(bar(&mut h)["pinned"], true);
-    assert!(h.state().ui.panels.task_bar.at.is_some());
-
-    click(&mut h, "More options");
-    click(&mut h, "Reset bar position");
-    assert_eq!(bar(&mut h)["pinned"], false);
-    assert!(h.state().ui.panels.task_bar.at.is_none());
-
-    click(&mut h, "More options");
-    click(&mut h, "Hide bar");
+    assert_eq!(bar(&mut h)["visible"], true);
+    control(&mut h, "ui.menu.invoke", json!({"id": "window.panel.contextualTaskBar"}));
+    h.run_steps(4);
     assert_eq!(bar(&mut h)["enabled"], false);
     assert_eq!(bar(&mut h)["visible"], false);
     assert!(h.state().ui.transform.is_some());
@@ -316,27 +311,6 @@ fn transform_task_bar_inspection_keeps_crop_and_free_transform_rects_separate_be
     assert!(bar(&mut h)["rect"].is_null(), "Free Transform must wait for its own draw");
     h.run_steps(4);
     assert_eq!(bar(&mut h)["visible"], true);
-}
-
-/// Accessibility can deliver Hide and Done during the same pass.
-#[test]
-fn transform_task_bar_commits_when_done_and_hide_arrive_together() {
-    let mut h = open_box();
-    click(&mut h, "Rotate 90° Clockwise");
-    let edits = history(&h);
-    click(&mut h, "More options");
-
-    // The harness runs queued clicks in separate frames. Deliver both actions in one input.
-    let events = ["Hide bar", "Done"].map(|label| {
-        let (target_node, target_tree) = h.get_by_label(label).accesskit_node().locate();
-        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { action: egui::accesskit::Action::Click, target_node, target_tree, data: None })
-    });
-    h.input_mut().events.extend(events);
-    h.run_steps(4);
-
-    assert!(!h.state().ui.panels.context_task_bar);
-    assert!(h.state().ui.transform.is_none());
-    assert_eq!(history(&h), edits + 1);
 }
 
 /// A queued Crop gesture after real Cancel cannot inherit the Transform rect.
@@ -472,7 +446,8 @@ fn drag_task_bar_grip(h: &mut AppHarness) -> Rect {
     let grip = h.get_by_label("Move bar").rect();
     assert!(grip.is_positive(), "the named shared grip has real positive bounds: {grip:?}");
     assert!(before.contains_rect(grip), "the pointer must hit the grip inside the visible bar");
-    assert!(h.state().ui.panels.task_bar.at.is_none(), "a fresh bar follows its frame before the drag");
+    let fresh = h.state().ui.panels.task_bar;
+    assert!(fresh.at.is_none() && fresh.offset.is_none(), "a fresh bar follows its frame before the drag");
     let area = view(h.state()).rect;
     let from = grip.center();
     let delta = egui::vec2(40.0, -24.0);
@@ -485,10 +460,12 @@ fn drag_task_bar_grip(h: &mut AppHarness) -> Rect {
     assert_eq!(after.size(), before.size(), "a grip drag moves the bar without resizing it");
     let movement = after.min - before.min;
     assert!(movement.length() > 12.0 && movement.dot(delta) > 0.0, "the grip must move the bar: {before:?} -> {after:?}");
+    // An unpinned bar keeps the drop as its offset from its unmoved place and goes on following the frame.
     let place = h.state().ui.panels.task_bar;
-    let [x, y] = place.at.expect("a grip drag stores the canvas-relative bar position");
-    assert!((after.min - (area.min + egui::vec2(x, y))).length() <= 1.0, "the displayed bar must use the saved position");
-    assert_eq!(bar(h)["at"], json!([x, y]));
+    assert!(place.at.is_none(), "an unpinned bar keeps no fixed position: {place:?}");
+    let [x, y] = place.offset.expect("a grip drag stores the bar's offset from its unmoved place");
+    assert!((movement - egui::vec2(x, y)).length() <= 1.0, "the displayed bar must use the saved offset: {movement:?} vs {place:?}");
+    assert_eq!(bar(h)["offset"], json!([x, y]));
     // This is the same serialized panel-layout field used across restarts, not a transient Area rect.
     let restored: crate::state::TaskBarPlace = serde_json::from_value(serde_json::to_value(place).unwrap()).unwrap();
     assert_eq!(restored, place);

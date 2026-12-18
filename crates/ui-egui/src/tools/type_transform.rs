@@ -170,6 +170,20 @@ pub(crate) fn quad_of(rect: kurbo::Rect, aff: &Affine) -> Option<[kurbo::Point; 
     quad.iter().all(|p| p.x.is_finite() && p.y.is_finite()).then_some(quad)
 }
 
+/// A paragraph's document-space frame when its ink leaves no ordinary transform bounds.
+pub(crate) fn paragraph_frame_without_ink(layer: &photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
+    let LayerContent::Text(text) = &layer.content else { return None };
+    let TextShape::Box { x, y, width, height } = text.shape else { return None };
+    if text.text.trim().is_empty() || width <= 0.0 || height <= 0.0 || text.transform.inverse().is_none() {
+        return None;
+    }
+    let [x, y, width, height] = [x, y, width, height].map(f64::from);
+    let [a, b, c, d] = quad_of(kurbo::Rect::new(x, y, x + width, y + height), &text.transform)?;
+    let rect = kurbo::Rect::from_points(a, b).union_pt(c).union_pt(d).expand();
+    let bounds = photocraft_geom::Rect::new(rect.x0 as i32, rect.y0 as i32, rect.x1 as i32, rect.y1 as i32);
+    (!bounds.is_empty()).then_some(bounds)
+}
+
 /// The text's frame: the open transform's, else the layer's bounds mapped by its existing affine (including
 /// rotation and skew). `None` for a locked, hidden or position-locked layer, which cannot be moved. The one
 /// exception is a Type Mask session with ⌘/Ctrl held: its text is a hidden working layer, and the reference
@@ -184,7 +198,7 @@ pub(crate) fn frame(app: &mut PhotocraftApp) -> Option<Frame> {
     let layer = app.session.active()?.doc.layer(id)?;
     // Only the whole-box pass (⌘/Ctrl held, or a capture begun so - the early return above) asks the pointer
     // frame; the move-reach pass without the modifier keeps a mask session frameless, as before.
-    let mask_frame = mask_session && craft::ui::runtime::pointer::frame(app.ctx()).mods.cmd;
+    let mask_frame = mask_session && craft::ui::runtime::pointer::mods(app.ctx()).cmd;
     if layer.locks.all || layer.locks.position || (!layer.visible && !mask_frame) {
         return None;
     }
@@ -223,7 +237,15 @@ fn affine(t: &TypeTransform) -> Option<Affine> {
         return None;
     }
     let (ax, ay, bx, by) = ((b.x - a.x) / w, (b.y - a.y) / w, (d.x - a.x) / h, (d.y - a.y) / h);
-    let out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    let mut out = Affine { m: [ax, ay, bx, by, a.x - ax * r.x0 - bx * r.y0, a.y - ay * r.x0 - by * r.y0] };
+    // A move goes by whole document pixels, as the Move tool's does (#11829): a fractional offset changes how the glyphs
+    // rasterize. Scaling, rotating and skewing keep their fractional result.
+    let o = t.original.m;
+    if out.m[..4].iter().zip(&o[..4]).all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0)) {
+        out.m[..4].copy_from_slice(&o[..4]);
+        out.m[4] = o[4] + (out.m[4] - o[4]).round();
+        out.m[5] = o[5] + (out.m[5] - o[5]).round();
+    }
     let xs = quad.map(|p| p.x);
     let ys = quad.map(|p| p.y);
     let width = xs.into_iter().fold(f64::MIN, f64::max) - xs.into_iter().fold(f64::MAX, f64::min);
@@ -255,6 +277,14 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let pivot = t.session.pivot();
     app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
     let Some(transform) = affine(&t) else { return };
+    // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
+    let r = t.session.rect();
+    let corner = transform.apply(Point::new(r.x0, r.y0));
+    let [a, ..] = t.session.quad();
+    let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
+    if pivot.iter().all(|v| v.is_finite()) {
+        app.ui.type_transform_pivot = Some(pivot);
+    }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches
     // the box in single-precision screen points, so a box dragged back to where it started is compared by where its
     // corners are, to a thousandth of a document unit, not by exact matrix entries.
@@ -266,11 +296,28 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
         return;
     }
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
+    let carried_style = crate::tools::type_tool::insertion_style::pending(app).cloned();
     let params = json!({"layer": ed.layer, "transform": transform.m, "coalesce": ed.session});
-    if app.run("type.edit", params).is_ok()
-        && let Some(preview) = app.type_transform_preview.take().filter(|p| p.transform == transform)
-    {
-        crate::canvas::shown_as_document(app, preview.document, |key| key == preview.key);
+    if app.run("type.edit", params).is_ok() {
+        if let Some(p) = carried_style
+            && let (Some(ed), Some(st), Some(current)) = (app.ui.text_edit.as_ref(), app.session.active(), app.ui.type_insertion_style.as_mut())
+            && ed.layer == p.layer
+            && ed.session == p.session
+            && ed.caret == p.caret
+            && ed.anchor == p.caret
+            && st.doc.id.0 == p.document
+            && p.revision.checked_add(1) == Some(st.revision)
+            && current.document == p.document
+            && current.layer == p.layer
+            && current.session == p.session
+            && current.caret == p.caret
+            && current.revision == p.revision
+        {
+            current.revision = st.revision;
+        }
+        if let Some(preview) = app.type_transform_preview.take().filter(|p| p.transform == transform) {
+            crate::canvas::shown_as_document(app, preview.document, |key| key == preview.key);
+        }
     }
 }
 
@@ -289,8 +336,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         return;
     }
     let ctx = ui.ctx().clone();
-    let pointer = craft::ui::runtime::pointer::frame(&ctx);
-    if whole_box(app, pointer.mods) != drawn {
+    let mods = craft::ui::runtime::pointer::mods(&ctx);
+    let press = craft::ui::runtime::pointer::press_state(&ctx).press;
+    if whole_box(app, mods) != drawn {
         return;
     }
     let Some(frame) = frame(app) else { return };
@@ -307,11 +355,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let out = TransformOverlay::new(Label::from(&*tl!("Type transform")), session, &settings)
         .reach(reach)
         .rotate_zone(RotateZone::border(ROTATE_REACH_PT))
-        .mods(Some(pointer.mods))
+        .mods(Some(mods))
         .id_salt("type transform")
         .show_at(ui, canvas);
     // The press that went down on the box in this pass, or the box's first edit, starts the capture.
-    let pressed = out.held.is_some() && pointer.press.is_some();
+    let pressed = out.held.is_some() && press.is_some();
     if app.ui.type_transform.is_none() && !pressed && out.edits.is_empty() && out.apply.is_none() && !out.discard {
         return;
     }
@@ -339,6 +387,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     } else if out.held.is_none() && !dragging {
         // The press ended without a drag (a click), or a key moved the box: the capture ends with it.
         finish(app);
+    }
+    // The editor is not shown while the box holds the pointer, so its focus scope gives the keyboard back to the
+    // canvas. The type session goes on after the box, and so does typing: the editor takes the keyboard again.
+    if app.ui.type_transform.is_none() && app.ui.text_edit.is_some() {
+        crate::tools::type_tool::focus_editor(&ctx);
     }
 }
 
@@ -409,7 +462,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, before: u64, after: u64) -> Option<Rect> {
     let p = app.type_transform_preview.as_ref().filter(|p| p.document == doc && p.revision == revision)?;
-    let area = |key| if key == 0 { Some(p.original_area) } else { p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r) };
+    // Under the Type Mask preview the shown keys carry its tag, and its base key stands for the session document.
+    let mask_base = app.ui.text_edit.as_ref().map(|e| crate::canvas::type_mask_base_key(LayerId(e.layer)));
+    let area = |key: u64| {
+        if key == 0 || Some(key) == mask_base {
+            return Some(p.original_area);
+        }
+        let key = key & !crate::canvas::TYPE_MASK_PREVIEW;
+        p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    };
     Some(area(before)?.union(&area(after)?))
 }
 

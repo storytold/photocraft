@@ -2,7 +2,7 @@
 //! individual tool; unchanged tools keep Photoshop's shared keys and Shift cycling.
 
 use craft::keymap::{Binding, CommandDef, CommandKind, Scope};
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, FirePhase};
 
 use crate::{PhotocraftApp, state::Tool};
 
@@ -20,7 +20,7 @@ pub(crate) fn default(tool: Tool) -> Option<String> {
     (tool.key() != '\0').then(|| tool.key().to_string())
 }
 
-#[cfg(test)]
+/// The key that selects `tool` now: the user's own, else its letter.
 pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     crate::shortcuts::effective_shortcut(app, &id(tool), default(tool).as_deref())
 }
@@ -28,6 +28,47 @@ pub(crate) fn shortcut(app: &PhotocraftApp, tool: Tool) -> Option<String> {
 /// Whether the user left `tool`'s key alone: a tool the user gave its own key leaves its letter's group.
 pub(crate) fn uses_default(app: &PhotocraftApp, tool: Tool) -> bool {
     !app.session.prefs().shortcuts.contains_key(&id(tool))
+}
+
+/// The letter that picks `tool` through the tool keys (group memory, Shift cycling, spring-loading): its
+/// default while unchanged, or a single letter the user gave it and another tool as well, either assigned or
+/// as the default of a tool of its group (#14208). A key only `tool` has stays an ordinary shortcut that
+/// selects just that tool (#4086).
+pub(crate) fn letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    if uses_default(app, tool) {
+        return (tool.key() != '\0').then_some(tool.key());
+    }
+    let own = user_letter(app, tool)?;
+    let shares = |t: Tool| user_letter(app, t) == Some(own) || (uses_default(app, t) && t.key() == own && tool.key() == own);
+    Tool::ALL.into_iter().any(|t| t != tool && shares(t)).then_some(own)
+}
+
+/// A single letter the user assigned to `tool`, upper case.
+fn user_letter(app: &PhotocraftApp, tool: Tool) -> Option<char> {
+    let mut chars = app.session.prefs().shortcuts.get(&id(tool))?.chars();
+    let c = chars.next().filter(char::is_ascii_alphabetic)?;
+    chars.next().is_none().then(|| c.to_ascii_uppercase())
+}
+
+/// The first tool, in toolbar order, that the tool keys give `letter` ([`letter`]): the one its Shift+letter row names.
+pub(crate) fn first_with_letter(app: &PhotocraftApp, letter: char) -> Option<Tool> {
+    Tool::ALL.into_iter().filter(|t| self::letter(app, *t) == Some(letter)).min_by_key(|t| crate::panels::toolbar::toolbar_position(*t))
+}
+
+/// The letters users gave to several tools that are no tool's default, each with its first tool in toolbar
+/// order: each needs its own Shift+letter cycle row (#14208).
+pub(crate) fn shared_letters(app: &PhotocraftApp) -> Vec<(char, Tool)> {
+    let defaults = group_letters();
+    let mut groups: Vec<(char, Tool)> = Vec::new();
+    for t in Tool::ALL {
+        let Some(letter) = letter(app, t).filter(|l| !defaults.iter().any(|(d, _)| d == l)) else { continue };
+        match groups.iter_mut().find(|(l, _)| *l == letter) {
+            Some(group) if crate::panels::toolbar::toolbar_position(t) < crate::panels::toolbar::toolbar_position(group.1) => group.1 = t,
+            Some(_) => {}
+            None => groups.push((letter, t)),
+        }
+    }
+    groups
 }
 
 /// One catalog row per tool: kind `Tool` in the group of its letter, so the tools that share a letter cycle, with the
@@ -46,6 +87,38 @@ pub(crate) fn defs(_app: &PhotocraftApp) -> Vec<CommandDef> {
             def
         })
         .collect()
+}
+
+/// The id of Keyboard Shortcuts › Tools › Toggle Preview Mode (#18431).
+pub(crate) const PREVIEW_MODE: &str = "tools.togglePreviewMode";
+
+/// The Toggle Preview Mode row: a held key (N by default) in the Tools set, in no menu, as in the reference
+/// application. It shows the Object Selection tool's all-objects preview while it is down ([`preview_mode_key`]).
+pub(crate) fn preview_mode_def() -> CommandDef {
+    let label = "Toggle Preview Mode";
+    let mut def =
+        CommandDef::new(CommandRef::new(PREVIEW_MODE), label, Scope::app()).with_kind(CommandKind::Momentary).with_path(vec!["Tools".into(), label.into()]);
+    def.defaults.extend(Binding::parse("N").ok());
+    def
+}
+
+/// The Toggle Preview Mode key going down or up (#18431). With the Object Selection tool active and a document open,
+/// key down turns Show all objects on and key up turns it off, whatever it was before, as the reference application
+/// does; a repeat of the held key changes nothing. With another tool or no document the key does nothing. A tool
+/// held over Object Selection for the moment (a held tool letter, e.g. H) still lets the key up turn it off, so the
+/// overlay does not stay on once that tool springs back. The drain calls it for every fired command, so the runtime's
+/// typing rule already kept text fields out.
+pub(crate) fn preview_mode_key(app: &mut PhotocraftApp, phase: FirePhase) {
+    let held_over = app.ui.spring.as_ref().is_some_and(|s| s.tool == app.ui.tool && s.previous == Tool::ObjectSelection);
+    let object_selection = app.ui.tool == Tool::ObjectSelection || (phase == FirePhase::Release && held_over);
+    if !object_selection || app.session.active().is_none() {
+        return;
+    }
+    match phase {
+        FirePhase::Press => app.ui.tool_options.object_show_all_objects = true,
+        FirePhase::Release => app.ui.tool_options.object_show_all_objects = false,
+        FirePhase::Repeat => {}
+    }
 }
 
 /// Each tool letter with the first tool of its group in toolbar order, in the order the letters first appear.

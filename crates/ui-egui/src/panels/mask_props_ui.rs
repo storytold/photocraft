@@ -5,7 +5,7 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show, ShowContainer};
 use craft::ui::form::SliderField;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::{Layer, LayerContent};
@@ -33,21 +33,32 @@ struct MaskSection {
     key: &'static str,
     title: &'static str,
     command: &'static str,
-    refine: bool,
+    refine: Refine,
+}
+
+/// Which Refine row a mask section draws (#20900).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refine {
+    /// The row, and every control acts on this section's mask.
+    Live,
+    /// The row, with every control greyed out: none of them can act on this section's mask, so
+    /// the row shows where the pixel mask's row stands and stays put until that changes.
+    Greyed,
 }
 
 /// The pixel-mask section: Density, Feather and the Refine row. Pixels stay intact; the two
 /// properties ride on the mask and are applied by the compositor.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(mask) = &layer.mask else { return };
-    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: true };
+    let section = MaskSection { key: "pixel-mask", title: tl!("Layer Mask"), command: "layer.layerMask.edit", refine: Refine::Live };
     mask_section(app, ui, layer, &section, mask.density, mask.feather);
 }
 
-/// The vector-mask section: Density and Feather, likewise non-destructive.
+/// The vector-mask section: Density and Feather, likewise non-destructive. The Refine row is drawn
+/// as in the pixel-mask section, but its controls are greyed: none of them acts on a vector mask.
 pub fn vector_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(vm) = &layer.vector_mask else { return };
-    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: false };
+    let section = MaskSection { key: "vector-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed };
     mask_section(app, ui, layer, &section, vm.density, vm.feather);
 }
 
@@ -58,7 +69,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     if layer.vector_mask.is_some() {
         return;
     }
-    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: false };
+    let section = MaskSection { key: "shape-mask", title: tl!("Vector Mask"), command: "layer.vectorMask.edit", refine: Refine::Greyed };
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
@@ -68,31 +79,41 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
-    ui.push_id((document, layer.id, section.key), |ui| {
-        Section::new(section.title).show(ui, |ui, _| {
-            // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
-            let rows = [
-                ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-                ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
-            ];
-            for (field, label, value, max, reset, unit, scale) in rows {
-                let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
-                for event in &out.events {
-                    // A cancel lands on the value from before the drag, written into the same undo step.
-                    let Some(value) = event.landed() else { continue };
-                    let mut params = json!({"document": document, "layer": layer_id});
-                    if let Some(gesture) = event.id() {
-                        params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
+    with_env(
+        ui,
+        |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
+        |ui| {
+            Section::new(section.title).show(ui, |ui, _| {
+                // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
+                let rows = [
+                    ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
+                    ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                ];
+                for (field, label, value, max, reset, unit, scale) in rows {
+                    let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).show(ui);
+                    for event in &out.events {
+                        // A cancel lands on the value from before the drag, written into the same undo step.
+                        let Some(value) = event.landed() else { continue };
+                        // The pixel mask's command refuses a stale dialog by its document; the
+                        // vector mask's takes no `document`.
+                        let mut params = json!({"layer": layer_id});
+                        if section.command != "layer.vectorMask.edit" {
+                            params["document"] = json!(document);
+                        }
+                        if let Some(gesture) = event.id() {
+                            params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
+                        }
+                        params[field] = json!(value);
+                        edits.push(params);
                     }
-                    params[field] = json!(value);
-                    edits.push(params);
                 }
-            }
-            if section.refine {
-                refine_row(ui);
-            }
-        });
-    });
+                match section.refine {
+                    Refine::Live => refine_row(ui, false),
+                    Refine::Greyed => refine_row(ui, true),
+                }
+            });
+        },
+    );
     for params in edits {
         if let Err(error) = app.run(section.command, params) {
             app.ui.status = error;
@@ -105,10 +126,21 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 /// dialogs (the mask is Select and Mask's input when nothing is selected), and Invert flips the
 /// mask. Invert names its target itself (`"target":"mask"`) rather than leaning on the shell's
 /// target routing, so it edits the mask and never the layer's pixels (#1137).
-fn refine_row(ui: &mut egui::Ui) {
+///
+/// With `greyed` the row is drawn but none of its three commands can act on the section's mask: a
+/// vector mask is not Select and Mask's or Color Range's input, and what Invert would do to one is
+/// unmeasured (#20900). The row is then added to a disabled `Ui`, which greys it, denies the click,
+/// and reports each control unavailable to assistive technology.
+fn refine_row(ui: &mut egui::Ui, greyed: bool) {
     Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
-        Button::command(CommandRef::new("select.selectAndMask")).show(ui);
-        Button::command(CommandRef::new("select.colorRange")).show(ui);
-        Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).show(ui);
+        ui.add_enabled_ui(!greyed, |ui| {
+            Button::command(CommandRef::new("select.selectAndMask")).show(ui);
+            Button::command(CommandRef::new("select.colorRange")).show(ui);
+            Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).show(ui);
+        });
     });
 }
+
+#[cfg(test)]
+#[path = "properties_vector_mask_refine_row_tests.rs"]
+mod properties_vector_mask_refine_row_tests;

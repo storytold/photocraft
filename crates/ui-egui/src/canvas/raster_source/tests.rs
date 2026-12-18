@@ -349,7 +349,8 @@ fn a_size_changing_preview_lies_centred_on_the_document() {
     let mut app = app_with(64, 32, "white");
     app.background_jobs = false;
     app.run("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
-    let id = crate::filter_dialog::open(&mut app, "image.rotation.arbitrary").unwrap();
+    // Rotate Canvas has no Preview of its own (#14462); the canvas still places a size-changing one.
+    let id = crate::filter_dialog::open_previewing(&mut app, "image.rotation.arbitrary").unwrap();
     let ctx = app.ctx().clone();
     app.framework.dialogs.set_json_field(&ctx, id, "angle", json!(90.0)).unwrap();
     // The Preview box is on from the dialog's first drawn pass.
@@ -376,10 +377,20 @@ fn a_size_changing_preview_lies_centred_on_the_document() {
     assert_eq!(app.session.active().unwrap().revision, revision, "the document untouched");
 }
 
-/// #2078: a channel or mask view over the canvas shows the live stroke, not the committed channel over it, and a stroke
-/// dropped without committing shows the channel as it was. One row per view target.
+/// #2078: a channel or mask view over the canvas shows the live stroke, not the committed channel over it. A Brush
+/// stroke ended by Escape is kept (#17608), so the view then shows the committed channel. One row per view target.
 #[test]
-fn channel_views_show_live_strokes_and_drop_discarded_ones() {
+fn channel_views_show_live_strokes_and_keep_a_brush_stroke_on_escape() {
+    channel_views_live_stroke_then_escape(crate::state::Tool::Brush, true);
+}
+
+/// #2078: a stroke dropped without committing shows the channel as it was. Mixer Brush still drops on Escape.
+#[test]
+fn channel_views_drop_a_discarded_mixer_stroke() {
+    channel_views_live_stroke_then_escape(crate::state::Tool::MixerBrush, false);
+}
+
+fn channel_views_live_stroke_then_escape(tool: crate::state::Tool, kept: bool) {
     type Target = fn(&mut PhotocraftApp);
     let targets: [(&str, Target); 5] = [
         ("quick mask", |app| {
@@ -408,7 +419,7 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
         setup(&mut app);
         app.run("tools.setColors", json!({"foreground": [0.0, 0.0, 0.0, 1.0]})).unwrap();
         app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
-        app.ui.tool = crate::state::Tool::Brush;
+        app.ui.tool = tool;
         let ctx = app.ctx().clone();
         let original = app.session.documents()[0].doc.clone();
         let view = |app: &PhotocraftApp, doc: &Document| {
@@ -425,7 +436,14 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
         assert_ne!(painted, view(&app, &original), "{target}: the target was painted");
         assert!(std::sync::Arc::ptr_eq(&original, &app.session.documents()[0].doc), "{target}: nothing committed");
         crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
-        assert_eq!(shown(&mut app), view(&app, &original), "{target}: a dropped stroke shows the channel as it was");
+        if kept {
+            let committed = app.session.documents()[0].doc.clone();
+            assert!(!std::sync::Arc::ptr_eq(&original, &committed), "{target}: Escape committed the stroke");
+            assert_eq!(shown(&mut app), view(&app, &committed), "{target}: a kept stroke shows the committed channel");
+            assert_ne!(shown(&mut app), view(&app, &original), "{target}: the kept stroke is painted");
+        } else {
+            assert_eq!(shown(&mut app), view(&app, &original), "{target}: a dropped stroke shows the channel as it was");
+        }
     }
 }
 
