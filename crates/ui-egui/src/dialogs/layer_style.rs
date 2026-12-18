@@ -74,6 +74,9 @@ mod opacity_alert_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
+mod pattern_field;
+#[cfg(test)]
+mod pattern_overlay_gear_tests;
 #[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
@@ -583,6 +586,8 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .blend_modes(blend_modes(&layer))
         .blending_options_modes(blending_options_modes(&layer))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
+        .pattern_picker(pattern_field::settings(&ctx))
+        .group_titles(pattern_field::group_titles())
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
         .style_presets(style_presets(app))
@@ -1244,6 +1249,7 @@ fn fail(app: &mut PhotocraftApp, error: String) {
 /// Once per pass, after the host ran: the dialog's result (OK applies the style) or, while it is
 /// open, its asks and its children's answers.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let gear = pattern_field::take_pick(ctx);
     let Some((id, doc, layer)) = app.layer_style_target else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedLayerStyle>(id) {
         app.layer_style_target = None;
@@ -1313,6 +1319,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+    pattern_field::answer(app, ctx, gear, id);
     color_picker::answered(app, id);
     contour::answered(app, id);
     stroke_fill::refresh(app, id);
