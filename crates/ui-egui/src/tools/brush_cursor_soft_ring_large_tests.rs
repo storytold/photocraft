@@ -2,6 +2,7 @@
 //! Size ring and traced tips keep their geometry.
 
 use craft::behavior::{Cursor, PaintedCursor};
+use craft::ui::canvas_controls::brush::BrushTipOutline;
 use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::json;
@@ -70,11 +71,24 @@ fn small_normal_rings_keep_the_small_brush_fit() {
 }
 
 #[test]
-fn full_size_rings_do_not_change_with_the_size() {
+fn full_size_rings_keep_their_width() {
     let mut h = harness(Tool::Brush);
     for (size, hardness) in [(40.0, 0.0), (2000.0, 0.0), (2000.0, 1.0)] {
         let width = ring_width(&mut h, "fullSizeTip", size, hardness);
         let expected = size * (1.0 + 0.5 * (1.0 - hardness)) + STROKE;
         assert!((width - expected).abs() <= 1.5, "{size} px at hardness {hardness}: {width} px wide, expected {expected}");
+    }
+}
+
+#[test]
+fn large_shaped_tips_keep_the_traced_outline() {
+    for hardness in [0.0, 1.0] {
+        let brush = photocraft_paint::brush::BrushSettings { size: 2000.0, hardness, roundness: 0.5, angle: 30.0, ..Default::default() };
+        let rings = |full| photocraft_paint::outline::tip_outline(&brush, full).expect("a traced outline");
+        let (normal, full) = (rings(false), rings(true));
+        match &super::build(&brush, None).outline {
+            BrushTipOutline::Traced { normal: n, full: f, .. } => assert_eq!((n.rings(), f.rings()), (&normal[..], &full[..])),
+            other => panic!("hardness {hardness}: a flattened, turned tip is traced: {other:?}"),
+        }
     }
 }
