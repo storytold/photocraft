@@ -317,6 +317,95 @@ fn rejected_slice_options_change_nothing() {
 }
 
 #[test]
+fn slice_edit_schemas_name_all_supported_keys() {
+    crate::install().unwrap();
+    let options = [
+        "rect",
+        "x",
+        "y",
+        "width",
+        "height",
+        "name",
+        "kind",
+        "type",
+        "url",
+        "target",
+        "message",
+        "alt",
+        "cellText",
+        "cellTextIsHtml",
+        "horizontalAlign",
+        "verticalAlign",
+        "background",
+        "outsets",
+    ];
+    let addresses = ["slice", "number"];
+    let set_keys = [&addresses[..], &options[..]].concat();
+    let divide_keys = ["slice", "number", "horizontal", "horizontalSize", "vertical", "verticalSize"];
+    let cases = [("slice.new", &options[..]), ("slice.set", &set_keys[..]), ("slice.promote", &addresses[..]), ("slice.divide", &divide_keys[..])];
+    for (command, expected) in cases {
+        let spec = crate::commands::find(command).unwrap();
+        let schema = crate::param_schema::of(spec).expect("slice command parameters use the registry grammar");
+        assert!(!schema.open(), "{command}");
+        assert_eq!(schema.keys().as_slice(), expected, "{command}");
+    }
+}
+
+#[test]
+fn unknown_slice_parameters_do_not_create_slices_or_history() {
+    let mut s = session(8);
+    let past = s.active().unwrap().history.past_len();
+    for (command, typo, params) in [
+        ("slice.new", "naem", json!({"rect": [1, 2, 10, 12], "naem": "hero"})),
+        ("slice.set", "cellTex", json!({"number": 1, "cellTex": "promo"})),
+        ("slice.promote", "slcie", json!({"number": 1, "slcie": 4})),
+        ("slice.divide", "verticalSzie", json!({"number": 1, "horizontal": 2, "verticalSzie": 30})),
+    ] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains(&format!("unknown parameter `{typo}`")), "{command}: {error}");
+        assert!(doc(&s).slices.is_empty(), "{command}: the auto slice remains unstored");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{command}");
+    }
+    let r = s.execute("slice.set", json!({"number": 1, "cellText": "promo"})).unwrap();
+    assert_eq!(r["cellText"], "promo");
+    assert_eq!(doc(&s).slices.list.len(), 1);
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+}
+
+#[test]
+fn slice_legacy_geometry_options_and_mixed_division_still_work() {
+    let mut s = session(8);
+    let r = s
+        .execute(
+            "slice.new",
+            json!({
+                "x": 2.4, "y": 3, "width": 70, "height": 40, "type": "no-image", "name": "hero", "url": "https://example.org",
+                "target": "_blank", "message": "status", "alt": "Hero", "cellText": "copy", "cellTextIsHtml": true,
+                "horizontalAlign": 9, "verticalAlign": 2, "background": "123456", "outsets": [1, 2, -3, 4]
+            }),
+        )
+        .unwrap();
+    let id = r["slice"].as_u64().unwrap() as u32;
+    let slice = doc(&s).slices.get(id).unwrap();
+    assert_eq!(slice.rect, Rect::new(2, 3, 72, 43));
+    assert_eq!(slice.kind, SliceKind::NoImage);
+    assert!(slice.cell_text_is_html);
+    assert_eq!((slice.horizontal_align, slice.vertical_align), (4, 2));
+    assert_eq!(slice.background, Some([255, 0x12, 0x34, 0x56]));
+    assert_eq!(slice.outsets, [1, 2, -3, 4]);
+
+    let r = s.execute("slice.set", json!({"slice": id, "x": 4, "y": 5, "width": 70, "height": 40, "type": "img", "background": ""})).unwrap();
+    assert_eq!(r["rect"], json!([4, 5, 70, 40]));
+    assert_eq!(r["kind"], "image");
+    assert_eq!(r["background"], Value::Null);
+    assert_eq!(s.execute("slice.promote", json!({"slice": id})).unwrap()["slice"], id);
+
+    let r = s.execute("slice.divide", json!({"slice": id, "horizontalSize": 25, "vertical": 2})).unwrap();
+    assert_eq!(r["count"], 4);
+    assert_eq!(doc(&s).slices.get(id).unwrap().rect, Rect::new(4, 5, 39, 30));
+}
+
+#[test]
 fn dividing_an_auto_slice_is_one_step() {
     // #911: one undo restores the original auto slice.
     let mut s = session(8);

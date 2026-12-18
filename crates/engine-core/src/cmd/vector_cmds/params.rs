@@ -143,10 +143,12 @@ pub fn path_json(p: &Path) -> Value {
 pub(super) fn fill_json(f: &Fill) -> Value {
     match f {
         Fill::Solid(c) => json!(hex(c)),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => json!({ "gradient": {
+        Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
+            json!({ "gradient": {
             "stops": stops.iter().map(|(t, c)| json!([t, hex(c)])).collect::<Vec<_>>(),
-            "angle": angle, "scale": scale * 100.0, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
-            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } }),
+            "angle": angle, "scale": scale * 100.0, "aspectRatio": aspect_ratio, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
+            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } })
+        }
         Fill::Pattern { name, scale, .. } => json!({ "pattern": name, "scale": scale * 100.0 }),
     }
 }
@@ -191,7 +193,14 @@ pub(super) fn parse_fill(v: &Value) -> std::result::Result<Option<Fill>, String>
             g.get("reverse").and_then(Value::as_bool).unwrap_or(false),
         );
         // The rest of a gradient, so a read-modify-write (the shape swatches) loses nothing.
-        if let Fill::Gradient { opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+        if let Fill::Gradient { aspect_ratio, opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+            if let Some(v) = g.get("aspectRatio") {
+                *aspect_ratio = v
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+                    .map(|v| v as f32)
+                    .ok_or("gradient aspectRatio must be a finite number from 1 to 20")?;
+            }
             let unit = |v: &Value| v.as_f64().map(|n| n.clamp(0.0, 1.0) as f32);
             if let Some(a) = list("opacityStops", "opacity stops")? {
                 *opacity_stops = a.iter().filter_map(|s| Some((unit(s.get(0)?)?, unit(s.get(1)?)?))).collect();
@@ -349,9 +358,9 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
             LiveShape::Triangle { rect: rect()?, corner_radius }
         }
         "polygon" | "star" => {
-            let (ps, pr, pc) = match prev {
-                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, .. }) => (*sides, *star_ratio, *corner_radius),
-                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0),
+            let (ps, pr, pc, pf) = match prev {
+                Some(LiveShape::Polygon { sides, star_ratio, corner_radius, fills_box, .. }) => (*sides, *star_ratio, *corner_radius, *fills_box),
+                _ => (5, if kind == "star" { 0.5 } else { 1.0 }, 0.0, false),
             };
             let corner_radius = f64p(p, "cornerRadius").map_or(pc, |v| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { pc });
             let sides = f64p(p, "sides").map_or(ps, |v| v.round().clamp(3.0, 100.0) as u32);
@@ -361,6 +370,9 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                 sides,
                 star_ratio: if kind == "polygon" && f64p(p, "starRatio").is_none() { 1.0 } else { ratio },
                 corner_radius,
+                // The Polygon tool's geometry, which fills `rect` (#13298); off by default, so scripts and
+                // edits of older polygons keep theirs.
+                fills_box: p.get("fillsBox").and_then(Value::as_bool).unwrap_or(pf),
             }
         }
         "line" => {
@@ -404,8 +416,8 @@ pub(super) fn live_from_params(cmd: &str, kind: &str, p: &Value, prev: Option<&L
                     weight,
                     start: flag("arrowStart", ps)?,
                     end: flag("arrowEnd", pe)?,
-                    width: dim("arrowWidth", pwidth, 1.0, 4096.0)?,
-                    length: dim("arrowLength", plen, 1.0, 4096.0)?,
+                    width: dim("arrowWidth", pwidth, 0.1, 10_000.0)?,
+                    length: dim("arrowLength", plen, 0.1, 50_000.0)?,
                     // A whole -50..50 % as in Photoshop (#13258); a shape saved with the old 0..100
                     // range keeps working when another property is edited.
                     concavity: dim("arrowConcavity", if pc.is_finite() { pc.clamp(-50.0, 50.0) } else { 0.0 }, -50.0, 50.0)?.round(),

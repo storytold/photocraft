@@ -76,6 +76,16 @@ fn a_saved_value_that_is_not_a_number_keeps_the_default() {
     assert_eq!(s.prefs().raw_defaults.bit_depth, super::RawDepth::Eight, "the rest of the section loads");
 }
 
+#[test]
+fn legacy_raw_workflow_presets_default_resolution_unit_to_inches() {
+    let mut s = crate::session();
+    let saved = r#"{"rawDefaults":{"workflowPresets":[{"name":"Legacy","resolution":100}]}}"#;
+    assert!(s.load_prefs_json(saved).unwrap().is_empty());
+    let preset = &s.prefs().raw_defaults.workflow_presets[0];
+    assert_eq!(preset.resolution, 100);
+    assert_eq!(preset.resolution_unit, super::RawResolutionUnit::PixelsPerInch);
+}
+
 /// A value that reached the session without `prefs.set` or a settings file still opens a raw
 /// within the range.
 #[test]
