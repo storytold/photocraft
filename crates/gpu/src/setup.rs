@@ -4,7 +4,7 @@ use super::kit::{Kit, tex_entry, uniform_entry};
 use super::paging::{cell_rect, field_reaches, first_error, grid_rects};
 use super::pipelines::{NO_EFFECT_MAPS, Pipelines};
 use super::textures::{FxEntry, Resident, Tex, TexKind};
-use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, Plan, Rect, Role, TILE_SIZE, Unsupported, fx, plan, prefix, timing};
+use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, Plan, Rect, TILE_SIZE, Unsupported, fx, plan, prefix, suffix, timing};
 
 /// Classification of a synchronous compositor pipeline build failure.
 ///
@@ -75,22 +75,47 @@ impl Compositor {
     /// the calling thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn try_new_with_format_threads(device: &wgpu::Device, acc_format: wgpu::TextureFormat, threads: usize) -> Result<Self, Unsupported> {
-        Self::try_new_with_format_threads_classified(device, acc_format, threads).map_err(|e| Unsupported(e.message))
+        Self::try_new_with_format_threads_classified(device, wgpu::Backend::Noop, acc_format, threads).map_err(|e| Unsupported(e.message))
+    }
+
+    /// [`Compositor::try_new_with_format_threads`] for a device whose `adapter_backend` is known:
+    /// GL/GLES serializes pipeline creation on one adapter context, so there it builds one after
+    /// another instead of in parallel.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_new_with_format_threads_on_backend(
+        device: &wgpu::Device,
+        adapter_backend: wgpu::Backend,
+        acc_format: wgpu::TextureFormat,
+        threads: usize,
+    ) -> Result<Self, Unsupported> {
+        Self::try_new_with_format_threads_classified(device, adapter_backend, acc_format, threads).map_err(|e| Unsupported(e.message))
     }
 
     /// [`Compositor::try_new_with_format_threads`] with an explicit failure classification for
     /// callers that cache deterministic failures across launches. Only recognized shader compiler
     /// diagnostics are marked deterministic; all other wgpu errors are transient or unknown.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn try_new_with_format_threads_classified(device: &wgpu::Device, acc_format: wgpu::TextureFormat, threads: usize) -> Result<Self, BuildFailure> {
+    pub fn try_new_with_format_threads_classified(
+        device: &wgpu::Device,
+        adapter_backend: wgpu::Backend,
+        acc_format: wgpu::TextureFormat,
+        threads: usize,
+    ) -> Result<Self, BuildFailure> {
         let comp = Self::try_new_with_format(device, acc_format).map_err(|e| BuildFailure { kind: BuildFailureKind::TransientOrUnknown, message: e.0 })?;
         let pipelines = &comp.kit.pipelines;
+        // GL/GLES serializes pipeline creation on one adapter context: threads building in
+        // parallel panic there ("Could not lock adapter context"), so it builds one after another.
+        let sequential_backend = adapter_backend == wgpu::Backend::Gl;
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).thread_name(|index| format!("photocraft-gpu-build-{index}")).build();
-        let error = match pool {
-            Ok(pool) => pool.install(|| pipelines.build_all(device, false)),
-            Err(e) => {
-                log::warn!("GPU compositor: couldn't create dedicated build pool; building sequentially: {e}");
-                pipelines.build_all(device, true)
+        let error = if sequential_backend {
+            pipelines.build_all(device, true)
+        } else {
+            match pool {
+                Ok(pool) => pool.install(|| pipelines.build_all(device, false)),
+                Err(e) => {
+                    log::warn!("GPU compositor: couldn't create dedicated build pool; building sequentially: {e}");
+                    pipelines.build_all(device, true)
+                }
             }
         };
         match error {
@@ -146,6 +171,7 @@ impl Compositor {
             residents: HashMap::new(),
             fx: HashMap::new(),
             prefix: prefix::Prefix::default(),
+            suffix: suffix::Suffix::default(),
             temps: Vec::new(),
             patterns: HashMap::new(),
             pattern_space: photocraft_compose::pattern::PatternSpace::Mode(photocraft_color::ColorMode::Rgb),
@@ -199,6 +225,7 @@ impl Compositor {
         self.fx.clear();
         self.temps.clear();
         self.prefix.clear();
+        self.suffix.clear();
     }
 
     /// The page side layer surfaces are stored in.
@@ -239,6 +266,7 @@ impl Compositor {
         self.lent = 0;
         self.exact_resident = false;
         self.lend();
+        self.fit_composite_caches();
     }
 
     /// Record that a render needs `needed` bytes of layer pages and return the resident budget
@@ -275,7 +303,7 @@ impl Compositor {
 
     /// Bytes held by reusable lower-stack chunks, within the overall cache allowance.
     pub fn composite_cache_bytes(&self) -> u64 {
-        self.prefix.bytes()
+        self.prefix.bytes().saturating_add(self.suffix.bytes())
     }
 
     /// Cap lower-stack reuse (default at most 512 MiB); zero disables it. The released allowance
@@ -284,25 +312,39 @@ impl Compositor {
         let caches = self.fx_budget.saturating_add(self.prefix.budget());
         self.prefix.set_budget(bytes.min(caches));
         self.fx_budget = caches.saturating_sub(self.prefix.budget());
+        self.fit_composite_caches();
     }
 
-    /// Bytes of the layer pages a render of `region` needs resident (each layer and mask
-    /// surface's tiles within the region's page cells, in their texture format).
+    /// The stack-above cache shares the lower-stack allowance: when a smaller allowance no longer
+    /// holds both, drop it, as the lower-stack cache drops itself (`Prefix::set_budget`).
+    fn fit_composite_caches(&mut self) {
+        if self.prefix.bytes().saturating_add(self.suffix.bytes()) > self.prefix.budget() {
+            self.suffix.clear();
+        }
+    }
+
+    /// Bytes of the layer pages a render of `region` needs resident (the tiles, within each of
+    /// the region's page cells, of the layer and mask surfaces that draw in that cell's part of
+    /// the region, in their texture format).
     pub fn working_set(&self, doc: &Document, region: Rect) -> u64 {
         let Ok(plan) = plan(doc) else { return 0 };
         let grid = tile_grid(doc.bounds());
-        let cells = grid_rects(region.intersect(&doc.bounds()), self.page)
-            .into_iter()
-            .map(|r| cell_rect((r.x0.div_euclid(self.page as i32), r.y0.div_euclid(self.page as i32)), self.page))
-            .fold(Rect::EMPTY, |a, c| if a.is_empty() { c } else { a.union(&c) });
+        let runs = super::batch::batch_runs(&plan);
         let mut seen = std::collections::HashSet::new();
         let mut total = 0u64;
-        for p in &plan.passes {
-            let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, Role::Mask, m.surface.get()))];
-            for (layer, role, s) in sources.into_iter().flatten() {
-                if seen.insert((layer, role)) {
-                    let a = s.tile_bounds().intersect(&grid).intersect(&cells);
-                    total += a.width() as u64 * a.height() as u64 * TexKind::for_surface(role, s.format()).bytes_per_pixel() as u64;
+        // Cell by cell, as a render binds them: only the passes that draw in the cell's part of
+        // the region (`cells::live_passes`) bring their pages in.
+        for part in grid_rects(region.intersect(&doc.bounds()), self.page) {
+            let cell = (part.x0.div_euclid(self.page as i32), part.y0.div_euclid(self.page as i32));
+            let cr = cell_rect(cell, self.page);
+            let live = super::cells::live_passes(&plan, &runs, &grid_rects(part, self.chunk));
+            for (p, _) in plan.passes.iter().zip(&live).filter(|(_, l)| **l) {
+                let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, m.role, m.surface.get()))];
+                for (layer, role, s) in sources.into_iter().flatten() {
+                    if seen.insert((layer, role, cell)) {
+                        let a = s.tile_bounds().intersect(&grid).intersect(&cr);
+                        total += a.width() as u64 * a.height() as u64 * TexKind::for_surface(role, s.format()).bytes_per_pixel() as u64;
+                    }
                 }
             }
         }
@@ -346,25 +388,48 @@ impl Compositor {
     /// larger than the limit are built per page cell.
     pub fn supports(&self, doc: &Document) -> Result<(), Unsupported> {
         let p = plan(doc)?;
+        self.check_accumulation(&p)?;
         self.check_fx(doc, &p)
     }
 
+    /// Half-float accumulation keeps Color Burn, Color Dodge, Vivid Light and Hard Mix with
+    /// Transparency Shapes Layer off on the CPU: below full Fill their formulas divide by a quantity
+    /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
+    /// A layer with effects takes its alpha through the effect passes instead, which this does not
+    /// refuse.
+    ///
+    /// It also keeps Darker Color and Lighter Color on 8-bit RGB documents on the CPU: they compare
+    /// luminosities rounded to a whole level (`level_lum`), and a backdrop read back from half
+    /// floats is up to 0.125 level off, enough to move it across a half level and pick the other
+    /// pixel (#24444 review).
+    pub(crate) fn check_accumulation(&self, p: &Plan<'_>) -> Result<(), Unsupported> {
+        if self.acc_format != wgpu::TextureFormat::Rgba16Float {
+            return Ok(());
+        }
+        let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
+        if p.passes.iter().any(divides) {
+            return Err(Unsupported(
+                "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),
+            ));
+        }
+        let level_compare = |pass: &plan::Pass<'_>| {
+            pass.flags & plan::F_EIGHT_BIT != 0 && matches!(pass.mode, photocraft_color::BlendMode::DarkerColor | photocraft_color::BlendMode::LighterColor)
+        };
+        if p.passes.iter().any(level_compare) {
+            return Err(Unsupported("Darker Color or Lighter Color on an 8-bit document with half-float accumulation (composited on the CPU)".into()));
+        }
+        Ok(())
+    }
+
     /// Whether the maps of an effect region are built per page cell (it exceeds the limit).
-    pub(crate) fn fx_paged(&self, region: Rect) -> bool {
-        region.width() > self.max_dim || region.height() > self.max_dim
+    pub(crate) fn fx_paged(&self, f: &plan::FxLayer<'_>) -> bool {
+        f.region.width() > self.max_dim || f.region.height() > self.max_dim || photocraft_compose::effects::distant_shadow_in_children(&f.layer)
     }
 
     /// How far beyond a page cell the effect maps of `f` must be computed to be exact in it.
     pub(crate) fn fx_apron(doc: &Document, f: &plan::FxLayer<'_>) -> i32 {
-        let stroke_shape = fx::StrokeShape::of(f.layer);
-        let progs: Vec<fx::MapProgram> = f
-            .layer
-            .effects
-            .items
-            .iter()
-            .filter(|e| e.enabled())
-            .map(|e| fx::program_with(e, &doc.global_light, stroke_shape, &doc.patterns, (0.0, 0.0)))
-            .collect();
+        let stroke_shape = fx::StrokeShape::of(f.layer.as_ref());
+        let progs = fx::layer_programs(f, &doc.global_light, stroke_shape, &doc.patterns, (0.0, 0.0));
         let want = field_reaches(&progs);
         // Distance fields are exact one pixel inside the window they are computed from.
         progs.iter().map(|p| p.reach(&|k| want.get(&k).copied().unwrap_or(0))).max().unwrap_or(0).saturating_add(2)
@@ -377,11 +442,14 @@ impl Compositor {
             return Err(Unsupported(NO_EFFECT_MAPS.into()));
         }
         for f in &p.fx {
-            if self.fx_paged(f.region) {
+            if self.fx_paged(f) {
                 let side = i64::from(self.page) + 2 * i64::from(Self::fx_apron(doc, f));
                 if side > i64::from(self.device_max) {
                     return Err(Unsupported(format!("effects of `{}` reach too far to build per page", f.layer.name)));
                 }
+            }
+            if f.shadow.is_some() {
+                continue; // The ordinary entry below checks this layer's options once.
             }
             for e in f.layer.effects.items.iter().filter(|e| e.enabled()) {
                 // Effect noise is speckled in the CPU maps; keep CPU and GPU identical by
@@ -430,6 +498,7 @@ impl Compositor {
         self.fx.retain(|_, e| e.doc != doc);
         self.patterns.retain(|_, p| p.doc != doc);
         self.prefix.forget(doc);
+        self.suffix.forget(doc);
     }
 
     /// [`Self::forget_doc`] for every document `keep` rejects: what the compositor holds for
@@ -442,6 +511,7 @@ impl Compositor {
             .chain(self.fx.values().map(|e| e.doc))
             .chain(self.patterns.values().map(|p| p.doc))
             .chain(self.prefix.doc())
+            .chain(self.suffix.doc())
             .filter(|d| !keep(*d))
             .collect();
         gone.sort_by_key(|d| d.0);
@@ -461,6 +531,7 @@ impl Compositor {
             .chain(self.fx.values().map(|e| e.doc))
             .chain(self.patterns.values().map(|p| p.doc))
             .chain(self.prefix.doc())
+            .chain(self.suffix.doc())
             .collect();
         docs.sort_by_key(|d| d.0);
         docs.dedup();

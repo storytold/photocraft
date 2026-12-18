@@ -4,7 +4,9 @@
 //! Angle, Roundness and the "Size:" and "Tolerance:" pen selects, with their tablet warnings.
 //!
 //! The Color Replacement tool's popup (#11931) uses the same fields and additionally reports
-//! values typed out of range for the caller's alert.
+//! values typed out of range for the caller's alert. Quick Selection's popup (#12928) is the same
+//! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
+//! [`quick_selection_rows`]. The Healing Brush's popup (#12107) uses the same rows.
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
@@ -78,8 +80,8 @@ fn warning(ui: &mut egui::Ui) {
 /// brush edit, so the caller commits a scrub as one history step.
 pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
     let (key, _) = spacing_row(ui, brush);
-    let tip = tip_rows(ui, brush);
-    pen_rows(ui, brush, tolerance_control);
+    let tip = tip_rows(ui, brush, 1.0);
+    pen_rows(ui, brush, Some(tolerance_control));
     key.or(tip.key)
 }
 
@@ -96,20 +98,38 @@ pub struct RowsOutput {
 /// Roundness fields, then the "Size:" and "Tolerance:" selects with their tablet warnings. The Angle
 /// is the brush's own, so it is the value the options bar and the Brush Settings panel show.
 pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+    compact_rows(ui, brush, Some(tolerance_control), 1.0)
+}
+
+/// Quick Selection's rows under the compact picker's head (#12928): the Color Replacement rows without
+/// the "Tolerance:" select, so Spacing, Angle, Roundness and "Size:".
+pub fn quick_selection_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    compact_rows(ui, brush, None, 1.0)
+}
+
+/// The Healing Brush's rows under the compact picker's head (#12107, #23765): Quick Selection's
+/// rows, with Roundness accepting 0–100 %.
+pub fn healing_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    compact_rows(ui, brush, None, 0.0)
+}
+
+/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`.
+fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>, min_roundness: f64) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
-    let tip = tip_rows(ui, brush);
+    let tip = tip_rows(ui, brush, min_roundness);
     pen_rows(ui, brush, tolerance_control);
     RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range) }
 }
 
 /// The compact picker's numeric fields edit the same brush as its tip widget.
-fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, min_roundness: f64) -> RowsOutput {
     let angle = crate::tools::option_cells::number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0).whole().unit("°").show(ui);
     let mut roundness = brush.roundness * 100.0;
     let shown = roundness;
-    let round = crate::tools::option_cells::number(tl!("Roundness"), Bind::bound(&mut roundness), 1.0..=100.0).whole().unit("%").show(ui);
+    let round =
+        crate::tools::option_cells::number(tl!("Roundness"), Bind::bound(&mut roundness), min_roundness..=100.0).whole().unit_kind(UnitKind::Percent).show(ui);
     if roundness != shown {
-        brush.roundness = (roundness / 100.0).clamp(0.01, 1.0);
+        brush.roundness = (roundness / 100.0).clamp(min_roundness as f32 / 100.0, 1.0);
     }
     let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
     RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range) }
@@ -129,8 +149,9 @@ fn spacing_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>,
     (key, out.out_of_range)
 }
 
-/// The "Size:" and "Tolerance:" pen selects, each with its tablet warning while set to a pen control.
-fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) {
+/// The "Size:" and, with a `tolerance_control`, "Tolerance:" pen selects, each with its tablet warning
+/// while set to a pen control.
+fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) {
     let entries = pen_entries();
     let size = Row::new().show(ui, |ui, _| {
         let control = size_control(brush);
@@ -143,6 +164,7 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mu
     if let Some(Some(control)) = size.inner {
         set_size_control(brush, &control);
     }
+    let Some(tolerance_control) = tolerance_control else { return };
     Row::new().show(ui, |ui, _| {
         let picked = Select::new(tl!("Tolerance:"), Bind::given(tolerance_control.clone()), &entries).show(ui).events.committed().cloned();
         if warns(tolerance_control) {

@@ -16,8 +16,13 @@ fn session(work: bool) -> Session {
     s.execute("file.new", json!({"width": 300, "height": 200, "name": "Layers.psd"})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
-        d.paths.push(NamedPath { name: "Rect A".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None });
-        d.paths.push(NamedPath { name: "Curve B".into(), path: Path::new(vec![rect(60.0, 10.0, 90.0, 40.0), rect(100.0, 10.0, 120.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Rect A".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None, symmetry: None });
+        d.paths.push(NamedPath {
+            name: "Curve B".into(),
+            path: Path::new(vec![rect(60.0, 10.0, 90.0, 40.0), rect(100.0, 10.0, 120.0, 40.0)]),
+            psd_raw: None,
+            symmetry: None,
+        });
         if work {
             d.work_path = Some(Path::new(vec![rect(130.0, 10.0, 160.0, 40.0)]));
         }
@@ -29,7 +34,7 @@ fn session(work: bool) -> Session {
 
 fn export(s: &mut Session, which: &str) -> std::result::Result<(String, u64), String> {
     let r = s.execute("file.export.pathsToIllustrator", json!({"paths": which})).map_err(|e| e.to_string())?;
-    Ok((r["ai"].as_str().unwrap().to_string(), r["paths"].as_u64().unwrap()))
+    Ok((r["ai"].as_str().unwrap().replace('\r', "\n"), r["paths"].as_u64().unwrap()))
 }
 
 /// The x of each path block's first `m` (moveto), in file order.
@@ -86,6 +91,21 @@ fn an_inactive_layers_path_is_neither_listed_nor_exported() {
 }
 
 #[test]
+fn an_empty_vector_mask_is_not_listed_as_a_layer_path() {
+    let mut s = session(false);
+    s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("mask", |d, _| {
+        d.layer_mut(id).unwrap().vector_mask = Some(VectorMask::new(Path::new(vec![])));
+        Ok(())
+    })
+    .unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    assert_eq!(active_layer_path(&doc, Some(id)), None);
+    assert_eq!(first_points(&export(&mut s, "all").unwrap().0), [10.0, 60.0]);
+}
+
+#[test]
 fn a_layer_path_alone_works_without_saved_or_work_paths() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
@@ -96,7 +116,7 @@ fn a_layer_path_alone_works_without_saved_or_work_paths() {
 
 fn export_saved(s: &mut Session, name: &str) -> std::result::Result<(String, u64), String> {
     let r = s.execute("file.export.pathsToIllustrator", json!({"savedPath": name})).map_err(|e| e.to_string())?;
-    Ok((r["ai"].as_str().unwrap().to_string(), r["paths"].as_u64().unwrap()))
+    Ok((r["ai"].as_str().unwrap().replace('\r', "\n"), r["paths"].as_u64().unwrap()))
 }
 
 /// CodeRabbit on #15051: a saved path is chosen by `savedPath`, its exact name, so one called `all` or
@@ -107,8 +127,8 @@ fn a_saved_path_is_chosen_by_its_exact_name_and_paths_keeps_its_older_reading() 
     s.execute("file.new", json!({"width": 300, "height": 200})).unwrap();
     s.edit("paths", |d, _| {
         d.resolution_dpi = 72.0;
-        d.paths.push(NamedPath { name: "all".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None });
-        d.paths.push(NamedPath { name: "path:all".into(), path: Path::new(vec![rect(70.0, 10.0, 90.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "all".into(), path: Path::new(vec![rect(10.0, 10.0, 50.0, 40.0)]), psd_raw: None, symmetry: None });
+        d.paths.push(NamedPath { name: "path:all".into(), path: Path::new(vec![rect(70.0, 10.0, 90.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -133,7 +153,7 @@ fn a_saved_path_is_chosen_by_its_exact_name_and_paths_keeps_its_older_reading() 
 fn the_active_layers_path_has_a_selector_apart_from_a_saved_path_of_its_name() {
     let mut s = session(true);
     s.edit("clash", |d, _| {
-        d.paths.push(NamedPath { name: "Rectangle 1 Shape Path".into(), path: Path::new(vec![rect(250.0, 10.0, 280.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Rectangle 1 Shape Path".into(), path: Path::new(vec![rect(250.0, 10.0, 280.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -143,7 +163,7 @@ fn the_active_layers_path_has_a_selector_apart_from_a_saved_path_of_its_name() {
     // An old call by the name finds the saved path first, as before.
     assert_eq!(first_points(&export(&mut s, "Rectangle 1 Shape Path").unwrap().0), [250.0]);
     s.edit("named layer", |d, _| {
-        d.paths.push(NamedPath { name: "layer".into(), path: Path::new(vec![rect(300.0, 10.0, 320.0, 40.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "layer".into(), path: Path::new(vec![rect(300.0, 10.0, 320.0, 40.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
@@ -158,7 +178,7 @@ fn a_missing_saved_path_called_document_bounds_is_an_error() {
     assert!(export_saved(&mut s, "documentBounds").is_err(), "no such saved path");
     assert!(export(&mut s, "documentBounds").is_ok(), "the Document Bounds choice still writes the frame alone");
     s.edit("named like the choice", |d, _| {
-        d.paths.push(NamedPath { name: "documentBounds".into(), path: Path::new(vec![rect(5.0, 5.0, 25.0, 25.0)]), psd_raw: None });
+        d.paths.push(NamedPath { name: "documentBounds".into(), path: Path::new(vec![rect(5.0, 5.0, 25.0, 25.0)]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();

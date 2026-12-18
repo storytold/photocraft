@@ -468,3 +468,129 @@ fn the_write_probe_never_follows_an_entry_already_at_its_name() {
     assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copied_recovery_tree_keeps_its_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("copy-private");
+    let from = root.join("bundle");
+    std::fs::create_dir_all(from.join("inner")).unwrap();
+    std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(from.join("inner/blob"), b"secret").unwrap();
+    std::fs::set_permissions(from.join("inner/blob"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let to = root.join("copy");
+    copy_tree(&from, &to, 0).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&to) & 0o077, 0, "folder");
+    assert_eq!(mode(&to.join("inner/blob")) & 0o077, 0, "file");
+    assert_eq!(std::fs::read(to.join("inner/blob")).unwrap(), b"secret");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sidecar_from_a_private_folder_is_copied_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("copy-sidecar");
+    let legacy = root.join("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let from = legacy.join("a.meta");
+    std::fs::write(&from, b"/home/me/doc.psd").unwrap();
+    std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let to = root.join("a.meta");
+    copy_file(&from, &to).unwrap();
+    assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o077, 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_sidecar_is_no_more_open_than_its_folder_and_stays_readable_to_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("copy-partial");
+    let legacy = root.join("legacy");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let from = legacy.join("a.meta");
+    std::fs::write(&from, b"x").unwrap();
+    // A folder shut to others: the copy is too, though the file allowed them.
+    set(&from, 0o644);
+    set(&legacy, 0o750);
+    copy_file(&from, &root.join("one")).unwrap();
+    assert_eq!(mode(&root.join("one")) & 0o030, 0, "the group gets no more than the file had");
+    assert_eq!(mode(&root.join("one")) & 0o007, 0, "others shut out");
+    // A read-only source: the copy is still readable and writable by its owner.
+    set(&from, 0o444);
+    set(&legacy, 0o755);
+    copy_file(&from, &root.join("two")).unwrap();
+    assert_eq!(mode(&root.join("two")) & 0o600, 0o600);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copied_sidecar_is_shut_to_classes_a_folder_above_it_did_not_let_search() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("copy-ancestors");
+    let (outer, legacy) = (root.join("outer"), root.join("outer/legacy"));
+    std::fs::create_dir_all(&legacy).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let from = legacy.join("a.meta");
+    std::fs::write(&from, b"/home/me/doc.psd").unwrap();
+    set(&from, 0o644);
+    // Readable but not searchable by others: they could list the folder but never open the file.
+    set(&legacy, 0o744);
+    copy_file(&from, &root.join("one")).unwrap();
+    assert_eq!(mode(&root.join("one")) & 0o007, 0, "others could not search the folder");
+    // An open folder under a private one: the private ancestor shut out group and other.
+    set(&legacy, 0o755);
+    set(&outer, 0o700);
+    copy_file(&from, &root.join("two")).unwrap();
+    assert_eq!(mode(&root.join("two")) & 0o077, 0, "a private ancestor");
+    // Open all the way up: the group (the same here) keeps its read access. A temp folder under
+    // a private one (macOS's per-user one) shuts the group out above the test.
+    set(&outer, 0o755);
+    set(&root, 0o755);
+    set(&from, 0o640);
+    copy_file(&from, &root.join("three")).unwrap();
+    if root.ancestors().all(|d| mode(d) & 0o010 != 0) {
+        assert_eq!(mode(&root.join("three")) & 0o070, 0o040, "the same group keeps its access");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The umask can only tighten: a group bit it takes from new files is not given back to a copy
+/// whose group matches. The umask is process-wide, so the copy runs in a child under `umask 077`.
+#[cfg(unix)]
+#[test]
+fn a_copied_sidecar_keeps_the_umask_on_group_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "PHOTOCRAFT_TEST_UMASK_CHILD";
+    const NAME: &str = "app_dirs::tests::a_copied_sidecar_keeps_the_umask_on_group_bits";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let root = temp("copy-umask");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // Searchable by the group, so only the umask can keep the group out of the copy.
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let from = root.join("a.meta");
+    std::fs::write(&from, b"x").unwrap();
+    std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o640)).unwrap();
+    copy_file(&from, &root.join("copy")).unwrap();
+    assert_eq!(mode(&root.join("copy")), 0o600);
+    let _ = std::fs::remove_dir_all(&root);
+}

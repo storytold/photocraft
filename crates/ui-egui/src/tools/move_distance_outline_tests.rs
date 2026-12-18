@@ -73,7 +73,11 @@ fn collect(shape: &Shape, out: &mut Painted) {
         Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
         Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, out)),
         Shape::LineSegment { points, stroke } if stroke.color == COLOR => out.rules.push(*points),
-        Shape::Rect(rect) if rect.fill == COLOR => out.labels.push(rect.rect),
+        // A label is a square fill with a notch at each corner, painted as bands that touch: they join into one.
+        Shape::Rect(rect) if rect.fill == COLOR => match out.labels.iter_mut().find(|label| label.intersects(rect.rect)) {
+            Some(label) => *label = label.union(rect.rect),
+            None => out.labels.push(rect.rect),
+        },
         Shape::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == COLOR) => {
             out.dots.extend(mesh.vertices.chunks(4).map(|quad| egui::Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())));
         }

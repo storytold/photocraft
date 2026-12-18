@@ -1,6 +1,6 @@
 use craft::behavior::{EditEvent, Mixed};
 use craft::text::ui::DocUnit;
-use craft::text::ui::character::{CharacterControls, ParagraphControls};
+use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 use craft::ui::choice::Segmented;
@@ -9,6 +9,7 @@ use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
+use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply_defaults, formatting_params, target, target_text};
 use super::{PhotocraftApp, fonts, json, values};
@@ -26,23 +27,62 @@ pub(crate) const OPENTYPE_BUTTONS: [(&str, &str, &str); 8] = [
     ("frac", "type.openType.fractions", "Fractions"),
 ];
 
+/// The Character panel's OpenType buttons after the eight [`OPENTYPE_BUTTONS`], in Type › OpenType's order (#21404):
+/// (feature tag, command id, tooltip, icon). Each is enabled and pressed as its Type menu row is.
+const EAST_ASIAN_OPENTYPE_BUTTONS: [(&str, &str, &str, &str); 3] = [
+    ("palt", PROPORTIONAL_METRICS_COMMAND, "Proportional Metrics", "text"),
+    (KANA_FEATURE_TAG, "type.openType.kana", "Kana", "text"),
+    (ROMAN_ITALIC_FEATURE_TAG, "type.openType.romanItalics", "Roman Italics", "text_italic"),
+];
+
+/// The command of the Character panel's OpenType button for the feature `tag`.
+pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
+    let eight = OPENTYPE_BUTTONS.iter().map(|&(t, id, _)| (t, id));
+    let east_asian = EAST_ASIAN_OPENTYPE_BUTTONS.iter().map(|&(t, id, _, _)| (t, id));
+    eight.chain(east_asian).find(|&(button, _)| button == tag).map(|(_, id)| id)
+}
+
+/// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
+/// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
+/// and greyed. A greyed button's tooltip says why.
+fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
+    EAST_ASIAN_OPENTYPE_BUTTONS
+        .iter()
+        .map(|&(tag, id, name, icon)| {
+            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
+            if crate::menus::is_enabled(app, id) {
+                row
+            } else if id == PROPORTIONAL_METRICS_COMMAND {
+                row.disabled(tl!("Proportional Metrics is always on"))
+            } else {
+                row.disabled(tl!("Needs Japanese text in a font that has this feature"))
+            }
+        })
+        .collect()
+}
+
 /// Runs an OpenType toggle command on the Character panel's scope: the edited layer's selected
 /// characters (or its whole text) while typing, else every selected type layer. The new state
-/// is explicit, so it follows the button the user saw rather than the layer's first run.
+/// is explicit, so it follows the button the user saw rather than the layer's first run. The new
+/// state is also new type's (#12463).
 pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool) {
+    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| match *tag {
+        "liga" => json!({"ligatures": !shown_on}),
+        "dlig" => json!({"discretionaryLigatures": !shown_on}),
+        _ => json!({"features": { (*tag): !shown_on }}),
+    });
     let Some(mut p) = formatting_params(app) else {
-        if let Some((tag, _, _)) = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id) {
-            let props = match *tag {
-                "liga" => json!({"ligatures": !shown_on}),
-                "dlig" => json!({"discretionaryLigatures": !shown_on}),
-                _ => json!({"features": { (*tag): !shown_on }}),
-            };
+        if let Some(props) = props {
             apply_defaults(app, &props);
         }
         return;
     };
     p["on"] = json!(!shown_on);
-    let _ = app.run(id, p);
+    if app.run(id, p).is_ok()
+        && let Some(props) = props
+    {
+        apply_defaults(app, &props);
+    }
 }
 
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
@@ -80,15 +120,37 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
-    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits).languages(&languages);
-    controls = controls.rows(values::character_rows()).font_picker(font_state.source());
+    let east_asian = east_asian_opentype_rows(app);
+    // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
+    let mut controls =
+        CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
+    controls = controls.rows(values::character_rows()).font_picker(font_state.source()).opentype_rows(&east_asian);
+    // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
+    // text is being edited (#17961).
+    controls = controls.grouped_menus(true);
+    if let Some(editing) = values::editing_text(app) {
+        controls = controls.editing_text(editing);
+    }
     if let Some(face) = &face {
         controls = controls.axes(face.view());
+    }
+    controls = controls.mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
+    // A Type Mask edit has no text colour: the well shows "?", as the options bar's does (#12081).
+    if !super::options_bar::colour_applies(app) {
+        controls = controls.color_placeholder(craft::behavior::IconId::new(super::options_bar::NO_COLOUR_GLYPH));
     }
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
-    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
+    // A typed value outside a field's range committed the closest limit (#17864); text that is not a valid number
+    // kept the size (#17865). Either opens its alert once.
+    if let Some(alert) = out.invalid_size.take() {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.take() {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
+    let owner = if anti_alias { crate::type_font_preview::PreviewOwner::CharacterPanel } else { crate::type_font_preview::PreviewOwner::PropertiesPanel };
+    values::follow_family(app, owner, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
@@ -150,6 +212,14 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "character_panel_leading_auto_display_tests.rs"]
+mod character_panel_leading_auto_display_tests;
+
+#[cfg(test)]
+#[path = "character_panel_preset_lists_tests.rs"]
+mod character_panel_preset_lists_tests;
+
+#[cfg(test)]
 #[path = "character_panel_digits_tests.rs"]
 mod character_panel_digits_tests;
 
@@ -160,3 +230,23 @@ mod character_panel_anti_alias_tests;
 #[cfg(test)]
 #[path = "character_panel_language_tests.rs"]
 mod character_panel_language_tests;
+
+#[cfg(test)]
+#[path = "character_panel_range_alert_tests.rs"]
+mod character_panel_range_alert_tests;
+
+#[cfg(test)]
+#[path = "character_panel_invalid_entry_tests.rs"]
+mod character_panel_invalid_entry_tests;
+
+#[cfg(test)]
+#[path = "character_panel_leading_auto_tests.rs"]
+mod character_panel_leading_auto_tests;
+
+#[cfg(test)]
+#[path = "character_panel_axes_tests.rs"]
+mod character_panel_axes_tests;
+
+#[cfg(test)]
+#[path = "character_panel_east_asian_opentype_tests.rs"]
+mod character_panel_east_asian_opentype_tests;

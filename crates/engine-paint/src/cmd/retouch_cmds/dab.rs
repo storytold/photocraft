@@ -1,12 +1,15 @@
 use super::sampling::{AllLayers, sample_all_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
-    Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
+    Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, to_rgba,
 };
+// `smudge_mode_tests` builds a stroke through the entry point that takes no times.
+#[cfg(test)]
+use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel,
-    tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
+    sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -166,7 +169,19 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// brush stroke, capped at full coverage, so Exposure caps a stroke the way Opacity caps a paint
 /// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
 /// new stroke builds on the last.
-fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
+///
+/// `airbrush` is the brush's Airbrush build-up, which the Dodge bar offers (#12682). With it on a
+/// dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds
+/// the pixel already at the stroke's full coverage still deposits: it tones the pixel as it now
+/// stands, mixed by that dab's own coverage, so the lightening keeps building while the pointer is
+/// held and stops at the tone curve's own limit, and a dab that only grazes the pixel - the edge of
+/// a soft tip over a spot another stroke filled - deposits only that much. The dabs spacing lays
+/// along a drag, and the doubled first dab of a click, stay under the cap as with Airbrush off: in
+/// the reference a quick drag and a click tone the same with the toggle on or off. The cap itself
+/// is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as before - so
+/// the only dabs that get a second pass are timed ones the cap would otherwise have thrown away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
+/// `airbrush` at all (its toggle is #12665), so its path is the untouched one.
+fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
     /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
     /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
@@ -197,8 +212,8 @@ fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + '
                 let cell = cells.entry((cx, cy)).or_insert_with(|| Cell { cov: vec![-1.0; len], orig: vec![0.0; len * n] });
                 for y in part.y0..part.y1 {
                     for x in part.x0..part.x1 {
-                        let k = fp.at(x, y).clamp(0.0, 1.0);
-                        if k <= 0.0 {
+                        let add = fp.at(x, y).clamp(0.0, 1.0);
+                        if add <= 0.0 {
                             continue;
                         }
                         let i = ((y - cr.y0) * CELL + (x - cr.x0)) as usize;
@@ -209,9 +224,34 @@ fn tone_stroke(fmt: PixelFormat, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + '
                             *prev = 0.0;
                         }
                         // Dabs build up the stroke's coverage as a brush stroke's do (flow), up
-                        // to full coverage; the tone is applied once, from the original.
-                        let k = *prev + k * (1.0 - *prev);
+                        // to full coverage; the tone is applied once, from the original. `add` stays
+                        // the dab's own coverage: a soft edge that lands on a pixel the stroke has
+                        // already filled is still only a soft edge.
+                        let k = *prev + add * (1.0 - *prev);
                         if k <= *prev {
+                            // The stroke already has this pixel at full coverage, so this dab adds
+                            // nothing - unless the brush's Airbrush is on and its clock laid this
+                            // dab, and then it still deposits: a fresh pass over the pixel as it now
+                            // stands, mixed by this dab's own coverage, which is the held build-up
+                            // that goes past the stroke's limit (#12682). Otherwise this is the cap,
+                            // exactly where it always stopped.
+                            if !(airbrush && fp.dab.timed) {
+                                continue;
+                            }
+                            // f32 can stall `k` just short of 1 (repeated 0.25 coverage stops at
+                            // 0.99999988): mark the pixel full now, so a later dab with more
+                            // coverage can't tone it again from the original and drop the build-up.
+                            *prev = 1.0;
+                            let o = to_rgba(&fmt, work.px(x, y));
+                            let t = toned([o[0], o[1], o[2]]);
+                            let m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
+                            from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
+                            let px = work.px_mut(x, y);
+                            for c in 0..n {
+                                if Some(c) != a {
+                                    px[c] = enc[c];
+                                }
+                            }
                             continue;
                         }
                         *prev = k;
@@ -318,12 +358,13 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, sigma: f32, canvas: Rect },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
 
-/// `paint.smudge`'s `mode` (#12959): the options bar's seven Painting Modes, Normal when absent.
-fn smudge_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
+/// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
+/// Modes, Normal when absent.
+fn painting_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
     use BlendMode::{Color, Darken, Hue, Lighten, Luminosity, Normal, Saturation};
     let Some(v) = p.get("mode") else { return Ok(Normal) };
     let named = v.as_str().and_then(parse_blend).filter(|m| matches!(m, Normal | Darken | Lighten | Hue | Saturation | Color | Luminosity));
@@ -407,16 +448,17 @@ impl DabTool {
                     sharpen,
                     strength: num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0,
                     protect: flag(p, "protectDetail", true),
-                    sigma: (stroke.brush.size * 0.03).clamp(1.0, 4.0),
                     // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
                     canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
+                    // Blur's Mode (#12642); Sharpen's Mode is its own item and stays Normal.
+                    mode: if sharpen { BlendMode::Normal } else { painting_mode(p, cmd)? },
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: smudge_mode(p, cmd)? }, "Smudge Tool")
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -427,16 +469,18 @@ impl DabTool {
         match self {
             // Protect Detail sharpens against its own, wider Gaussian (#12938).
             Self::Focus { sharpen: true, protect: true, .. } => DabNeighborhood::Halo((photocraft_algo::retouch::PROTECT_DETAIL_SIGMA * 3.0).ceil() as i32 + 1),
-            // Blur's 3x3 step reads one pixel around the dab (#12640).
-            Self::Focus { sharpen: false, .. } => DabNeighborhood::Halo(1),
-            Self::Focus { sigma, .. } => DabNeighborhood::Halo((sigma * 3.0).ceil() as i32 + 1),
+            // Blur's 3x3 step (#12640) and Sharpen's without Protect Detail (#12939) read one pixel
+            // around the dab.
+            Self::Focus { .. } => DabNeighborhood::Halo(1),
             Self::Smudge { max_size, .. } => DabNeighborhood::Smudge(Smudge::sampling_radius(*max_size)),
             _ => DabNeighborhood::Halo(0),
         }
     }
 
-    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`.
-    pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32) -> DabEffect {
+    /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. `airbrush` is that
+    /// brush's Airbrush build-up, which only the Dodge tone path takes (#12682): with it on, the
+    /// dabs a pointer held still keeps laying are not bound by the stroke's coverage cap.
+    pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
@@ -445,7 +489,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
@@ -454,12 +498,12 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
             // depths, flows, Vibrance off and the other single-channel targets weren't measured
@@ -493,7 +537,8 @@ impl DabTool {
             Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
-            Self::Focus { sharpen: false, strength, canvas, .. } => blur_effect(&fmt, strength, canvas),
+            Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
+            Self::Focus { protect: false, strength, canvas, .. } => sharpen_effect(&fmt, strength, canvas),
             Self::Focus { sharpen, strength, protect, .. } => {
                 let a = alpha_index(&fmt);
                 // Sharpen sharpens alpha too (#12940), measured at 8 bits only: 16- and 32-bit
@@ -552,13 +597,40 @@ impl DabTool {
     }
 }
 
+fn blur_mode_pixel(mode: BlendMode, d: [f32; 4], s: [f32; 4], k: f32, hdr: bool, eps: f32) -> [f32; 4] {
+    let (da, sa) = (d[3], s[3]);
+    let oa = da * (1.0 - k) + sa * k;
+    let cb = [d[0], d[1], d[2]];
+    let cs = [s[0], s[1], s[2]];
+    let blended =
+        if da > 0.0 { if hdr { photocraft_color::blend::blend_rgb_hdr(mode, cb, cs) } else { photocraft_color::blend::blend_rgb(mode, cb, cs) } } else { cs };
+    let b: [f32; 3] = std::array::from_fn(|i| blended[i] * da + cs[i] * (1.0 - da));
+    if b.iter().zip(cb).all(|(b, c)| (b - c).abs() <= eps) {
+        return [cb[0], cb[1], cb[2], oa];
+    }
+    let mut out = [0.0; 4];
+    if oa > 0.0 {
+        for i in 0..3 {
+            out[i] = (cb[i] * da * (1.0 - k) + b[i] * sa * k) / oa;
+        }
+    } else {
+        for i in 0..3 {
+            out[i] = cb[i] * (1.0 - k) + cs[i] * k;
+        }
+    }
+    out[3] = oa;
+    out
+}
+
 /// The Blur tool's dab (#12640): each pixel under the tip moves by `strength × tipAlpha` towards
 /// the 3x3 binomial blur of the working copy, read inside `canvas` with the edge pixel repeated
 /// beyond it. Every dab applies in full to the result of the one before, so a drag compounds the
 /// step (four dabs over each point at 25 % spacing) and a click at 50 % does half of 100 %.
-/// Only pixels inside the canvas change.
-fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
-    let a = alpha_index(fmt);
+/// Mode (#12642) combines the blurred colour with the pixel as a paint colour would; alpha blurs
+/// as in Normal. Only pixels inside the canvas change.
+fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) -> DabEffect {
+    let fmt = *fmt;
+    let a = alpha_index(&fmt);
     Box::new(move |work, fp| {
         let r = fp.rect.intersect(&work.rect).intersect(&canvas);
         let read = work.rect.intersect(&canvas);
@@ -587,15 +659,87 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
                 let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
                 let i = (x - wx0) as usize * n;
                 if let (Some(px), Some(b)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    match a {
-                        // Mixed premultiplied, so a partial step next to transparency doesn't
-                        // show the colour stored under transparent pixels.
-                        Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
-                        None => {
-                            for (p, b) in px.iter_mut().zip(b) {
-                                *p += (b - *p) * k;
+                    if mode == BlendMode::Normal {
+                        match a {
+                            // Mixed premultiplied, so a partial step next to transparency doesn't
+                            // show the colour stored under transparent pixels.
+                            Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
+                            None => {
+                                for (p, b) in px.iter_mut().zip(b) {
+                                    *p += (b - *p) * k;
+                                }
                             }
                         }
+                        continue;
+                    }
+                    let d = to_rgba(&fmt, px);
+                    let s = to_rgba(&fmt, b);
+                    let eps = if matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
+                        1e-6
+                    } else {
+                        0.0
+                    };
+                    let c = blur_mode_pixel(mode, d, s, k, fmt.sample == SampleType::F32, eps);
+                    if c[..3] == d[..3] {
+                        if let Some(a) = a {
+                            px[a] = c[3];
+                        }
+                    } else {
+                        let mut enc = [0.0f32; 8];
+                        from_rgba_into(&fmt, c, &mut enc);
+                        px.copy_from_slice(&enc[..n]);
+                    }
+                }
+            }
+        });
+    })
+}
+
+/// The Sharpen tool's dab with Protect Detail off (#12939): each pixel under the tip moves by
+/// `strength × tipAlpha` towards its 3x3 sharpen ([`local_sharpen3x3`], `v + ½ × (v − mean8)`),
+/// read inside `canvas` with the edge pixel repeated beyond it, as Blur's dab does. Every dab
+/// applies in full to the result of the one before, so a click at 50 % does half of 100 % and a
+/// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
+/// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
+/// canvas change.
+fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
+    let a = alpha_index(fmt);
+    // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).
+    let keep_alpha = if fmt.sample != SampleType::U8 { a } else { None };
+    let clamp = fmt.sample != SampleType::F32;
+    Box::new(move |work, fp| {
+        let r = fp.rect.intersect(&work.rect).intersect(&canvas);
+        let read = work.rect.intersect(&canvas);
+        if r.is_empty() || read.is_empty() {
+            return;
+        }
+        let (w, h, n) = (work.width(), work.height(), work.ch);
+        let (wx0, wy0) = (work.rect.x0, work.rect.y0);
+        let local = |q: Rect| ((q.x0 - wx0) as usize, (q.y0 - wy0) as usize, (q.x1 - wx0) as usize, (q.y1 - wy0) as usize);
+        let out = local_sharpen3x3(&work.data, w, h, n, a, local(r), local(read));
+        let rw = r.width() as usize;
+        if out.len() < rw * r.height() as usize * n {
+            return;
+        }
+        work.data.par_chunks_mut(w * n).enumerate().for_each(|(row, line)| {
+            let y = wy0 + row as i32;
+            if y < r.y0 || y >= r.y1 {
+                return;
+            }
+            for x in r.x0..r.x1 {
+                let k = fp.at(x, y) * strength;
+                if k <= 0.0 {
+                    continue;
+                }
+                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                let i = (x - wx0) as usize * n;
+                if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                    for (c, (p, s)) in px.iter_mut().zip(s).enumerate() {
+                        if Some(c) == keep_alpha {
+                            continue;
+                        }
+                        let v = *p + (s - *p) * k;
+                        *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                     }
                 }
             }
@@ -625,12 +769,32 @@ fn mode_refusal(s: &Session, cmd: &str) -> Result<()> {
     Err(EngineError::Other(format!("Could not use the {tool} because {why}")))
 }
 
+/// Does a stroke of `cmd` with this brush keep laying dabs while the pointer is held still
+/// (#12682)? Only the Dodge tool, and only with the brush's Airbrush build-up on: the options bar's
+/// toggle writes that brush setting, so it travels with the tool's own brush like its tip does, and
+/// Reset Tool turns it off with the rest of that brush. Burn, Sponge, Blur, Sharpen and Smudge take
+/// none of it - Burn's toggle is #12665 - and their strokes stay as they are.
+fn airbrush_build_up(cmd: &str, brush: &BrushSettings) -> bool {
+    cmd == "paint.dodge" && brush.build_up
+}
+
+/// Does a stroke of `cmd` with this brush consume point timestamps? Dodge Airbrush build-up
+/// (#12682) and Smudge with Brush Settings › Spacing unchecked (#23527, speed-paced dabs like
+/// Brush). Other retouching commands and `LiveDab` callers keep untimed distance spacing.
+fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
+    airbrush_build_up(cmd, brush) || (cmd == "paint.smudge" && !brush.spacing_enabled)
+}
+
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
 /// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers.
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
-    let (stroke, id) = parse_brush(s, p, cmd)?;
+    let airbrush = airbrush_build_up(cmd, &s.tools.brush);
+    let timed = timed_points(cmd, &s.tools.brush);
+    let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
+    reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
+    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -642,7 +806,7 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             return Ok(l.bounds);
         }
         let fmt = surf.format();
-        let mut effect = tool.effect(fmt, stroke.brush.spacing);
+        let mut effect = tool.effect(fmt, stroke.brush.spacing, airbrush);
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
         apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
@@ -779,6 +943,12 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// The stroke keeps laying dabs while the pointer is held still (Dodge with Airbrush on,
+    /// #12682), so its points keep the time the canvas gave them.
+    airbrush: bool,
+    point_bounds: PointBounds,
+    /// Keeps point timestamps (`timed_points`): Dodge Airbrush and Smudge with Spacing off.
+    timed: bool,
 }
 
 impl LiveDab {
@@ -792,11 +962,13 @@ impl LiveDab {
         // The stroke's target when the params name none: the tool is chosen by it, as in the command.
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
-        let (stroke, id) = parse_brush(s, p, cmd)?;
+        let airbrush = airbrush_build_up(cmd, &s.tools.brush);
+        let timed = timed_points(cmd, &s.tools.brush);
+        let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
         let effect = tool.clone();
-        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing))?;
+        let mut live = Self::with_neighborhood(s, cmd, p, stroke, id, neighborhood, |pre| effect.effect(pre.format(), spacing, airbrush))?;
         live.tool = Some((tool, brush));
         Ok(live)
     }
@@ -862,6 +1034,11 @@ impl LiveDab {
         neighborhood: DabNeighborhood,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
+        // Background Eraser initializes without points so it can disable the transparency lock
+        // before painting. `push` checks the bounds when those points arrive (#8666).
+        if !stroke.points.is_empty() {
+            reject_huge_stroke(cmd, &stroke)?;
+        }
         let colors = crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?;
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
@@ -871,6 +1048,10 @@ impl LiveDab {
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+        // The commit's spacing rule: half a tip apart with Limits Contiguous only (#18099).
+        let limits = p.get("limits").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(photocraft_paint::replace::Limits::Contiguous);
+        let half_tip = cmd == "paint.backgroundEraser" && photocraft_paint::retouch::background_eraser_half_tip(limits);
+        let generator = if half_tip { generator.for_background_eraser() } else { generator };
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),
@@ -896,6 +1077,9 @@ impl LiveDab {
             base: None,
             footprint_mods: false,
             points: Vec::new(),
+            airbrush: airbrush_build_up(cmd, &stroke.brush),
+            point_bounds: PointBounds::EMPTY,
+            timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -928,6 +1112,14 @@ impl LiveDab {
     /// Everything the stroke has touched so far.
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Does the stroke keep changing while the pointer is held still? Only a Dodge stroke whose
+    /// brush has Airbrush build-up on: the canvas then repeats the held point and keeps the stroke's
+    /// clock running, as it does for the Brush (#12682). Every other retouching stroke is laid out
+    /// along its path and changes nothing while the pointer stands still.
+    pub fn wants_time(&self) -> bool {
+        self.airbrush
     }
 
     /// Run this batch's primary dabs in order, rasterizing each footprint exactly once.
@@ -964,7 +1156,8 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure (with whether it was supplied) of `pts` are used: the commands take no tilt or times.
+    /// The position and pressure of `pts` are used, and — for Dodge with Airbrush build-up on
+    /// (#12682) or Smudge with Spacing off (#23527) — their times.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -976,7 +1169,23 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint { pressure_present: q.pressure_present, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
+        // Keep each point's time only for commands that parse times (`self.timed`), so live
+        // previews and commits agree for every `LiveDab` caller (#12682, #23527).
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| StrokePoint {
+                pressure_present: q.pressure_present,
+                time: if self.timed { q.time } else { 0.0 },
+                ..StrokePoint::new(q.x, q.y, q.pressure)
+            })
+            .collect();
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
@@ -1028,7 +1237,7 @@ impl LiveDab {
         let (Some((tool, brush)), Some(base)) = (self.tool.take(), self.base) else {
             return Err(bad(&self.cmd, "this stroke's commit renders itself"));
         };
-        let (stroke, id) = parse_brush(s, &self.params, &self.cmd)?;
+        let (stroke, id) = parse_brush_timed(s, &self.params, &self.cmd, self.timed)?;
         let (now, _) = DabTool::parse(s, &self.cmd, &self.params, &stroke)?;
         if now != tool || stroke.brush != *brush || id != self.id {
             return Err(bad(&self.cmd, "the brush, tool options or layer changed during the stroke"));
@@ -1118,3 +1327,15 @@ mod burn_32bit_linear_tests;
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
 mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_mode_tests.rs"]
+mod blur_mode_tests;
+
+#[cfg(test)]
+#[path = "sharpen_dab_kernel_tests.rs"]
+mod sharpen_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_32bit_linear_tests.rs"]
+mod blur_32bit_linear_tests;

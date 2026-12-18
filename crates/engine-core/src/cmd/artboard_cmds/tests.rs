@@ -150,7 +150,8 @@ fn clearing_guides_drops_their_colours() {
     assert!(doc(&s).guides.colors.is_empty());
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 10})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 70})).unwrap();
-    assert_eq!((colour(&s, 10.0), colour(&s, 70.0)), (None, None));
+    let cyan = Some([0x4a, 0xff, 0xff]);
+    assert_eq!((colour(&s, 10.0), colour(&s, 70.0)), (cyan, cyan));
     // New Guide Layout's Clear Existing Guides likewise; a guide it keeps keeps its colour.
     s.execute("view.clearGuides", json!({})).unwrap();
     coloured(&mut s, 0.0);
@@ -158,7 +159,7 @@ fn clearing_guides_drops_their_colours() {
     assert_eq!(colour(&s, 0.0), Some([0xff, 0x00, 0xff]));
     s.execute("view.newGuideLayout", json!({"columns": 1, "clearExisting": true})).unwrap();
     assert!(doc(&s).guides.vertical.contains(&0.0));
-    assert_eq!(colour(&s, 0.0), None);
+    assert_eq!(colour(&s, 0.0), cyan);
 }
 
 #[test]
@@ -367,7 +368,12 @@ fn artboard_export_moves_paths_notes_slices_and_marks_with_the_board() {
     let mut s = session(8);
     s.execute("layer.new.artboard", json!({"x": 200, "y": 100, "width": 50, "height": 50})).unwrap();
     s.edit("marks", |d, _| {
-        d.paths.push(NamedPath { name: "P".into(), path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]), psd_raw: None });
+        d.paths.push(NamedPath {
+            name: "P".into(),
+            path: Path::new(vec![Subpath::polygon(&[(210.0, 110.0), (240.0, 110.0), (240.0, 140.0)])]),
+            psd_raw: None,
+            symmetry: None,
+        });
         d.work_path = Some(Path::new(vec![Subpath::polygon(&[(205.0, 105.0), (215.0, 105.0), (215.0, 115.0)])]));
         d.notes.push(Note { position: [220.0, 120.0], popup: [220.0, 120.0, 260.0, 160.0], ..Default::default() });
         d.slices.list.push(Slice { id: 1, rect: Rect::new(210, 110, 230, 130), ..Default::default() });
@@ -574,6 +580,85 @@ fn moving_an_artboard_past_the_canvas_grows_it() {
     assert!(red_at(&s, 215, 75));
     s.undo();
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (100, 80));
+}
+
+/// #23473: in an artboard document, a loose layer (a reference image beside the board) moved past
+/// the canvas grows it, as the reference application's Auto-size Canvas does, instead of being cut
+/// off at the old edge. A document without artboards keeps its canvas.
+#[test]
+fn moving_a_loose_layer_past_the_canvas_grows_it_in_an_artboard_document() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 80]})).unwrap()["layer"].as_u64().unwrap());
+    let before = doc(&s).size;
+    let red = add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(doc(&s).artboard_of(red), None, "a loose layer");
+    s.execute("layer.translate", json!({"layer": red.0, "dx": -60, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(doc(&s).artboard_of(red), None, "still loose, beside the board");
+    let canvas = doc(&s).bounds();
+    let square = content(&s, red);
+    assert!(doc(&s).size.width > before.width, "the canvas grew");
+    assert!(canvas.contains_rect(&square), "the square is on the canvas: {square:?} in {canvas:?}");
+    assert!(red_at(&s, (square.x0 + square.x1) / 2, (square.y0 + square.y1) / 2), "and drawn");
+    assert!(board_rect(&s, board.0).x0 >= square.x1, "the board stays right of it");
+    s.undo();
+    assert_eq!(doc(&s).size, before, "one undo step");
+
+    // The same move without artboards leaves the canvas as it is.
+    let mut s = session(8);
+    let before = doc(&s).size;
+    let red = add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.translate", json!({"layer": red.0, "dx": -60, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(doc(&s).size, before, "no artboards: no growth");
+}
+
+/// #23474 review: a loose layer moved together with a board grows the canvas too, and moving only a
+/// layer's unlinked mask leaves the canvas alone, even when the layer's pixels already stick out.
+#[test]
+fn loose_layer_fitting_follows_the_moved_pixels() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap());
+    let red = add_square(&mut s, Rect::new(70, 10, 90, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": board.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+    s.execute("layer.translate", json!({"dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the loose layer beside the moved board is on the canvas");
+    assert!(doc(&s).size.width > before.width);
+
+    let mut s = session(8);
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20]})).unwrap();
+    let red = add_square(&mut s, Rect::new(90, 10, 110, 30), [1.0, 0.0, 0.0, 1.0]);
+    let before = doc(&s).size;
+    s.execute("layer.select", json!({"layer": red.0, "mode": "replace"})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.layerMask.linked", json!({"linked": false})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "target": "mask"})).unwrap();
+    assert_eq!(doc(&s).size, before, "only the mask moved");
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(doc(&s).size.width > before.width, "moving the layer itself grows the canvas");
+}
+
+/// #23474 review: under View > Pattern Preview the carried selection wraps in the canvas before
+/// the move, so it moves before the canvas grows and shifts with the layer; and near the largest
+/// canvas, where growing by whole canvas widths can't fit, the canvas still grows exactly over the
+/// moved layer.
+#[test]
+fn loose_layer_fitting_keeps_the_selection_and_the_size_limit() {
+    let mut s = session(8);
+    let board = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 80]})).unwrap()["layer"].as_u64().unwrap());
+    add_square(&mut s, Rect::new(-10, 10, 10, 30), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("select.rect", json!({"x": 0, "y": 10, "width": 10, "height": 20})).unwrap();
+    s.execute("layer.translate", json!({"dx": 1, "dy": 0, "wrap": true, "selection": true})).unwrap();
+    let x = board_rect(&s, board.0).x0;
+    let sel = doc(&s).selection.as_ref().unwrap().content_bounds();
+    assert_eq!((sel.x0, sel.x1), (x + 1, x + 11), "the selection moved one pixel along the board");
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200_000, "height": 10, "depth": 8})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 100, 10]})).unwrap();
+    let red = add_square(&mut s, Rect::new(199_970, 2, 199_990, 8), [1.0, 0.0, 0.0, 1.0]);
+    s.execute("layer.translate", json!({"layer": red.0, "dx": 20, "dy": 0})).unwrap();
+    assert!(doc(&s).bounds().contains_rect(&content(&s, red)), "the layer fits on the canvas");
 }
 
 #[test]
@@ -962,6 +1047,76 @@ fn a_layer_moved_onto_another_artboard_joins_it() {
     }
 }
 
+/// A hidden overlapping artboard must not receive the moved text (#20937).
+#[test]
+fn move_keeps_text_out_of_a_hidden_overlapping_artboard() {
+    for destination_visible in [false, true] {
+        let mut s = session(8);
+        let rect = [20, 20, 380, 250];
+        let source = LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": "Source"})).unwrap()["layer"].as_u64().unwrap());
+        let text = LayerId(s.execute("type.create", json!({"text": "TEST", "x": 171, "y": 143, "size": 28})).unwrap()["layer"].as_u64().unwrap());
+        let destination = LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": "Destination"})).unwrap()["layer"].as_u64().unwrap());
+        if !destination_visible {
+            s.execute("layer.hideLayers", json!({"layer": destination.0})).unwrap();
+        }
+        assert_eq!(doc(&s).artboard_of(text), Some(source));
+
+        let text_bounds = |session: &Session| crate::layer_multi_cmds::layer_bounds(doc(session).layer(text).unwrap()).unwrap();
+        let before = text_bounds(&s);
+        let past = s.active().unwrap().history.past_len();
+        let result = s.execute("layer.translate", json!({"layer": text.0, "dx": 6, "dy": 16, "nest": true})).unwrap();
+        let expected_parent = if destination_visible { destination } else { source };
+        let expected_reply = if destination_visible { json!({"nested": [text.0]}) } else { Value::Null };
+        assert_eq!(doc(&s).artboard_of(text), Some(expected_parent));
+        assert_eq!(result, expected_reply);
+        assert_eq!(text_bounds(&s), before.translate(6, 16));
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+
+        s.undo();
+        assert_eq!(doc(&s).artboard_of(text), Some(source));
+        assert_eq!(text_bounds(&s), before);
+    }
+}
+
+#[test]
+fn a_mixed_move_keeps_a_layer_in_its_hidden_source_until_it_leaves() {
+    let mut s = session(8);
+    let hidden = LayerId(s.execute("layer.new.artboard", json!({"rect": [20, 20, 100, 80], "name": "Hidden"})).unwrap()["layer"].as_u64().unwrap());
+    let visible = LayerId(s.execute("layer.new.artboard", json!({"rect": [70, 20, 130, 80], "name": "Visible"})).unwrap()["layer"].as_u64().unwrap());
+    let red = add_square(&mut s, Rect::new(60, 30, 70, 40), [1.0, 0.0, 0.0, 1.0]);
+    let loose = add_square(&mut s, Rect::new(24, 48, 34, 58), [0.0, 0.0, 1.0, 1.0]);
+    s.execute("layer.moveTo", json!({"layer": red.0, "target": hidden.0, "position": "into"})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": hidden.0})).unwrap();
+    s.execute("layer.select", json!({"layer": red.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": loose.0, "mode": "add"})).unwrap();
+    assert_eq!(doc(&s).artboard_of(red), Some(hidden));
+    assert_eq!(doc(&s).artboard_of(loose), None);
+    let bounds = |s: &Session, id| crate::layer_multi_cmds::layer_bounds(doc(s).layer(id).unwrap()).unwrap();
+    let (red_before, loose_before) = (bounds(&s, red), bounds(&s, loose));
+
+    // The red square's centre joins the overlap; the loose square stays over only the hidden board.
+    let result = s.execute("layer.translate", json!({"dx": 15, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(result, Value::Null);
+    assert_eq!(bounds(&s, red), red_before.translate(15, 0));
+    assert_eq!(bounds(&s, loose), loose_before.translate(15, 0));
+    assert_eq!(doc(&s).artboard_of(red), Some(hidden));
+    assert_eq!(doc(&s).artboard_of(loose), None);
+    let (x, y) = crate::layer_place::centre(bounds(&s, red));
+    assert!(board_rect(&s, hidden.0).contains(x, y) && board_rect(&s, visible.0).contains(x, y));
+    assert!(!red_at(&s, 80, 35), "the child stays hidden even inside the visible board");
+
+    // Once the red square no longer overlaps its source, ordinary visible destinations apply again.
+    s.execute("layer.translate", json!({"dx": 50, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(doc(&s).artboard_of(red), Some(visible));
+    assert_eq!(bounds(&s, red), red_before.translate(65, 0));
+    assert!(red_at(&s, 130, 35), "the child becomes visible on the destination board");
+    s.undo();
+    assert_eq!(doc(&s).artboard_of(red), Some(hidden));
+    assert_eq!(doc(&s).artboard_of(loose), None);
+    assert_eq!(bounds(&s, red), red_before.translate(15, 0));
+    assert!(!red_at(&s, 80, 35));
+}
+
 /// Only the Move tool nests (it passes `nest`): a nudge or a script's `layer.translate` moves the
 /// layer and leaves it where it is in the stack, as before.
 #[test]
@@ -1147,11 +1302,62 @@ fn a_layer_a_tenth_on_a_board_at_negative_coordinates_stays_off_it() {
     let id = add_square(&mut s, Rect::new(-24, 5, -14, 10), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(doc(&s).artboard_of(id), None);
     s.execute("layer.translate", json!({"layer": id.0, "dx": 15, "dy": 0, "nest": true})).unwrap();
-    assert_eq!(pixel_bounds(&s, id), Rect::new(-9, 5, 1, 10));
+    // Measured from the board: the layer sticks out past the canvas, which grows left over it and
+    // shifts the document (#23473).
+    let x = board_rect(&s, b.0).x0;
+    assert_eq!(pixel_bounds(&s, id), Rect::new(x - 9, 5, x + 1, 10));
     assert_eq!(doc(&s).artboard_of(id), None, "1 of 10 columns on B is not more than a tenth");
     // One pixel further right (-8..2) puts two tenths on the board, its centre still left of it (#18152).
     s.execute("layer.translate", json!({"layer": id.0, "dx": 1, "dy": 0, "nest": true})).unwrap();
     assert_eq!(doc(&s).artboard_of(id), Some(b));
+}
+
+#[test]
+fn artboard_edit_accepts_rect_and_individual_geometry() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+
+    // The canvas resize sends a rect without moving contents.
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [0, 0, 60, 55], "moveContents": false})).unwrap();
+    assert_eq!(resized["rect"], json!([0, 0, 60, 55]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(0, 0, 60, 55));
+
+    let edited = s.execute("layer.artboard.set", json!({"layer": id.0, "x": 10, "y": 15, "width": 70, "height": 60})).unwrap();
+    assert_eq!(edited["rect"], json!([10, 15, 70, 60]));
+    assert_eq!(doc(&s).layer(id).unwrap().artboard().unwrap().rect, Rect::from_xywh(10, 15, 70, 60));
+
+    let resized = s.execute("layer.artboard.set", json!({"layer": id.0, "rect": [10, 15, 65, 60], "width": 20})).unwrap();
+    assert_eq!(resized["rect"], json!([10, 15, 65, 60]), "rect takes precedence over width");
+}
+
+#[test]
+fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
+    let mut s = session(8);
+    let artboard = s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50], "name": "Board A"})).unwrap();
+    let id = LayerId(artboard["layer"].as_u64().unwrap());
+    let before = doc(&s).layer(id).unwrap().artboard().unwrap();
+    let original_rect = before.rect;
+    let original_background = before.background;
+    let history = s.active().unwrap().history.entries().len();
+
+    let err = s.execute("layer.artboard.set", json!({"layer": id.0, "name": "Renamed", "widht": 100})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `widht`"), "{err}");
+    assert_eq!(doc(&s).layer(id).unwrap().name, "Board A");
+    assert_eq!(s.active().unwrap().history.entries().len(), history);
+
+    s.execute(
+        "layer.artboard.set",
+        json!({
+            "background": "custom", "color": [0.25, 0.5, 0.75], "recordedColor": [63.75, 127.5, 191.25],
+            "recordedPreset": "", "recordedRect": [2, 2, 6, 6], "guideIDs": [], "changeSizes": 8, "changeBackground": 1
+        }),
+    )
+    .unwrap();
+    let after = doc(&s).layer(id).unwrap().artboard().unwrap();
+    assert_eq!(after.rect, original_rect);
+    assert_ne!(after.background, original_background);
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1);
 }
 
 #[test]
@@ -1221,6 +1427,15 @@ fn new_layers_made_with_a_layer_in_an_artboard_selected_go_directly_above_it() {
         inside.push(LayerId(s.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap()));
     }
     let (low, high) = (inside[0], inside[1]);
+    // `low` has pixels: a live gradient turns an empty pixel layer into the fill layer in place
+    // instead of adding one above it (#12015).
+    s.execute("layer.select", json!({"name": "low"})).unwrap();
+    s.edit("pixels", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.layer_mut(low).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 4), &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
+        Ok(())
+    })
+    .unwrap();
     let board_path = doc(&s).path_of(board).unwrap();
     for (cmd, p) in new_layer_commands() {
         s.execute("layer.select", json!({"name": "low"})).unwrap();
