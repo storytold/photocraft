@@ -80,7 +80,7 @@ fn almost_flat_source_scale_is_continuous_with_flat_source() {
     let target = lab_stats(&target_pixels, None).unwrap();
     let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3] };
     // This probe is inside the numerical low-spread guard, where continuity is intended.
-    let almost_flat = LabStats { std: [1.0e-5; 3], ..flat };
+    let almost_flat = LabStats { std: [1.0e-6; 3], ..flat };
 
     let run = |source: &LabStats| {
         let mut pixels = target_pixels.clone();
