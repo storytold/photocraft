@@ -308,8 +308,23 @@ fn adjusted_region(
     let raw = s.read_region(r);
     let mut px = photocraft_raster::scratch::take_cap(raw.len() / n.max(1));
     px.extend(raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)));
-    photocraft_raster::scratch::give(raw);
     let mut buf = Buffer { rect: r, px };
+    if selection.is_none() && fmt.sample != photocraft_color::SampleType::F32 {
+        // Integer inputs are finite. Encoding discards the sign of zero.
+        apply(&mut buf);
+        let mut out = raw;
+        if fmt.mode == photocraft_color::ColorMode::Rgb && fmt.alpha {
+            out.copy_from_slice(buf.px.as_flattened());
+            return out;
+        }
+        for (dest, &rgba) in out.chunks_exact_mut(n).zip(&buf.px) {
+            let mut encoded = [0.0; 8];
+            photocraft_raster::from_rgba_into(&fmt, rgba, &mut encoded);
+            dest.copy_from_slice(&encoded[..n]);
+        }
+        return out;
+    }
+    photocraft_raster::scratch::give(raw);
     let orig = buf.clone();
     apply(&mut buf);
     mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)

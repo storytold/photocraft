@@ -609,3 +609,21 @@ fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
     let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
     assert!(err.to_string().contains("tiles"), "{err}");
 }
+
+#[test]
+fn unselected_integer_tones_match_an_explicit_full_coverage_mask() {
+    let full = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab] {
+        let adj = crate::adjust_params::from_params("levels", &json!({"gamma": 1.4}), None, mode).unwrap();
+        for depth in [SampleType::U8, SampleType::U16] {
+            let fmt = PixelFormat::new(mode, depth, true);
+            let r = Rect::from_xywh(8, 11, 3, 1);
+            let mut source = Surface::new(fmt);
+            let colors = [[0.1, 0.2, 0.3, 0.0], [0.9, 0.5, 0.1, 0.4], [0.2, 0.7, 0.9, 1.0]];
+            source.write_region(r, &colors.into_iter().flat_map(|px| from_rgba(&fmt, px)).collect::<Vec<_>>());
+            let expected = one_pass(&source, &adj, Some(&full), mode);
+            let got = one_pass(&source, &adj, None, mode);
+            assert_eq!(got.read_region(r), expected.read_region(r));
+        }
+    }
+}
