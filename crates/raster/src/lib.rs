@@ -212,13 +212,19 @@ impl Tile {
             return None;
         }
         let ts = TILE_SIZE as usize;
+        let bytes = self.bytes();
+        // Two non-default pixels on opposite corners prove both extents. Dense tiles
+        // then need only these two reads, including when history computes edit damage.
+        if bpp.checked_mul(ts * ts) == Some(bytes.len()) && bytes[..bpp] != *dp && bytes[bytes.len() - bpp..] != *dp {
+            return Some((0, 0, TILE_SIZE as u16, TILE_SIZE as u16));
+        }
         // A row of `dp`, compared block by block: an untouched row (most rows of a soft brush
         // stroke's tiles) costs a few slice compares instead of one per pixel. A pixel differs
         // where any of its bytes does, so the first and last differing bytes give the first and
         // last differing pixels.
         let blank = dp.repeat(ts);
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-        for (y, row) in self.bytes().chunks_exact(ts * bpp).enumerate() {
+        for (y, row) in bytes.chunks_exact(ts * bpp).enumerate() {
             let Some(first) = first_difference(row, &blank) else { continue };
             let Some(last) = last_difference(row, &blank) else { continue };
             x0 = x0.min(first / bpp);

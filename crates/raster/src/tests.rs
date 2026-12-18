@@ -818,7 +818,9 @@ fn tile_content_bounds_match_a_per_pixel_scan() {
     for bpp in [1, 2, 3, 4, 6, 8, 16] {
         let dp: Vec<u8> = (0..bpp).map(|i| (i * 37 + 5) as u8).collect();
         let row = TILE_SIZE as usize * bpp;
-        for spots in [vec![], vec![0], vec![row - 1], vec![63, 64], vec![row * 7 + 127, row * 7 + 128, row * 200 + 5], vec![row * 255 + row / 2]] {
+        for spots in
+            [vec![], vec![0], vec![row - 1], vec![63, 64], vec![row * 7 + 127, row * 7 + 128, row * 200 + 5], vec![row * 255 + row / 2], vec![0, row * 256 - 1]]
+        {
             for byte in 0..bpp {
                 let mut data = dp.repeat(TILE_SIZE as usize * TILE_SIZE as usize);
                 for &s in &spots {
