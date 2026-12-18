@@ -230,6 +230,9 @@ impl PhotocraftApp {
         if selected && !crate::tool_feedback::has_selection(self) {
             crate::retouch_ui::settle_selection_brush_mode(self);
         }
+        if r.is_ok() {
+            crate::type_tool::remember_history_step(self);
+        }
         r
     }
 
