@@ -750,22 +750,30 @@ const OUTER_GLOW_SESSION: SaveKey = SaveKey::new("photocraft.layerStyle.outerGlo
 fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
     let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
     let light = style.global_light;
-    let last = style.effects.iter().zip(&layer.effects.items).rev().find_map(|(draft, applied)| {
-        if draft.kind != EffectKind::OuterGlow || !applied.enabled() {
-            return None;
-        }
-        let mut values = values_of(applied, light);
-        let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
-        let changed = original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values);
-        changed.then(|| {
-            // Only a genuinely edited, enabled applied effect updates session memory. Preserve its
-            // normalized metadata while retaining the dialog's confirmed swatch across modes.
-            if let (Some(color), Some(StyleValue::Color(confirmed))) = (values.get_mut("color"), draft.params.get("color")) {
-                *color = json!(color_picker_ui::hex(confirmed.to_rgb_array()));
+    // The draft appends new effects, while the command sorts the applied list by kind.
+    // Canonical sorting is stable within a kind, so pair only Outer Glows by their ordinal.
+    let last = style
+        .effects
+        .iter()
+        .filter(|draft| draft.kind == EffectKind::OuterGlow)
+        .zip(layer.effects.items.iter().filter(|applied| matches!(applied, Effect::OuterGlow(_))))
+        .rev()
+        .find_map(|(draft, applied)| {
+            if !applied.enabled() {
+                return None;
             }
-            values
-        })
-    });
+            let mut values = values_of(applied, light);
+            let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
+            let changed = original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values);
+            changed.then(|| {
+                // Only a genuinely edited, enabled applied effect updates session memory. Preserve its
+                // normalized metadata while retaining the dialog's confirmed swatch across modes.
+                if let (Some(color), Some(StyleValue::Color(confirmed))) = (values.get_mut("color"), draft.params.get("color")) {
+                    *color = json!(color_picker_ui::hex(confirmed.to_rgb_array()));
+                }
+                values
+            })
+        });
     if let Some(values) = last {
         set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
     }
