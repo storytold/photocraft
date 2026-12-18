@@ -293,9 +293,11 @@ fn blocks(bounds: Rect, block: i32) -> Vec<Rect> {
 }
 
 /// The mip level a view at `scale` (screen pixels per document pixel) samples, if a reduced
-/// first picture is worth drawing there: at 50% or less, capped at [`MAX_PREVIEW_LEVEL`].
+/// first picture is worth drawing there: at 25% or less, capped at [`MAX_PREVIEW_LEVEL`]. The
+/// canvas reads one level finer than the one -log2(scale) falls in (#24460), so between 50% and
+/// 25% that is level 0, the full redraw itself.
 fn preview_level(scale: f32) -> Option<u32> {
-    (scale.is_finite() && scale > 0.0 && scale <= 0.5).then(|| ((-scale.log2()).floor() as u32).clamp(1, MAX_PREVIEW_LEVEL))
+    (scale.is_finite() && scale > 0.0 && scale <= 0.25).then(|| ((-scale.log2()).floor() as u32 - 1).clamp(1, MAX_PREVIEW_LEVEL))
 }
 
 /// `r` (document pixels) in the pixels of a level `k` times smaller, covering every pixel `r`

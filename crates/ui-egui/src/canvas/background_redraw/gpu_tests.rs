@@ -843,12 +843,12 @@ fn land_reduced_picture(g: &mut Gpu, doc: DocId) -> u32 {
 fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = small_gpu_app() else { return };
-    // 4×3 blocks shown at 20%: level 2.
+    // 4×3 blocks shown at 20%: the canvas reads level 1, one finer than the 2 that 20% falls in.
     let doc = zoomed_out_document(&mut g, 0.2);
     // The worker draws the reduced picture, then is held before its first batch of blocks.
     let held = start_held_redraw(&mut g, doc);
     let level = land_reduced_picture(&mut g, doc);
-    assert_eq!(level, 2);
+    assert_eq!(level, 1);
     let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
     assert_eq!(r.left, r.blocks.len(), "the reduced picture came before every block");
     let (_, size, early) = g.observer.read_level(doc.0, level).expect("level");

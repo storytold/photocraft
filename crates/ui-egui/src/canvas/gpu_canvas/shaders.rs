@@ -105,10 +105,14 @@ fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
 fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
     let level = clamp(floor(lod) - 1.0, 0.0, tile.m.x - 1.0);
     let dims = vec2<i32>(textureDimensions(tex, i32(level)));
-    let at = c / exp2(level);
-    let r = clamp(exp2(lod - level), 1.0, 4.0) * 0.5;
-    let lo = at - vec2(r);
-    let hi = at + vec2(r);
+    // A level's side is half the one before, rounded down, and its texels average their share of
+    // the whole side (`MIP_WGSL`): map by the level's real size, which an odd side makes a little
+    // more than half.
+    let k = vec2<f32>(dims) / vec2<f32>(textureDimensions(tex, 0));
+    let at = c * k;
+    let r = clamp(exp2(lod) * k, vec2(1.0), vec2(4.0)) * 0.5;
+    let lo = at - r;
+    let hi = at + r;
     // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most five.
     let first = floor(lo);
     var sum = vec4(0.0);
