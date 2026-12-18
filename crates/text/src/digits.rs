@@ -63,19 +63,52 @@ fn letter_block(ch: char) -> Option<Option<u32>> {
     Some((INDIC_FIRST..INDIC_END).contains(&c).then_some(c & !0x7F))
 }
 
-/// Whether the first letter of `text` is of a right-to-left script (Hebrew, Arabic and their
-/// neighbours), as the bidi algorithm would find it in the typed text. Digits drawn in an Indic
-/// script are left-to-right letters to it, so a paragraph that opens with them takes its
-/// direction from the typed text instead.
+/// Whether the first strong character of `text` is right-to-left, as the bidi algorithm finds a
+/// paragraph's direction in the typed text: a right-to-left mark or Arabic letter mark, or a
+/// letter of a right-to-left script (Hebrew, Arabic and their neighbours), before any
+/// left-to-right mark or other letter. Text inside directional isolates does not count. Digits
+/// drawn in an Indic script are left-to-right letters to it, so a paragraph that opens with them
+/// takes its direction from the typed text instead.
 pub(crate) fn starts_rtl(text: &str) -> bool {
-    text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| {
-        let c = c as u32;
-        (0x0590..0x0900).contains(&c)
-            || (0xFB1D..0xFE00).contains(&c)
-            || (0xFE70..0xFF00).contains(&c)
-            || (0x10800..0x11000).contains(&c)
-            || (0x1E800..0x1F000).contains(&c)
-    })
+    let mut isolates = 0u32;
+    for ch in text.chars() {
+        match ch {
+            // LRI, RLI, FSI ... PDI.
+            '\u{2066}'..='\u{2068}' => isolates = isolates.saturating_add(1),
+            '\u{2069}' => isolates = isolates.saturating_sub(1),
+            _ if isolates > 0 => {}
+            '\u{200E}' => return false,
+            '\u{200F}' | '\u{061C}' => return true,
+            // Right-to-left punctuation and signs (Hebrew maqaf, Arabic question mark, …) are
+            // strong right-to-left characters although they are no letters.
+            '\u{5BE}'
+            | '\u{5C0}'
+            | '\u{5C3}'
+            | '\u{5C6}'
+            | '\u{608}'
+            | '\u{60B}'
+            | '\u{60D}'
+            | '\u{61B}'
+            | '\u{61F}'
+            | '\u{66D}'
+            | '\u{6D4}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{700}'..='\u{70D}'
+            | '\u{7F7}'..='\u{7F9}'
+            | '\u{830}'..='\u{83E}' => return true,
+            c if c.is_alphabetic() => {
+                let c = c as u32;
+                return (0x0590..0x0900).contains(&c)
+                    || (0xFB1D..0xFE00).contains(&c)
+                    || (0xFE70..0xFF00).contains(&c)
+                    || (0x10800..0x11000).contains(&c)
+                    || (0x1E800..0x1F000).contains(&c);
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The last letter's script, followed through a paragraph for [`Digits::Contextual`].

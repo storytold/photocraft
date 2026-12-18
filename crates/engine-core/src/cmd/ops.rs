@@ -189,6 +189,12 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
             *f = move_px(f, wrap);
         }
     }
+    // A generative layer moves whole: every variation, so picking another one shows it here (#17243).
+    if let Some(g) = l.generative.as_mut() {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            *v = move_px(v, wrap);
+        }
+    }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
         LayerContent::Text(t) => {

@@ -9,12 +9,15 @@ use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUn
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
+use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -483,6 +486,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -581,6 +585,40 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
     }
 }
 
+/// The command that sets a smart object's interpolation.
+const SMART_INTERPOLATION: &str = "layer.smartObjects.setInterpolation";
+
+/// A smart object's interpolation choices, as (sampler, the name the command takes, label). The Free Transform options
+/// bar lists them the other way round (Bicubic, Bilinear, Nearest Neighbor); this menu goes from the hardest edge to the
+/// smoothest.
+const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
+    (Interpolation::Nearest, "nearest", "Nearest Neighbor"),
+    (Interpolation::Bilinear, "bilinear", "Bilinear"),
+    (Interpolation::Bicubic, "bicubic", "Bicubic"),
+];
+
+/// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
+/// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
+/// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
+/// `current` is the sampler stored on the object. With none stored (a new or imported object) the menu shows Bicubic,
+/// the default, but no entry is picked, so choosing Bicubic is a choice like any other and is stored. The menu is greyed
+/// while Free Transform is open: its Done stores the transform's own sampler on the object, which would undo a pick here.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>) {
+    let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
+    let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
+    let mut picked = current;
+    Section::new(tl!("Smart Object")).show(ui, |ui, _| {
+        Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!("Bicubic")).enabled(enabled).show(ui);
+        });
+    });
+    if picked != current
+        && let Some((_, name, _)) = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| Some(*i) == picked)
+    {
+        run(app, SMART_INTERPOLATION, json!({"layer": id.0, "interpolation": name}));
+    }
+}
+
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
 fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
@@ -628,7 +666,12 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
             ("Create Warped Text", "type.warpText"),
             ("Rasterize Type", "type.rasterizeTypeLayer"),
         ],
-        LayerContent::Shape(_) => &[("Rasterize Shape", "layer.rasterize.shape"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
+        // Round Corners shows for a shape drawn as a path only: it is unavailable for a live shape (#9820).
+        LayerContent::Shape(_) => &[
+            ("Rasterize Shape", "layer.rasterize.shape"),
+            ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject"),
+            ("Round Corners…", "shape.roundCorners"),
+        ],
         LayerContent::Smart(_) => &[
             ("Edit Contents", "layer.smartObjects.editContents"),
             ("Convert to Layers", "layer.smartObjects.convertToLayers"),
@@ -636,14 +679,20 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Group(_) => &[("Ungroup Layers", "layer.ungroupLayers"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
         LayerContent::Fill(_) => &[("Rasterize Fill Content", "layer.rasterize.fillContent")],
-        LayerContent::Adjustment(_) => &[],
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => &[],
     }
 }
 
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
 /// enabled (Convert to Paragraph Text only for point type, and vice versa).
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
-    quick_actions(content).iter().copied().filter(|(_, id)| crate::menus::is_live(id) && crate::menus::is_enabled(app, id)).collect()
+    // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
+    let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    quick_actions(content)
+        .iter()
+        .copied()
+        .filter(|(_, id)| !(live_shape && *id == "shape.roundCorners") && crate::menus::is_live(id) && crate::menus::is_enabled(app, id))
+        .collect()
 }
 
 /// The Quick Actions section: one command button per shown action, two columns when the panel is
@@ -708,6 +757,22 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live
+    /// shape keeps its own corner radius and does not offer it.
+    #[test]
+    fn round_corners_is_offered_for_path_shapes_only() {
+        let (s, layers) = kinds();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let shown = |app: &PhotocraftApp, id: u64| visible_quick_actions(app, &layer_of(app, id).content).iter().map(|(_, c)| *c).collect::<Vec<_>>();
+        let live = layers.iter().find(|(k, _)| *k == "shape").unwrap().1;
+        app.run("layer.select", json!({"layer": live})).unwrap();
+        assert!(!shown(&app, live).contains(&"shape.roundCorners"), "a live rectangle keeps its own radius");
+        let path = app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+        let path = path["layer"].as_u64().unwrap();
+        assert!(shown(&app, path).contains(&"shape.roundCorners"), "a path shape offers Round Corners");
+        assert!(crate::filter_dialog::has_dialog("shape.roundCorners"), "Round Corners opens its Radius dialog");
     }
 
     #[test]

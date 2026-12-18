@@ -150,10 +150,12 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
-        // What the command converts: type, shape, fill and Smart Object layers, and vector masks
-        // ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
+        // What the command converts: type, shape, fill, Smart Object and generative layers, and
+        // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
-            l.vector_mask.is_none() && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
+            l.vector_mask.is_none()
+                && l.generative.is_none()
+                && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
@@ -388,10 +390,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
-        // still follows its own rule, and artboards keep the existing menu state.
+        // still follows its own rule.
         if id == "edit.transform.warp"
             && app.ui.transform.is_none()
-            && active.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+            && active.is_some_and(|layer| layer.is_group())
             && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({"target": target}))
                 .is_ok_and(|target| target.is_none())
         {
