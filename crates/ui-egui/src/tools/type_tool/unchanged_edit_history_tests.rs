@@ -185,7 +185,7 @@ fn committing_after_typing_kerning_and_a_layer_rename_adds_no_undo_step() {
     // #17904: the kerning changes the text runs in the same state as the typing.
     let formatted = app.session.active().unwrap().doc.clone();
     assert!(typed.layer(id).unwrap().content != formatted.layer(id).unwrap().content);
-    assert_eq!(&kerned[before.len()..], ["Edit Type"]);
+    assert_eq!(&kerned[before.len()..], ["Edit Type Layer"]);
 
     let ctx = app.ctx().clone();
     crate::panels::layers_events::run_actions(&mut app, &ctx, vec![("layer.renameLayer".into(), json!({"layer": id.0, "name": "Renamed"}))]);
