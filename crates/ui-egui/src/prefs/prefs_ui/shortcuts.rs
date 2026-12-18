@@ -61,7 +61,7 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
 }
 
 /// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#14447 brings the flyout rows, the taskspace rows of #14315 the keys used
+/// no rows for either yet (#25169 brings the flyout rows, #25170 the keys used
 /// inside a workspace), so these two categories are empty. The panel toggles and the commands that
 /// open a workspace stay under Application Menus, in the menu that lists them.
 const PANEL_ROWS: [&str; 0] = [];
@@ -103,13 +103,20 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
 }
 
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
-/// menus, the panel commands, the tools, and the full-window workspaces.
+/// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
+/// after itself and says where the search field searches (#14315).
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
+            .heading(tl!("Application Menu Command"))
+            .search_hint(tl!("Search in Application Menus")),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
+            .heading(tl!("Panel Menu Command"))
+            .search_hint(tl!("Search in Panel Menus")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
+            .heading(tl!("Taskspace Command"))
+            .search_hint(tl!("Search in Taskspaces")),
     ]
 }
 
@@ -176,6 +183,11 @@ pub(crate) struct MenusDraft {
     pub(crate) colors: BTreeMap<String, String>,
     /// The saved sets as the dialog edits them, keyed by name; the same shape the preferences keep.
     pub(crate) sets: BTreeMap<String, MenuSet>,
+    /// Copies before the first edit, including sets found only on disk. A refused write keeps this copy.
+    original_sets: BTreeMap<String, Option<MenuSet>>,
+    /// Scan errors by set name, including the discovered path. Neither Save nor Delete can
+    /// safely infer the contents of these files from a preferences copy.
+    unreadable: BTreeMap<String, String>,
     /// The set the row names as the one in use; "" is the built-in set.
     pub(crate) set: String,
     /// Set by Save on the built-in set and by New: the pass asks the file service for a name once.
@@ -291,6 +303,7 @@ impl MenusDraft {
     /// Store the menus as they now stand in the set `name` and use it: Save on a saved set, and
     /// what a name from the Save dialog becomes.
     fn store(&mut self, name: &str) {
+        self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
         self.sets.insert(name.to_owned(), self.menus());
         self.set = name.to_owned();
         self.sets_changed = true;
@@ -345,7 +358,11 @@ impl MenusDraft {
     /// another file, and the delete still answers for the file it was made for.
     fn delete_named(&mut self, name: &str) {
         if self.set == name {
-            self.delete();
+            // A refused Delete must not free a slot for a new set at the cap.
+            self.original_sets.entry(name.to_owned()).or_insert_with(|| self.sets.get(name).cloned());
+            if !self.unreadable.contains_key(name) {
+                self.delete();
+            }
             self.file_delete.insert(name.to_owned(), self.set_file_of(name));
         }
     }
@@ -535,8 +552,14 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
     // (`menu_sets::merged_with_prefs`). Reading the file whole instead would empty a set whose changes
     // are on items we have no measured number for - the file of such a set holds no rows at all. A
     // file that does not read is said out loud, not skipped in silence (#14450).
-    let (from_files, errors) = read_set_files(app);
+    let mut unreadable = BTreeMap::new();
+    let (from_files, errors) = sets_folder(app).map_or_else(Default::default, |dir| {
+        menu_sets::read_sets_with_failures(&dir, |name, error| {
+            unreadable.insert(name, error);
+        })
+    });
     if let Some(session) = app.prefs_rt.shortcuts.as_mut() {
+        session.menus.unreadable = unreadable;
         for file in from_files {
             let held = session.menus.sets.get(&file.name).cloned();
             if held.is_none() && session.menus.sets.len() >= menu_sets::MAX_SETS {
@@ -608,7 +631,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options() -> Options {
+fn options(platform: Platform) -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -627,7 +650,7 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(command_key));
+        o.accept = Some(Box::new(move |def, binding| command_key(def, binding, platform)));
         o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
@@ -638,9 +661,9 @@ fn options() -> Options {
 
 /// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
 /// Ctrl or an F-key ([`menu_command_key`]).
-fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+fn command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     tool_key(def, binding)?;
-    menu_command_key(def, binding)
+    menu_command_key(def, binding, platform)
 }
 
 /// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
@@ -668,7 +691,7 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
-pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
     let chord = binding.trigger.chord;
     let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
@@ -679,7 +702,7 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
     {
         return Ok(());
     }
-    let key = binding.trigger.display(Platform::current());
+    let key = binding.trigger.display(platform);
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
@@ -710,7 +733,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let session_id = session.id;
     let rows = crate::menus::base_rows(app);
     let panel_rows = panel_menu_rows(app, ui.ctx());
-    let options = options();
+    let options = options(session.keymap.platform());
     let builtins = builtins();
     let ShortcutsSession {
         id: _,
@@ -975,7 +998,10 @@ pub(crate) fn save_keys(app: &mut PhotocraftApp, keymap: &Keymap, profiles: &Pro
 /// Writes the Menus tab's draft to the preferences: the menus in use as the tab has always written
 /// them, and, once the Set row touched them, the saved sets and the one in use through `edit.menus`
 /// — the params slice 1 added, which check the set names, colours and hideable ids.
-fn save_menus(app: &mut PhotocraftApp, menus: &MenusDraft) -> Result<Value, String> {
+fn save_menus(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> Result<Value, String> {
+    // Resolve file operations before committing the saved sets. The live menus still reflect
+    // the user's edits, so a failed Save reopens as modified and can be retried.
+    let errors = write_set_files(app, menus);
     if menus.sets_changed {
         // OK sends only what the engine would store: a set whose name it refuses is left out, and
         // inside a set only items it lets be hidden and colours it knows. Since `sets` replaces
@@ -999,20 +1025,16 @@ fn save_menus(app: &mut PhotocraftApp, menus: &MenusDraft) -> Result<Value, Stri
     }
     let call = json!({"values": {"menus": {"hidden": menus.hidden, "colors": menus.colors}}});
     let written = app.run("prefs.set", call).map_err(|e| e.to_string())?;
-    // OK is also what writes and deletes the sets' `.mnu` files: as with the preferences, nothing the
-    // Set row did reaches the disk before it, so a cancelled dialog leaves the folder alone.
-    write_set_files(app, menus);
+    if !errors.is_empty() {
+        app.ui.status = errors;
+        app.ui.status_error = true;
+    }
     Ok(written)
 }
 
-/// The `.mnu` files of the sets the row saved, and the files of the sets it deleted: the file the Save
-/// dialog chose for a set, else the file the menu-sets folder was found holding it in, else the set's
-/// own file in that folder, which is where the reference application keeps its sets. The write makes
-/// the folder when it is not there. Files that cannot be written or deleted are said on the app's
-/// status line rather than undoing the preferences write that came before it, and several of them are
-/// said together: five broken files are five sets, not one (#14450).
-fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
-    let Some(dir) = sets_folder(app) else { return };
+/// Apply the queued file changes at OK, keeping the previous saved copy for failed operations.
+fn write_set_files(app: &mut PhotocraftApp, menus: &mut MenusDraft) -> String {
+    let Some(dir) = sets_folder(app) else { return String::new() };
     let mut refused_write = Vec::new();
     // The two queues carry no order of their own, so they are resolved at OK. The writes are
     // resolved on what the draft ends with: a name whose set is gone - deleted, and not made again
@@ -1022,9 +1044,14 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     // path that refused the write - records only that that name's save failed. The queued deletes
     // below step aside for a failed save of their name, and for the very path a landed save wrote.
     let mut saved_at: BTreeMap<&str, PathBuf> = BTreeMap::new();
-    let mut save_refused: BTreeSet<&str> = BTreeSet::new();
+    let mut failed: BTreeSet<&str> = BTreeSet::new();
     for name in menus.file_write.keys() {
         let Some(set) = menus.sets.get(name) else { continue };
+        if let Some(error) = menus.unreadable.get(name) {
+            failed.insert(name.as_str());
+            refused_write.push(error.clone());
+            continue;
+        }
         // Where the write goes: the set's own file, or - spelling out what `write_set` would do -
         // the menu-sets folder's own name for the set.
         let to = match menus.set_file_of(name) {
@@ -1039,13 +1066,13 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
                     saved_at.insert(name.as_str(), path.clone());
                 }
                 Err(e) => {
-                    save_refused.insert(name.as_str());
+                    failed.insert(name.as_str());
                     refused_write.push(e);
                 }
             },
             Err(e) => {
                 // The name has no file it could be written to, so there is nothing to land.
-                save_refused.insert(name.as_str());
+                failed.insert(name.as_str());
                 refused_write.push(e.clone());
             }
         }
@@ -1060,10 +1087,15 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     // ELSEWHERE spares nothing, and the old file goes with the set that moved: a file left standing in
     // the folder would offer the deleted set back at the next open (#14450).
     for (name, target) in &menus.file_delete {
-        if save_refused.contains(name.as_str()) {
+        if failed.contains(name.as_str()) {
             // The set's replacement never reached the disk: the file this delete was made for is the
             // only copy of it the folder holds, and it stays for the next open to read. Said by the
             // refused-save line above, so this delete adds no line of its own.
+            continue;
+        }
+        if let Some(error) = menus.unreadable.get(name) {
+            failed.insert(name.as_str());
+            refused_delete.push(error.clone());
             continue;
         }
         let path = match target {
@@ -1071,6 +1103,7 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
             None => match menu_sets::path_of(&dir, name) {
                 Ok(path) => path,
                 Err(e) => {
+                    failed.insert(name.as_str());
                     refused_delete.push(e);
                     continue;
                 }
@@ -1080,7 +1113,24 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
             continue;
         }
         if let Err(e) = take_set_file(app, &path) {
+            failed.insert(name.as_str());
             refused_delete.push(e);
+        }
+    }
+    for name in failed {
+        // A replacement that landed stays saved: only the cleanup of its old file failed, which
+        // the delete line says.
+        if saved_at.contains_key(name) {
+            continue;
+        }
+        if let Some(Some(original)) = menus.original_sets.remove(name) {
+            // A set whose delete failed comes back, but never past the engine's limit (a set made in
+            // its freed slot is already saved): its file still stands and offers it at the next open.
+            if menus.sets.contains_key(name) || menus.sets.len() < menu_sets::MAX_SETS {
+                menus.sets.insert(name.to_owned(), original);
+            }
+        } else {
+            menus.sets.remove(name);
         }
     }
     // One status line for both kinds of failure: the delete line must not hide the save line.
@@ -1091,10 +1141,7 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
     .into_iter()
     .flatten()
     .collect();
-    if !said.is_empty() {
-        app.ui.status = said.join(" ");
-        app.ui.status_error = true;
-    }
+    said.join(" ")
 }
 
 /// Takes a deleted set's file away as the Delete question says: to the system's trash, where the user
@@ -1146,16 +1193,6 @@ fn set_lines_text(subject: &str, errors: &[String]) -> Option<String> {
     let (first, rest) = errors.split_first()?;
     let said = if rest.is_empty() { first.clone() } else { crate::i18n::fmt(tl!("{error} and {n} more"), &[("error", first), ("n", &rest.len().to_string())]) };
     Some(crate::i18n::fmt(subject, &[("error", &said)]))
-}
-
-/// The set files the menu-sets folder holds, each with the name its file gives and the path it stands
-/// at, and one message per file that could not be read. The folder itself is not an error: it comes
-/// with the first saved set.
-fn read_set_files(app: &PhotocraftApp) -> (Vec<menu_sets::SetFile>, Vec<String>) {
-    match sets_folder(app) {
-        Some(dir) => menu_sets::read_sets(&dir),
-        None => (Vec::new(), Vec::new()),
-    }
 }
 
 /// The name the Save dialog is given: the measured "<current set name> Copy.MNU", inside the
@@ -1822,7 +1859,7 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
-    let options = options();
+    let options = options(session.keymap.platform());
     let builtins = builtins();
     let mut out = Err("the dialog drew no pass".to_owned());
     crate::testing::run_ui(ctx, Default::default(), |ui| {

@@ -138,3 +138,16 @@ fn a_paragraph_style_refuses_a_model_form_marker_of_more_than_one_line() {
     let want = Some(ListStyle { tier: 1, ..ListStyle::bullet("*") });
     assert!(text(&s, id).paragraph_runs().iter().all(|p| p.style.list == want), "{:?}", text(&s, id).paragraph_runs());
 }
+
+/// Deleting all of the last paragraph's text keeps it a list item, so the next typed text is one.
+#[test]
+fn emptying_the_last_list_item_keeps_its_list() {
+    let (mut s, id) = fixture();
+    s.execute("type.setStyle", json!({"layer": id, "range": [4, 7], "list": "bullet"})).unwrap();
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 4, "end": 7, "text": ""}})).unwrap();
+    s.execute("type.edit", json!({"layer": id, "replace": {"start": 4, "end": 4, "text": "Y"}})).unwrap();
+    let t = text(&s, id);
+    assert_eq!(t.text, "One\nY");
+    let last = t.paragraph_runs().into_iter().last().unwrap();
+    assert_eq!(last.style.list, Some(ListStyle::default()), "the emptied item is still a bullet");
+}

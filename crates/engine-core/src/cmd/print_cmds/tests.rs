@@ -419,6 +419,57 @@ fn only_the_same_paper_the_other_way_round_is_turned() {
     assert!(!turned_paper((612.0, 612.0), (612.0, 612.0)), "square");
 }
 
+/// Driver settings with the paper set as a driver writes it: `dmPaperSize` (`code`) and, when
+/// `tenths` is given, `dmPaperWidth` and `dmPaperLength` in tenths of a millimetre, each flagged.
+fn paper_devmode(code: i16, tenths: Option<(i16, i16)>) -> craft_print::rgb::DevMode {
+    let mut b = devmode(220, 16);
+    let mut fields = 0x2u32;
+    b[78..80].copy_from_slice(&code.to_le_bytes());
+    if let Some((width, length)) = tenths {
+        fields |= 0x4 | 0x8;
+        b[80..82].copy_from_slice(&length.to_le_bytes());
+        b[82..84].copy_from_slice(&width.to_le_bytes());
+    }
+    b[72..76].copy_from_slice(&fields.to_le_bytes());
+    craft_print::rgb::DevMode::from_bytes(b).unwrap()
+}
+
+/// #23929: the paper the driver settings print on, read from the public DEVMODE fields: the exact
+/// width and length when set, else a standard `DMPAPER_` code; nothing for a driver's own code
+/// alone or a size that is no paper.
+#[test]
+fn settings_paper_reads_the_driver_paper() {
+    let near = |got: Option<(f64, f64)>, want: (f64, f64)| got.is_some_and(|g| (g.0 - want.0).abs() < 0.01 && (g.1 - want.1).abs() < 0.01);
+    let ten_by_fifteen = settings_paper(&paper_devmode(300, Some((1000, 1500))));
+    assert!(near(ten_by_fifteen, (283.46, 425.20)), "10 x 15 cm, got {ten_by_fifteen:?}");
+    assert!(near(settings_paper(&paper_devmode(9, Some((1000, 1500)))), (283.46, 425.20)), "width and length override the code");
+    assert!(near(settings_paper(&paper_devmode(9, None)), (595.28, 841.89)), "DMPAPER_A4");
+    assert!(near(settings_paper(&paper_devmode(1, None)), (612.0, 792.0)), "DMPAPER_LETTER");
+    assert_eq!(settings_paper(&paper_devmode(300, None)), None, "a driver's own form by its code alone");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((0, 1500)))), None, "a zero width");
+    assert_eq!(settings_paper(&paper_devmode(0, Some((-1000, -1500)))), None, "a negative size");
+    assert!(near(settings_paper(&paper_devmode(9, Some((10, 10)))), (595.28, 841.89)), "a size too small for a paper falls back to the code");
+    // Flags off: the fields hold whatever the driver left there.
+    let mut b = paper_devmode(9, Some((1000, 1500))).as_bytes().to_vec();
+    b[72..76].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(settings_paper(&craft_print::rgb::DevMode::from_bytes(b).unwrap()), None, "no paper field flagged");
+    assert!(!settings_landscape(&paper_devmode(9, None)), "no orientation flagged");
+    assert!(settings_landscape(&turned_settings(&paper_devmode(9, None), true).unwrap()));
+    assert!(!settings_landscape(&turned_settings(&paper_devmode(9, None), false).unwrap()));
+}
+
+/// #23929: a layout on the driver's exact 10 x 15 cm paper passes the 2 pt check `print_windows`
+/// makes; the nearest named paper (4x6, 4.5-6.8 pt off) and the A4 the dialog kept do not.
+#[test]
+fn a_layout_on_the_driver_paper_matches_it() {
+    let driver = settings_paper(&paper_devmode(300, Some((1000, 1500)))).unwrap();
+    let layout = |paper: Value| super::paper(&json!({"paper": paper}), "file.print").unwrap();
+    assert!(driver_paper_matches(driver, layout(json!([driver.0, driver.1]))));
+    assert!(driver_paper_matches(driver, layout(json!([283.46, 425.2]))), "the size rounded as the dialog shows it");
+    assert!(!driver_paper_matches(driver, layout(json!("4x6"))));
+    assert!(!driver_paper_matches(driver, layout(json!("a4"))));
+}
+
 /// `file.print.page` takes an orientation and refuses any other value before asking a printer, so
 /// the error is the same with or without one.
 #[test]

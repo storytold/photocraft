@@ -1039,6 +1039,36 @@ fn thirty_two_bit_holds_linear_light() {
 }
 
 #[test]
+fn image_size_clears_ruler_line_for_resampled_and_resolution_only_changes() {
+    for (params, redraw_end, want_len) in [
+        (json!({"width": 320, "height": 240, "resolution": 72, "resample": "nearest"}), [116, 64], 25.0),
+        (json!({"resolution": 144, "resample": "none"}), [66, 64], 12.5),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
+        s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
+        s.execute("image.analysis.rulerTool", json!({"start": [16, 64], "end": [66, 64]})).unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+
+        s.execute("image.imageSize", params).unwrap();
+        let info = s.execute("image.analysis.info", json!({})).unwrap();
+        assert!(info["ruler"].is_null(), "Image Size must clear the active ruler line: {info}");
+        assert_eq!(info["scale"]["units"].as_str(), Some("mm"), "calibration must be retained");
+        assert!(s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).is_err());
+        let rows = s.execute("measurementLog.list", json!({})).unwrap();
+        assert_eq!(rows["rows"].as_array().map(Vec::len), Some(1), "prior row stays, no new row added");
+
+        // Drawing a fresh ruler works with the retained scale.
+        s.execute("image.analysis.rulerTool", json!({"start": [16, 64], "end": redraw_end})).unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+        let rows = s.execute("measurementLog.list", json!({})).unwrap();
+        assert_eq!(rows["rows"].as_array().map(Vec::len), Some(2));
+        let len = rows["rows"][1]["values"]["length"].as_f64().unwrap();
+        assert!((len - want_len).abs() < 1e-6, "redrawn ruler length {len} vs {want_len}");
+    }
+}
+
+#[test]
 fn thirty_two_bit_export_keeps_colour_in_exr_and_png() {
     // #16562: converting an 8-bit sRGB document (133/200/40) to 32-bit must tag it linear sRGB
     // so EXR doesn't linearise a second time (0.23455 -> 0.04491), PNG embeds linear sRGB
@@ -1268,4 +1298,26 @@ fn trim_and_duplicate_merged_on_too_large_document_fail_gracefully_without_panic
     assert_eq!(doc(&s).layers.len(), initial_layers, "layer count unchanged after failed duplicate");
     assert_eq!(doc(&s).bounds(), initial_bounds, "canvas size unchanged after failed duplicate");
     assert_eq!(s.active().unwrap().revision, initial_rev, "revision unchanged after failed duplicate");
+}
+
+/// #15176: each Image › Mode conversion names its history state after the menu item, not
+/// "Mode Change" / "Bit Depth".
+#[test]
+fn mode_conversions_name_history_after_menu_item() {
+    let mut s = session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    for (cmd, label) in [
+        ("image.mode.grayscale", "Grayscale"),
+        ("image.mode.rgb", "RGB Color"),
+        ("image.mode.cmyk", "CMYK Color"),
+        ("image.mode.lab", "Lab Color"),
+        ("image.mode.multichannel", "Multichannel"),
+        ("image.mode.rgb", "RGB Color"),
+        ("image.mode.bits16", "16 Bits/Channel"),
+        ("image.mode.bits32", "32 Bits/Channel"),
+        ("image.mode.bits8", "8 Bits/Channel"),
+    ] {
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.undo_label(), Some(label), "{cmd}");
+    }
 }

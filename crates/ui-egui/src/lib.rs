@@ -261,7 +261,7 @@ pub use services::{
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
     PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
-    WindowFrameFn, WriteFn,
+    TypeClipboard, WindowFrameFn, WriteFn,
 };
 pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -368,6 +368,10 @@ pub struct PhotocraftApp {
     /// Whether the last retouching stroke's commit took the pixels its live stroke drew
     /// (`"fromLive"`) instead of rendering the stroke again (`retouch_ui::finish_stroke`).
     pub(crate) retouch_from_live: bool,
+    /// A far plain press committed Free Transform while the button is still held: Move › Show
+    /// Transform Controls shares `box_id` and must consume the rest of that press without opening
+    /// a second transform session (#23555).
+    pub(crate) transform_controls_ignore_press: bool,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
     /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
@@ -387,6 +391,8 @@ pub struct PhotocraftApp {
     /// The menu bar's rows and the English text of its titles, rebuilt when their inputs change
     /// (`menus::MenuModel`).
     pub(crate) menu_model: Option<menus::MenuModel>,
+    /// The top-level menu shown with every row for one open (Show All Menu Items, a ⌘-click on its title, #14333).
+    pub(crate) menu_show_all: menus::ShowAll,
     /// The toolbar's slots for the stored layout (`tool_commands::ToolbarSlots`).
     pub(crate) toolbar_slots: panels::tool_commands::ToolbarSlots,
     /// The dock's spec model and kept panels (`panel_docking::DockModel`).
@@ -720,6 +726,8 @@ pub struct PhotocraftApp {
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
     /// again every frame (#5400).
     pub(crate) type_layout: Option<TypeLayouts>,
+    /// The current Type session and its history rows. Other commands can separate two Type steps.
+    pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
@@ -744,6 +752,9 @@ pub struct PhotocraftApp {
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
+    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass: the Move tool then drags no
+    /// layer, so the selected layers stay snap targets (`snap_ui::moving_pixels`).
+    pub(crate) guide_dragging: bool,
     /// What the chrome derives from each open document, kept per document revision (`app::doc_queries`).
     pub(crate) doc_queries: app::doc_queries::DocQueries,
     /// The saved workspaces and the one shown (`workspace_ui`).
@@ -864,7 +875,19 @@ mod blur_bar_pressure_size_tests;
 #[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
+mod brush_picker_anchor_tests;
+#[cfg(test)]
+mod brush_picker_canvas_placement_tests;
+#[cfg(test)]
+mod brush_picker_double_click_tests;
+#[cfg(test)]
+mod brush_picker_escape_preset_tests;
+#[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_picker_invalid_entry_tests;
+#[cfg(test)]
+mod brush_picker_search_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
 #[cfg(test)]
@@ -1050,6 +1073,8 @@ mod color_replacement_size_pressure_default_tests;
 mod color_replacement_tests;
 #[cfg(test)]
 mod customize_toolbar_show_toggles_tests;
+#[cfg(test)]
+mod eyedropper_alt_sampler_hidden_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]

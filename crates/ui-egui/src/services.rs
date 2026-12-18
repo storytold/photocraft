@@ -5,7 +5,8 @@ use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, 
 /// The error a save gets while another save waits on its format prompt.
 pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
 
-/// The format answers a save takes instead of asking: the Targa bits per pixel (`"tgaBits"`),
+/// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
+/// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
 /// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
@@ -18,6 +19,7 @@ pub struct FormatChoices {
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
+    pub pdf_spot_plates: Option<bool>,
 }
 
 impl FormatChoices {
@@ -29,6 +31,7 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
@@ -41,6 +44,7 @@ impl FormatChoices {
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
 
@@ -50,6 +54,7 @@ impl FormatChoices {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
+            pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
             ..settings
         };
         let settings = match self.tiff {
@@ -79,12 +84,23 @@ impl FormatChoices {
         if let Some(maximize) = self.maximize_compatibility {
             step["maximizeCompatibility"] = maximize.into();
         }
+        if let Some(spot_plates) = self.pdf_spot_plates {
+            step["pdfSpotPlates"] = spot_plates.into();
+        }
     }
 }
 
 /// `"maximizeCompatibility"` in command or control call `cmd`'s params, read as the engine reads it.
 fn maximize_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
     photocraft_engine::file_cmds::maximize_compatibility_param(params, cmd).map_err(|e| e.to_string())
+}
+
+/// An explicit PDF plate choice in a save command, otherwise the exporter keeps its default.
+fn pdf_spot_plates_param(params: &Value, cmd: &str) -> Result<Option<bool>, String> {
+    if matches!(params.get("pdfSpotPlates"), None | Some(Value::Null)) {
+        return Ok(None);
+    }
+    photocraft_engine::file_cmds::pdf_spot_plates_param(params, cmd).map(Some).map_err(|e| e.to_string())
 }
 
 /// Decode a file: (document, warnings about anything approximated or dropped).
@@ -135,6 +151,8 @@ pub struct ExportSettings {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility; see [`PhotocraftApp::save_settings`]).
     pub psd_maximize_compatibility: bool,
+    /// PDF: include spot channels as overprinting Separation plates.
+    pub pdf_spot_plates: bool,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
@@ -178,6 +196,7 @@ impl Default for ExportSettings {
             dds: photocraft_io::DdsOptions::default(),
             image_previews: true,
             psd_maximize_compatibility: true,
+            pdf_spot_plates: true,
             pcraft_full_composite: false,
             embed_icc: true,
             embed_metadata: true,
@@ -219,6 +238,7 @@ impl ExportSettings {
         opts.encode.dds = self.dds;
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
+        opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
@@ -413,6 +433,15 @@ pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>
 /// Read plain text from the OS clipboard: for an explicit paste action, and for a type-edit paste that no window paste
 /// reply answers (automation). `Ok(None)`: no text there.
 pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
+/// A dedicated clipboard for Type selections. The character styles stay in the editor.
+/// An ordinary copy, even of the same text, must invalidate ownership.
+pub trait TypeClipboard {
+    /// Return false to leave the normal plain-text copy to the window.
+    fn copy(&mut self, text: &str) -> bool;
+    /// True only when the paste belongs to the last successful Type copy or cut.
+    fn owns_paste(&mut self) -> bool;
+}
 
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
@@ -658,6 +687,8 @@ pub struct Services {
     /// paste that no window paste reply answers: `ui.key` Ctrl+V and `ui.menu.invoke edit.paste` under automation
     /// (#18254). `None` where the host has no reader: the type-edit paste then asks the window.
     pub clipboard_get_text: Option<ClipboardGetTextFn>,
+    /// Identifies a live Type copy on hosts with a system clipboard.
+    pub type_clipboard: Option<Box<dyn TypeClipboard>>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,
