@@ -7,7 +7,7 @@
 //! [`AbrImport::warnings`] instead of being dropped silently. Descriptor key names follow the
 //! publicly documented ABR v6+ layout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft_psd::abr::{self, AbrFile, AbrSample, LegacyTip};
 use craft_psd::descriptor::{Descriptor, Value};
@@ -128,9 +128,14 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             });
         }
     } else {
+        let mut unsupported: BTreeMap<UnsupportedTip, Vec<String>> = BTreeMap::new();
         for (i, d) in f.presets.iter().enumerate() {
             step(i)?;
             let name = text(d, "Nm  ").filter(|n| !n.trim().is_empty()).map(|n| n.trim().to_string()).unwrap_or_else(|| format!("Brush {}", i + 1));
+            if let Some(kind) = obj(d, "Brsh").and_then(unsupported_tip) {
+                unsupported.entry(kind).or_default().push(name);
+                continue;
+            }
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
@@ -151,6 +156,13 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 }
             }
         }
+        for (kind, names) in unsupported {
+            let tip = kind.label();
+            let count = names.len();
+            let noun = if count == 1 { "preset" } else { "presets" };
+            let quoted = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+            out.warnings.push(format!("{count} {tip} tip {noun} skipped ({tip} tips are not supported): {quoted}"));
+        }
     }
     out.warnings.extend(m.warnings);
     if !m.unknown.is_empty() {
@@ -158,6 +170,50 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
     }
     ctl.progress(1.0);
     Ok(out)
+}
+
+/// Brush tip kinds that PhotoCraft does not implement yet (#25339, #1660).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UnsupportedTip {
+    Bristle,
+    Erodible,
+    Airbrush,
+}
+
+impl UnsupportedTip {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bristle => "bristle",
+            Self::Erodible => "erodible",
+            Self::Airbrush => "airbrush",
+        }
+    }
+}
+
+/// Identify an unsupported tip descriptor (`dBrush` = bristle; `dTips` = erodible or airbrush).
+fn unsupported_tip(t: &Descriptor) -> Option<UnsupportedTip> {
+    if t.class_id.is("dBrush") {
+        return Some(UnsupportedTip::Bristle);
+    }
+    if !t.class_id.is("dTips") {
+        return None;
+    }
+    match num(t, "dtipsType").map(|v| v as i64) {
+        Some(1) => Some(UnsupportedTip::Airbrush),
+        Some(0) => Some(UnsupportedTip::Erodible),
+        _ => {
+            if get(t, "dtipsErodibleTipHeightMap").is_some() || get(t, "dtipsErodibleTipCustomized").is_some() {
+                Some(UnsupportedTip::Erodible)
+            } else if ["dtipsAirbrushCutoffAngle", "dtipsAirbrushGranularity", "dtipsAirbrushStreakiness", "dtipsAirbrushSplatSize", "dtipsAirbrushSplatCount"]
+                .iter()
+                .any(|k| get(t, k).is_some())
+            {
+                Some(UnsupportedTip::Airbrush)
+            } else {
+                Some(UnsupportedTip::Erodible)
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------ descriptor helpers
@@ -642,6 +698,10 @@ fn pattern_tile(p: &PsdPattern) -> Option<GrayTile> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "abr_unsupported_tip_warning_tests.rs"]
+mod abr_unsupported_tip_warning_tests;
 
 #[cfg(test)]
 mod fit_tests {
