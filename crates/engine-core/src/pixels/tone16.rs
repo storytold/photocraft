@@ -37,13 +37,13 @@ fn map_pixel(mut px: [u8; 8], tables: &[Arc<[u16]>; 3]) -> [u8; 8] {
 mod tests {
     use super::*;
     use photocraft_color::SampleType;
-    use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
+    use photocraft_geom::{TILE_SIZE, TileCoord};
     use serde_json::json;
 
     #[test]
     fn native_tones_match_the_float_path_for_every_word_and_preserve_clear_tiles() {
         let fmt = PixelFormat::RGBA16;
-        let r = Rect::from_xywh(-TILE_SIZE, 0, TILE_SIZE, TILE_SIZE);
+        let r = TileCoord::containing(-TILE_SIZE, 0).rect();
         let mut source = Surface::new(fmt);
         let mut data = Vec::new();
         for v in 0..=u16::MAX {
@@ -71,7 +71,7 @@ mod tests {
                 assert_eq!(got.content_bounds(), expected.content_bounds());
                 assert_eq!(got.tile_count(), expected.tile_count());
                 for (coord, tile) in expected.tiles() {
-                    assert!(got.tile(*coord).unwrap().bytes().as_ref() == tile.bytes().as_ref(), "{name} {coord:?}");
+                    assert!(got.tile(*coord).unwrap() == tile, "{name} {coord:?}");
                 }
             }
         }
@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(s.tile_count(), count);
         assert!(s.tile(hole).is_none());
         assert!(Arc::ptr_eq(s.tile(a).unwrap(), s.tile(b).unwrap()));
-        assert!(s.tile(a).unwrap().bytes().as_ref() == reference.tile(a).unwrap().bytes().as_ref());
-        assert!(s.tile(clear).unwrap().bytes().as_ref() == hidden.bytes().as_ref());
+        assert!(s.tile(a) == reference.tile(a));
+        assert!(s.tile(clear) == Some(&hidden));
     }
 }

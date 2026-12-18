@@ -151,7 +151,19 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
                     let mut got = s.clone();
                     adjust_surface(&mut got, adj, sel, mode).unwrap();
                     assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
-                    assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+                    if sel.is_none() && fmt == PixelFormat::RGBA16 && matches!(*kind, "levels" | "curves") {
+                        // Writing a full reference rectangle materializes the gap. Require identical
+                        // stored tiles, and prove every additional reference tile is the default.
+                        assert_eq!(got.default_bytes(), want.default_bytes());
+                        assert!(got.tiles().map(|(c, _)| c).eq(s.tiles().map(|(c, _)| c)));
+                        let blank = s.try_default_tile().unwrap();
+                        for (coord, tile) in want.tiles() {
+                            assert!(got.tile(*coord).map_or(&blank, |t| t.as_ref()) == tile.as_ref());
+                        }
+                        assert_eq!(got.content_bounds(), want.content_bounds());
+                    } else {
+                        assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+                    }
                 }
             }
         }
