@@ -69,6 +69,9 @@ mod gradient_overlay_last_values_tests;
 #[cfg(test)]
 mod inner_shadow_local_angle_tests;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))] // `crate::control`, which the tests drive, is native only.
+mod name_field_tests;
+#[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
@@ -577,7 +580,9 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     app.opened_on_satin = matches!(draft.page, LayerStylePage::Effect(id) if draft.style.effect(id).is_some_and(|effect| effect.kind == EffectKind::Satin));
     let channels = channel_names(mode).into_iter().map(String::from).collect();
     let ctx = app.ctx().clone();
+    // The Name field above the effect list holds the layer's name; OK renames the layer to its text (#14852).
     let hosted = HostedLayerStyle::new(tl!("Layer Style").to_string(), draft, channels)
+        .name(layer.name.clone())
         .specs(specs)
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
@@ -593,6 +598,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     stroke_fill::opened(&ctx, id, fill);
     app.layer_style_target = Some((id, doc, layer_id));
     app.layer_style_loaded = loaded;
+    app.layer_style_opened_name = layer.name.clone();
     Some(id)
 }
 
@@ -1250,9 +1256,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.style_preview = None;
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
-        // The dialog shows no Name field here (`HostedLayerStyle::name`), so the answer's name stays `None`.
+        let opened_name = std::mem::take(&mut app.layer_style_opened_name);
         if let DialogResult::Ok(answer) = result {
-            finish(app, doc, layer, &answer.style, &loaded);
+            let name = answer.name.as_deref().filter(|text| *text != opened_name);
+            finish(app, doc, layer, &answer.style, name, &loaded);
         }
         return;
     }
@@ -1318,10 +1325,32 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     stroke_fill::refresh(app, id);
 }
 
-/// OK: replaces the layer's effects with the style's, as one history step.
-fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
-    let Some((light, anchor)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer)))
-    else {
+/// The new name OK gives `layer` from the Name field's `text`: none when the field is empty (the layer keeps its name)
+/// or holds the layer's name.
+fn new_name(layer: &Layer, text: Option<&str>) -> Option<String> {
+    text.filter(|text| !text.trim().is_empty() && layer.name != *text).map(str::to_owned)
+}
+
+/// `style` without the dialog's own angle (`localAngle`) kept while Use Global Light is on: the applied effect does not
+/// store it, so it is no change to the layer's style.
+fn without_local_angle(style: &LayerStyle) -> LayerStyle {
+    let mut style = style.clone();
+    for effect in &mut style.effects {
+        effect.params.0.remove(LOCAL_ANGLE);
+    }
+    style
+}
+
+/// OK: replaces the layer's effects with the style's, as one history step, then renames the layer to the Name field's
+/// `name` (#14852; `None` when the field holds the name it opened with). When only the name changed, the rename is the one step (Name Change), as in the reference application.
+fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, name: Option<&str>, loaded: &[(EffectId, String)]) {
+    let Some((light, anchor, rename, style_unchanged)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| {
+        let current = s.doc.layer(layer);
+        let rename = current.and_then(|l| new_name(l, name));
+        // The style the dialog opened with is the layer's (`draft_of`); one left as it was needs no step of its own.
+        let unchanged = current.is_some_and(|l| draft_of(l, s.doc.global_light.angle, s.doc.mode) == without_local_angle(style));
+        (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer), rename, unchanged)
+    }) else {
         return fail(app, "Layer Style target document changed".into());
     };
     let satin = |app: &PhotocraftApp| {
@@ -1329,9 +1358,18 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
         layer.effects.items.iter().find(|effect| matches!(effect, Effect::Satin(_)) && effect.enabled()).map(|effect| values_of(effect, 0.0))
     };
     let before = satin(app);
-    let applied = anchor.map(|anchor| relinked(style, anchor));
-    if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
-        return fail(app, error);
+    // An OK that changes nothing keeps today's Layer Style step; a rename alone records only its Name Change.
+    if rename.is_none() || !style_unchanged {
+        let applied = anchor.map(|anchor| relinked(style, anchor));
+        if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
+            return fail(app, error);
+        }
+    }
+    // A failed rename is reported without returning: a style applied above still needs the bookkeeping below.
+    if let Some(name) = rename
+        && let Err(error) = app.run("layer.renameLayer", json!({"layer": layer.0, "name": name}))
+    {
+        fail(app, error);
     }
     if let Some(after) = satin(app)
         && (app.opened_on_satin || before.as_ref() != Some(&after))
