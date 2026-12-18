@@ -875,8 +875,10 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
+        let grid8 = surf.format().sample == photocraft_doc::SampleType::U8;
         process_surface(&mut out, None, &mut |px, _| {
-            tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
+            let mask = tone::replace_color_mask(px, [c[0], c[1], c[2]], fuzz, grid8);
+            tone::replace_color_masked(px, &mask, h, sat, l);
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
@@ -1017,18 +1019,21 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    rgba_edit(s, "Replace Color", p, |px, r| match localized {
-        Some(radius) => {
-            let samples: Vec<_> = points
-                .iter()
-                .map(|&(x, y)| photocraft_algo::selection::RangeSample { color: [c[0], c[1], c[2]], at: Some((x - r.x0 as f32, y - r.y0 as f32)) })
-                .collect();
-            let mask = photocraft_algo::selection::color_range_samples(px, r.width() as usize, &samples, fuzz, Some(radius));
-            tone::replace_color_masked(px, &mask, h, sat, l);
+    // One sample (#26045): its Lab distance decides the weight, by the rule several samples follow.
+    // Pixels are taken as sRGB here, as in the smart filter's replay (`adjust_as_filter`), which has
+    // no document profile to convert with: a pixel layer and a smart object must get the same result.
+    let grid8 = s.active().is_some_and(|d| d.doc.depth == photocraft_doc::SampleType::U8);
+    rgba_edit(s, "Replace Color", p, |px, r| {
+        let mut mask = tone::replace_color_mask(px, [c[0], c[1], c[2]], fuzz, grid8);
+        // Localized Color Clusters: the match also fades with the distance to the click, to 0 at Range.
+        if let (Some(radius), Some(&(sx, sy))) = (localized, points.first()) {
+            let width = r.width().max(1) as usize;
+            for (i, k) in mask.iter_mut().enumerate() {
+                let (x, y) = ((i % width) as f32 + r.x0 as f32, (i / width) as f32 + r.y0 as f32);
+                *k *= (1.0 - ((x - sx).powi(2) + (y - sy).powi(2)).sqrt() / radius.max(1.0)).clamp(0.0, 1.0);
+            }
         }
-        None => {
-            tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
-        }
+        tone::replace_color_masked(px, &mask, h, sat, l);
     })
 }
 
