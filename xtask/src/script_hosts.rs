@@ -737,6 +737,18 @@ fn expressions() {
     }
 
     #[test]
+    fn raw_where_field_preserves_sibling_and_following_production_code() {
+        let source = r#"struct Fixture {
+    #[cfg(test)]
+    r#where: u8,
+    pwsh: u8,
+}
+fn production() { Command::new("powershell"); }
+"#;
+        assert_eq!(scan(source), [(4, "pwsh"), (6, "powershell")]);
+    }
+
+    #[test]
     fn test_item_boundary_requires_a_whole_item_and_preserves_its_neighbor() {
         fn end(source: &str) -> Option<usize> {
             let (_, structure) = super::mask(source);
