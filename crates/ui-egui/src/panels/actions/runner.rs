@@ -7,6 +7,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 use web_time::Duration;
@@ -58,10 +59,12 @@ pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usi
     Ok(last)
 }
 
-/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, or Step by Step and
-/// Pause For's wait before the next step.
+/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, a Perspective Crop
+/// session, or Step by Step and Pause For's wait before the next step.
 fn waiting_dialog(paused: &Value) -> Option<&Value> {
-    paused.get("dialog").filter(|d| d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | playback::PLAYBACK_TIMER)))
+    paused.get("dialog").filter(|d| {
+        d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | crate::perspective_crop_ui::PLAYBACK_SESSION | playback::PLAYBACK_TIMER))
+    })
 }
 
 /// The token of the paused playback waiting at `dialog` (see [`waiting_dialog`]).
@@ -69,6 +72,7 @@ fn paused_token(app: &PhotocraftApp, dialog: &Value) -> Option<u64> {
     match dialog.as_u64() {
         Some(id) => app.paused_playbacks.paused.iter().find(|(_, p)| p.dialog.is_some_and(|d| d.value() == id)).map(|(token, _)| *token),
         None if dialog.as_str() == Some(playback::PLAYBACK_TIMER) => playback::waiting(app),
+        None if dialog.as_str() == Some(crate::perspective_crop_ui::PLAYBACK_SESSION) => crate::perspective_crop_ui::playback_token(app),
         None => app.ui.type_panels.spell.as_ref().and_then(|d| d.resume),
     }
 }
@@ -492,7 +496,13 @@ impl ActionRunner for ShellRunner<'_> {
 
     /// The gate judges the step before its dialog opens: a denied step neither runs nor pauses.
     fn authorize(&mut self, step: &ActionStep) -> Result<(), String> {
-        let resolved = actions_cmds::playback_params(&self.app.session, &step.command, &step.params).map_err(|e| e.to_string())?;
+        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &step.params) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.failure_code = (step.command == "actions.play").then(|| error.automation_code());
+                return Err(error.to_string());
+            }
+        };
         if let Some(gate) = self.app.session.authorize
             && let Err(error) = gate(&step.command, &resolved)
         {
@@ -529,6 +539,7 @@ impl ActionRunner for ShellRunner<'_> {
         if show_dialog
             && interactive
             && (id == "image.duplicate"
+                || crate::sizing::is_sizing(id)
                 || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
@@ -537,6 +548,24 @@ impl ActionRunner for ShellRunner<'_> {
                 Ok(dialog) => self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
                 Err(error) => StepOutcome::Failed(error),
             };
+        }
+        // A Perspective Crop step opens the tool's session on its stored quad and fields; ↵ crops and
+        // continues the action, Esc stops it (#18090). Agents play the stored settings.
+        if show_dialog
+            && interactive
+            && id == "image.perspectiveCrop"
+            && let Some(stored) = crate::perspective_crop_ui::playback_params(self.app, &p)
+        {
+            if crate::perspective_crop_ui::playback_token(self.app).is_some() {
+                return StepOutcome::Failed("Perspective Crop is already open for another action".into());
+            }
+            let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
+            let doc = self.app.session.active().map(|d| d.doc.id);
+            if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
+                entry.doc = doc;
+            }
+            crate::perspective_crop_ui::open_playback(self.app, token, &stored);
+            return self.pause(json!({"step": i, "id": id, "dialog": crate::perspective_crop_ui::PLAYBACK_SESSION}));
         }
         // Check Spelling's dialog opens with Check All Layers as recorded; Done continues the action.
         // While the dialog is open (for another action or by hand), this step fails and the open
@@ -561,14 +590,18 @@ impl ActionRunner for ShellRunner<'_> {
             return self.pause(json!({"step": i, "id": id, "dialog": crate::type_panels_ui::SPELLING}));
         }
         let app = &mut *self.app;
+        // Engine steps skip `run_command`: View › Snap To follows the document a step before this
+        // one activated, so a document this step creates starts with its targets (#19610).
+        crate::view_cmds::sync_snap_to(app);
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
             // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
             "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
-            // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157).
-            "select.findLayers" => app.run_typed(id, p.clone()),
+            // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157); Isolate Layers its
+            // Selected type (#10882).
+            "select.findLayers" | "select.isolateLayers" => app.run_typed(id, p.clone()),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
@@ -584,11 +617,26 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
+            // Headless action playback retains the engine's session-only semantics.
+            "tool.presets.select" => {
+                let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
+                crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
+            }
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
+                if id == "file.scripts.browse" {
+                    let ctx = app.ctx().clone();
+                    crate::tool_memory::persist_accepted_profiles(app, &ctx);
+                }
+                let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                if id == "tools.swapColors" && r.is_ok() {
+                    crate::tool_memory::colors_swapped(app);
+                }
                 if let Ok(reply) = &r
-                    && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
+                    && (PhotocraftApp::command_resets_pencil_chain(id, &p)
+                        || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
                 {
                     app.last_pencil_auto_erase = None;
                 }
@@ -603,6 +651,25 @@ impl ActionRunner for ShellRunner<'_> {
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
+}
+
+/// The live shell records `tools.setBrush` after selecting a tool preset. When that exact brush
+/// command is the next enabled step in this playback, leave the patch to it so it still runs when
+/// the user plays from that step or edits the destination brush during a Step by Step pause.
+fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
+    let Some((_, next)) = action.enabled_steps().find(|(step_index, _)| *step_index > index) else { return false };
+    if next.command != "tools.setBrush" {
+        return false;
+    }
+    let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
+    let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .and_then(|preset| preset.options.get("brush"))
+        .is_some_and(|patch| patch == brush)
 }
 
 /// Why the player refused a playback the engine's plan let through.
@@ -782,6 +849,9 @@ pub(crate) fn run_view(app: &mut PhotocraftApp, id: &str, params: Value) -> Resu
 
 /// Journals the view command `id` that ran, which records it into the action being recorded.
 pub(crate) fn journal_view(app: &mut PhotocraftApp, id: &str, params: Value) {
+    if id == "view.resetView" {
+        crate::canvas::tools::follow_rotation(app, 0.0);
+    }
     actions_cmds::note_automation_step(&mut app.session, id, &params);
     app.session.journal.push((id.into(), params));
 }
@@ -830,7 +900,7 @@ fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
         )
         .into();
     }
-    // The refusals the status bar spells out (Global Light's Background-only reason, #14681).
+    // Translate recognized command refusals without changing the action step prefix.
     crate::app::translated_refusal(error).map_or(error.into(), Into::into)
 }
 
@@ -1037,6 +1107,12 @@ impl PausedPlaybacks {
         self.last
     }
 
+    /// Whether no playback waits at a dialog, a session or a paced step.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paused.is_empty()
+    }
+
     /// Consume the continuation `token` names; an expired token identifies no playback.
     fn take(&mut self, token: u64) -> Option<PausedPlayback> {
         self.paused.remove(&token)
@@ -1109,6 +1185,12 @@ pub(crate) fn run_step_dialog(app: &mut PhotocraftApp, dialog: DialogId, command
         Some(token) => run_paused_command(app, token, command, params),
         None => app.run(command, params),
     }
+}
+
+/// [`run_step_dialog`] for a playback that waits at no dialog of its own: the Perspective Crop
+/// session's commit (#18090).
+pub(crate) fn run_paused(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
+    run_paused_command(app, token, command, params)
 }
 
 /// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.

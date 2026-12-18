@@ -4,8 +4,9 @@
 //! bounding box of the layer's pixels that are at least half opaque (alpha 128 of 255), not of
 //! every pixel with any alpha. Measured on two 8-bit RGB documents with a white Background and one
 //! Gradient Overlay: black to white, Normal 100 %, Linear, angle 0, scale 100, no offset. Values
-//! are the red channel of the composite. Not measured, so they keep the box of every
-//! non-transparent pixel: a layer with no half-opaque pixel, other layer kinds, 16 and 32 bit.
+//! are the red channel of the composite. #16805 measured document 2 at 16 bit: the same values
+//! as at 8 bit. Not measured, so they keep the box of every non-transparent pixel: a layer with no
+//! half-opaque pixel, other layer kinds, 32 bit.
 
 use super::*;
 use crate::{relayout_damage, render};
@@ -99,12 +100,24 @@ fn document_2_box_holds_only_squares_at_least_half_opaque() {
 }
 
 #[test]
-fn deep_documents_keep_the_box_of_every_visible_pixel() {
-    // 16 and 32 bit are not measured: they keep the box of every non-transparent pixel.
-    for depth in [SampleType::U16, SampleType::F32] {
-        assert_close(&format!("document 1 {depth:?}"), reds(&doc1(depth), 60, [40, 120, 200]), [16, 191, 251]);
-        assert_close(&format!("document 2 {depth:?}"), reds(&doc2(depth, 10.0), 60, [20, 40, 59]), [0, 26, 50]);
+fn sixteen_bit_documents_use_the_half_opaque_box_like_8_bit() {
+    // #16805, reference at 16 bit, red at x 20 / 40 / 59 / 200: N = 49 gives 0 / 128 / 249 / 255
+    // (the 49 % square is out of the box), N = 50 gives 0 / 26 / 50 / 242 (it is in).
+    assert_close("16 bit N = 49", reds(&doc2(SampleType::U16, 49.0), 60, [20, 40, 59, 200]), [0, 128, 249, 255]);
+    assert_close("16 bit N = 50", reds(&doc2(SampleType::U16, 50.0), 60, [20, 40, 59, 200]), [0, 26, 50, 242]);
+    // Each 16-bit result equals the 8-bit one for the same document.
+    for n in [1.0, 10.0, 49.0, 50.0, 51.0] {
+        let eight = reds(&doc2(SampleType::U8, n), 60, [20, 40, 59, 200]);
+        assert_close(&format!("16 bit N = {n} against 8 bit"), reds(&doc2(SampleType::U16, n), 60, [20, 40, 59, 200]), eight);
     }
+    assert_close("document 1 U16", reds(&doc1(SampleType::U16), 60, [40, 120, 200]), [31, 239, 255]);
+}
+
+#[test]
+fn float_documents_keep_the_box_of_every_visible_pixel() {
+    // 32 bit is not measured: it keeps the box of every non-transparent pixel.
+    assert_close("document 1 F32", reds(&doc1(SampleType::F32), 60, [40, 120, 200]), [16, 191, 251]);
+    assert_close("document 2 F32", reds(&doc2(SampleType::F32, 10.0), 60, [20, 40, 59]), [0, 26, 50]);
 }
 
 #[test]

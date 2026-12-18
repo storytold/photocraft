@@ -159,6 +159,7 @@ pub use dialogs::export_dialog;
 pub use dialogs::file_ui;
 pub use dialogs::fill_ui;
 pub use dialogs::filter_dialog;
+pub use dialogs::filter_layer_dialog;
 use dialogs::filter_preview_ui;
 pub(crate) use dialogs::format_prompts;
 pub use dialogs::gallery_ui;
@@ -260,7 +261,7 @@ pub use services::{
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
     PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
-    WindowFrameFn, WriteFn,
+    TypeClipboard, WindowFrameFn, WriteFn,
 };
 pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
@@ -326,6 +327,10 @@ pub use tools::vector_ui;
 /// The Info panel's cached sample: pixel x, y, document revision, Eyedropper Sample Size and the view zoom's bits.
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
+/// The Type tool's layout cache: the (document, revision, shared font generation) it holds and every type layer's
+/// layout by layer id.
+pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -363,6 +368,10 @@ pub struct PhotocraftApp {
     /// Whether the last retouching stroke's commit took the pixels its live stroke drew
     /// (`"fromLive"`) instead of rendering the stroke again (`retouch_ui::finish_stroke`).
     pub(crate) retouch_from_live: bool,
+    /// A far plain press committed Free Transform while the button is still held: Move › Show
+    /// Transform Controls shares `box_id` and must consume the rest of that press without opening
+    /// a second transform session (#23555).
+    pub(crate) transform_controls_ignore_press: bool,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
     /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
@@ -382,6 +391,8 @@ pub struct PhotocraftApp {
     /// The menu bar's rows and the English text of its titles, rebuilt when their inputs change
     /// (`menus::MenuModel`).
     pub(crate) menu_model: Option<menus::MenuModel>,
+    /// The top-level menu shown with every row for one open (Show All Menu Items, a ⌘-click on its title, #14333).
+    pub(crate) menu_show_all: menus::ShowAll,
     /// The toolbar's slots for the stored layout (`tool_commands::ToolbarSlots`).
     pub(crate) toolbar_slots: panels::tool_commands::ToolbarSlots,
     /// The dock's spec model and kept panels (`panel_docking::DockModel`).
@@ -539,6 +550,7 @@ pub struct PhotocraftApp {
     pub(crate) vanishing_committing: Vec<vp_ui::VpCommitting>,
     /// The Layer Style, Select and Mask and parameter dialogs' open targets, one field per family,
     /// keyed by the dialog.
+    pub(crate) opened_on_satin: bool,
     pub(crate) layer_style_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId)>,
     /// The open Layer Style dialog's loaded instances, each with the snapshot it was loaded with.
     pub(crate) layer_style_loaded: Vec<(craft::imaging::layer_style::EffectId, String)>,
@@ -566,7 +578,8 @@ pub struct PhotocraftApp {
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
-    /// (`adjust_preview::live_key`).
+    /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
+    /// the pointer moves (`adjust_preview::live_shown`, #6978).
     pub(crate) live_adjust_preview: Option<adjust_preview::LiveAdjust>,
     /// The Levels dialog's Alt-drag clipping display over the canvas.
     pub(crate) levels_clipping: Option<levels_clipping::Cache>,
@@ -708,8 +721,13 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
-    /// Type tool layout cache: ((doc, revision, layer), layout).
-    pub(crate) type_layout: Option<((u64, u64, u64), std::sync::Arc<photocraft_text::TextLayout>)>,
+    /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
+    /// generation), layer id -> layout). The hit test
+    /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
+    /// again every frame (#5400).
+    pub(crate) type_layout: Option<TypeLayouts>,
+    /// The current Type session and its history rows. Other commands can separate two Type steps.
+    pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
@@ -719,6 +737,8 @@ pub struct PhotocraftApp {
     pub(crate) type_box_preview: Option<type_box_preview::TypeBoxPreview>,
     /// A font hovered in the Type tool's font picker, shown live (`type_font_preview`).
     pub(crate) type_font_preview: Option<type_font_preview::TypeFontPreview>,
+    /// Type › Match Font…: its window, box and search (`dialogs::match_font_ui`).
+    pub(crate) match_font: dialogs::match_font_ui::MatchFontUi,
     /// The colour under a text or gradient stop Color Picker, shown live before OK (`color_picker_preview`).
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
@@ -732,6 +752,9 @@ pub struct PhotocraftApp {
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
+    /// A guide was being dragged (out of a ruler or on the canvas) in the last canvas pass: the Move tool then drags no
+    /// layer, so the selected layers stay snap targets (`snap_ui::moving_pixels`).
+    pub(crate) guide_dragging: bool,
     /// What the chrome derives from each open document, kept per document revision (`app::doc_queries`).
     pub(crate) doc_queries: app::doc_queries::DocQueries,
     /// The saved workspaces and the one shown (`workspace_ui`).
@@ -777,6 +800,8 @@ pub struct PhotocraftApp {
     pub(crate) discard: Option<discard_ui::Prompt>,
     /// Original active document while an answered close resumes; outer None means no override.
     pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// File › Save All saving the open documents one by one (see `save_all`).
+    pub(crate) save_all: Option<dialogs::save_all::Run>,
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,
@@ -850,7 +875,19 @@ mod blur_bar_pressure_size_tests;
 #[cfg(test)]
 mod brush_mode_greyed_tests;
 #[cfg(test)]
+mod brush_picker_anchor_tests;
+#[cfg(test)]
+mod brush_picker_canvas_placement_tests;
+#[cfg(test)]
+mod brush_picker_double_click_tests;
+#[cfg(test)]
+mod brush_picker_escape_preset_tests;
+#[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_picker_invalid_entry_tests;
+#[cfg(test)]
+mod brush_picker_search_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
 #[cfg(test)]
@@ -864,9 +901,13 @@ mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod exposure_refusal_translation_tests;
+#[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod layer_harmonize_enable_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
@@ -874,11 +915,15 @@ mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
+mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
 #[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
+#[cfg(test)]
+mod panel_tab_menu_tests;
 #[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
@@ -1003,6 +1048,11 @@ mod profile_open_tests;
 
 #[cfg(test)]
 mod type_missing_font_brackets_tests;
+#[cfg(test)]
+mod type_missing_font_edit_alert_tests;
+
+#[cfg(test)]
+mod type_manage_missing_fonts_dialog_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -1024,7 +1074,13 @@ mod color_replacement_tests;
 #[cfg(test)]
 mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
+mod eyedropper_alt_sampler_hidden_tests;
+#[cfg(test)]
 mod eyedropper_shift_sampler_tests;
+#[cfg(test)]
+mod home_recent_columns_tests;
+#[cfg(test)]
+mod home_recent_count_tests;
 #[cfg(test)]
 mod home_recent_gate_tests;
 #[cfg(test)]
@@ -1035,6 +1091,8 @@ mod live_retouch_tests;
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
 mod pencil_field_range_alerts_tests;
+#[cfg(test)]
+mod pencil_smoothing_options_tests;
 #[cfg(test)]
 mod pencil_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1064,6 +1122,8 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod transform_blend_tests;
+#[cfg(test)]
 mod transform_clip_tests;
 #[cfg(test)]
 mod transform_controls_pointer_tests;
@@ -1082,6 +1142,8 @@ mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
+mod free_transform_rotate_cursor_zone_tests;
+#[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
@@ -1091,6 +1153,8 @@ mod free_transform_video_layer_tests;
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
+#[cfg(test)]
+mod transform_reference_checkbox_tests;
 #[cfg(test)]
 mod transform_reference_pointer_lost_tests;
 #[cfg(test)]
@@ -1183,7 +1247,13 @@ mod smart_filter_rows_tests;
 mod blur_pins_tests;
 
 #[cfg(test)]
+mod transform_interpolation_depth_tests;
+
+#[cfg(test)]
 mod blur_pins_click_tests;
+
+#[cfg(test)]
+mod blur_pins_move_controls_tests;
 
 #[cfg(test)]
 mod filter_preview_locator_tests;
@@ -1230,6 +1300,14 @@ mod warp_text_dialog_tests;
 mod options_bar_brush_size_tests;
 #[cfg(test)]
 mod options_bar_field_wheel_focus_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_modifiers_tests;
+#[cfg(test)]
+mod options_bar_scrub_modifier_mid_drag_tests;
+#[cfg(test)]
+mod options_bar_strict_field_invalid_entry_tests;
+#[cfg(test)]
+mod options_fields_apply_on_commit_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
@@ -1238,21 +1316,43 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_gear_menu_tests;
+#[cfg(test)]
+mod options_bar_preset_picker_row_tooltip_tests;
+#[cfg(test)]
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_row_menu_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_keyboard_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod gradient_behind_greyed_per_layer_tests;
+#[cfg(test)]
+mod options_bar_arrow_key_steps_tests;
+#[cfg(test)]
+mod options_bar_field_drag_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;
+#[cfg(test)]
+mod options_bar_unit_menu_tests;
+
+#[cfg(test)]
+mod options_bar_typed_plus_sign_tests;
 
 #[cfg(test)]
 mod field_wheel_app_tests;
@@ -1265,6 +1365,8 @@ mod brush_shift_click_fast_stroke_tests;
 
 #[cfg(test)]
 mod marquee_draw_snap_tests;
+#[cfg(test)]
+mod mixer_brush_settings_greyed_tests;
 
 #[cfg(test)]
 mod marquee_tests;
