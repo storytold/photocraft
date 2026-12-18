@@ -511,8 +511,12 @@ impl Ctx<'_> {
         if let Some(fx) = rec.block(b"lmfx").or(single) {
             let (enabled, items) = crate::effects_map::parse_lfx2(&fx.data).unwrap_or_else(|| (blocks::effects_enabled(&fx.data), Vec::new()));
             l.effects = Effects { enabled, items, psd_raw: single.map(|b| Arc::new(b.data.clone())), reference: None };
-            // The legacy copy beside it stays for an unchanged save; export drops it once the style
-            // is edited or cleared (`legacy_effects_current`, #23841).
+            // A layer's legacy copy beside it stays for an unchanged save; export drops it once the
+            // style is edited or cleared (`legacy_effects_current`, #23841). A group's is never read,
+            // so it would come back on export if the group's style were cleared.
+            if rec.section_type().is_folder() {
+                l.psd_blocks.retain(|(key, _)| key != b"lrFX");
+            }
         } else if let Some(fx) = rec.block(b"lrFX")
             && !rec.section_type().is_folder()
             && let Some((enabled, items)) = crate::effects_map::parse_lrfx(&fx.data)
