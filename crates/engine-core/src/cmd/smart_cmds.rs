@@ -379,7 +379,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
             let sm = smart_mut(doc, *id)?;
             sm.source = src;
             sm.source_size = None;
-            warnings.extend(rendering::unapplied_filters(smart(doc, *id)?));
+            warnings.extend(rendering::unapplied_filters(smart(doc, *id)?).iter().map(|name| rendering::unapplied_filter_warning(name)));
             refresh_or_fail(doc, *id)?;
         }
         Ok(warnings)
