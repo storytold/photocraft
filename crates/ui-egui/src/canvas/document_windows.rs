@@ -769,9 +769,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A window holding more than one document shows a tab row under its title bar (#19797).
             if let Some((tabs, selected)) = &tab_row {
-                let large = app.session.prefs().workspace.large_tabs;
+                let large = crate::prefs_ui::large_tabs(app);
+                let bar = &Env::of(ui).tokens.size.bar;
+                let height = if large { bar.tab_large } else { bar.tab };
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
+                    .exact_size(height)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
                 row_height = row.response.rect.height();
