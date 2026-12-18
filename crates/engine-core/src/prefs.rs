@@ -1244,6 +1244,9 @@ pub struct TransparencyAndGamut {
     pub gamut_warning_opacity: u32,
 }
 
+/// Default gamut warning colour (sRGB bytes); also the canvas fallback when the stored colour does not parse.
+const GAMUT_WARNING_DEFAULT_RGB: [u8; 3] = [0x99; 3];
+
 impl Default for TransparencyAndGamut {
     fn default() -> Self {
         Self {
@@ -1251,13 +1254,20 @@ impl Default for TransparencyAndGamut {
             grid_colors: CheckerColors::Light,
             custom_light: "#ffffff".into(),
             custom_dark: "#cccccc".into(),
-            gamut_warning_color: "#808080".into(),
+            gamut_warning_color: {
+                let [r, g, b] = GAMUT_WARNING_DEFAULT_RGB;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            },
             gamut_warning_opacity: 100,
         }
     }
 }
 
 impl TransparencyAndGamut {
+    /// The gamut warning colour as sRGB bytes; the default when the stored colour does not parse.
+    pub fn gamut_color(&self) -> [u8; 3] {
+        parse_hex(&self.gamut_warning_color).unwrap_or(GAMUT_WARNING_DEFAULT_RGB)
+    }
     /// Checker square side in screen points (`None`: no checkerboard, transparency shows white).
     pub fn square(&self) -> Option<f32> {
         match self.grid_size {
@@ -2689,6 +2699,10 @@ impl Session {
 #[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]
 mod artboard_guides_prefs_tests;
+
+#[cfg(test)]
+#[path = "prefs/gamut_warning_default_tests.rs"]
+mod gamut_warning_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
