@@ -59,10 +59,10 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     layers(s).map(|_| ())
 }
 
-pub(super) fn convert(s: &mut Session) -> Result<Value> {
+pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
     let (base, depth, art) = layers(s).map_err(other)?;
     super::placing::refuse_open_contents(s, &[art])?;
-    let ctx = super::JobCtx::new();
+    let ctx = s.inline_edit_ctx();
     let id = s.edit("Convert to Mockup", |doc, active| {
         let surface = doc.layer(base).ok_or(EngineError::NoLayer(base))?;
         let area = doc.bounds();
@@ -109,6 +109,7 @@ pub(super) fn convert(s: &mut Session) -> Result<Value> {
         LayerContent::Smart(sm) => sm.smart_filters.first()?.params["__mockupDepthSource"].as_str(),
         _ => None,
     });
+    let source = if legacy_request && source == Some("image") { Some("luminance") } else { source };
     Ok(json!({"layer": id.0, "depthSource": source}))
 }
 
@@ -223,7 +224,7 @@ fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect, ctx: &super::J
     (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true, ctx)).transpose()
 }
 
-fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value, ctx: &super::JobCtx) -> Result<Option<Value>> {
+fn calibrate_image(doc: &super::Document, bounds: Rect, params: &Value, ctx: &super::JobCtx) -> Result<Option<Value>> {
     ctx.check()?;
     let Some(base) = params["__mockupBaseLayer"].as_u64().map(LayerId).and_then(|id| doc.layer(id)).filter(|layer| layer.visible) else {
         return Ok(None);
@@ -245,25 +246,36 @@ fn calibrate_image(doc: &super::Document, artwork: LayerId, params: &Value, ctx:
     if let Some(fields) = params.as_object_mut() {
         fields.remove("__mockupPendingCalibration");
     }
-    let bounds = doc.layer(artwork).and_then(|layer| layer.surface()).map(super::Surface::content_bounds).unwrap_or(canvas).intersect(&canvas);
+    let bounds = bounds.intersect(&canvas);
     let seed = if bounds.is_empty() { canvas } else { bounds };
     let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2), ctx)?;
     params["__mockupSegmentMap"] = json!(segment);
     photocraft_io::smart_map::displace_embed_map(&params, &map).map(Some).ok_or_else(|| other("Could not embed the mockup displacement map."))
 }
 
-/// A linked-source reload retries calibration once the artwork is available.
-pub(super) fn retry_pending_calibration(doc: &super::Document, id: LayerId, sm: &mut super::SmartObject, ctx: &super::JobCtx) -> Result<()> {
+/// Rebuild pending maps using the recovered pixels before the mockup filter.
+/// Stale or already segmented bounds can select the wrong connected region.
+pub(super) fn retry_pending_calibration(
+    doc: &super::Document,
+    sm: &mut super::SmartObject,
+    ctx: &super::JobCtx,
+    render: impl Fn(&super::SmartObject) -> Result<super::Surface>,
+) -> Result<()> {
     let canvas = doc.bounds();
     if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
         return Ok(());
     }
-    for filter in &mut sm.smart_filters {
-        if refreshes_map(&filter.params)
-            && filter.params["__mockupPendingCalibration"] == true
-            && let Some(params) = calibrate_image(doc, id, &filter.params, ctx)?
-        {
-            filter.params = params;
+    for index in 0..sm.smart_filters.len() {
+        let params = &sm.smart_filters[index].params;
+        if !refreshes_map(params) || params["__mockupPendingCalibration"] != true {
+            continue;
+        }
+        ctx.check()?;
+        let mut prefix = sm.clone();
+        prefix.smart_filters.truncate(index);
+        let bounds = render(&prefix)?.content_bounds();
+        if let Some(params) = calibrate_image(doc, bounds, params, ctx)? {
+            sm.smart_filters[index].params = params;
         }
     }
     Ok(())
@@ -328,6 +340,7 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
     if dirty.is_empty() && !canvas_changed {
         return Ok(());
     }
+    let mut redrawn = BTreeSet::new();
     let roots: Vec<_> = dirty.iter().copied().collect();
     for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed, true)? {
         ctx.check()?;
@@ -336,17 +349,21 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
         }
         let sm = super::filters::smart(doc, id)?;
         let mut updates = Vec::new();
-        let mut redraw = false;
+        let mut redraw = sm.filters_enabled
+            && sm
+                .smart_filters
+                .iter()
+                .any(|f| f.visible && f.params["__mockupSurface"] == true && calibration_inputs(&f.params).any(|source| redrawn.contains(&source)));
         for (index, filter) in sm.smart_filters.iter().enumerate() {
             if refreshes_map(&filter.params)
                 && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
-                && let Some(params) = calibrate_image(doc, id, &filter.params, ctx)?
+                && let Some(params) = calibrate_image(doc, sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(canvas), &filter.params, ctx)?
             {
                 updates.push((index, params));
                 redraw |= sm.filters_enabled && filter.visible;
             }
         }
-        if updates.is_empty() {
+        if updates.is_empty() && !redraw {
             continue;
         }
         let sm = super::filters::smart_mut(doc, id)?;
@@ -357,6 +374,7 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
             match super::rendering::refresh_or_fail_in(doc, id, ctx) {
                 Ok(()) => {
                     dirty.insert(id);
+                    redrawn.insert(id);
                 }
                 Err(error) => {
                     // A failed refresh leaves the rendered cache intact. Restore its

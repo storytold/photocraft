@@ -32,7 +32,7 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
     assert!(s.execute("layer.convertToMockup", json!({"mode": "architecture"})).is_err());
     let converted = s.execute("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
     let mockup = LayerId(converted["layer"].as_u64().unwrap());
-    assert_eq!(converted["depthSource"], "image");
+    assert_eq!(converted["depthSource"], "luminance");
     let doc = &s.active().unwrap().doc;
     let settings = &super::filters::smart(doc, mockup).unwrap().smart_filters[0].params;
     for (key, value) in [
@@ -57,6 +57,7 @@ fn mockup_inputs_follow_moves_and_replacements_and_psd_keeps_the_appearance() {
     let doc = &s.active().unwrap().doc;
     assert!(read(doc)[0] > before[0]);
     assert_eq!(read(doc), read(&preview));
+    assert_eq!(super::filters::smart(doc, mockup).unwrap().smart_filters[0].params, super::filters::smart(&preview, mockup).unwrap().smart_filters[0].params);
 
     let replaced = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": base.0})).unwrap();
     let doc = &s.active().unwrap().doc;
@@ -195,6 +196,19 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
         .unwrap();
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12" fill="red"/></svg>"#;
     super::replace_contents_bytes(&mut recovered, live_id, "artwork.svg", svg.to_vec()).unwrap();
+    // A regular refresh must also retry, using the new placement, not an empty
+    // old cache (which would choose the blue region at the canvas centre).
+    let mut ordinary = doc.clone();
+    ordinary.layer_mut(base_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(20, 0, 64, 48), &[0., 0., 1., 1.]);
+    let sm = super::filters::smart_mut(&mut ordinary, live_id).unwrap();
+    sm.source = SmartSource::Embedded { file_name: "new.svg".into(), bytes: std::sync::Arc::new(svg.to_vec()) };
+    sm.smart_filters[0].params["__mockupSegmentation"] = json!(100);
+    assert!(super::rendering::refresh(&mut ordinary, live_id).unwrap());
+    let fresh = params(&ordinary, live_id);
+    assert!(fresh["__mockupPendingCalibration"].is_null());
+    assert_eq!(fresh["__mockupSegmentMap"][6 * 64 + 6], 255);
+    assert_eq!(fresh["__mockupSegmentMap"][32 * 64 + 32], 0);
+
     let recovered_params = params(&recovered.active().unwrap().doc, live_id);
     assert!(recovered_params["__mockupPendingCalibration"].is_null());
     let old_map = photocraft_io::smart_map::displace_embedded_map(&pending).unwrap();

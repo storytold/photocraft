@@ -502,7 +502,7 @@ pub fn specs() -> Vec<CommandSpec> {
             {
                 return Err(bad("layer.convertToMockup", "unsupported mode"));
             }
-            mockup::convert(s)
+            mockup::convert(s, p["mode"] == "fabric")
         }),
         spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart_unlocked, |s, p| {
             lock_all(s, &via_copy_target(s, p)?)?;
