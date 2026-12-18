@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `preset_import_cmds` tests: 3 test(s).
+//! Tests that run paint commands, moved from the engine-core `preset_import_cmds` tests: 5 test(s).
 
 use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v6, write_v12};
 use photocraft_engine::Session;
@@ -54,6 +54,34 @@ fn import_adds_a_group_and_paints() {
     let r = s.execute("brush.presets.importAbr", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!((r["group"].as_str(), r["imported"][0].as_str(), r["version"].as_u64()), (Some("My Set"), Some("Speckle"), Some(6)));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #10433 review: a selected import becomes the current preset, so an unnamed Update Brush
+/// targets it, including after a `replace` re-import dropped the group the old current preset was in.
+#[test]
+fn a_selected_import_is_the_current_preset() {
+    let mut s = Session::new();
+    let data = photocraft_paint::tile::b64_encode(&abr_v2());
+    s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "select": true})).unwrap();
+    assert_eq!(s.tools.current_preset.as_deref(), Some("Hard Round 2"));
+    s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "select": true, "replace": true})).unwrap();
+    assert_eq!(s.tools.current_preset.as_deref(), Some("Hard Round 2"), "the replacement, not None");
+    s.execute("brush.presets.update", json!({})).unwrap();
+}
+
+/// #10433 review: re-importing a file with `replace` drops its group, so another tool's saved
+/// reference to one of the old presets is dropped before the new presets (with the same names)
+/// arrive; Update Brush on that tool can't then overwrite the re-imported preset.
+#[test]
+fn a_replaced_groups_presets_are_forgotten_by_other_tools() {
+    let mut s = Session::new();
+    let data = photocraft_paint::tile::b64_encode(&abr_v2());
+    s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy"})).unwrap();
+    s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into()), ("Pencil".into(), "Hard Round".into())];
+    s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "replace": true})).unwrap();
+    assert!(photocraft_paint::presets::find(&s.tools.presets, "9 px Round").is_some(), "re-imported under the same name");
+    let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n)| format!("{t}:{n}")).collect();
+    assert_eq!(refs, ["Pencil:Hard Round"], "the built-in Hard Round stays; the replaced 9 px Round is forgotten");
 }
 
 /// A version 1 brush with a computed tip and no name is named after its tip ("9 px Round"). The

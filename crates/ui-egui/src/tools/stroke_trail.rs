@@ -82,7 +82,7 @@ impl OverlayTint {
     /// through its tone exactly as before; `(None, None)` is that case (#12549).
     pub(crate) fn props(&self) -> (Option<DataColor>, Option<f32>) {
         let share = Self::share(self.opacity);
-        // Remove's own tone is the one whose share the tool options' default carries.
+        // A share equal to the tone's own needs no override.
         let same_as_tone = (share - TrailTone::Danger.share()).abs() < 1e-6;
         (self.color.map(data_colour), (!same_as_tone).then_some(share))
     }
@@ -311,7 +311,12 @@ fn tone_of(tool: Tool) -> TrailTone {
 pub(crate) fn feed(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]]) {
     let Some(st) = app.session.active() else { return };
     let size = [st.doc.size.width, st.doc.size.height];
-    let brush = (*app.session.tools.brush).clone();
+    let mut brush = (*app.session.tools.brush).clone();
+    // The Spot Healing Brush has no Smoothing, so its stroke keeps its corners (#2138); so does
+    // the trail that shows it.
+    if tool == Tool::SpotHealing {
+        brush.smoothing.enabled = false;
+    }
     let trail = app.trail.get_or_insert_with(|| Trail::new(&mut app.texture_serials, size).toned(tone_of(tool)));
     if tool == Tool::QuickSelection {
         trail.feed(points, brush.size);

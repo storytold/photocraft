@@ -51,6 +51,14 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// Set while the Image Processor plays an action: it writes the files itself, so a Save step of any action
+    /// played inside is skipped.
+    pub skip_saves: bool,
+    /// The journal entries of each script file run through File › Scripts › Browse… while recording (#13849), from
+    /// where it began to where it ended (`None` while it runs): never steps of the recorded action, which records the
+    /// run as one Browse… step naming the file. A flush the file's commands cause (an `actions.play`, or `actions.move`
+    /// of a recorded step) so commits only what was recorded before it. Emptied when a recording starts or stops.
+    pub script_files: Vec<(usize, Option<usize>)>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.
@@ -90,6 +98,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         return serde_json::json!({"offset": offset});
     }
+    // The Liquify workspace captures its target when it opens, "pixels" included. A step on plain
+    // pixels records no target, so replay follows what the Channels or Layers panel targets then.
+    if id == "filter.liquify"
+        && params.get("target").is_some_and(|t| t.as_str() == Some("pixels"))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("target");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
@@ -122,6 +138,9 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
+    if id == "layer.renameLayer" {
+        portable_rename_layers(doc, &before.selected, &mut params);
+    }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
     let only_selected = before.selected.len() <= 1;
@@ -136,6 +155,33 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         obj.insert("layer".into(), Value::String(layer.name.clone()));
     }
     params
+}
+
+/// Record the selection when the ordered list represents the whole selection. Otherwise keep the
+/// explicit targets and their order, using the names before the rename changed them.
+fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Value) {
+    let Some(layers @ Value::Array(_)) = params.get_mut("layers") else { return };
+    let Some(list) = layers.as_array() else { return };
+    let top_down = crate::layer_multi_cmds::layers_top_down(doc, selected);
+    if !top_down.is_empty() && list.len() == top_down.len() && list.iter().zip(top_down).all(|(value, id)| value.as_u64() == Some(id.0)) {
+        *layers = json!("selected");
+        return;
+    }
+
+    let names = crate::layer_multi_cmds::rename_name_index(doc);
+    let portable = list
+        .iter()
+        .map(|value| {
+            let Some(id) = value.as_u64().map(LayerId) else { return value.clone() };
+            let Some(layer) = doc.layer(id) else { return value.clone() };
+            let Some(matching) = names.get(layer.name.as_str()) else { return value.clone() };
+            if matching.len() == 1 {
+                return json!(layer.name);
+            }
+            matching.iter().position(|&found| found == id).map_or_else(|| value.clone(), |occurrence| json!({"name": layer.name, "occurrence": occurrence}))
+        })
+        .collect();
+    *layers = Value::Array(portable);
 }
 
 /// A mask drop's `to` id becomes the layer's name, and `toOccurrence` which of several layers of
@@ -210,6 +256,10 @@ pub(crate) fn fold_keystroke(s: &mut Session, id: &str, params: &Value, previous
     }
     let Some(lo) = lp.as_object_mut() else { return Keystroke::None };
     lo.insert("text".into(), Value::String(text));
+    let at = s.journal.len().saturating_sub(1);
+    if let Some(st) = s.active_mut() {
+        st.type_steps.folded_into(at);
+    }
     Keystroke::Folded
 }
 

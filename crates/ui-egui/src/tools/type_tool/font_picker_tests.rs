@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
@@ -66,27 +66,73 @@ fn font_cycle_in_options_bar_edits_the_layer_and_can_be_undone() {
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
 }
 
+/// #2368: each Type > Font Preview Size choice draws the open family list's samples taller than the choice before
+/// it, Extra Large and Huge too.
 #[test]
-fn hovering_a_font_previews_only_the_selected_characters() {
+fn each_font_preview_size_draws_a_taller_sample_than_the_size_before_it() {
+    let shown: Vec<(&str, egui::Rect)> = ["small", "medium", "large", "extraLarge", "huge"]
+        .into_iter()
+        .map(|size| {
+            let mut app = app_with_layer();
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(&mut app, &ctx, &format!("type.fontPreviewSize.{size}"), json!({})).unwrap();
+            let mut h = bar_harness(app);
+            h.run_steps(4);
+            field(&h).click();
+            h.run();
+            // A family row's sample is named "<family>: Sample". Rows scrolled out of the list have no area, so take
+            // the tallest sample the list shows, whichever families the machine has.
+            let sample = h
+                .query_all_by_label_contains(": Sample")
+                .filter(|n| n.accesskit_node().role() == Role::Label)
+                .map(|n| n.rect())
+                .max_by(|a, b| a.height().total_cmp(&b.height()))
+                .unwrap_or_else(|| panic!("{size}: a family's sample in the open list"));
+            (size, sample)
+        })
+        .collect();
+    for ((smaller, smaller_sample), (larger, sample)) in shown.iter().zip(&shown[1..]) {
+        assert!(sample.height() > smaller_sample.height(), "{larger}'s sample {sample:?} is taller than {smaller}'s {smaller_sample:?}");
+    }
+}
+
+#[test]
+fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
-    app.run("type.create", json!({"text": "abcdef", "font": "Inter", "size": 18})).unwrap();
+    app.run("type.create", json!({"text": "abcdef", "font": "JetBrains Mono", "fontStyle": "Outline", "size": 18})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
-    app.run("type.setStyle", json!({"layer": layer.0, "range": [0, 2], "font": "JetBrains Mono"})).unwrap();
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: layer.0, document: None, caret: 5, anchor: 3, session: "font-preview-test".into(), created: false, mask: false });
-
-    crate::type_font_preview::set(&mut app, "Inter".into());
-    let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
-    let fonts = |doc: &photocraft_doc::Document| {
+    let runs = |doc: &photocraft_doc::Document| {
         let photocraft_doc::LayerContent::Text(text) = &doc.layer(layer).unwrap().content else {
             panic!("type layer");
         };
-        text.char_runs().into_iter().flat_map(|run| std::iter::repeat_n(run.style.font_family, run.len)).collect::<Vec<_>>()
+        text.char_runs()
     };
+    let original = runs(&app.session.active().unwrap().doc);
+    assert_eq!(original[0].style.font_style, "Outline");
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: layer.0,
+        document: None,
+        caret: 5,
+        anchor: 3,
+        session: "font-preview-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 
-    assert_eq!(fonts(&preview), ["JetBrains Mono", "JetBrains Mono", "Inter", "Inter", "Inter", "Inter"]);
-    assert_eq!(fonts(&app.session.active().unwrap().doc), ["JetBrains Mono", "JetBrains Mono", "Inter", "Inter", "Inter", "Inter"]);
+    crate::type_font_preview::set(&mut app, "Inter".into());
+    let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
+    let previewed = runs(&preview);
+    assert_eq!(previewed.iter().map(|run| run.len).collect::<Vec<_>>(), [3, 2, 1]);
+    assert_eq!(previewed[0].style, original[0].style);
+    assert_eq!(previewed[1].style.postscript_name.as_deref(), Some("Inter-Regular"));
+    assert!(previewed[1].style.font_style.is_empty());
+    assert_eq!(previewed[2].style, original[0].style);
+    assert_eq!(runs(&app.session.active().unwrap().doc), original);
+
+    app.run("type.setStyle", json!({"layer": layer.0, "range": [3, 5], "font": "Inter"})).unwrap();
+    assert_eq!(previewed, runs(&app.session.active().unwrap().doc));
 }
 
 /// A star goes to the engine's preferences library; a changed recent list lands in `UiState.recent_fonts`, capped
@@ -123,7 +169,16 @@ fn the_preview_sets_the_type_layers_text_or_the_selection_being_typed() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "Hello\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"id": id})).ok();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("Hello world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 6;
@@ -165,7 +220,8 @@ fn options_bar_hover_previews_with_the_character_picker_also_shown() {
     h.run();
     h.query_all_by_label("Font family").next().unwrap().type_text("JetBrains Mono");
     h.run();
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     assert_eq!(font(&mut h), "JetBrains Mono");
     h.query_all_by_label("Font family").next().unwrap().hover();
@@ -221,14 +277,14 @@ fn hovering_a_font_adds_no_history_step_and_a_pick_adds_one() {
     let before = history_len(h.state());
     let layer = h.state().session.active().unwrap().active_layer.unwrap();
     type_family(&mut h, "JetBrains Mono");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
     let photocraft_doc::LayerContent::Text(text) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
     assert_eq!(text.char_runs()[0].style.font_family, "JetBrains Mono", "the canvas previews the hovered family");
     assert_eq!(layer_font(h.state()), "Inter", "hover commits nothing");
     assert_eq!(history_len(h.state()), before, "hover adds no history step");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").click();
     h.run();
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
     assert_eq!(history_len(h.state()), before + 1, "the pick is one history step");
@@ -261,7 +317,16 @@ fn the_preview_applies_unicode_selection_ranges() {
     app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
     let id = app.run("type.create", serde_json::json!({"text": "🙂e\u{301}中\rworld  ", "size": 24})).unwrap()["layer"].as_u64().unwrap();
     app.run("layer.select", serde_json::json!({"layer": id})).unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     assert_eq!(super::preview_text(&app).as_deref(), Some("🙂e\u{301}中 world"), "the whole text, on one line");
     if let Some(ed) = app.ui.text_edit.as_mut() {
         ed.anchor = 5;

@@ -49,7 +49,7 @@ impl B {
             return self.blur(src, bw);
         }
         // The shifted map's distance field is the field shifted by the same whole pixels.
-        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::StrokeOutside }, r);
+        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::Spread }, r);
         let d = if dx == 0.0 && dy == 0.0 {
             f
         } else {
@@ -72,11 +72,31 @@ impl B {
                 let d = self.field(if inner { FieldKind::Inside } else { FieldKind::Outside }, g.size);
                 let solid = g.size * g.spread;
                 let soft = (g.size + 1.0 - solid).max(1e-3);
+                let alpha_distance_scale = fx::precise_outer_glow_alpha_distance_scale(g, inner);
+                if alpha_distance_scale > 0.0 {
+                    // Apply the contour in the same pass, before quantizing the final map.
+                    let lut = fx::glow_paint_lut(g, inner);
+                    let mut s = stage(Kernel::MGlow, Some(d), Some(In::Shape), [solid, soft, alpha_distance_scale, flag(lut.is_some())], 1);
+                    s.lut = lut.map(Arc::new);
+                    s.out = Some(0);
+                    self.stages.push(s);
+                    return 1;
+                }
                 self.push(stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0))
             }
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.
-                let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { In::Shape };
+                // #14951: an Anti-aliased Outer Glow takes the CPU's sub-pixel source offset, on
+                // the CPU's gate only (`fx::aa_shift`: the outer Softer path, the Gaussian contour,
+                // and a Size and Spread that leave the map a shift plus a blur that is not the
+                // identity; a zero offset adds no stage), and the Inner Glow (#14927) keeps today's
+                // map. At a Spread that dilates the CPU recomputes its dilation distance on the
+                // offset map while this path hands `dilate` the whole-pixel `StrokeOutside` field of
+                // the unshifted shape, and at a blur of width 1 the offset would be the whole map:
+                // both neighbours take no offset here, which is what keeps them equal on both
+                // compositors (`anti_aliased_outer_glow_gated_neighbours_match_the_cpu`).
+                let aa = fx::aa_shift(!inner && g.anti_alias, &g.contour, g.size, g.spread);
+                let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { self.shift(In::Shape, aa, aa, 0.0, false) };
                 // #14950: a Size 1 outer glow with Spread 0. `blur_kernel(1.0)` is the identity, so
                 // the glow would stay the hard layer alpha and reach no pixel outside the edge,
                 // exactly as on the CPU. Both compositors expand it by the ¼–½–¼ taps instead
