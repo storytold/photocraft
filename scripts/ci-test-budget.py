@@ -6,7 +6,7 @@ per line). Multiple files (for example, across CI shards) can be passed and are 
 
 Nextest writes JUnit XML only when a profile enables it (`[profile.<name>.junit]` with a `path` in
 `.config/nextest.toml`); this repository's config does not yet, so enable it first. The file then
-lands at `target/nextest/<profile>/<path>`.
+lands at `target/nextest/<profile>/<path>`. Report files must lie under the current directory.
 
 Usage:
     python3 scripts/ci-test-budget.py target/nextest/<profile>/junit.xml
@@ -309,6 +309,15 @@ def _threshold(raw: str) -> float:
     return val
 
 
+def _report_path(raw: str) -> Path:
+    """The report file `raw` names, refused unless it lies under the current directory."""
+    root = os.path.realpath(os.getcwd())
+    path = os.path.realpath(os.path.join(root, raw))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError("the file is outside the current directory")
+    return Path(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("inputs", nargs="+", help="JUnit XML or nextest libtest-json files (or '-' for stdin)")
@@ -329,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     for raw_path in args.inputs:
         label = "<stdin>" if raw_path == "-" else raw_path
         try:
-            text = sys.stdin.read() if raw_path == "-" else Path(raw_path).read_text(encoding="utf-8-sig")
+            text = sys.stdin.read() if raw_path == "-" else _report_path(raw_path).read_text(encoding="utf-8-sig")
             parsed = parse_report(text, fmt=args.format)
             if not parsed and len(args.inputs) > 1:
                 # With several shards an empty one would hide behind the others' tests.
