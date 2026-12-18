@@ -112,7 +112,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
 pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     let values = MemoKey::of(&super::chrome_ui::status_values(app));
     let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome));
-    let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
+    let zoom = super::status_bar::shown_zoom(app).map(f64::to_bits);
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
     settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress))

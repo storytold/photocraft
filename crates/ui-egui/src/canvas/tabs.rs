@@ -10,7 +10,7 @@ use photocraft_doc::DocId;
 use photocraft_engine::jobs::JobId;
 
 use super::document_windows::{activate_view, close_view, front_key, view_of, views_of};
-use super::{PhotocraftApp, fmt_zoom, mode_label};
+use super::{CanvasHost, PhotocraftApp, fmt_zoom, mode_label};
 use crate::file_open::DropTo;
 use crate::state::ViewKey;
 use serde_json::json;
@@ -60,7 +60,11 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
         .filter_map(|(i, key)| {
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            Some(
+                DocumentTab::new(DocTab::View(key), tab_title_on(app, CanvasHost { view: key.view, ..CanvasHost::main(i) }, zoom))
+                    .modified(st.is_dirty())
+                    .spaced_mark(true),
+            )
         })
         .collect();
     tabs.extend(
@@ -278,13 +282,20 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, views: u
     ]
 }
 
+/// The title of the view the canvas `host` shows ([`tab_title_at`]), at `zoom` percent. While a Bird's Eye View runs on
+/// that canvas, the title keeps the zoom captured when it began, though the canvas shows Fit; the document's other
+/// views keep their own `zoom`.
+pub(crate) fn tab_title_on(app: &PhotocraftApp, host: CanvasHost, zoom: f32) -> String {
+    let zoom = super::tools::display_zoom(app, host).map_or(zoom, |zoom| zoom * 100.0);
+    tab_title_at(app, host.idx, zoom)
+}
+
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
 /// when a single colour or alpha channel is; the Background layer's name is omitted. The tab's modified mark shows
 /// unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
     // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.

@@ -43,7 +43,8 @@ struct StatusProps<'a> {
     item: StatusItem,
     document: Option<Size>,
     /// The zoom of the active document's main canvas as its last pass showed it, the one view field the readout shows
-    /// (a pan leaves it as it is); a document not yet shown has no readout.
+    /// (a pan leaves it as it is), except while a Bird's Eye View runs on that canvas: then the zoom captured when it
+    /// began, though the canvas shows Fit. A document not yet shown has no readout.
     zoom: Option<f64>,
     message: Option<StatusMessage>,
     out: Outbox<'a, StatusEvent>,
@@ -114,6 +115,13 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
     ui.expand_to_include_rect(region.rect);
 }
 
+/// The zoom the main status bar shows: the main canvas's view zoom, or, while a Bird's Eye View runs on that canvas,
+/// the zoom captured when it began. Its version (`region_versions::status_bar`) reads the same value.
+pub(crate) fn shown_zoom(app: &PhotocraftApp) -> Option<f64> {
+    let overview = app.session.active_index().and_then(|idx| crate::canvas::tools::birds_eye_view_on(app, crate::canvas::CanvasHost::primary(app, idx)));
+    overview.map(|overview| overview.original().zoom).or_else(|| crate::canvas::active_view(app).map(|view| view.zoom))
+}
+
 /// The status bar: the zoom readout of the active document and the latest status
 /// message, and at the far end the render-path note, the background redraw and the background jobs' progress with
 /// Cancel (#210). The surrounding region replays while its version holds. The body and the trailing group each
@@ -125,12 +133,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let values = chrome_ui::status_values(app);
     let item = chrome_ui::status_item(&app.ui.chrome);
     let document = app.session.active().map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
-    let zoom = app
-        .session
-        .active_index()
-        .and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx))
-        .map(|overview| overview.original().zoom)
-        .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
+    let zoom = shown_zoom(app);
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)

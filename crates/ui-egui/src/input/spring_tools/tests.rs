@@ -205,8 +205,9 @@ fn birds_eye_h_hold_from_brush_or_hand_keeps_old_display_zoom_and_restores_after
         h.run_steps(2);
         let overview = crate::canvas::tools::birds_eye_view(h.state(), 0).expect("H then mouse enters overview");
         assert!(h.state().ui.views[0].zoom < original.zoom);
-        assert_eq!(crate::canvas::tools::display_zoom(h.state(), 0), Some(original.zoom));
-        let title = crate::canvas::tabs::tab_title_at(h.state(), 0, h.state().ui.views[0].zoom * 100.0);
+        let host = crate::canvas::CanvasHost::main(0);
+        assert_eq!(crate::canvas::tools::display_zoom(h.state(), host), Some(original.zoom));
+        let title = crate::canvas::tabs::tab_title_on(h.state(), host, h.state().ui.views[0].zoom * 100.0);
         assert!(title.contains("100%"), "captured zoom stays in title: {title}");
         let state = crate::control::inspect(h.state(), h.state().ctx());
         assert_eq!(state["birdsEyeView"]["active"], true);

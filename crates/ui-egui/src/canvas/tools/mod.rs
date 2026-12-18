@@ -154,26 +154,41 @@ impl Default for CanvasTools {
     }
 }
 
-/// The live overview belongs only to the document whose mouse gesture started it.
+/// The running overview with the document and canvas whose gesture it is. The Hand tool's overview stays set when
+/// another tool takes over the gesture (a tool letter pressed mid-drag), so it counts only while the Hand family is
+/// the tool running the gesture.
+fn running_overview(app: &PhotocraftApp) -> Option<(u64, CanvasHost, craft::ui::canvas::BirdsEyeView)> {
+    let (doc, host) = app.canvas_tools.gesture_on?;
+    if app.canvas_tools.gesture_pick != GesturePick::Selected || family(app.ui.tool) != Family::Hand {
+        return None;
+    }
+    Some((doc, host, app.canvas_tools.hand.birds_eye_view()?))
+}
+
+/// The live overview of document `idx`, whichever of its canvases owns the gesture.
 pub(crate) fn birds_eye_view(app: &PhotocraftApp, idx: usize) -> Option<craft::ui::canvas::BirdsEyeView> {
     let id = app.session.documents().get(idx)?.doc.id.0;
-    let (started, _) = app.canvas_tools.gesture_on?;
-    (started == id).then(|| app.canvas_tools.hand.birds_eye_view()).flatten()
+    let (started, _, overview) = running_overview(app)?;
+    (started == id).then_some(overview)
+}
+
+/// The live overview of the canvas `host`: only the canvas that owns the gesture has one, so a document's other views
+/// keep their own zoom.
+pub(crate) fn birds_eye_view_on(app: &PhotocraftApp, host: CanvasHost) -> Option<craft::ui::canvas::BirdsEyeView> {
+    let id = app.session.documents().get(host.idx)?.doc.id.0;
+    let (started, owner, overview) = running_overview(app)?;
+    (started == id && owner == host).then_some(overview)
 }
 
 /// A floating status readout uses raw canvas zoom, and only the canvas that owns the gesture
 /// may replace its shown Fit value with the captured zoom.
 pub(crate) fn floating_status_zoom(app: &PhotocraftApp, host: CanvasHost, shown_zoom: f64) -> f64 {
-    let Some(st) = app.session.documents().get(host.idx) else { return shown_zoom };
-    if app.canvas_tools.gesture_on != Some((st.doc.id.0, host)) {
-        return shown_zoom;
-    }
-    app.canvas_tools.hand.birds_eye_view().map_or(shown_zoom, |overview| overview.original().zoom)
+    birds_eye_view_on(app, host).map_or(shown_zoom, |overview| overview.original().zoom)
 }
 
-/// The captured zoom remains in the title and status while the actual canvas is temporarily fitted.
-pub(crate) fn display_zoom(app: &PhotocraftApp, idx: usize) -> Option<f32> {
-    let overview = birds_eye_view(app, idx)?;
+/// The captured zoom remains in the title of the canvas `host` while that canvas is temporarily fitted.
+pub(crate) fn display_zoom(app: &PhotocraftApp, host: CanvasHost) -> Option<f32> {
+    let overview = birds_eye_view_on(app, host)?;
     Some((overview.original().zoom * f64::from(app.canvas_ppp())) as f32)
 }
 

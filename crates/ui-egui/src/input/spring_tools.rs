@@ -8,6 +8,8 @@
 //! - ⇧+letter (cycling the group) and ⌥+letter never spring; nor do letters while typing in a
 //!   field, editing type or under a modal dialog, which never reach the tool keys.
 //! - Pressing the current group's own letter cycles the group, as a tap does, and doesn't spring.
+//!   H while Hand is selected is the exception: nothing switches, but the hold is recorded, because the
+//!   canvas needs the key-before-mouse order for Bird's Eye View.
 //! - A canvas drag still in progress when the key comes up finishes with the temporary tool; the
 //!   previous tool returns once the button is up (as `hold_keys` latches Space).
 //! - Another letter pressed while one is held wins (newest first); releasing every held letter
@@ -90,7 +92,8 @@ pub fn command_released(app: &mut PhotocraftApp, command: &str, letter: char, at
     released(app, stored.unwrap_or(letter), at);
 }
 
-/// A tool letter switched the tool from `before` (the switch is already made). `plain` is false
+/// A tool letter switched the tool from `before` (the switch is already made), or H was pressed with Hand
+/// already selected (nothing switched, the hold is still recorded). `plain` is false
 /// when ⇧ or ⌥ was held: those switches are permanent. `at` is the press's input time (`Fired::time`).
 pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool, at: f64) {
     let active = app.ui.spring.as_ref().is_some_and(|s| !s.released);

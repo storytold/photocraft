@@ -383,7 +383,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             }
             let Some(doc) = app.session.documents().get(d) else { continue };
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            let label = tabs::tab_title_at(app, d, zoom);
+            let label = tabs::tab_title_on(app, CanvasHost { view: key.view, ..CanvasHost::main(d) }, zoom);
             let mut tab = Tab::new(label).id_salt(("tile-title", key)).selected(key == active_key);
             if app.session.prefs().workspace.large_tabs {
                 tab = tab.large();

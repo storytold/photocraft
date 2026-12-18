@@ -403,7 +403,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             crate::render_path::view_cpu(app, doc.id.0);
         }
     }
-    let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
+    let label = super::tabs::tab_title_on(app, host, view.zoom * 100.0);
     let navigation = navigation(app);
     let follows_pointer = view_follows_pointer(app, idx);
     // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.

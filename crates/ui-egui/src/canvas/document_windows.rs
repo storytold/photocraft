@@ -713,7 +713,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let refit_key = refit_key(id);
         let refit = take_refit(ui.ctx(), refit_key, focused, key);
         let bar_title = {
-            let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
+            let text = crate::canvas::tabs::tab_title_on(app, CanvasHost { idx: doc, window: Some(id), view: key.view }, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
         };
         let mut view = start.clone();
@@ -1111,7 +1111,8 @@ fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>
             let i = super::tabs::document_index(app, key.doc)?;
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            let host = CanvasHost { idx: i, window: Some(id), view: key.view };
+            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_on(app, host, zoom)).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     let selected = DocTab::View(group.shown.or_else(|| group.documents.first().copied())?);
