@@ -16,6 +16,8 @@ use crate::PhotocraftApp;
 
 pub(crate) mod clone_offsets;
 pub(crate) mod clone_source;
+pub(crate) mod new_tool_preset;
+pub(crate) mod tool_preset_sets;
 pub(crate) mod tool_presets;
 
 pub use super::preset_browser::{finish_custom_shape, gradients_panel, patterns_panel, shape_picker, shapes_panel, styles_panel, tool_presets_panel};
@@ -33,6 +35,9 @@ pub struct PresetUi {
     pub clone_cursor: Option<(photocraft_doc::DocId, [f64; 2])>,
     /// Selected preset per panel (by name / pattern id).
     pub selected: BTreeMap<String, String>,
+    /// The live Gradients panel selection can contain items and folders.
+    #[serde(skip)]
+    pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,
     /// Custom Shape tool: the shape it draws.
     pub custom_shape: String,
     /// Custom Shape tool: the layer its last drag placed, in that document; with that tool active the
@@ -48,6 +53,48 @@ pub struct PresetUi {
     /// like `groupOrder`: a panel's entry that no longer parses is dropped, not the whole saved UI state.
     #[serde(deserialize_with = "lenient_browsers", skip_serializing_if = "BTreeMap::is_empty")]
     pub browsers: BTreeMap<String, craft::ui::patterns::presets::PresetState<super::preset_browser::PresetKey>>,
+    /// The view a gradient preset picker's gear menu chose, by picker key (#18646); a picker with no entry shows Small
+    /// Thumbnail. Read leniently like `browsers`.
+    #[serde(rename = "pickerViews", deserialize_with = "lenient_picker_views", skip_serializing_if = "BTreeMap::is_empty")]
+    pub picker_views: BTreeMap<String, PickerView>,
+}
+
+/// The five views of a gradient preset picker, chosen in its gear menu (#18646).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickerView {
+    /// Names alone.
+    TextOnly,
+    /// A grid of small thumbnails, the view the picker opens in.
+    #[default]
+    SmallThumbnail,
+    /// A grid of thumbnails twice as large.
+    LargeThumbnail,
+    /// A small thumbnail beside each name.
+    SmallList,
+    /// A larger thumbnail beside each name, in taller rows.
+    LargeList,
+}
+
+impl PickerView {
+    /// The views in the gear menu's order.
+    pub(crate) const ALL: [Self; 5] = [Self::TextOnly, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
+
+    /// The gear menu's label, in English.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::TextOnly => "Text Only",
+            Self::SmallThumbnail => "Small Thumbnail",
+            Self::LargeThumbnail => "Large Thumbnail",
+            Self::SmallList => "Small List",
+            Self::LargeList => "Large List",
+        }
+    }
+}
+
+fn lenient_picker_views<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, PickerView>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_object().into_iter().flatten().filter_map(|(picker, view)| Some((picker.clone(), serde_json::from_value(view.clone()).ok()?))).collect())
 }
 
 /// Read `groupOrder` keeping what makes sense: non-object values, non-list entries and non-string
@@ -125,10 +172,60 @@ pub(super) fn current_tool_only(app: &PhotocraftApp) -> bool {
 /// Save a changed filter and invalidate the dock body that reads it.
 pub(super) fn remember_current_tool_only(app: &mut PhotocraftApp, on: bool) {
     if current_tool_only(app) != on {
-        app.session.prefs.edit(|prefs| {
-            prefs.sections.insert(TOOL_PRESETS_SECTION.into(), serde_json::json!({"currentToolOnly": on}));
-        });
+        remember_tool_presets_key(app, "currentToolOnly", Value::Bool(on));
     }
+}
+
+/// How the Tool Presets list shows its rows, chosen in its panel menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft::ui::contract::MemoProps)]
+pub(crate) enum ToolPresetsListStyle {
+    /// Names alone, in text-high rows.
+    TextOnly,
+    /// A small tool icon beside each name.
+    #[default]
+    SmallList,
+    /// A larger tool icon in taller rows.
+    LargeList,
+}
+
+impl ToolPresetsListStyle {
+    /// Its saved name.
+    fn key(self) -> &'static str {
+        match self {
+            Self::TextOnly => "textOnly",
+            Self::SmallList => "smallList",
+            Self::LargeList => "largeList",
+        }
+    }
+}
+
+/// The Tool Presets list style the user chose; Small List until one is chosen.
+pub(super) fn tool_presets_list_style(app: &PhotocraftApp) -> ToolPresetsListStyle {
+    let saved = app.session.prefs().sections.get(TOOL_PRESETS_SECTION).and_then(|section| section.get("listStyle")).and_then(Value::as_str);
+    [ToolPresetsListStyle::TextOnly, ToolPresetsListStyle::SmallList, ToolPresetsListStyle::LargeList]
+        .into_iter()
+        .find(|style| Some(style.key()) == saved)
+        .unwrap_or_default()
+}
+
+/// Save a changed Tool Presets list style.
+pub(super) fn remember_tool_presets_list_style(app: &mut PhotocraftApp, style: ToolPresetsListStyle) {
+    if tool_presets_list_style(app) != style {
+        remember_tool_presets_key(app, "listStyle", Value::from(style.key()));
+    }
+}
+
+/// Sets `key` of the Tool Presets settings, keeping the others.
+fn remember_tool_presets_key(app: &mut PhotocraftApp, key: &str, value: Value) {
+    app.session.prefs.edit(|prefs| {
+        let section = prefs.sections.entry(TOOL_PRESETS_SECTION.into()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !section.is_object() {
+            *section = Value::Object(serde_json::Map::new());
+        }
+        if let Some(section) = section.as_object_mut() {
+            section.insert(key.into(), value);
+        }
+    });
 }
 
 /// Runs the engine command `id`; a failure goes to the status line.

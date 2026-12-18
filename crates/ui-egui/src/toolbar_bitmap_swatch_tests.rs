@@ -58,3 +58,6 @@ fn bitmap_chips_read_the_stored_colours_as_srgb_whatever_the_rgb_working_space()
         assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 0.5), "sRGB working {a:?}, Display P3 working {b:?}");
     }
 }
+
+#[path = "swatches_mask_target_tests.rs"]
+mod swatches_mask_target_tests;

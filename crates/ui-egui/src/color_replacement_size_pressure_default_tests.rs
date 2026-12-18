@@ -80,11 +80,13 @@ fn a_pen_stroke_is_the_tip_size_times_the_pressure() {
 }
 
 #[test]
-fn the_brush_tool_keeps_a_full_size_stroke_at_low_pressure() {
+fn an_explicitly_uncontrolled_brush_keeps_a_full_size_stroke_at_low_pressure() {
     let mut app = app(Tool::Brush);
-    assert_ne!(size_control(&app.session.tools.brush), PEN_PRESSURE, "the Brush tool's size is not on Pen Pressure");
+    // Keep an uncontrolled baseline for this Color Replacement test (#17626 changes Brush's preset).
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"size": {"control": "off"}}}})).unwrap();
+    assert_ne!(size_control(&app.session.tools.brush), PEN_PRESSURE, "the baseline Brush size control is Off");
     assert!(!app.session.tools.brush.pressure_size);
     stroke(&mut app, 0.25);
     let light = rows_changed(&app);
-    assert!(light >= width_at(Tool::Brush, 1.0) - 2, "the Brush tool ignores pressure by default: {light} rows at 0.25");
+    assert!(light >= width_at(Tool::Brush, 1.0) - 2, "the uncontrolled Brush ignores pressure: {light} rows at 0.25");
 }

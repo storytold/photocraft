@@ -64,6 +64,78 @@ fn mode_opacity_and_preserve_transparency() {
     assert!(close(px(&app, 5, 5), [0.5, 0.5, 0.5, 1.0]));
 }
 
+/// The Mode list has Behind and Clear after Dissolve, greyed when the target has no transparency, and picking
+/// Behind paints only where the layer is transparent (#14646).
+#[test]
+fn behind_and_clear_follow_dissolve_and_grey_without_transparency() {
+    let mode_row = |app: &PhotocraftApp| rows(app, None, None, false).into_iter().find(|p| p.key == "mode").unwrap();
+    let mut app = app();
+    let ParamKind::Blend { modes, .. } = &mode_row(&app).kind else { panic!("Mode is a blend row") };
+    let keys: Vec<&str> = modes.iter().map(|(entry, _)| entry.key.as_str()).collect();
+    let dissolve = keys.iter().position(|k| *k == BlendMode::Dissolve.key()).unwrap();
+    assert_eq!(keys.get(dissolve + 1..dissolve + 3), Some(&["behind", "clear"][..]), "{keys:?}");
+    assert!(mode_row(&app).option_enabled("behind") && mode_row(&app).option_enabled("clear"));
+
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
+    fill(&mut app, json!({"contents": "white"}));
+    app.run("select.deselect", json!({})).unwrap();
+    fill(&mut app, json!({"contents": "black", "mode": "behind"}));
+    assert!(close(px(&app, 5, 5), [1.0; 4]), "the opaque white stays: {:?}", px(&app, 5, 5));
+    assert!(close(px(&app, 30, 5), [0.0, 0.0, 0.0, 1.0]), "the empty half takes the black: {:?}", px(&app, 30, 5));
+    assert!(has_transparency(&app, &json!("pixels")));
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    assert!(!has_transparency(&app, &json!("pixels")), "the Background layer has no transparency");
+    let row = mode_row(&app);
+    assert!(!row.option_enabled("behind") && !row.option_enabled("clear"));
+}
+
+#[test]
+fn locked_transparency_disables_behind_and_clear() {
+    let mut app = app();
+    app.run("layer.toggleLockTransparency", json!({})).unwrap();
+    let id = open(&mut app);
+    let ctx = app.ctx().clone();
+    for mode in ["behind", "clear"] {
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "mode", json!(mode)).is_err(), "{mode}");
+    }
+    set(&mut app, id, "mode", json!("multiply"));
+}
+
+#[test]
+fn behind_and_clear_disable_and_ignore_checked_preserve_transparency() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    for mode in ["behind", "clear"] {
+        let mut app = app();
+        if mode == "clear" {
+            app.run(COMMAND, json!({"contents": "white"})).unwrap();
+        }
+        let before = px(&app, 5, 5)[3];
+        crate::theme::install_fonts(app.ctx());
+        crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+        let id = open(&mut app);
+        set(&mut app, id, "contents", json!("foreground"));
+        set(&mut app, id, "preserveTransparency", json!(true));
+        let mut h = Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_size(egui::vec2(1200.0, 900.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        for choice in [mode, "normal", mode] {
+            set(h.state_mut(), id, "mode", json!(choice));
+            h.run_steps(3);
+            let check = h.get_by_role_and_label(Role::CheckBox, "Preserve Transparency");
+            assert_eq!(check.accesskit_node().is_disabled(), choice == mode, "{choice}");
+            assert_eq!(check.accesskit_node().toggled(), Some(Toggled::True), "the choice survives switching modes");
+        }
+        confirm(h.state_mut(), id);
+        assert_ne!(px(h.state(), 5, 5)[3], before, "{mode} must change transparency");
+    }
+}
+
 /// A targeted Smart Object mask is admitted and only the selected mask pixels fill.
 #[test]
 fn shift_f5_fills_the_selected_area_of_a_smart_object_mask() {
@@ -185,10 +257,9 @@ fn open_fill_retains_its_target_when_ui_set_changes_mask_target() {
     }
 }
 
-/// The held OK refuses a different document through window.open, or a different layer in the same document.
+/// The held OK refuses a different document (a tab switch), or a different layer in the same document.
 #[test]
 fn open_fill_and_stroke_refuse_a_different_document_or_layer() {
-    use crate::control::{ControlRequest, Reply, handle};
     for command in [COMMAND, crate::stroke_ui::COMMAND] {
         for change in ["document", "layer"] {
             let mut app = app();
@@ -209,9 +280,9 @@ fn open_fill_and_stroke_refuse_a_different_document_or_layer() {
                 set(&mut app, id, "location", json!("inside"));
             }
             if change == "document" {
-                let (request, _) = ControlRequest::new("ui.window.open", json!({"document": 1}));
-                let Reply::Done(_) = handle(&mut app, &ctx, &request) else { panic!("window.open should finish immediately") };
-                assert_eq!(app.session.active_index(), Some(1), "the real control path changed the document while the dialog stayed open");
+                // `ui.window.open` is refused under a modal dialog (#13165); a tab click is the way left.
+                assert!(app.session.set_active(1));
+                assert_eq!(app.session.active_index(), Some(1), "the document changed while the dialog stayed open");
             } else {
                 app.session.select_layer(other_layer).unwrap();
                 assert_eq!(app.session.active_index(), Some(0));
@@ -314,7 +385,7 @@ fn reset_fill_restores_the_original_native_inks_for_the_same_rgb() {
     use std::{cell::RefCell, rc::Rc};
     let original = [0., 0., 0., 1.];
     let reset = defaults([0.; 3], None, Some(original), None);
-    let rows = rows(&app(), None, None);
+    let rows = rows(&app(), None, None, false);
     let fields = Rc::new(RefCell::new(reset.clone()));
     let shown = fields.clone();
     let mut fixture = Fixture::new(move |ui| {
