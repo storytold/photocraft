@@ -157,6 +157,12 @@ fn a_tool_dropped_under_a_groups_last_row_joins_the_group_even_when_it_has_one_t
     let after = lists(&h);
     assert!(after.toolbar.contains(&group(&["SingleRowMarquee", "SingleColumnMarquee"])), "{:?}", after.toolbar);
     assert_eq!(after.toolbar.len(), groups, "no new group");
+    // Lasso, not the last of the Lasso group, dropped under that group's last row leaves it as a group of its own.
+    let (from, to) = (rect(&h, "Lasso").center(), below(&h, "MagneticLasso"));
+    drag(&mut h, from, to);
+    let after = lists(&h);
+    let lasso = after.toolbar.iter().position(|tools| tools.contains(&"Lasso".to_string())).unwrap();
+    assert_eq!(after.toolbar[lasso], group(&["Lasso"]), "{:?}", after.toolbar);
 }
 
 /// The framework takes a drop on the line just beside the dragged row for no move; at its group's edge that line still

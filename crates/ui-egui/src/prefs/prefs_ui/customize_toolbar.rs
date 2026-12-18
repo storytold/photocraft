@@ -577,7 +577,7 @@ impl Entries {
         match (above, self.entries.get(insert)) {
             (Some(Entry::Tool { group: of, .. }), Some(&Entry::Tool { group, index, .. })) if *of == group => Place::Into { group, index },
             (Some(&Entry::Tool { group: of, index: last, .. }), Some(&Entry::Foot { group, last: end }))
-                if of == group && matches!(grab, Some(Grab::Tool(_))) && own != Some((group, last)) && (!end || last == 0) =>
+                if of == group && matches!(grab, Some(Grab::Tool(_))) && own.is_none_or(|(from, _)| from != group) && (!end || last == 0) =>
             {
                 Place::Into { group, index: last + 1 }
             }
