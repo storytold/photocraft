@@ -1,4 +1,4 @@
-use super::rendering::{refresh_or_fail, refresh_or_fail_in};
+use super::rendering::refresh_or_fail_in;
 use super::source::source_bytes;
 use super::{
     BlendMode, Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Result, Session, SmartObject, Surface, Value, bad, json, layer_param, other,
@@ -42,10 +42,15 @@ pub(crate) fn filter_mask_surface(doc: &mut Document, id: LayerId) -> Result<&mu
 
 /// Re-renders smart object `id` after its filter mask was painted, filled or filtered, so the
 /// stroke shows (where the mask is black the smart filters don't). Part of the same history step.
+#[cfg(test)]
 pub(crate) fn refresh_after_filter_mask_edit(doc: &mut Document, id: LayerId) -> Result<()> {
+    refresh_after_filter_mask_edit_in(doc, id, &crate::jobs::JobCtx::new())
+}
+
+pub(crate) fn refresh_after_filter_mask_edit_in(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
     if let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) {
         refuse_kept_filter(sm, None)?;
-        refresh_or_fail(doc, id)
+        refresh_or_fail_in(doc, id, ctx)
     } else {
         Ok(())
     }

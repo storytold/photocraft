@@ -544,25 +544,23 @@ impl Ex<'_> {
         // Groups ignore lrFX on import, even when a copied style happens to match it.
         let legacy_unchanged =
             !l.is_group() && fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
-        let (lfx2, generated) = match effects_unchanged(l) {
-            _ if legacy_unchanged => (None, false),
-            Some(true) | None if fx.psd_raw.is_some() => (fx.psd_raw.as_ref().map(|r| r.to_vec()), false),
-            _ => ((!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)), true),
+        let lfx2 = match effects_unchanged(l) {
+            _ if legacy_unchanged => None,
+            Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
+            _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
         };
         let has_modern_effects = lfx2.is_some() || multi;
         if has_modern_effects {
             flags.0 |= LAYER_HAS_EFFECTS;
         }
-        // A generated style replaces the legacy block. One beside a modern style written back as
-        // read stays, as Photoshop writes both; `content_blocks` already dropped a stale one (#23841).
-        let drop_legacy = generated && lfx2.is_some();
         if let Some(d) = lfx2 {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        // A cleared legacy-only style has no modern block or raw style to signal the edit.
-        let cleared = !l.is_group() && fx.psd_raw.is_none() && !multi && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
-        let drop_legacy = drop_legacy || cleared;
+        // A cleared legacy style has no modern block or raw style to signal the edit.
+        let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
+        let keep_with_modern = !l.is_group() && (fx.psd_raw.is_some() || multi) && legacy_effects_current(l);
+        let drop_legacy = if has_modern_effects { !keep_with_modern } else { cleared };
         blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
         for block in &mut blocks {
             align_layer_block(block);
