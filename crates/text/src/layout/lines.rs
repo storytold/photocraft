@@ -11,7 +11,7 @@ use super::area::{LineMetrics, line_metrics};
 use super::shaping::Para;
 use super::style::{effective_horizontal_scale, first_ascent, squeeze_punctuation, synthetic_bold};
 use super::vertical::{VGlyph, VMetrics};
-use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RunBrush, Slot, TextLayout, VClass};
+use super::{ClusterInfo, DecorationRect, Flow, GlyphFace, GlyphOrient, LineInfo, PlacedGlyph, RLM, RunBrush, Slot, TextLayout, VClass};
 
 type Line<'a> = parley::Line<'a, RunBrush>;
 type GlyphRun<'a> = parley::GlyphRun<'a, RunBrush>;
@@ -102,6 +102,8 @@ struct LineState {
     /// Horizontal-scale growth and kerning along the line.
     extra: f32,
     owners: Owners,
+    /// Where the list marker's gap ends on the text's side, if it is on this line.
+    content_x: Option<f32>,
 }
 
 /// The slot (character) each of the line's clusters, glyphs and decoration ends belongs to, in
@@ -493,7 +495,8 @@ impl Para<'_> {
         let mut kern_px: Vec<f32> = vec![0.0; slots.len()];
         for j in 0..slots.len().saturating_sub(1) {
             let (a, b) = (&slots[j], &slots[j + 1]);
-            if a.start < self.prefix.len() {
+            // No kerning after the direction mark or the list marker: they aren't the text's.
+            if a.start < self.lead() {
                 continue;
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
@@ -784,7 +787,8 @@ impl Para<'_> {
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
-        let mut state = LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default() };
+        let mut state =
+            LineState { cursors: kern_cursors(line, &slots), seen_runs: Vec::new(), vinfo: Vec::new(), extra: 0.0, owners: Owners::default(), content_x: None };
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 self.emit_run(out, &lc, &mut state, &gr);
@@ -793,6 +797,7 @@ impl Para<'_> {
         if env.vertical {
             state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel);
         }
+        let extra_before = state.extra;
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.justify_avail(f) - (adv + state.extra);
             let at = (c0, g0, d0);
@@ -807,6 +812,7 @@ impl Para<'_> {
             let slack = self.justify_avail(f) - (adv + state.extra);
             state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);
         }
+        self.follow_justified_text(&mut out.glyphs[g0..], &mut out.decorations[d0..], &state.owners, &slots, env.vertical, state.extra - extra_before);
         if env.vertical {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
         }
@@ -820,6 +826,7 @@ impl Para<'_> {
             ascent: f.ascent,
             descent: f.descent,
             paragraph: self.index,
+            empty_caret_x: if self.start == self.content_end { state.content_x } else { None },
         });
     }
 
@@ -843,7 +850,9 @@ impl Para<'_> {
         let run_x0 = lc.dx + gr.offset() + state.extra;
         if !state.seen_runs.contains(&run.index()) {
             state.seen_runs.push(run.index());
-            self.push_clusters(out, lc, run, hs, run_x0, &mut state.owners.clusters);
+            if let Some(x) = self.push_clusters(out, lc, run, hs, run_x0, &mut state.owners.clusters) {
+                state.content_x = Some(x);
+            }
         }
         let first_glyph = state.owners.glyphs.len();
         self.push_glyphs(out, lc, state, gr, face, hs);
@@ -865,14 +874,58 @@ impl Para<'_> {
         state.owners.decorations.extend(std::iter::repeat_n(ends, out.decorations.len() - d));
     }
 
+    /// Moves a right-to-left list marker by `added`, what justification added to the line: the
+    /// marker sits after the text's visual end, which moved that far. Left to right it stays
+    /// before the text, which starts where it did. The ends of the underlines and strikethroughs
+    /// that end or start under the marker move with it; `Stretch` moved the others already.
+    fn follow_justified_text(
+        &self,
+        glyphs: &mut [PlacedGlyph],
+        decorations: &mut [DecorationRect],
+        owners: &Owners,
+        slots: &[KernSlot],
+        vertical: bool,
+        added: f32,
+    ) {
+        if self.lead() == self.prefix.len() || self.prefix != RLM || added <= 0.0 || !added.is_finite() {
+            return;
+        }
+        // The direction mark ends the line beyond the marker: it moves too, so a decoration that
+        // reaches it still ends past the marker.
+        let marker = 0..self.lead();
+        let in_marker = |slot: usize| slots.get(slot).is_some_and(|s| marker.contains(&s.start));
+        for (g, slot) in glyphs.iter_mut().zip(&owners.glyphs) {
+            if slot.is_some_and(in_marker) {
+                g.x += added;
+            }
+        }
+        for (d, &ends) in decorations.iter_mut().zip(&owners.decorations) {
+            let Some((first, last)) = ends else { continue };
+            let (start, end) = if vertical { (&mut d.y0, &mut d.y1) } else { (&mut d.x0, &mut d.x1) };
+            if in_marker(first) {
+                *start += added;
+            }
+            if in_marker(last) {
+                *end += added;
+            }
+        }
+    }
+
     /// The caret clusters of a shaping run, with kerning and horizontal scale in their advances.
-    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32, owners: &mut Vec<usize>) {
+    /// Returns where the list marker's gap ends on the text's side, if it is in this run.
+    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32, owners: &mut Vec<usize>) -> Option<f32> {
+        let mut content_x = None;
         let mut cx = run_x0;
         let base = lc.slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         for (ci, c) in run.visual_clusters().enumerate() {
             let a = c.advance() * hs + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
             let r = c.text_range();
-            if r.end > self.prefix.len() || self.prefix.is_empty() {
+            // The text starts where the marker's gap ends: right of it left to right, left of it
+            // right to left.
+            if r.end == self.lead() && r.end > self.prefix.len() {
+                content_x = Some(if c.is_rtl() { cx } else { cx + a });
+            }
+            if r.end > self.lead() || self.lead() == 0 {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,
@@ -884,6 +937,7 @@ impl Para<'_> {
             }
             cx += a;
         }
+        content_x
     }
 
     /// The glyphs of one run, with the kerning of the clusters before each.

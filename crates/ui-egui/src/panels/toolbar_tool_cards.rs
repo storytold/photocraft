@@ -104,6 +104,7 @@ fn card(tool: Tool) -> Option<(&'static str, &'static str)> {
         Tool::MagicEraser => (tl!("Magic Eraser tool"), tl!("Erases pixels of a similar color with one click.")),
         Tool::Gradient => (tl!("Gradient tool"), tl!("Fills with a blend between colors along a line you drag.")),
         Tool::PaintBucket => (tl!("Paint Bucket tool"), tl!("Fills pixels of a similar color with the foreground color.")),
+        Tool::OutlineFill => (tl!("Outline Fill tool"), tl!("Fills or strokes an outline you draw.")),
         Tool::Blur => (tl!("Blur tool"), tl!("Softens the area you paint over.")),
         Tool::Sharpen => (tl!("Sharpen tool"), tl!("Adds crispness to the area you paint over.")),
         Tool::Smudge => (tl!("Smudge tool"), tl!("Pushes color around like a finger in wet paint.")),

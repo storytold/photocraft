@@ -164,6 +164,8 @@ fn layer_sel(
                 v["adjustment"]["psdKey"] = json!(psd_key);
             }
         }
+        // The filter command and the params it takes, as `layer.setFilterLayer` accepts them.
+        LayerContent::Filter(f) => v["filterLayer"] = json!({"command": f.command, "params": f.params}),
         LayerContent::Smart(sm) => {
             v["smartFilters"] = Value::Array(
                 sm.smart_filters

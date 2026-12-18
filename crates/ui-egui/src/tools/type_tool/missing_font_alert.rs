@@ -7,8 +7,9 @@
 //!   is part of the edit's one history step, named "Edit Type Layer" like the reference application's.
 //! - **Manage** starts no edit and opens Manage Missing Fonts for the whole document.
 //!
-//! Only a click on the canvas asks: the engine commands (`type.edit`, `type.create`, ...), and so automation and
-//! headless runs, never see the question.
+//! Only a click on the canvas asks: the engine commands (`type.edit`, `type.create`, ...) never ask. A scripted
+//! canvas click (`ui.pointer` with the Type tool active) asks like a user's click and waits for an answer through
+//! `ui.dialog.*`.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -78,7 +79,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
     let layer_there = same_document && app.session.active().and_then(|st| text_layer(&st.doc, ask.layer)).is_some();
     match answer.choice {
         PromptChoice::Proceed if layer_there && app.ui.text_edit.is_none() => {
-            // Locked while the question was up: refused as a click on it is, before anything changes.
+            // Locked while the question was up: refused as a click on it is. The text, the fonts and the history stay
+            // unchanged, and the layer is selected, as on a direct click.
             if app.session.active().is_some_and(|st| st.doc.effective_locks(ask.layer).all) {
                 let _ = app.session.select_layer(ask.layer);
                 alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
@@ -86,7 +88,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
                 start_edit_at(app, ctx, ask.layer, ask.at.0, ask.at.1, true);
             }
         }
-        // With nothing missing any more the dialog does not open, as its menu entry does nothing then.
+        // `open` returns `None`, and nothing opens, when no font is missing any more.
         PromptChoice::Alternate if same_document => {
             let _ = crate::dialogs::manage_missing_fonts::open(app);
         }
