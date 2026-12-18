@@ -1,6 +1,6 @@
 # PhotoCraft vs Adobe Photoshop: target-app parity
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-25 · **Change:** minor (Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%) · **Target:** Adobe Photoshop 2026
 
 The authoritative answer to "how close is PhotoCraft to Photoshop, and how much work is left". The
 one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work list is [`gaps.md`](gaps.md);
@@ -606,6 +606,7 @@ See [method, raw measurements and reproduction](five-algorithm-performance.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-12 | minor | Toolbox tools row measured at 68 / 68 (all present, the Art History Brush partial); depth row reads Tools 36 / 9 / 0 with no missing toolbox tool; Beta row names the partial Art History Brush; feature breadth recomputed from the table, ~76% → ~79% (#15348) |
 | 2026-11-10 | minor | Image Processor: current-document and all-open-document sources process in-memory copies, preserving originals and history; folder input remains available; percentages and estimates unchanged |
 | 2026-11-08 | minor | Marked the effort calibration as a historical snapshot and dated table references on current main; numerical estimates unchanged |
 | 2026-11-02 | minor | Automation Batch: Esc Continue/Stop preserves one file plan and error log; a read-only input preview replaces the progress bar; full live tabs remain open, AUTO-219-5 partial (#4579); percentages and estimates unchanged |

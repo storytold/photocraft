@@ -2,7 +2,7 @@
 
 **Stage: alpha** · next: beta, ~30 points (ready for real work ~45% → ~75%, with reliable PSD) and ~1,100–1,800 h away
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-11-08 · **Change:** minor (historical effort calibration dated; estimates unchanged; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; previously: Object Finder retains large enclosed foregrounds (#6548); Russian catalog covers every dynamic label; previously minor: oracle floor 145 of 258 and 953 open issues, as in gaps.md and on GitHub; toolbox count 56 of 68, 12 missing) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-12 · **Change:** minor (missing-tools counts agree with the measured toolbox inventory: tools 68/68, rank 5 estimate 60–100 h → 2–9 h, breadth ~76% → ~79%, #15348; previously: historical effort calibration dated; estimates unchanged; Print: Japanese paper sizes — はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切; previously: Object Finder retains large enclosed foregrounds (#6548); Russian catalog covers every dynamic label; previously minor: oracle floor 145 of 258 and 953 open issues, as in gaps.md and on GitHub; toolbox count 56 of 68, 12 missing) · **Target:** Adobe Photoshop 2026
 
 PhotoCraft's one-page summary of how close it is to Adobe Photoshop 2026 (27.11.0, measured from
 the installed app on 2026-10-10) at version 0.6.0. Detail: [target-app parity](docs/target-app-parity.md)
@@ -148,6 +148,7 @@ Detail and the next releases: [docs/roadmap.md](docs/roadmap.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-12 | minor | Missing-tools counts agree with the measured toolbox inventory (#15348): headline tools 56/68 → 68/68, feature breadth ~76% → ~79%, Upcoming rank 5 reads 0 fully missing with the Art History Brush partial, estimate 60–100 h → 2–9 h |
 | 2026-11-08 | minor | Dated the historical effort calibration and linked it beside estimate tables on current main; numerical estimates unchanged |
 | 2026-10-22 | minor | Print: Japanese paper sizes (はがき, 往復はがき, JIS B5/B4, A6, L判, 2L判, KG判, 六切, 四切) in the Print dialog, `file.print` and the PDF output |
 | 2026-10-17 | minor | Object Finder retains large enclosed foregrounds (#6548) |

@@ -17,7 +17,7 @@ present (100%, measured: the `Tool` enum has 69 variants, the 68 plus a separate
 Art History Brush is partial, TOOL-213-20).
 Free Transform modifiers and Crop are close to Photoshop; the gaps are
 in the long tail of modifiers, in-transform UI, spring-loaded tools, panels and preferences.
-Remaining: 60–110 h for transforms and modifiers (gap G5), 60–100 h for tools (G6), 150–250 h
+Remaining: 60–110 h for transforms and modifiers (gap G5), 2–9 h for tools (G6), 150–250 h
 for panels and workspace (G9).
 
 ## Tools

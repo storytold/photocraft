@@ -79,7 +79,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   Photoshop's `Default Keyboard Shortcuts.kys` plus Remove, Triangle and Curvature Pen, minus
   legacy Rounded Rectangle and Targeted Adjustment.
 - **Impact:** every tool is there by name and shortcut; the Art History Brush still lacks two
-  styles, Mode on the options bar and pen pressure.
+  styles and Mode on the options bar, and its pen pressure (size and opacity) works only on
+  RGB/8 strokes.
 - **Estimate:** 2–9 h (one partial tool, 2–9 h a tool per the calibration; was 60–100 h for 12
   missing tools).
 
