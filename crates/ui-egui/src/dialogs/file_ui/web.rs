@@ -439,9 +439,6 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         if m.get("slices").and_then(Value::as_str) == Some("selected") {
             m.remove("slices");
         }
-        if let Some(view) = app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")) {
-            m.insert("view".into(), view.clone());
-        }
     }
     let presets = web_cmds::PRESETS
         .iter()
@@ -467,6 +464,9 @@ pub fn open_web(app: &mut PhotocraftApp) -> Option<DialogId> {
         .slice_warning(slice_warning(&doc));
     if let Some(t) = doc.timeline.as_ref().filter(|t| t.duration >= 2) {
         dialog = dialog.animation(Animation::new(t.duration as u32, t.fps));
+    }
+    if let Some(view) = app.session.prefs().dialogs.get(PREVIEW_VIEW_PREF).and_then(|saved| saved.get("view")) {
+        let _ = StackDialog::set_json_field(&mut dialog, &ctx, "view", view.clone());
     }
     let id = app.framework.dialogs.open(HostedWebDialog::new(dialog, &ctx));
     app.ui.web_table = WebTable { dialog: Some(id), source: Some(doc.id), shifted: Vec::new() };
