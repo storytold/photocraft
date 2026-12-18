@@ -18,7 +18,9 @@ fn harness(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
     if document {
         session.execute("file.new", serde_json::json!({"width": 64, "height": 48})).unwrap();
     }
-    crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::new(session, crate::Services::default()))
+    let app = PhotocraftApp::new(session, crate::Services::default());
+    crate::canvas::testing::not_a_mac(app.ctx());
+    crate::shortcut_dispatch::tests::app_harness(app)
 }
 
 /// The theme the framework's root takes each frame (`frame_input`) and the panel fill the theme installs.
