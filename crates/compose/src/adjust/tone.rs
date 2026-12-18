@@ -94,6 +94,8 @@ fn tone_luts_qc(adj: &Adjustment, quantum: Option<f32>, curve_levels: bool) -> [
 /// [`levels_float`], sampled on 0..1 and kept in 0..1 for LUT consumers. Float RGB rendering
 /// evaluates the formula directly instead, so samples and results outside that domain survive.
 pub fn tone_luts_depth(adj: &Adjustment, depth: Option<SampleType>) -> [Vec<f32>; 4] {
+    #[cfg(test)]
+    TABLE_BUILDS.with(|count| count.set(count.get() + 1));
     tone_luts_depth_in(adj, depth, true)
 }
 
@@ -631,4 +633,22 @@ pub fn contour_curve_lut(points: &[CurvePoint], corners: &[bool]) -> Vec<f32> {
         start = i;
     }
     if out.is_empty() { curve_lut(points) } else { out }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn prepared_tones_share_one_build_across_regions() {
+    for adj in [Adjustment::identity_levels(), Adjustment::identity_curves()] {
+        let before = TABLE_BUILDS.with(|count| count.get());
+        let apply = super::prepare_apply(&adj, super::Transfer::Srgb, None, ColorMode::Rgb);
+        let mut buf = Buffer { rect: photocraft_geom::Rect::from_xywh(0, 0, 1, 1), px: vec![[0.5; 4]] };
+        for _ in 0..3 {
+            apply(&mut buf);
+        }
+        assert_eq!(TABLE_BUILDS.with(|count| count.get()) - before, 1);
+    }
 }

@@ -358,6 +358,24 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
     buf.px[0]
 }
 
+/// Prepare the shared tone tables for a destructive edit spanning multiple regions.
+pub fn prepare_apply(adj: &Adjustment, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) -> impl Fn(&mut Buffer) + Sync {
+    let tone = match adj {
+        Adjustment::Levels { space: ToneSpace::Rgb, .. } if depth == Some(SampleType::F32) => None,
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            let identity = float_tone_identity(adj, depth);
+            let tables = (identity != [true; 3]).then(|| tone_luts_depth(adj, depth));
+            Some((*space, identity, float_tone_extrapolates(adj, depth, mode), tables))
+        }
+        _ => None,
+    };
+    move |buf| match &tone {
+        Some((space, identity, extrapolate, Some(tables))) => apply_tone(buf, *space, tables, *identity, *extrapolate),
+        Some(_) => {}
+        None => apply_in(adj, buf, transfer, depth, mode),
+    }
+}
+
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
 /// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).

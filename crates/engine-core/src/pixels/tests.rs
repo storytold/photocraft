@@ -11,7 +11,12 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     let mut s = s.clone();
     let r = s.content_bounds();
     if !r.is_empty() {
-        let out = adjusted(&s, r, adj, selection, mode);
+        let sample = s.format().sample;
+        let depth = match (sample, adj) {
+            (SampleType::F32, _) | (SampleType::U16, Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) => Some(sample),
+            _ => None,
+        };
+        let out = adjusted_region(&s, r, adj, selection, mode, &|buf| adjust::apply_in(adj, buf, adjust::Transfer::for_document(mode, sample), depth, mode));
         s.write_region(r, &out);
         photocraft_raster::scratch::give(out);
     }
