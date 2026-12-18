@@ -48,6 +48,11 @@ pub enum Kernel {
     MBevelShade,
     MStroke,
     MBevelTex,
+    // Draw-time specializations of FxPaint and FxMerge, like LayerBatchNormal.
+    /// Solid Normal or Multiply paint without Lab mixing or stroke replacement.
+    FxPaintSolid,
+    /// Normal merge without Lab mixing or text gamma.
+    FxMergeNormal,
 }
 
 impl Kernel {
@@ -68,6 +73,8 @@ impl Kernel {
             Kernel::FxInit => "fs_fxinit",
             Kernel::FxPaint => "fs_fxpaint",
             Kernel::FxMerge => "fs_fxmerge",
+            Kernel::FxPaintSolid => "fs_fxpaint_solid",
+            Kernel::FxMergeNormal => "fs_fxmerge_normal",
             Kernel::FxStroke => "fs_fxstroke",
             Kernel::FxStrokeEnd => "fs_fxstrokeend",
             Kernel::Suffix => "fs_suffix",
@@ -100,7 +107,7 @@ impl Kernel {
     }
 
     /// Every kernel with a pipeline.
-    pub const DRAWN: [Kernel; 25] = [
+    pub const DRAWN: [Kernel; 27] = [
         Kernel::Content,
         Kernel::Mask,
         Kernel::Blend,
@@ -126,6 +133,8 @@ impl Kernel {
         Kernel::MBevelShade,
         Kernel::MStroke,
         Kernel::MBevelTex,
+        Kernel::FxPaintSolid,
+        Kernel::FxMergeNormal,
     ];
 }
 
@@ -229,6 +238,26 @@ pub struct MaskUse<'a> {
 }
 
 impl<'a> Pass<'a> {
+    /// Pick the shader for an unbatched draw. Keep the general kernels in the plan so
+    /// caching and slot tracking see the same passes. FXC and WARP otherwise compile
+    /// every blend mode even for a plain layer with a single drop shadow.
+    pub(crate) fn draw_kernel(&self) -> Kernel {
+        use super::{F_LAB, F_REPLACE, F_TEXT_GAMMA};
+        match self.kernel {
+            Kernel::FxPaint => {
+                // fx_pass_kernel stores the paint kind in p2.z. Only solid paint uses op.color.
+                let solid = self.params[2][2] == 0.0;
+                if solid && matches!(self.mode, BlendMode::Normal | BlendMode::Multiply) && self.flags & (F_LAB | F_REPLACE) == 0 {
+                    Kernel::FxPaintSolid
+                } else {
+                    self.kernel
+                }
+            }
+            Kernel::FxMerge if self.mode == BlendMode::Normal && self.flags & (F_LAB | F_TEXT_GAMMA) == 0 => Kernel::FxMergeNormal,
+            other => other,
+        }
+    }
+
     pub(crate) fn new(kernel: Kernel, dst: Slot) -> Self {
         Pass {
             kernel,

@@ -480,7 +480,7 @@ impl Compositor {
                     }
                     (kernel, last.dst)
                 }
-                _ => (p.kernel, p.dst),
+                _ => (p.draw_kernel(), p.dst),
             };
             let clear = p.kernel == Kernel::Clear;
             let pipeline = if clear { None } else { Some(self.kit.pipelines.get(device, kernel, self.acc_format)?) };
