@@ -657,11 +657,16 @@ fn surface_blur_handles_i32_edge_windows_and_clipped_scratch_budget() {
     let edge = Rect::new(i32::MAX - 2, 0, i32::MAX, 2);
     let img = Image { rect: edge, ch: 4, data: vec![0.5, 0.25, 0.75, 1.0, 0.2, 0.4, 0.6, 1.0, 0.1, 0.3, 0.5, 1.0, 0.8, 0.6, 0.4, 1.0] };
     let ctx = Ctx { bounds: edge, mode: ColorMode::Rgb, alpha: true };
-    let plan = surface_histogram::Plan::new(8.0, 25.0);
-    assert!(plan.histogram(&img, edge, &ctx).is_none());
-    let direct = plan.filter(&img, edge, &ctx);
-    assert_eq!(direct.len(), img.data.len());
-    assert!(direct.iter().all(|v| v.is_finite()));
+    // Covers both small and ranked-threshold radii: declined checked halos bypass `surface_ranked`
+    // and match the checked `i64` direct fallback directly.
+    for radius in [8.0, 12.0] {
+        let plan = surface_histogram::Plan::new(radius, 25.0);
+        assert!(plan.histogram(&img, edge, &ctx).is_none());
+        let expected = surface_direct(&img, edge, &ctx, radius as i32, 25.0 / 255.0 * 2.5);
+        let actual = plan.filter(&img, edge, &ctx);
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
     let p = crate::FilterParams::SurfaceBlur { radius: 5.0, threshold: 15.0 };
     let tiny = crate::working_bytes(&p, Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1024, 1024), 4);
     let full = crate::working_bytes(&p, Rect::new(0, 0, 256, 256), Rect::new(0, 0, 1024, 1024), 4);

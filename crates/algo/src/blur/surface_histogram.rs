@@ -100,6 +100,9 @@ impl Plan {
     }
 
     pub(crate) fn filter(&self, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+        if self.exact_window(out).is_none() {
+            return super::surface_direct(src, out, ctx, self.r, self.t);
+        }
         if self.use_histogram()
             && let Some(data) = self.histogram(src, out, ctx)
         {
