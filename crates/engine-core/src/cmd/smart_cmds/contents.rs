@@ -548,6 +548,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let source = &smart(&st.doc, id)?.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    let opened_hash = bytes_hash(&bytes);
     let mut child = decode_source(&name, &bytes)?;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
@@ -556,6 +557,17 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let index = s.add_document(child, None);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
+    let entry = s.smart_source_scales.entry((parent, contents_id)).or_default();
+    let initial_scale = match entry.get(&opened_hash).copied() {
+        Some((scale, _)) => scale,
+        None => {
+            entry.insert(opened_hash, (crate::doc_state::IDENTITY_SCALE_MATRIX, opened_size));
+            crate::doc_state::IDENTITY_SCALE_MATRIX
+        }
+    };
+    if let Some(child_st) = s.docs.get_mut(index) {
+        child_st.set_initial_resample_scale(initial_scale);
+    }
     s.smart_links.retain(|l| l.child != child_id);
     s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
     Ok(json!({"document": index, "parentLayer": id.0}))
@@ -585,18 +597,16 @@ fn bytes_hash(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-/// Converts opened child pixel units into the parent instance's current source frame units.
-/// For a PSD placed layer whose stored size differs from its decoded pixel size, this carries the
-/// stored-to-pixel ratio before `detach_psd`; every other source is already in pixel units.
-fn child_unit_scale(sm: &SmartObject, opened_size: photocraft_geom::Size) -> [f64; 2] {
-    let Some([x0, y0, x1, y1]) = placed_frame(sm) else {
-        return [1.0, 1.0];
-    };
-    let (bw, bh) = (f64::from(opened_size.width), f64::from(opened_size.height));
+/// Converts `ref_size` pixel units into `frame` source-box units. For a known source this is
+/// `[1, 1]` except on a PSD placed layer whose stored size differs from its decoded pixel size;
+/// for an unknown source (e.g. parent Undo across Replace Contents or an external link) it maps
+/// the opened child's pixel size onto the current parent frame.
+fn frame_unit_scale(frame: [f64; 4], ref_size: photocraft_geom::Size) -> [f64; 2] {
+    let (bw, bh) = (f64::from(ref_size.width), f64::from(ref_size.height));
     if bw <= 0.0 || bh <= 0.0 {
         return [1.0, 1.0];
     }
-    let (ux, uy) = ((x1 - x0) / bw, (y1 - y0) / bh);
+    let (ux, uy) = ((frame[2] - frame[0]) / bw, (frame[3] - frame[1]) / bh);
     if ux.is_finite() && uy.is_finite() && ux > 0.0 && uy > 0.0 { [ux, uy] } else { [1.0, 1.0] }
 }
 
@@ -629,9 +639,11 @@ fn child_fit_map(old: [f64; 4], new: [f64; 4], unit_scale: [f64; 2], resample: [
 pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
-    let child_scale = st.resample_scale;
-    let saved_scales = st.saved_resample_scales.clone();
+    let child_matrix = st.resample_scale;
+    let child_scale = crate::doc_state::DocState::axis_scale(child_matrix);
+    let child_open_scale = crate::doc_state::DocState::axis_scale(st.initial_resample_scale);
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
+    let provenance = s.smart_source_scales.get(&(link.parent, link.contents_id)).cloned();
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
     let saved_hash = bytes_hash(&bytes);
@@ -649,14 +661,18 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             warnings.extend(unreadable_warp_note(doc, id)?);
             let cur = smart(doc, id)?;
             let old = parent_frame(doc, cur, link.opened_size);
-            let unit_scale = child_unit_scale(cur, link.opened_size);
-            let base_scale = match &cur.source {
-                SmartSource::Embedded { bytes, .. } => saved_scales.iter().find(|(h, _)| *h == bytes_hash(bytes)).map_or([1.0, 1.0], |(_, sc)| *sc),
-                SmartSource::Linked { .. } => [1.0, 1.0],
+            let source_hash = match &cur.source {
+                SmartSource::Embedded { bytes, .. } => Some(bytes_hash(bytes)),
+                SmartSource::Linked { path } => photocraft_io::linked::find_linked_file(&doc.metadata, path).map(|f| bytes_hash(&f.bytes)),
+            };
+            let base = source_hash.and_then(|hash| provenance.as_ref().and_then(|map| map.get(&hash).copied()));
+            let (base_scale, ref_size) = match base {
+                Some((m, size)) => (crate::doc_state::DocState::axis_scale(m), size),
+                None => (child_open_scale, link.opened_size),
             };
             let resample = [child_scale[0] / base_scale[0], child_scale[1] / base_scale[1]];
             let sm = smart_mut(doc, id)?;
-            if let Some(m) = old.and_then(|frame| child_fit_map(frame, new, unit_scale, resample))
+            if let Some(m) = old.and_then(|frame| child_fit_map(frame, new, frame_unit_scale(frame, ref_size), resample))
                 && !already_fitted(&m)
                 && m.inverse().is_some()
             {
@@ -679,11 +695,8 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let warnings = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
-        match st.saved_resample_scales.iter_mut().find(|(h, _)| *h == saved_hash) {
-            Some(entry) => entry.1 = child_scale,
-            None => st.saved_resample_scales.push((saved_hash, child_scale)),
-        }
     }
+    s.smart_source_scales.entry((link.parent, link.contents_id)).or_default().insert(saved_hash, (child_matrix, child.size));
     Ok(Some(warnings))
 }
 
@@ -694,6 +707,7 @@ pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
     s.smart_links.retain(|l| l.child != id && l.parent != id);
+    s.smart_source_scales.retain(|(parent, _), _| *parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
     if s.docs.get(index).is_some_and(|st| st.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)))) {

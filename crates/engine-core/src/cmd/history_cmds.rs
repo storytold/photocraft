@@ -30,7 +30,7 @@ pub struct Snapshot {
     pub name: String,
     pub doc: Arc<Document>,
     pub layers: LayerTarget,
-    pub(crate) resample_scale: [f64; 2],
+    pub(crate) resample_scale: [f64; 4],
 }
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {

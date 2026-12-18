@@ -175,6 +175,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
     *st.doc_mut() = d;
     crate::restore_target(st, layers);
+    st.restore_resample_scale();
     st.revision += 1;
     st.record_unknown_damage();
     st.last_damage = damage;

@@ -1,5 +1,8 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
+/// Identity 2×2 linear canvas transform in [`photocraft_geom::Affine::m`]'s `[a, b, c, d]` layout.
+pub(crate) const IDENTITY_SCALE_MATRIX: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
+
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
 
@@ -68,15 +71,19 @@ pub struct DocState {
     /// The history state the latest [`crate::Session::edit`] started from (the current one when it
     /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
     pub(crate) edit_from: Option<u64>,
-    /// Cumulative per-axis resample scale applied to this document's canvas since it opened
-    /// (`[1.0, 1.0]` until Image Size or a resampling Crop runs). Used by Edit Contents saves so
-    /// resampling keeps the parent frame while Canvas Size, Crop and Trim keep pixel scale.
-    pub(crate) resample_scale: [f64; 2],
-    /// History-state-keyed resample scale, restored on Undo, Redo, rollback and History jumps.
-    pub(crate) state_resample_scale: Vec<(u64, [f64; 2])>,
-    /// Resample scale recorded at each Edit Contents commit, keyed by the saved bytes hash so
-    /// repeated saves and parent Undo stay consistent.
-    pub(crate) saved_resample_scales: Vec<(u64, [f64; 2])>,
+    /// Cumulative 2×2 linear canvas transform applied to this document since it opened
+    /// (`[1, 0, 0, 1]` until Image Size, a resampling Crop/Perspective Crop, or a rotation/flip
+    /// runs), in [`photocraft_geom::Affine::m`]'s `[a, b, c, d]` layout. Retaining the full 2×2
+    /// linear part preserves anisotropic scale across cancelling rotations; Edit Contents saves
+    /// extract per-axis resample scale from its row norms so resampling keeps the parent frame
+    /// while Canvas Size, Crop and Trim keep pixel scale.
+    pub(crate) resample_scale: [f64; 4],
+    /// Initial [`Self::resample_scale`] when this document opened (`IDENTITY_SCALE_MATRIX` for
+    /// ordinary documents, or the restored source-scale baseline for a reopened Edit Contents
+    /// child). Fallback for history states recorded before any resample change.
+    pub(crate) initial_resample_scale: [f64; 4],
+    /// History-state-keyed resample transform, restored on Undo, Redo, rollback and History jumps.
+    pub(crate) state_resample_scale: Vec<(u64, [f64; 4])>,
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on, which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
@@ -258,7 +265,7 @@ impl DocState {
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
-        let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target, resample_scale: [1.0, 1.0] };
+        let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target, resample_scale: IDENTITY_SCALE_MATRIX };
         // A document whose active symmetry path came with it mirrors across it from the start (#17376).
         let symmetry = symmetry_cmds::active_in(&doc);
         Self {
@@ -281,9 +288,9 @@ impl DocState {
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
             edit_from: None,
-            resample_scale: [1.0, 1.0],
+            resample_scale: IDENTITY_SCALE_MATRIX,
+            initial_resample_scale: IDENTITY_SCALE_MATRIX,
             state_resample_scale: Vec::new(),
-            saved_resample_scales: Vec::new(),
             isolated_layers: Vec::new(),
             symmetry,
             last_symmetry: None,
@@ -341,22 +348,47 @@ impl DocState {
         &mut self.inputs.doc
     }
 
-    /// Updates [`Self::resample_scale`] through a canvas geometry map: pure translations, flips and
-    /// rotations preserve pixel density (swapping axes on a 90° turn), while resampling scales it.
+    /// Per-axis resample scale extracted from a 2×2 linear canvas transform's row norms.
+    pub(crate) fn axis_scale(m: [f64; 4]) -> [f64; 2] {
+        [m[0].hypot(m[2]), m[1].hypot(m[3])]
+    }
+
+    /// Sets the opening resample transform baseline for a reopened Edit Contents child document,
+    /// updating its initial snapshot and current state before any edits occur.
+    pub(crate) fn set_initial_resample_scale(&mut self, scale: [f64; 4]) {
+        self.initial_resample_scale = scale;
+        self.resample_scale = scale;
+        for snap in &mut self.snapshots {
+            snap.resample_scale = scale;
+        }
+        self.state_resample_scale.clear();
+    }
+
+    /// The resample transform recorded for history state `id`, or [`Self::initial_resample_scale`]
+    /// if that state predates any resample change.
+    pub(crate) fn resample_scale_for(&self, id: u64) -> [f64; 4] {
+        self.state_resample_scale.iter().find(|(kept, _)| *kept == id).map_or(self.initial_resample_scale, |(_, scale)| *scale)
+    }
+
+    /// Updates [`Self::resample_scale`] through a canvas geometry map by composing the 2×2 linear
+    /// part (`a * current` in [`photocraft_geom::Affine::mul`] convention): pure translations leave
+    /// it unchanged, flips and rotations preserve pixel density and compose invertibly, and
+    /// resampling scales it.
     pub(crate) fn apply_canvas_scale(&mut self, a: &photocraft_geom::Affine) {
-        let [sx, sy] = self.resample_scale;
-        let nx = (a.m[0] * sx).hypot(a.m[2] * sy);
-        let ny = (a.m[1] * sx).hypot(a.m[3] * sy);
-        if nx.is_finite() && ny.is_finite() && nx > 0.0 && ny > 0.0 {
-            self.resample_scale = [nx, ny];
+        let [s0, s1, s2, s3] = self.resample_scale;
+        let [a0, a1, a2, a3, ..] = a.m;
+        let next = [a0 * s0 + a2 * s1, a1 * s0 + a3 * s1, a0 * s2 + a2 * s3, a1 * s2 + a3 * s3];
+        let [nx, ny] = Self::axis_scale(next);
+        if next.iter().all(|v| v.is_finite()) && nx.is_finite() && ny.is_finite() && nx > 0.0 && ny > 0.0 {
+            self.resample_scale = next;
         }
     }
 
     /// Records `before` on state `from` and the current [`Self::resample_scale`] on the current
     /// history state, pruning states no longer kept by history.
-    pub(crate) fn record_resample_scale(&mut self, from: Option<u64>, before: [f64; 2]) {
+    pub(crate) fn record_resample_scale(&mut self, from: Option<u64>, before: [f64; 4]) {
         let after = self.resample_scale;
-        if self.state_resample_scale.is_empty() && before == [1.0, 1.0] && after == [1.0, 1.0] {
+        if self.state_resample_scale.is_empty() && before == self.initial_resample_scale && after == self.initial_resample_scale {
             return;
         }
         let held: std::collections::HashSet<u64> = self.history.kept_ids().collect();
@@ -371,14 +403,15 @@ impl DocState {
         }
     }
 
-    /// Restores [`Self::resample_scale`] for the current history state after Undo, Redo, rollback
-    /// or a History panel jump.
+    /// Restores [`Self::resample_scale`] for the current history state after Undo, Redo, rollback,
+    /// deleting the current state, or a History panel jump.
     pub(crate) fn restore_resample_scale(&mut self) {
         if self.state_resample_scale.is_empty() {
+            self.resample_scale = self.initial_resample_scale;
             return;
         }
         let Some(current) = self.history.row_id(self.history.past_len()) else { return };
-        self.resample_scale = self.state_resample_scale.iter().find(|(id, _)| *id == current).map_or([1.0, 1.0], |(_, scale)| *scale);
+        self.resample_scale = self.resample_scale_for(current);
     }
     /// The active layer, if any.
     pub fn active_layer(&self) -> Option<LayerId> {

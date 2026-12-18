@@ -474,7 +474,7 @@ pub(crate) fn state_made(st: &mut DocState, from: Option<u64>, before: Option<Pa
 pub(crate) struct SavedHistory {
     pub(crate) history: photocraft_ops::History,
     state_symmetry: Vec<StateSymmetry>,
-    state_resample_scale: Vec<(u64, [f64; 2])>,
+    state_resample_scale: Vec<(u64, [f64; 4])>,
 }
 
 impl SavedHistory {

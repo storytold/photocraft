@@ -212,6 +212,10 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// Resample transform and decoded pixel size recorded per embedded source hash for one
+/// `(parent_doc, smart_contents_id)` pair.
+pub(crate) type SmartSourceScaleMap = std::collections::HashMap<u64, ([f64; 4], photocraft_geom::Size)>;
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -292,6 +296,10 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    /// Resample transform and decoded pixel size recorded per embedded source hash for each
+    /// `(parent_doc, smart_contents_id)` so closing and reopening Edit Contents preserves the
+    /// scale baseline across parent Undo and repeated saves. Dropped when the parent closes.
+    pub(crate) smart_source_scales: std::collections::HashMap<(photocraft_doc::DocId, photocraft_doc::SmartContentsId), SmartSourceScaleMap>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from

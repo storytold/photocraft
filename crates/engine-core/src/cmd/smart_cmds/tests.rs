@@ -1323,6 +1323,241 @@ fn resample_and_canvas_change_with_undo_in_edit_contents() {
 }
 
 #[test]
+fn action_brush_source_snapshot_keeps_intermediate_scale_on_edit_contents_save() {
+    for clear_at_end in [false, true] {
+        let mut s = sized_session(100, 100);
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.2, 0.5, 0.8, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let id = convert(&mut s);
+        let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+        s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+        s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+        crate::action_history::begin_document_history(&mut s, "ResizeAction");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let source_row = s.active().unwrap().history.past_len();
+        s.execute("history.setSource", json!({"state": source_row})).unwrap();
+        s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+        if clear_at_end {
+            s.execute("history.clear", json!({})).unwrap();
+        }
+        crate::action_history::finish_document_history(&mut s);
+
+        let snap_id = s.active().unwrap().snapshots().last().unwrap().id;
+        assert!(snap_id > 0, "action consolidation must preserve the intermediate source as a snapshot");
+        s.execute("history.selectSnapshot", json!({"snapshot": snap_id})).unwrap();
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        let after = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+        assert_eq!(after, before, "clear_at_end={clear_at_end}: pre-resize source snapshot must not carry the final 2x scale");
+    }
+}
+
+#[test]
+fn deleting_current_history_state_restores_resample_scale_for_edit_contents() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.3, 0.6, 0.2, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    let current = s.active().unwrap().history.past_len();
+    s.execute("history.deleteState", json!({"state": current})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 40, "height": 40})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), before, "deleted resample state must not leak into Canvas Size save");
+    assert_eq!(sm.transform, Affine::translate(30.0, 30.0));
+}
+
+#[test]
+fn reopened_edit_contents_preserves_scale_after_parent_undo() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.8, 0.4, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let bounds = |s: &Session| smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+    let before = bounds(&s);
+
+    // Resample 20x20 -> 40x40, save, then close and reopen Edit Contents.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let tr_200 = smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform;
+    assert_eq!(bounds(&s), before);
+    s.execute("file.close", json!({})).unwrap();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let child = s.active_index().unwrap();
+    // Undo the parent update, then save the reopened 40x40 child: parent frame must stay 20x20.
+    s.set_active(0);
+    assert!(s.undo());
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "reopened child must remember its 2x scale after parent Undo");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, tr_200);
+
+    // Saving again stays idempotent, and a Canvas Size on the reopened child preserves the 0.5 pixel scale.
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before);
+    s.execute("image.canvasSize", json!({"width": 80, "height": 80})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "Canvas Size on reopened 2x child must keep the artwork's parent size");
+
+    // PSD lnk2 + SoLd smart object: resize 20x20 -> 40x40, save, close/reopen, Undo parent back to
+    // PSD Linked, and save again must keep the 20x20 frame rather than shrinking by 2x.
+    let mut psd_src = sized_session(100, 100);
+    psd_src
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.2, 0.7, 0.5, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    convert(&mut psd_src);
+    let exported = photocraft_io::export(&psd_src.active().unwrap().doc, "psd", &photocraft_io::ExportOptions::default()).unwrap();
+    let imported = photocraft_io::import("reopened.psd", &exported.bytes).unwrap().document;
+    let mut s = crate::session();
+    s.add_document(imported, None);
+    let psd_id = s.documents()[0].doc.walk().into_iter().find_map(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)).then_some(l.id)).unwrap();
+    assert!(matches!(smart(&s.documents()[0].doc, psd_id).unwrap().source, SmartSource::Linked { .. }));
+    assert!(smart(&s.documents()[0].doc, psd_id).unwrap().psd_raw.is_some());
+    let psd_before = smart(&s.documents()[0].doc, psd_id).unwrap().cache.as_ref().unwrap().content_bounds();
+    s.execute("layer.smartObjects.editContents", json!({"layer": psd_id.0})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(smart(&s.documents()[0].doc, psd_id).unwrap().cache.as_ref().unwrap().content_bounds(), psd_before);
+    s.execute("file.close", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": psd_id.0})).unwrap();
+    let psd_child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    assert!(matches!(smart(&s.documents()[0].doc, psd_id).unwrap().source, SmartSource::Linked { .. }));
+    s.set_active(psd_child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(
+        smart(&s.documents()[0].doc, psd_id).unwrap().cache.as_ref().unwrap().content_bounds(),
+        psd_before,
+        "saving reopened 2x child after Undo back to PSD lnk2 source must preserve the 20x20 frame"
+    );
+
+    // Replace Contents (20x20 -> 40x40), Edit Contents on the 40x40 replacement, Undo parent
+    // Replace Contents back to the 20x20 original (missing hash), and save must preserve the 20x20 frame.
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.5, 0.2, 0.8, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let repl_id = convert(&mut s);
+    let repl_before = smart(&s.documents()[0].doc, LayerId(repl_id)).unwrap().cache.as_ref().unwrap().content_bounds();
+    let replacement = Document::with_background(
+        "replacement",
+        Size::new(40, 40),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(0.1, 0.8, 0.4, 1.0),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("replacement-40x40.png");
+    std::fs::write(&png_path, photocraft_io::export(&replacement, "png", &Default::default()).unwrap().bytes).unwrap();
+    s.execute("layer.smartObjects.replaceContents", json!({"layer": repl_id, "path": png_path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": repl_id})).unwrap();
+    let repl_child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    s.set_active(repl_child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(
+        smart(&s.documents()[0].doc, LayerId(repl_id)).unwrap().cache.as_ref().unwrap().content_bounds(),
+        repl_before,
+        "saving after parent Undo across Replace Contents must preserve the 20x20 parent frame"
+    );
+}
+
+#[test]
+fn perspective_crop_in_edit_contents_tracks_resampling_only_when_resampling() {
+    // Resampling Perspective Crop (20x20 quad -> 40x40 output) keeps the 20x20 parent frame.
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.2, 0.3, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let bounds = |s: &Session| smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+    let before = bounds(&s);
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.perspectiveCrop", json!({"corners": [[0, 0], [20, 0], [20, 20], [0, 20]], "width": 40, "height": 40})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "resampling Perspective Crop must keep the parent frame size");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(bounds(&s), before, "undoing Perspective Crop must restore 1:1 scale");
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, Affine::translate(40.0, 40.0));
+
+    // Non-resampling Perspective Crop (20x16 sub-rect, auto output size) keeps 1:1 pixel scale and centres.
+    let mut s = sized_session(120, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 35, 80, 65), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.perspectiveCrop", json!({"corners": [[10, 5], [30, 5], [30, 21], [10, 21]]})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), Rect::new(50, 42, 70, 58));
+    assert_eq!(sm.transform, Affine::translate(50.0, 42.0));
+}
+
+#[test]
+fn cancelling_rotations_after_anisotropic_image_size_keep_scale() {
+    let mut s = sized_session(120, 120);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(50, 50, 70, 70), &[0.6, 0.2, 0.7, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    // Non-uniform Image Size produces [2, 1] scale; save fits parent to [0.5, 1.0].
+    s.execute("image.imageSize", json!({"width": 40, "height": 20})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
+    let linear_after_resize = &smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform.m[..4];
+    assert!((linear_after_resize[0] - 0.5).abs() < 1e-9 && (linear_after_resize[3] - 1.0).abs() < 1e-9, "got {linear_after_resize:?}");
+
+    // Rotating +45° then -45° cancels; saving again must keep [0.5, 1.0] scale without stretching.
+    s.execute("image.rotation.arbitrary", json!({"angle": 45, "direction": "cw"})).unwrap();
+    s.execute("image.rotation.arbitrary", json!({"angle": 45, "direction": "ccw"})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let linear_after_turns = &smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform.m[..4];
+    assert!(
+        (linear_after_turns[0] - 0.5).abs() < 1e-9
+            && linear_after_turns[1].abs() < 1e-9
+            && linear_after_turns[2].abs() < 1e-9
+            && (linear_after_turns[3] - 1.0).abs() < 1e-9,
+        "cancelling rotations must not stretch the parent placement: {linear_after_turns:?}"
+    );
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);

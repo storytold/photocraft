@@ -188,7 +188,7 @@ pub struct Checkpoint {
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
-    resample_scale: [f64; 2],
+    resample_scale: [f64; 4],
 }
 
 impl Checkpoint {
