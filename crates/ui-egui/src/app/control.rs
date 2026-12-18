@@ -184,7 +184,9 @@ fn refused_during_stroke(app: &PhotocraftApp, req: &ControlRequest) -> Option<St
     if !app.canvas_tools.person_stroking() || READS.contains(&req.method.as_str()) {
         return None;
     }
-    let command = req.params.get("command").and_then(serde_json::Value::as_str);
+    // `engine.execute` names its command by `command` or, failing that, by `id` (`execute_command`).
+    let named = |key: &str| req.params.get(key).and_then(serde_json::Value::as_str);
+    let command = named("command").or_else(|| named("id"));
     let is_query = |id: &str| !id.starts_with(UI_COMMAND_PREFIX) && id.rsplit('.').next().is_some_and(|verb| QUERY_VERBS.contains(&verb));
     if req.method == "engine.execute" && command.is_some_and(is_query) {
         return None;

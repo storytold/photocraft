@@ -204,6 +204,10 @@ fn reads_answer_during_a_held_stroke_and_an_injected_stroke_is_not_gated() {
     }
     let reply = send(&mut h, &tx, "engine.execute", json!({"command": "document.inspect", "params": {}}));
     assert_eq!(reply.try_recv().unwrap()["ok"], json!(true), "an engine query answers");
+    let reply = send(&mut h, &tx, "engine.execute", json!({"id": "document.inspect", "params": {}}));
+    assert_eq!(reply.try_recv().unwrap()["ok"], json!(true), "an engine query named by its `id` alias answers too");
+    let reply = send(&mut h, &tx, "engine.execute", json!({"id": "select.all", "params": {}}));
+    assert!(refused(&reply).contains("select.all"), "a command named by `id` that changes the document is still refused");
     assert!(crate::canvas::paint_tool::stroking(h.state()).is_some(), "and the stroke is still held");
     finish(&mut h, a, b);
     // An agent's own stroke, its press and its release in separate calls: a command between them runs.
