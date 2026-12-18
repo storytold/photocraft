@@ -298,12 +298,16 @@ pub enum Txt2Error {
     /// A text style's fill-colour dictionary is too large to copy into each style run; writing the
     /// runs without it would lose the requested colour.
     FillColourDropped,
+    /// Paragraph runs could not be refitted within the copy budget without discarding preserved
+    /// paragraph data (such as list styles or unmodeled keys).
+    ParagraphRunsNotRefitted,
 }
 
 impl std::fmt::Display for Txt2Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::FillColourDropped => f.write_str("a text style's fill colour is too large to rewrite, so its style cannot be restyled"),
+            Self::ParagraphRunsNotRefitted => f.write_str("paragraph runs are too large or malformed to refit without discarding preserved paragraph data"),
         }
     }
 }
@@ -379,40 +383,90 @@ fn fresh_txt2_para_runs(layer: &TextLayer, dpi: f32, para_sheet_ref: Option<i64>
         .collect()
 }
 
-/// Synchronizes a `Txt2` object's `/5 /0` paragraph runs with `layer`: fresh objects replace any
-/// template paragraph runs (avoiding inherited list/bullet styles or alignment) and drop template
-/// glyph alternates (`/9`), while edited existing objects update modeled paragraph properties in
-/// place (#23731).
-fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, is_fresh: bool, is_edited: bool, para_sheet_ref: Option<i64>) {
+/// Groups consecutive `(ParagraphStyle, UTF-16 length)` spans that share both their
+/// [`ParagraphStyle`] and the source file run index covering their starting UTF-16 offset in
+/// `file_runs` (whose run lengths live under `len_key`). Uniform merged runs stay merged instead
+/// of exploding into one cloned run per paragraph while distinct file runs keep their own
+/// unmodeled keys.
+fn group_para_spans(spans: Vec<(ParagraphStyle, i64)>, file_runs: &[E], len_key: &str) -> Vec<(ParagraphStyle, i64)> {
+    if file_runs.is_empty() {
+        return spans;
+    }
+    let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get(len_key)).and_then(E::as_i64).unwrap_or(0).max(0);
+    let (mut fi, mut left) = (0usize, run_len(0));
+    let mut grouped: Vec<(ParagraphStyle, usize, i64)> = Vec::new();
+    for (style, len) in spans {
+        while left == 0 && fi + 1 < file_runs.len() {
+            fi += 1;
+            left = run_len(fi);
+        }
+        let src = fi;
+        match grouped.last_mut() {
+            Some((last_style, last_src, last_len)) if *last_src == src && *last_style == style => {
+                if let Some(sum) = last_len.checked_add(len) {
+                    *last_len = sum;
+                } else {
+                    grouped.push((style, src, len));
+                }
+            }
+            _ => grouped.push((style, src, len)),
+        }
+        let mut advance = len.max(0);
+        while advance > 0 {
+            if left == 0 {
+                if fi + 1 < file_runs.len() {
+                    fi += 1;
+                    left = run_len(fi);
+                } else {
+                    break;
+                }
+            }
+            let take = advance.min(left);
+            advance -= take;
+            left -= take;
+        }
+    }
+    grouped.into_iter().map(|(style, _, len)| (style, len)).collect()
+}
+
+/// Synchronizes a `Txt2` object's `/5 /0` paragraph runs with `layer`: fresh objects (and
+/// numbered fallback placeholders built when an uneditable legacy `ParagraphRun` cannot carry a
+/// paragraph edit) replace any template paragraph runs (avoiding inherited list/bullet styles or
+/// alignment) and drop template glyph alternates (`/9`), while edited existing objects update
+/// modeled paragraph properties in place (#23731).
+fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, is_fresh: bool, is_edited: bool, para_sheet_ref: Option<i64>) -> Result<(), Txt2Error> {
     if is_fresh {
         model.set("5", E::Dict(vec![("0".into(), E::Array(fresh_txt2_para_runs(layer, dpi, para_sheet_ref)))]));
         if let E::Dict(entries) = model {
             entries.retain(|(k, _)| k != "9");
         }
     } else if is_edited {
-        update_txt2_para_runs(model, layer, dpi, para_sheet_ref);
+        update_txt2_para_runs(model, layer, dpi)?;
     }
+    Ok(())
 }
 
 /// Updates the modeled paragraph properties in an edited `Txt2` object's `/5 /0` runs while
-/// keeping that object's own unmodeled keys. Refits `/5 /0` when the file merged multiple
-/// paragraphs into one run so per-paragraph edits reach every paragraph.
-fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, para_sheet_ref: Option<i64>) {
+/// keeping that object's own unmodeled keys. Consecutive paragraphs sharing `(ParagraphStyle,
+/// source_file_run_index)` stay merged so uniform merged runs do not exceed the refit budget; if
+/// refitting still fails, returns [`Txt2Error::ParagraphRunsNotRefitted`] rather than overwriting
+/// existing paragraph data with clean defaults.
+fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32) -> Result<(), Txt2Error> {
     let spans = txt2_paragraph_spans(layer);
-    let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
-    if runs.len() != spans.len() || runs.iter().zip(&spans).any(|(r, &(_, len))| r.get("1").and_then(E::as_i64) != Some(len)) {
-        let lens: Vec<usize> = spans.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
-        if lens.len() == spans.len()
-            && let Some(refitted) = refit_para_runs(runs, &lens, "1")
-        {
-            *runs = refitted;
-        } else {
-            *runs = fresh_txt2_para_runs(layer, dpi, para_sheet_ref);
-            return;
+    let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return Ok(()) };
+    let grouped = group_para_spans(spans, runs, "1");
+    if runs.len() != grouped.len() || runs.iter().zip(&grouped).any(|(r, &(_, len))| !matches!(r, E::Dict(_)) || r.get("1").and_then(E::as_i64) != Some(len)) {
+        let lens: Vec<usize> = grouped.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
+        if lens.len() != grouped.len() {
+            return Err(Txt2Error::ParagraphRunsNotRefitted);
         }
+        let Some(refitted) = refit_para_runs(runs, &lens, "1") else {
+            return Err(Txt2Error::ParagraphRunsNotRefitted);
+        };
+        *runs = refitted;
     }
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    for (run, (p, _)) in runs.iter_mut().zip(spans) {
+    for (run, (p, _)) in runs.iter_mut().zip(grouped) {
         if !matches!(run.get("0"), Some(E::Dict(_))) {
             run.set("0", E::dict());
         }
@@ -434,6 +488,7 @@ fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, para_sheet_
         props.set("7", real(p.auto_leading));
         props.set("9", E::Bool(p.hyphenate));
     }
+    Ok(())
 }
 
 /// Resolves paragraph property `key` on `sheet`, falling back through its `parent_key` chain in
@@ -572,29 +627,45 @@ fn td_para_matches(layer: &TextLayer, entry: &E, para_sheets: &[E], dpi: f32) ->
 }
 
 /// `entry` (an object at `/DocumentObjects /TextObjects`) with its `Model /ParagraphRun` runs
-/// updated from `layer`'s paragraph styles while keeping each run's unmodeled keys. `None` when
-/// the runs cannot be refitted or lack a `RunData /ParagraphSheet` dictionary.
-fn td_restyled_para(entry: &E, layer: &TextLayer, dpi: f32) -> Option<E> {
-    let file_runs = entry.path(&["Model", "ParagraphRun", "RunArray"])?.as_array()?;
-    let spans = txt2_paragraph_spans(layer);
-    let mut out = if file_runs.len() == spans.len() && file_runs.iter().zip(&spans).all(|(r, &(_, len))| r.get("Length").and_then(E::as_i64) == Some(len)) {
+/// updated from `layer`'s paragraph styles while keeping each run's unmodeled keys. `Ok(None)`
+/// when the entry lacks an editable `RunData /ParagraphSheet` dictionary; returns
+/// [`Txt2Error::ParagraphRunsNotRefitted`] when refitting editable runs exceeds the copy budget.
+fn td_restyled_para(entry: &E, layer: &TextLayer, dpi: f32) -> Result<Option<E>, Txt2Error> {
+    let Some(file_runs) = entry.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array) else {
+        return Ok(None);
+    };
+    if file_runs.is_empty() {
+        return Ok(None);
+    }
+    let grouped = group_para_spans(txt2_paragraph_spans(layer), file_runs, "Length");
+    let mut out = if file_runs.len() == grouped.len() && file_runs.iter().zip(&grouped).all(|(r, &(_, len))| r.get("Length").and_then(E::as_i64) == Some(len)) {
         file_runs.to_vec()
     } else {
-        let lens: Vec<usize> = spans.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
-        if lens.len() != spans.len() {
-            return None;
+        let lens: Vec<usize> = grouped.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
+        if lens.len() != grouped.len() {
+            return Err(Txt2Error::ParagraphRunsNotRefitted);
         }
-        refit_para_runs(file_runs, &lens, "Length")?
+        match refit_para_runs(file_runs, &lens, "Length") {
+            Some(refitted) => refitted,
+            None => {
+                let all_editable = file_runs.iter().all(|run| {
+                    run.path(&["RunData", "ParagraphSheet"]).is_some_and(|s| matches!(s, E::Dict(_)) && matches!(s.get("Features"), None | Some(E::Dict(_))))
+                });
+                return if all_editable { Err(Txt2Error::ParagraphRunsNotRefitted) } else { Ok(None) };
+            }
+        }
     };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    for (run, (p, _)) in out.iter_mut().zip(spans) {
-        let sheet = run.get_mut("RunData")?.get_mut("ParagraphSheet").filter(|s| matches!(s, E::Dict(_)))?;
+    for (run, (p, _)) in out.iter_mut().zip(grouped) {
+        let Some(sheet) = run.get_mut("RunData").and_then(|d| d.get_mut("ParagraphSheet")).filter(|s| matches!(s, E::Dict(_))) else {
+            return Ok(None);
+        };
         match sheet.get("Features") {
             Some(E::Dict(_)) => {}
             None => sheet.set("Features", E::dict()),
-            Some(_) => return None,
+            Some(_) => return Ok(None),
         }
-        let features = sheet.get_mut("Features")?;
+        let Some(features) = sheet.get_mut("Features") else { return Ok(None) };
         features.set("Justification", E::Int(paragraph_justification(p.align)));
         features.set("FirstLineIndent", real(p.first_line_indent_pt * k));
         features.set("StartIndent", real(p.start_indent_pt * k));
@@ -605,8 +676,11 @@ fn td_restyled_para(entry: &E, layer: &TextLayer, dpi: f32) -> Option<E> {
         features.set("AutoHyphenate", E::Bool(p.hyphenate));
     }
     let mut entry = entry.clone();
-    entry.get_mut("Model")?.get_mut("ParagraphRun")?.set("RunArray", E::Array(out));
-    Some(entry)
+    let Some(para_run) = entry.get_mut("Model").and_then(|m| m.get_mut("ParagraphRun")) else {
+        return Ok(None);
+    };
+    para_run.set("RunArray", E::Array(out));
+    Ok(Some(entry))
 }
 
 /// Whether the style runs of a `Txt2` text model (`/6 /0`) agree with `layer`'s character runs
@@ -1016,10 +1090,19 @@ fn td_runs_cover_optical(layer: &TextLayer, file_runs: &[E]) -> bool {
 
 /// The older Photoshop's entry `at` (#6971) refitted in place to the engine text `text` and to
 /// `layer`'s character and paragraph styles, when it no longer says them. Returns whether the
-/// entry changed, and whether it now says everything about the layer (#23443): a mismatch it can't
-/// take, or a `Txt2`-only setting it can't give back, needs the numbered objects.
-fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, fonts: &mut Vec<E>, para_sheets: &[E], dpi: f32) -> (bool, bool) {
-    let (mut changed, mut matches) = (false, true);
+/// entry changed, whether it now says everything about the layer (#23443), and whether a
+/// paragraph-style edit could not be written into the entry (so any numbered fallback needs `/5`
+/// paragraph runs).
+fn td_refit_entry(
+    entries: &mut [E],
+    at: usize,
+    layer: &TextLayer,
+    text: &str,
+    fonts: &mut Vec<E>,
+    para_sheets: &[E],
+    dpi: f32,
+) -> Result<(bool, bool, bool), Txt2Error> {
+    let (mut changed, mut matches, mut para_failed) = (false, true, false);
     // The entry's own text is the check, so a file a previous save left with a stale copy beside
     // a current `/1 /1` object is repaired here too.
     let stale = entries.get(at).is_some_and(|entry| entry.path(&["Model", "Text"]).and_then(E::as_str) != Some(text));
@@ -1052,18 +1135,21 @@ fn td_refit_entry(entries: &mut [E], at: usize, layer: &TextLayer, text: &str, f
     if let Some(entry) = entries.get_mut(at)
         && !td_para_matches(layer, entry, para_sheets, dpi)
     {
-        match td_restyled_para(entry, layer, dpi) {
+        match td_restyled_para(entry, layer, dpi)? {
             Some(restyled) => {
                 *entry = restyled;
                 changed = true;
             }
-            None => matches = false,
+            None => {
+                matches = false;
+                para_failed = true;
+            }
         }
     }
     if let Some(entry) = entries.get(at) {
         matches &= td_reopens_txt2_only(layer, entry);
     }
-    (changed, matches)
+    Ok((changed, matches, para_failed))
 }
 
 /// A `/53` SimplePaint dictionary (`<< /99 /SimplePaint /0 << >> >>`) for a fresh style run.
@@ -1120,7 +1206,7 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
 /// in the document's points, as EngineData does). An error when a restyle would lose a style's
-/// fill colour ([`Txt2Error`]); nothing is written then.
+/// fill colour or preserved paragraph data ([`Txt2Error`]); nothing is written then.
 pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
     let prev = previous.and_then(parse_txt2);
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
@@ -1181,10 +1267,12 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let at = *index as usize;
         all_in_td &= td.as_ref().is_some_and(|entries| entries.get(at).is_some());
         // The older Photoshop's copy of this object (#6971), refitted like the numbered one below.
+        let mut td_para_failed = false;
         if let Some(entries) = td.as_mut() {
-            let (changed, matches) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, td_para_sheets, dpi);
+            let (changed, matches, para_failed) = td_refit_entry(entries, at, layer, &text, &mut td_fonts, td_para_sheets, dpi)?;
             td_changed |= changed;
             td_all_match &= matches;
+            td_para_failed = para_failed;
         }
         // A stub an earlier save wrote beside Photoshop's objects counts as no object at all, so
         // it is replaced like a missing one (below) and re-saving such a file repairs it, whether
@@ -1252,7 +1340,11 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             items.retain(|(k, _)| k != "21");
         }
         let mut model = object.get("0").cloned().filter(|m| matches!(m, E::Dict(_))).unwrap_or_else(E::dict);
-        sync_txt2_para_runs(&mut model, layer, dpi, is_fresh, is_edited, para_sheet_ref);
+        // When an uneditable legacy `ParagraphRun` could not take a paragraph edit and no numbered
+        // object or template exists, populate `/5` on the numbered fallback so the edit is not
+        // dropped, while keeping ordinary bare stubs free of native `/5` scaffolding (#10308).
+        let placeholder_para = td_para_failed && !reuse && !is_fresh && model.get("5").is_none();
+        sync_txt2_para_runs(&mut model, layer, dpi, is_fresh || placeholder_para, is_edited, para_sheet_ref)?;
         // A new or edited object takes the layer's own style: Photoshop reads the character style
         // from these runs, so the template's (or the old text's) would show, and come back on
         // reopen. They are built on one of the object's own runs, every key Photoshop wrote kept;

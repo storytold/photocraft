@@ -128,11 +128,12 @@ pub(super) fn new_object(template: &E, at: usize, text: &str) -> Option<E> {
     Some(object)
 }
 
-/// Whether `object` is the bare `<< /0 << /0 text /6 runs >> >>` object [`build_txt2`] writes
-/// when it has nothing to take a shape from: no view, no paragraph runs.
+/// Whether `object` is a bare `<< /0 << /0 text /6 runs >> >>` (or `<< /0 << /0 text /5 para
+/// /6 runs >> >>`) placeholder [`build_txt2`] writes when it has nothing to take a shape from:
+/// no view (`/1`), only model text/paragraph/style runs.
 pub(super) fn is_stub(object: &E) -> bool {
     let only = |v: &E, keys: &[&str]| matches!(v, E::Dict(items) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
-    only(object, &["0"]) && object.get("0").is_some_and(|m| only(m, &["0", "6"]))
+    only(object, &["0"]) && object.get("0").is_some_and(|m| only(m, &["0", "5", "6"]))
 }
 
 /// Gives the block `outer` a frame (`/0 /8 /0`) for each of its `count` text objects: Photoshop
