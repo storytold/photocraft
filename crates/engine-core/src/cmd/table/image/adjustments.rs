@@ -120,10 +120,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     p
                 };
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
-                let adj = match eyedropped {
+                let mut adj = match eyedropped {
                     Some(adj) => adj,
                     None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
                 };
+                if let photocraft_doc::Adjustment::PhotoFilter { preserve_luminosity, .. } = &mut adj
+                    && p.get("preserveLuminosity").is_none_or(Value::is_null)
+                    && let Some(last) = s.edit_state.photo_filter_preserve_luminosity
+                {
+                    *preserve_luminosity = last;
+                }
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
                 Ok(crate::adjust_params::with_warnings(result, warnings))

@@ -163,6 +163,8 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
+    pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
     pub custom_shapes: Vec<CustomShape>,
     /// Find and Replace Text position and the query it belongs to.
