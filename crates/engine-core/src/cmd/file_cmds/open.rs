@@ -725,6 +725,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         if deselect {
             doc.selection = None;
         }
+        // A linked file's stamp as placed, so a save keeps it (#18180).
+        crate::link_watch::record_read(doc, id);
         Ok(())
     })?;
     Ok(json!({

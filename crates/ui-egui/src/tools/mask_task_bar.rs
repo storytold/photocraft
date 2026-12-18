@@ -90,8 +90,13 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         return None;
     }
     let mask = layer.mask.as_ref()?;
-    let view = photocraft_engine::mask_view_cmds::current(st).filter(|v| !v.filter && v.layer == *id).map(|v| v.mode);
+    let view = view_of(st, *id);
     Some(Target { doc: st.doc.id.0, layer: *id, enabled: mask.enabled, density: mask.density, feather: mask.feather, view })
+}
+
+/// How `layer`'s pixel mask is shown now: `None` on the layers (no mask view, or another mask's).
+pub(crate) fn view_of(st: &photocraft_engine::DocState, layer: LayerId) -> Option<MaskViewMode> {
+    photocraft_engine::mask_view_cmds::current(st).filter(|v| !v.filter && v.layer == layer).map(|v| v.mode)
 }
 
 /// Whether the bar can show now; `ui.inspect` asks so a bar hidden before the next draw is not reported.
@@ -100,7 +105,7 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 }
 
 /// The mask view menu's value for `view`: `view.layerMask`'s mode.
-fn view_mode(view: Option<MaskViewMode>) -> &'static str {
+pub(crate) fn view_mode(view: Option<MaskViewMode>) -> &'static str {
     match view {
         None => "off",
         Some(MaskViewMode::Gray) => "gray",
@@ -218,35 +223,39 @@ fn mask_properties(ui: &mut egui::Ui, t: &Target, open: &mut bool, run: &mut Run
     if clicked(&button) {
         *open = !*open;
     }
-    let (doc, layer) = (t.doc, t.layer.0);
     let _ = Popover::new(tl!("Mask properties"), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
-        // Feather's track is curved like the Properties panel's, so a few pixels can be dragged to (#6545).
-        let rows = [
-            ("density", tl!("Density"), f64::from(t.density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
-            ("feather", tl!("Feather"), f64::from(t.feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
-        ];
-        for (field, label, value, max, reset, unit, scale) in rows {
-            // A value typed for one mask and not yet committed is dropped when the bar moves to another.
-            let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max)
-                .scale(scale)
-                .unit_kind(unit)
-                .edit_target(("mask-task-bar", doc, layer))
-                .show(ui);
-            for event in &out.events {
-                // A cancel lands on the value from before the drag, written into the same undo step.
-                let Some(value) = event.landed() else { continue };
-                let mut params = json!({"layer": layer, "document": doc});
-                if let Some(gesture) = event.id() {
-                    params["coalesce"] = json!(format!("mask-task-bar:{doc}:{layer}:{field}:{}", gesture.0));
-                }
-                // A typed value past the range lands at its end (Feather 5000 is 1000 px), as in the reference.
-                params[field] = json!(value.clamp(0.0, max));
-                run.edits.push(params);
-            }
-        }
+        run.edits.extend(density_feather(ui, "mask-task-bar", t.doc, t.layer, t.density, t.feather));
         Divider::horizontal().show(ui);
         Button::command(CommandRef::new("select.selectAndMask")).show(ui);
     });
+}
+
+/// The mask's Density (%) and Feather (px) sliders, keyed by `salt` (the bar's name): the `layer.layerMask.edit`
+/// params of each value landed in this pass. The Remove Background bar's Settings show them too (#19674).
+pub(crate) fn density_feather(ui: &mut egui::Ui, salt: &'static str, doc: u64, layer: LayerId, density: f32, feather: f32) -> Vec<Value> {
+    let layer = layer.0;
+    let mut edits = Vec::new();
+    // Feather's track is curved like the Properties panel's, so a few pixels can be dragged to (#6545).
+    let rows = [
+        ("density", tl!("Density"), f64::from(density) * 100.0, 100.0, 100.0, UnitKind::Percent, SliderScale::Linear),
+        ("feather", tl!("Feather"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+    ];
+    for (field, label, value, max, reset, unit, scale) in rows {
+        // A value typed for one mask and not yet committed is dropped when the bar moves to another.
+        let out = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).edit_target((salt, doc, layer)).show(ui);
+        for event in &out.events {
+            // A cancel lands on the value from before the drag, written into the same undo step.
+            let Some(value) = event.landed() else { continue };
+            let mut params = json!({"layer": layer, "document": doc});
+            if let Some(gesture) = event.id() {
+                params["coalesce"] = json!(format!("{salt}:{doc}:{layer}:{field}:{}", gesture.0));
+            }
+            // A typed value past the range lands at its end (Feather 5000 is 1000 px), as in the reference.
+            params[field] = json!(value.clamp(0.0, max));
+            edits.push(params);
+        }
+    }
+    edits
 }
 
 /// Runs what the bar asked for on the target mask.

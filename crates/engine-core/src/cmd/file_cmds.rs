@@ -64,8 +64,8 @@ pub(crate) use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
-    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, portable_device_name, same_destination, same_file,
-    saves_in_place, template_name, untitled_name,
+    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
+    portable_device_name, same_destination, same_file, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -226,13 +226,17 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
     let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
+        let guides = &mut doc.guides;
+        let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
         for x in [x0, (x0 + x1) / 2.0, x1] {
-            push_unique(&mut doc.guides.vertical, x);
+            push_unique(&mut guides.vertical, x);
         }
         for y in [y0, (y0 + y1) / 2.0, y1] {
-            push_unique(&mut doc.guides.horizontal, y);
+            push_unique(&mut guides.horizontal, y);
         }
+        crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
         Ok(())
     })?;
     Ok(json!({"bounds": [x0, y0, x1, y1]}))
@@ -485,7 +489,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Guide Layout…",
             &["View"],
             None,
-            r##"{"columns":n=0,"width":len?,"gutter":len=0,"rows":n=0,"height":len?,"rowGutter":len=gutter,"margin":len|[top,left,bottom,right]=0,"centerColumns":bool=false,"clearExisting":bool=false,"target":"document|selectedArtboards"="document"} (len: pixels, or text with px, in, cm, mm, pt, pc or % as typed in Photoshop, e.g. "1 cm"; % is of the target's width for columns, gutters and left/right margins, its height for rows and top/bottom margins)"##,
+            r##"{"columns":n=0,"width":len?,"gutter":len=0,"rows":n=0,"height":len?,"rowGutter":len=gutter,"margin":len|[top,left,bottom,right]=0,"centerColumns":bool=false,"clearExisting":bool=false,"target":"document|selectedArtboards"="document","color":str?} (color: guide name or "#rrggbb"; defaults to the current guide color. len: pixels, or text with px, in, cm, mm, pt, pc or % as typed in Photoshop, e.g. "1 cm"; % is of the target's width for columns, gutters and left/right margins, its height for rows and top/bottom margins)"##,
             has_doc,
             new_guide_layout
         ),

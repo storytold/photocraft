@@ -5,8 +5,9 @@
 //! "Scripts" are PhotoCraft action scripts: JSON (`[[id, params], …]`, `{"steps": …}` or a
 //! droplet) or a plain-text list with one `command.id {json params}` per line (`#` comments).
 //! Droplets are JSON files (`.pcdroplet`) holding an action plus batch options; `photocraft-cli
-//! droplet <file> <inputs…>` runs one, and on Unix a `.command` shim makes it
-//! double-clickable / drop-target-able from the shell. On Windows a `.lnk` shortcut to the CLI
+//! droplet <file> <inputs…>` runs one, and on macOS a `.command` shim makes it
+//! double-clickable / drop-target-able from the shell. On Linux a `.desktop` entry beside the
+//! droplet takes file manager drops (#25039). On Windows a `.lnk` shortcut to the CLI
 //! beside the droplet takes File Explorer drops and runs them through the CLI (#13718).
 //!
 //! Script events (Start Application, New / Open / Save / Close Document, Print, Export) are
@@ -459,7 +460,14 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = json!({"path": path, "shim": null, "steps": steps.len()});
     if shim {
         match write_shim(&path) {
-            Ok(shim_path) => out["shim"] = json!(shim_path),
+            Ok((shim_path, warning)) => {
+                out["shim"] = json!(shim_path);
+                // Written, but for a CLI that was not found (#25039): the launcher works only once one
+                // is installed, and the answer says so.
+                if let Some(warning) = warning {
+                    out["shimWarning"] = json!(warning);
+                }
+            }
             Err(e) if asked.is_none() => {
                 // The droplet itself is saved; a launcher nobody asked for by name that could not
                 // be written (no photocraft-cli.exe found on Windows) is reported, not failed on.
@@ -478,14 +486,20 @@ fn canonical_droplet(droplet: &str) -> String {
     std::fs::canonicalize(droplet).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| droplet.to_string())
 }
 
-/// The launcher that belongs to a canonicalised droplet path: the `.command` script next to it.
-/// `create_droplet` writes it (`write_shim`); a run needs the same name to keep its error log off it.
+/// The launcher that belongs to a canonicalised droplet path, next to it: the `.command` script on
+/// macOS, the `.desktop` entry on other Unix systems (#25039). `create_droplet` writes it
+/// (`write_shim`); a run needs the same name to keep its error log off it.
 #[cfg(not(windows))]
 fn launcher_for(canonical_droplet: &str) -> String {
-    format!("{}.command", canonical_droplet.trim_end_matches(".pcdroplet").trim_end_matches(".json"))
+    format!("{}.{LAUNCHER_SUFFIX}", canonical_droplet.trim_end_matches(".pcdroplet").trim_end_matches(".json"))
 }
 
-/// The launcher name `create_droplet` gives the droplet at `droplet`: the `.command` script on Unix.
+/// The suffix of [`launcher_for`]'s name.
+#[cfg(not(windows))]
+const LAUNCHER_SUFFIX: &str = if cfg!(target_os = "macos") { "command" } else { "desktop" };
+
+/// The launcher name `create_droplet` gives the droplet at `droplet`: the `.command` script on
+/// macOS, the `.desktop` entry on other Unix systems.
 #[cfg(not(windows))]
 fn droplet_launcher(droplet: &str) -> String {
     launcher_for(&canonical_droplet(droplet))
@@ -507,18 +521,31 @@ fn launcher_expected(options: &Value) -> bool {
     options.get("shim").and_then(Value::as_bool).unwrap_or(cfg!(unix) || cfg!(windows))
 }
 
-/// The launcher of a droplet that is about to run, when the droplet's record says it has one AND the
-/// file at the launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
+/// The launchers of a droplet that is about to run, when the droplet's record says it has one AND the
+/// file at a launcher name really is a launcher (see [`is_a_launcher`]). A droplet that was told not
 /// to generate a launcher keeps the `.command` name free for the log its Errors row chose, and a
 /// droplet whose launcher was deleted can log there too: the protection is for the launcher, not for
 /// whatever file happens to carry the name - once a run has logged there, the next run of the same
 /// droplet has to update that log rather than read it as a launcher (#15869 review, third round).
-fn launcher_of_droplet(droplet: &str, options: &Value) -> Option<String> {
+/// On Linux this also covers the `.command` script that builds before #25039 wrote there, so a droplet
+/// made by one of them keeps that launcher too.
+fn launchers_of_droplet(droplet: &str, options: &Value) -> Vec<String> {
     if !launcher_expected(options) {
-        return None;
+        return Vec::new();
     }
-    let launcher = droplet_launcher(droplet);
-    is_a_launcher(&launcher).then_some(launcher)
+    std::iter::once(droplet_launcher(droplet)).chain(legacy_launcher(droplet)).filter(|name| is_a_launcher(name)).collect()
+}
+
+/// The `.command` script that builds before #25039 wrote beside a Linux droplet.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn legacy_launcher(droplet: &str) -> Option<String> {
+    Some(format!("{}.command", canonical_droplet(droplet).trim_end_matches(".pcdroplet").trim_end_matches(".json")))
+}
+
+/// Elsewhere the launcher kept its name.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn legacy_launcher(_: &str) -> Option<String> {
+    None
 }
 
 /// The first 20 bytes of every Shell Link (`.lnk`): its header size, then LinkCLSID
@@ -551,8 +578,8 @@ fn is_a_launcher(path: &str) -> bool {
 }
 
 /// A tiny shell script next to the droplet: drop files on it (or pass them) to run the droplet.
-#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
-fn write_shim(droplet: &str) -> Result<String> {
+#[cfg(target_os = "macos")]
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
     let abs = canonical_droplet(droplet);
     let shim = launcher_for(&abs);
     // Single quotes keep shell expansions inert; embedded quotes need to end the
@@ -581,7 +608,128 @@ exec "$cli" droplet {quoted_abs} "$@"
         // local account read and execute it.
         let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
     }
+    Ok((shim, None))
+}
+
+/// Linux (and other Unix desktops) launcher for the droplet (#25039): a desktop entry
+/// `<name>.desktop` beside it. File managers start an application entry with the files dropped on it
+/// in place of its `%F`, which a plain shell script never received. The entry calls the CLI that
+/// [`unix_cli`] finds when the droplet is written; with none found it calls `photocraft-cli` from
+/// PATH and the answer warns that the launcher needs one installed. Executable, so file managers
+/// that ask before starting an entry from an ordinary folder can treat it as a trusted launcher.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
+    let var = |key: &str| std::env::var_os(key);
+    let exe = std::env::current_exe().ok();
+    let (cli, warning) = match unix_cli(&var, exe.as_deref().and_then(std::path::Path::parent)) {
+        Some(cli) => (cli, None),
+        None => (
+            UnixCli { argv: vec!["photocraft-cli".into()], forward_files: false },
+            Some("the drop launcher was written, but photocraft-cli was not found beside this program or on PATH; the launcher works once photocraft-cli is on PATH, or set PHOTOCRAFT_CLI to its path and create the droplet again".to_string()),
+        ),
+    };
+    let shim = write_desktop_launcher(droplet, &cli)?;
+    Ok((shim, warning))
+}
+
+/// The command line a Linux droplet launcher starts: `argv`, then `droplet <droplet>` and the dropped
+/// files. `forward_files` puts the files between `@@` marks, so `flatpak run --file-forwarding`
+/// hands the dropped files into the sandbox.
+#[cfg(all(unix, not(target_os = "macos")))]
+struct UnixCli {
+    argv: Vec<String>,
+    forward_files: bool,
+}
+
+/// The CLI a Linux droplet launcher starts, the first that exists of: `PHOTOCRAFT_CLI`; inside a
+/// Flatpak, this app's own `photocraft-cli` through `flatpak run` (a path inside the sandbox means
+/// nothing to the file manager); the running AppImage, whose `--cli` starts the CLI it carries (the
+/// program's own folder is a mount that ends with the app); `photocraft-cli` beside the running
+/// program `beside` (the deb and rpm packages and the release archive have both); then PATH. The
+/// nightly archive carries only the app, so it finds none of these. A candidate counts only when it is
+/// an executable file, and it is kept as an absolute path: the file manager starts the entry from a
+/// folder of its own, where a relative PATH entry names another file or none (#25039 review).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unix_cli(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, beside: Option<&std::path::Path>) -> Option<UnixCli> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    const EXE: &str = "photocraft-cli";
+    let set = |key: &str| var(key).filter(|value| !value.is_empty());
+    let file = |path: PathBuf| {
+        let runs = std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+        runs.then(|| std::path::absolute(&path).ok()).flatten().map(|abs| abs.to_string_lossy().into_owned())
+    };
+    let plain = |path: String| UnixCli { argv: vec![path], forward_files: false };
+    if let Some(cli) = set("PHOTOCRAFT_CLI").map(PathBuf::from).and_then(file) {
+        return Some(plain(cli));
+    }
+    if let Some(id) = set("FLATPAK_ID") {
+        let mut argv: Vec<String> = ["flatpak", "run", "--command=photocraft-cli", "--file-forwarding"].map(String::from).into();
+        argv.push(id.to_string_lossy().into_owned());
+        return Some(UnixCli { argv, forward_files: true });
+    }
+    if let Some(image) = set("APPIMAGE").map(PathBuf::from).and_then(file) {
+        return Some(UnixCli { argv: vec![image, "--cli".into()], forward_files: false });
+    }
+    let path = set("PATH");
+    let mut candidates: Vec<PathBuf> = beside.map(|dir| dir.join(EXE)).into_iter().collect();
+    candidates.extend(path.iter().flat_map(std::env::split_paths).map(|dir| dir.join(EXE)));
+    candidates.into_iter().find_map(file).map(plain)
+}
+
+/// Writes the desktop entry of [`write_shim`] for `cli` and answers its path. The marker line comes
+/// first, before the group (a comment is allowed there), so a run knows the file as a launcher.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_desktop_launcher(droplet: &str, cli: &UnixCli) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let abs = canonical_droplet(droplet);
+    let shim = launcher_for(&abs);
+    let name = stem(&abs);
+    let mut exec: Vec<String> = cli.argv.iter().map(|arg| exec_arg(arg)).collect();
+    exec.push("droplet".into());
+    exec.push(exec_arg(&abs));
+    if cli.forward_files {
+        exec.extend(["@@".into(), "%F".into(), "@@".into()]);
+    } else {
+        exec.push("%F".into());
+    }
+    let body = format!(
+        "{SHIM_MARKER}\n[Desktop Entry]\nType=Application\nName={}\nIcon=ai.storyteller.photocraft\nExec={}\nTerminal=false\n",
+        desktop_value(&name),
+        exec.join(" ")
+    );
+    crate::file_cmds::write_file(&shim, body.as_bytes())?;
+    // Only the user who created it has to start it; 0o755 would also let every other local account
+    // read and execute it.
+    let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700));
     Ok(shim)
+}
+
+/// One argument of a desktop entry's `Exec` key, by the Desktop Entry specification: in double
+/// quotes, with `"`, `` ` ``, `$` and `\` escaped by a backslash and `%` doubled, then written as a
+/// string value (see [`desktop_value`]). The file manager hands the program the argument unchanged.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn exec_arg(arg: &str) -> String {
+    let mut quoted = String::from('"');
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    desktop_value(&quoted)
+}
+
+/// A desktop entry string value: a backslash doubled and the line breaks and tab escaped, so the
+/// value stays on its one line.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn desktop_value(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
 }
 
 /// Windows launcher for the droplet (#13718): a shortcut `<droplet file name>.lnk` beside it that
@@ -594,13 +742,13 @@ exec "$cli" droplet {quoted_abs} "$@"
 /// finds when the droplet is written; with none found no shortcut is written and the answer says
 /// so.
 #[cfg(windows)]
-fn write_shim(droplet: &str) -> Result<String> {
+fn write_shim(droplet: &str) -> Result<(String, Option<String>)> {
     let var = |key: &str| std::env::var_os(key);
     let exe = std::env::current_exe().ok();
     let cli = windows_cli(&var, exe.as_deref().and_then(std::path::Path::parent)).ok_or_else(|| {
         EngineError::Other("photocraft-cli.exe was not found beside this program, in the install folders or on PATH; set PHOTOCRAFT_CLI to its path".into())
     })?;
-    write_windows_shortcut(droplet, &cli)
+    write_windows_shortcut(droplet, &cli).map(|link| (link, None))
 }
 
 /// Writes the shortcut of [`write_shim`] for the CLI at `cli` and answers its path.
@@ -686,7 +834,7 @@ fn shell_link(target: &str, args: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 #[cfg(target_arch = "wasm32")]
-fn write_shim(_: &str) -> Result<String> {
+fn write_shim(_: &str) -> Result<(String, Option<String>)> {
     Err(EngineError::Other("no file system on the web".into()))
 }
 
@@ -839,13 +987,13 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
 /// The `.command` launcher saved next to the droplet is protected too: it is no image, no result and
 /// not the definition, so a log aimed at it wrote UTF-16 log bytes over the shell script and the next
 /// launch had no script to run (#15869 review). Whether the droplet has one comes from its own record
-/// and the file's own first lines, see [`launcher_of_droplet`].
+/// and the file's own first lines, see [`launchers_of_droplet`].
 fn write_droplet_log(result: &mut Value, log: &str, inputs: &[String], outputs: &[String], droplet: &str, options: &Value) {
     let none = Vec::new();
     let entries = crate::file_cmds::error_log_entries(result.get("errors").and_then(Value::as_array).unwrap_or(&none));
     let bytes = crate::file_cmds::encode_droplet_error_log(entries.iter().map(|(file, error)| (file.as_str(), error.as_str())));
-    let launcher = launcher_of_droplet(droplet, options);
-    let mut protected = inputs.iter().chain(outputs).map(String::as_str).chain(launcher.as_deref()).chain(std::iter::once(droplet));
+    let launchers = launchers_of_droplet(droplet, options);
+    let mut protected = inputs.iter().chain(outputs).chain(&launchers).map(String::as_str).chain(std::iter::once(droplet));
     if protected.any(|file| crate::file_cmds::same_destination(log, file)) {
         result["errorLogError"] = json!(crate::file_cmds::ERROR_LOG_CONFLICT);
     } else if let Err(error) = write_file(log, &bytes) {
@@ -1228,7 +1376,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.createDroplet",
             "Create Droplet…",
             &["File", "Automate"],
-            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (Unix writes <name>.command, Windows a <droplet file name>.lnk shortcut, both calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
+            r##"{"path":str (.pcdroplet),"steps":[[id,params]…]?,"action":name|index|[steps]? (used only when steps is absent; named actions exclude disabled steps),"set":str? (with a named action: that set's action of the name),"name":str?,"destination":"none|folder|saveAndClose"? (#13711, stored with the droplet; an omitted destination stores no key and the droplet runs as folder, as before),"output":folder? (stored only with a folder destination),"format":"same|png|jpg|…"?,"quality":0..12?,"overrideOpen":bool?,"includeSubfolders":bool?,"suppressOpenOptions":bool?,"suppressWarnings":bool? (the Play options, saved in the droplet and used by each run),"overrideSaveAs":bool? (the form's Override Action "Save As" Commands tick, stored; a run does not act on it yet),"errors":"stop|log"? (saved with the droplet as Batch's stopOnError and errorLog: stop ends a run at the first failing file, log goes on and writes the file),"errorLog":path? (with errors "log": the log the run writes; blank or absent writes none),"shim":bool=true on Unix and Windows (macOS writes <name>.command, Linux a <name>.desktop entry that takes dropped files, Windows a <droplet file name>.lnk shortcut, all calling `photocraft-cli droplet`; a none droplet gets no shim - its headless run is refused; a choice that was given is saved with the droplet, so a later run knows to keep its errorLog off that launcher)} → {path, shim, shimWarning?} (shimWarning: a launcher not asked for by "shim" could not be written, e.g. no photocraft-cli.exe found, or a Linux launcher was written but found no photocraft-cli to call; the actions its Play Action and Conditional steps call are saved in the droplet)"##,
             native,
             create_droplet
         ),
@@ -1273,6 +1421,9 @@ mod droplet_destination_tests;
 #[cfg(test)]
 #[path = "droplet_errors_tests.rs"]
 mod droplet_errors_tests;
+#[cfg(test)]
+#[path = "droplet_linux_launcher_tests.rs"]
+mod droplet_linux_launcher_tests;
 #[cfg(test)]
 #[path = "droplet_play_options_tests.rs"]
 mod droplet_play_options_tests;

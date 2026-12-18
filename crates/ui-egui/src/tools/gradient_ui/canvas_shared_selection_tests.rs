@@ -132,9 +132,10 @@ fn selecting_a_canvas_stop_selects_it_in_properties() {
     let document = document(&app);
     set_shared_selection(app.ctx(), document, layer, None, &current_stops(&app, layer), revision(&app));
 
-    // End/start handles outrank the colour stops at the same points, so select via a middle stop on the line.
-    let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    // End/start handles outrank the colour stops at the same points, so select via a middle stop, added by a click
+    // beside the line (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(selected(&app, layer), Some(StopRef::Color(1)), "the canvas selects the new middle stop");
 
     let h = props(app);
@@ -165,8 +166,9 @@ fn adding_a_stop_on_the_canvas_keeps_both_on_the_new_stop() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
 
-    let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    // A click beside the line adds a stop (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
 
     let stops = app.run(cmds::GET, json!({})).unwrap();
     assert_eq!(stops["stops"].as_array().unwrap().len(), 3, "a stop was added");
@@ -183,7 +185,9 @@ fn moving_a_selected_stop_keeps_the_shared_selection() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
     let original = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, original, Modifiers::NONE);
+    // A click beside the line adds the stop (#17497); the drag below starts on it, on the line.
+    let beside = crate::gradient_ui::testing::above(&mut app, original, 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(selected(&app, layer), Some(StopRef::Color(1)));
     for _ in 0..60 {
         frame(&mut app);
@@ -205,8 +209,10 @@ fn deleting_a_selected_canvas_stop_clears_both_surfaces_and_undo_stays_clear() {
     let layer = fill_layer(&app);
     let before = past(&app);
 
+    // A click beside the line adds the stop (#17497); a click on the stop, on the line, selects it again.
     let on_line = [20.0 + 160.0 / 3.0, 60.0];
-    click(&mut app, on_line, Modifiers::NONE);
+    let beside = crate::gradient_ui::testing::above(&mut app, on_line, 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(selected(&app, layer), Some(StopRef::Color(1)));
 
     for _ in 0..60 {
@@ -235,7 +241,9 @@ fn deleting_a_selected_canvas_stop_clears_both_surfaces_and_undo_stays_clear() {
 #[test]
 fn deleting_a_selected_properties_stop_clears_both_surfaces_and_undo_stays_clear() {
     let mut app = make_fill_app();
-    click(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
+    // A click beside the line adds a middle stop (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     let layer = fill_layer(&app);
     let mut h = props(app);
     let middle = marker(&h, "Color stop 2 of 3");
@@ -295,7 +303,9 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
 fn tearing_off_a_properties_stop_clears_the_preview_selection() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
-    click(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
+    // A click beside the line adds a middle stop (#17497).
+    let beside = crate::gradient_ui::testing::above(&mut app, [20.0 + 160.0 / 3.0, 60.0], 15.0);
+    click(&mut app, beside, Modifiers::NONE);
     assert_eq!(current_stops(&app, layer).color.len(), 3, "the fixture has a removable middle stop");
     let mut h = props(app);
     let from_rect = marker(&h, "Color stop 2 of 3");

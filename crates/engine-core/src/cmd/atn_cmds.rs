@@ -101,7 +101,10 @@ use steps_image::{apply_image_from, transform_to};
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
 use steps_make::make_from;
-pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION, CROP_SOURCE, crop_playback_params};
+pub(crate) use steps_perspective_crop::{CROP_EXPORT_CENTER, CROP_MAX_RESOLUTION};
+/// An imported Perspective Crop step's stored settings, read as `image.perspectiveCrop` params (#18090): the
+/// desktop's interactive playback seeds its session from them.
+pub use steps_perspective_crop::{CROP_SOURCE, crop_playback_params};
 #[cfg(test)]
 use tables::{blend_label, blend_ps, channel_ref};
 
@@ -210,6 +213,9 @@ mod caf_action_values_tests;
 
 #[cfg(test)]
 mod layer_props_tests;
+
+#[cfg(test)]
+mod layer_effects_set_tests;
 
 #[cfg(test)]
 mod layer_list_tests;

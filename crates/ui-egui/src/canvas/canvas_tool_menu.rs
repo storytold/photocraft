@@ -70,6 +70,8 @@ pub enum MenuKind {
     },
     /// A painting tool's Shift+right-click mode list (`brush_mode_menu`).
     BrushMode { plain: bool },
+    /// Opened on a pending Perspective Crop quad: Crop and Cancel (#11805).
+    PerspectiveCrop,
 }
 
 fn no_canvas() -> egui::Id {
@@ -168,6 +170,8 @@ const MAX_SUGGESTIONS: usize = 3;
 const SPELLING_REPLACE: &str = "spelling.replace.";
 const SPELLING_NONE: &str = "spelling.none";
 const SPELLING_ADD: &str = "spelling.add";
+/// Ignore All: the word is not underlined, nor offered spelling rows, for the rest of the run (#8204).
+const SPELLING_IGNORE_ALL: &str = "spelling.ignoreAll";
 
 /// One menu row: label and command id. `None` is a separator.
 pub type Row<S = &'static str> = Option<(S, S)>;
@@ -209,7 +213,8 @@ pub const PASTEBOARD_MOVE_MENU: &[Row] = &[
 /// measured reference order (#19575): the edit rows act on the text (its selection, the OS
 /// clipboard), the type rows on the layer, as the Type menu's do. Faux Bold and Faux Italic are the
 /// Character panel's toggles (this menu's own ids, run as `type.setStyle`). Clear deletes the
-/// selected characters. Only the Convert row the edited text's shape allows is listed. The layer
+/// selected characters. Show Alternates for Selection follows Clear in a group of its own (#19579).
+/// Only the Convert row the edited text's shape allows is listed. The layer
 /// rows (Rasterize Type, Create Work Path, Convert to Shape, the orientation) stay in the type
 /// layer menu.
 macro_rules! type_edit_menu {
@@ -220,7 +225,11 @@ macro_rules! type_edit_menu {
             Some(("Cut", "edit.cut")),
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
+            Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
+            Some(("Paste Text Attributes", PASTE_TEXT_ATTRIBUTES)),
             Some(("Clear", EDIT_CLEAR)),
+            None,
+            Some(("Show Alternates for Selection", SHOW_ALTERNATES)),
             None,
             Some(("Check Spelling…", "edit.checkSpelling")),
             Some(("Find and Replace Text…", "edit.findAndReplaceText")),
@@ -254,6 +263,13 @@ pub const TYPE_EDIT_MENU_OTHER: &[Row] =
 
 /// The type edit menu's Clear row: deletes the selected characters of the running edit (#19575).
 pub const EDIT_CLEAR: &str = "edit.clear";
+/// The type edit menu's Show Alternates for Selection row (this menu's own id): opens the glyph alternates popup
+/// under the selection, live for a selection within one line (#19579).
+pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
+
+/// The type edit menu's Paste Text Attributes row: applies copied character attributes to the
+/// selected characters without changing the text (#19578).
+pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
 /// without the type layer rows a mask has no layer for (Rasterize Type, Create Work Path, Convert
@@ -264,6 +280,7 @@ pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Cut", "edit.cut")),
     Some(("Copy", "edit.copy")),
     Some(("Paste", "edit.paste")),
+    Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
     Some(("Select All", "select.all")),
     None,
     Some(("Check Spelling…", "edit.checkSpelling")),
@@ -727,9 +744,10 @@ macro_rules! selection_menu {
     };
 }
 
-/// Photoshop's selection-tool context menu with an active selection, in its order. Its Generative
-/// Fill row has no PhotoCraft command and is left out. Rows stay visible and normally follow
-/// their menu-bar twins, with additional mode restrictions for the marquee and lasso menus.
+/// The selection menu the selection tools without a measured table of their own (Magic Wand,
+/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
+/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
+/// their menu-bar twins.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -739,6 +757,11 @@ pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
 ];
+
+/// The Perspective Crop session's menu (#11805): Crop, then Cancel, no separator.
+pub const PCROP_COMMIT: &str = "canvasMenu.perspectiveCrop.crop";
+pub const PCROP_CANCEL: &str = "canvasMenu.perspectiveCrop.cancel";
+pub const PERSPECTIVE_CROP_MENU: &[Row] = &[Some(("Crop", PCROP_COMMIT)), Some(("Cancel", PCROP_CANCEL))];
 
 /// The selection tools' context menu with nothing selected: making a selection.
 pub const NO_SELECTION_MENU: &[Row] = &[
@@ -865,9 +888,10 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 }
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
-/// the Object Selection tool (#12866), the Quick Selection tool (#12935) and the Horizontal Type
-/// tool away from text (#12042): no Distort or Perspective, and Delete and Fill Selection after
-/// the fills.
+/// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
+/// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
+/// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
+/// Selection after the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1463,9 +1487,28 @@ pub fn is_view_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Zoom | Tool::Hand)
 }
 
-/// The selection tools' rows, with or without an active selection.
-pub fn selection_rows(has_selection: bool) -> &'static [Row] {
-    if has_selection { SELECTION_MENU } else { NO_SELECTION_MENU }
+/// The selection tools' rows, with or without an active selection. With one, the marquee and
+/// lasso tools (and the Patch tool outside its selection, which opens the Lasso's menu) show the
+/// measured table: no Distort or Perspective, Delete and Fill Selection after the fills (#19566).
+pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
+    if !has_selection {
+        return NO_SELECTION_MENU;
+    }
+    if matches!(
+        tool,
+        Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::SingleRowMarquee
+            | Tool::SingleColumnMarquee
+            | Tool::Lasso
+            | Tool::PolygonLasso
+            | Tool::MagneticLasso
+            | Tool::Patch
+    ) {
+        MEASURED_SELECTION_MENU
+    } else {
+        SELECTION_MENU
+    }
 }
 
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
@@ -1473,6 +1516,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
         MenuKind::Crop { .. } | MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => &[],
         MenuKind::Guide => GUIDE_MENU,
+        MenuKind::PerspectiveCrop => PERSPECTIVE_CROP_MENU,
         MenuKind::Pasteboard if menu.tool == Tool::Move => PASTEBOARD_MOVE_MENU,
         MenuKind::Pasteboard => PASTEBOARD_MENU,
         MenuKind::View => {
@@ -1514,7 +1558,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
             } else if inside_selection(menu) {
                 if menu.tool == Tool::Patch { PATCH_INSIDE_SELECTION_MENU } else { CAM_INSIDE_SELECTION_MENU }
             } else {
-                selection_rows(menu.has_selection)
+                selection_rows(menu.tool, menu.has_selection)
             }
         }
     }
@@ -1645,7 +1689,9 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
         return None;
     }
     let at = crate::type_tool::offset_at(app, photocraft_doc::LayerId(layer), doc[0], doc[1]);
-    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS})).ok()?;
+    // A word Ignore All took is not offered again.
+    let ignore = crate::type_tool::ignored_words(app);
+    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS, "ignore": ignore})).ok()?;
     let hit = found["misspellings"].as_array()?.iter().find(|m| {
         let (a, b) = (m["start"].as_u64().unwrap_or(u64::MAX) as usize, m["end"].as_u64().unwrap_or(0) as usize);
         a <= at && at <= b
@@ -1660,13 +1706,14 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
 }
 
 /// The spelling rows heading the type edit menu (label, id): the suggestions, or a greyed note
-/// when there are none, then Add to Dictionary. Empty away from a misspelled word.
+/// when there are none, then Ignore All and Add to Dictionary. Empty away from a misspelled word.
 pub fn spelling_rows(menu: &CanvasToolMenu) -> Vec<(String, String)> {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return Vec::new() };
     let mut rows: Vec<(String, String)> = sp.suggestions.iter().enumerate().map(|(i, s)| (s.clone(), format!("{SPELLING_REPLACE}{i}"))).collect();
     if rows.is_empty() {
         rows.push(("No Spelling Suggestions".into(), SPELLING_NONE.into()));
     }
+    rows.push(("Ignore All".into(), SPELLING_IGNORE_ALL.into()));
     rows.push(("Add to Dictionary".into(), SPELLING_ADD.into()));
     rows
 }
@@ -1678,7 +1725,7 @@ fn is_spelling(menu: &CanvasToolMenu, command: &str) -> bool {
 
 /// Does a spelling row's label come from the UI (translated) rather than from the dictionary?
 pub fn spelling_label_is_ui(id: &str) -> bool {
-    matches!(id, SPELLING_NONE | SPELLING_ADD)
+    matches!(id, SPELLING_NONE | SPELLING_IGNORE_ALL | SPELLING_ADD)
 }
 
 /// The pasteboard colour a pasteboard menu row picks (`None` for Select Custom Color… or a row
@@ -1692,6 +1739,11 @@ fn pasteboard_choice(command: &str) -> Option<CanvasColor> {
 pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> (String, Value) {
     if matches!(menu.kind, MenuKind::Crop { .. }) && command == CROP_COMMIT {
         return ("image.crop".into(), json!({}));
+    }
+    if menu.kind == MenuKind::PerspectiveCrop && command == PCROP_COMMIT {
+        // The `image.perspectiveCrop` call Enter's commit makes, with its params.
+        let corners = crate::perspective_crop_ui::quad(app).unwrap_or_default();
+        return ("image.perspectiveCrop".into(), crate::perspective_crop_ui::crop_params(app, corners));
     }
     if menu.kind == MenuKind::Guide {
         let selected = crate::guide_select::selected(app);
@@ -1718,9 +1770,12 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
 }
 
 /// The `edit.checkSpelling` call a spelling row makes: replace the word with a suggestion, or add
-/// it to the user dictionary.
+/// it to the user dictionary. Ignore All changes no engine state: it is its own row id.
 fn spelling_call(menu: &CanvasToolMenu, command: &str) -> (String, Value) {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return ("edit.checkSpelling".into(), json!({})) };
+    if command == SPELLING_IGNORE_ALL {
+        return (command.into(), json!({"word": sp.word}));
+    }
     let replace = command.strip_prefix(SPELLING_REPLACE).and_then(|n| n.parse::<usize>().ok()).and_then(|n| sp.suggestions.get(n));
     match replace {
         Some(to) => {
@@ -1736,10 +1791,31 @@ pub fn pasteboard_at(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let outside = doc.iter().all(|v| v.is_finite()) && (doc[0] < 0.0 || doc[1] < 0.0 || doc[0] >= w || doc[1] >= h);
+    // Every tool with the Brush Preset picker gets the pasteboard menu there (#25076); the Healing Brush, Color
+    // Replacement, Background Eraser and Remove tools are not measured and keep their picker.
     let uses_pasteboard_menu = matches!(
         tool,
-        Tool::Brush | Tool::SpotHealing | Tool::CloneStamp | Tool::Eraser | Tool::Blur | Tool::Dodge | Tool::Pen | Tool::PathSelection | Tool::QuickSelection
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::MixerBrush
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+            | Tool::SpotHealing
+            | Tool::Pen
+            | Tool::PathSelection
+            | Tool::QuickSelection
     ) || (!path_menu(tool) && !crate::paint_mouse::has_brush_picker(tool));
+    // The Gradient tool opens its preset picker there instead, where it opens one over the image (#17508).
+    let uses_pasteboard_menu = uses_pasteboard_menu && !(tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app));
     outside && uses_pasteboard_menu && !crate::paint_mouse::right_erases(app, tool) && !editing_text(app, tool)
 }
 
@@ -1772,6 +1848,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         return false;
     }
     match &menu.kind {
+        // Not after a switch to another tool that the menu hasn't seen yet (`close_stale` closes it on the next
+        // frame): a queued `ui.context.choose` neither crops nor clears the quad.
+        MenuKind::PerspectiveCrop => {
+            return app.ui.tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() && matches!(command, PCROP_COMMIT | PCROP_CANCEL);
+        }
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {
             return match command {
@@ -1788,8 +1869,15 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
+                // #19578: Paste Text Attributes is enabled when the clipboard holds text, also with
+                // only a caret; greyed with an empty clipboard.
+                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => {
+                    app.ui.text_edit.is_some() && app.ui.styled_text_clipboard.as_ref().is_some_and(|c| !c.text.is_empty())
+                }
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
+                // #19579: live for selected characters within one line; greyed at a caret or over several lines.
+                SHOW_ALTERNATES => listed(menu, SHOW_ALTERNATES) && crate::type_tool::selection_in_one_line(app),
                 c if indexed_antialias_row(app, c) => false,
                 c => listed(menu, c) && crate::menus::is_enabled(app, c),
             };
@@ -1806,8 +1894,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
-    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if menu.has_selection
+    let selection_menu = menu.has_selection
         && matches!(
             menu.tool,
             Tool::RectMarquee
@@ -1818,25 +1905,37 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 | Tool::PolygonLasso
                 | Tool::MagneticLasso
         )
-        && app.session.active().is_some_and(|st| {
-            st.doc.selection.is_some()
-                && match st.doc.mode {
-                    ColorMode::Indexed | ColorMode::Bitmap => {
-                        matches!(
-                            command,
-                            "select.selectAndMask"
-                                | "layer.new.layerViaCopy"
-                                | "layer.new.layerViaCut"
-                                | "layer.new.layer"
-                                | "edit.contentAwareFill"
-                                | "filter.lastFilter"
-                        ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-                    }
-                    _ => false,
-                }
+        && app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if selection_menu
+        && app.session.active().is_some_and(|st| match st.doc.mode {
+            ColorMode::Indexed | ColorMode::Bitmap => {
+                matches!(
+                    command,
+                    "select.selectAndMask"
+                        | "layer.new.layerViaCopy"
+                        | "layer.new.layerViaCut"
+                        | "layer.new.layer"
+                        | "edit.contentAwareFill"
+                        | "filter.lastFilter"
+                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
+            }
+            _ => false,
         })
     {
         return false;
+    }
+    // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
+    // rule of the filter it repeats, which is what it runs.
+    if selection_menu {
+        if command == "filter.lastFilter"
+            && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
+        {
+            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+        }
+        if crate::enable_rules::selection_menu_layer_blocks(app, command) {
+            return false;
+        }
     }
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
@@ -1962,6 +2061,10 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             crate::brush_picker::open(app, [at.x, at.y]);
             true
         }
+        Some(ContextPopup::GradientPicker) => {
+            crate::gradient_ui::open_picker(app, [at.x, at.y]);
+            true
+        }
         None => false,
     }
 }
@@ -2031,6 +2134,13 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             let presets = crate::crop_presets::user_presets(app).into_iter().map(|p| p.name).collect(); // PLAN: assumed `CropUserPreset { name, .. }` (tools-w46)
             menu.kind = MenuKind::Crop { presets };
             menu.target = crop_target(app);
+        }
+        MenuKind::PerspectiveCrop => {
+            // Only with the quad completed: no menu while corners are still being clicked (not measured).
+            if tool != Tool::PerspectiveCrop || crate::perspective_crop_ui::quad(app).is_none() {
+                return false;
+            }
+            menu.kind = kind;
         }
         MenuKind::Layers { isolate, .. } => {
             let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
@@ -2160,6 +2270,15 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
     } else {
         match &menu.kind {
             MenuKind::Crop { .. } => choose_crop(app, &menu, command),
+            // Crop is Enter's commit, Cancel is Esc's; `available` already turned away any other id.
+            MenuKind::PerspectiveCrop => {
+                match command {
+                    PCROP_COMMIT => crate::perspective_crop_ui::apply(app),
+                    PCROP_CANCEL => crate::perspective_crop_ui::cancel(app),
+                    _ => {}
+                }
+                Ok(())
+            }
             MenuKind::Guide => choose_guide(app, ctx, command),
             MenuKind::Pasteboard => choose_pasteboard(app, &menu, command),
             MenuKind::View => choose_view(app, ctx, command),
@@ -2239,9 +2358,15 @@ fn choose_eyedropper(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMe
     Ok(())
 }
 
-/// A spelling row: replace the word under the pointer (the caret lands after the replacement), or
-/// add it to the user dictionary.
+/// A spelling row: replace the word under the pointer (the caret lands after the replacement),
+/// ignore it for the rest of the run, or add it to the user dictionary.
 fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    if command == SPELLING_IGNORE_ALL {
+        if let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind {
+            crate::type_tool::ignore_all(app, &sp.word);
+        }
+        return Ok(());
+    }
     let (id, params) = engine_call(app, menu, command);
     let result = app.run(&id, params)?;
     if let Some(end) = result["end"].as_u64().map(|e| e as usize)
@@ -2254,7 +2379,7 @@ fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str
 
 /// A type row. The live edit uses its own history key and accepts clipboard text in the Type editor.
 fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: bool) -> Result<(), String> {
-    let format_edit = editing && (matches!(command, FAUX_BOLD | FAUX_ITALIC) || command.starts_with("type.antiAlias."));
+    let format_edit = editing && (matches!(command, FAUX_BOLD | FAUX_ITALIC | PASTE_TEXT_ATTRIBUTES) || command.starts_with("type.antiAlias."));
     if (format_edit || (editing && command == "edit.paste")) && crate::type_tool::active_edit(app).is_none() {
         return Err(tl!("No active type edit").into());
     }
@@ -2274,8 +2399,25 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
                 return Err(tl!("The Type editor could not paste").into());
             }
         }
+        // #19578: apply copied character attributes to the selection without changing characters;
+        // the edit stays live and coalesces into the edit session's history state.
+        PASTE_TEXT_ATTRIBUTES if editing => {
+            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
+            if let Some([start, end]) = crate::type_tool::selected_range(app) {
+                p["range"] = json!([start, end]);
+                if let Some((_, style)) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.runs.first()) {
+                    p["style"] = pasted_char_style_json(style);
+                }
+            } else {
+                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
+                p["range"] = json!([caret, caret]);
+            }
+            app.run(PASTE_TEXT_ATTRIBUTES, p)?;
+        }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
+        // #19579: the alternates popup under the selection; the edit stays live.
+        SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
             if ENDS_TYPE_EDIT.contains(&command) {
                 crate::type_tool::commit(app);
@@ -2296,6 +2438,68 @@ fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
     use craft::text::ui::editor::{EditKind, TextEditorHost};
     let cleared = crate::type_tool::LayerHost::new(app, layer).replace(start..end, "", EditKind::Deleted).is_some();
     if cleared { Ok(()) } else { Err(app.ui.status.clone()) }
+}
+
+/// Serializes a copied `CharStyle` for `type.pasteTextAttributes`, dropping imported metrics
+/// outside the command's accepted bounds so the rest of the style still applies.
+fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
+    use photocraft_doc::text::{Caps, FontBaseline, Kerning};
+    let rgb = style.color.to_rgb();
+    let mut obj = json!({
+        "font": style.font_family,
+        "weight": style.weight,
+        "italic": style.italic,
+        "size": style.size_pt,
+        "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
+        "tracking": style.tracking,
+        "baselineShift": style.baseline_shift_pt,
+        "horizontalScale": style.horizontal_scale * 100.0,
+        "verticalScale": style.vertical_scale * 100.0,
+        "underline": style.underline,
+        "strikethrough": style.strikethrough,
+        "fauxBold": style.faux_bold,
+        "fauxItalic": style.faux_italic,
+        "ligatures": style.ligatures,
+        "discretionaryLigatures": style.discretionary_ligatures,
+        "features": style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>(),
+        "variations": style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>(),
+        "language": style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang)),
+        "digits": crate::panels::type_panels_ui::style_options::digit_name(style.digits),
+    });
+    if !style.font_style.is_empty() {
+        obj["fontStyle"] = json!(style.font_style);
+    }
+    if let Some(face) = &style.postscript_name {
+        obj["postscriptName"] = json!(face);
+    }
+    obj["leading"] = match style.leading_pt {
+        Some(pt) => json!(pt),
+        None => json!("auto"),
+    };
+    obj["kerning"] = match style.kerning {
+        Kerning::Optical => json!("optical"),
+        Kerning::Off => json!(style.kern),
+        Kerning::Metrics => json!("metrics"),
+    };
+    obj["caps"] = json!(match style.caps {
+        Caps::AllCaps => "all",
+        Caps::SmallCaps => "small",
+        Caps::Normal => "normal",
+    });
+    obj["baseline"] = json!(match style.baseline {
+        FontBaseline::Superscript => "superscript",
+        FontBaseline::Subscript => "subscript",
+        FontBaseline::Normal => "normal",
+    });
+    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+        let Some(value) = obj.get(key).cloned() else { continue };
+        let probe = json!({ key: value });
+        let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
+        if refused && let Some(map) = obj.as_object_mut() {
+            map.remove(key);
+        }
+    }
+    obj
 }
 
 /// Whether the open menu lists a row running `command`.
@@ -2369,6 +2573,7 @@ pub fn close_stale(app: &mut PhotocraftApp) {
             MenuKind::TypeEdit { .. } => app.ui.text_edit.is_none(),
             MenuKind::TypeLayer { .. } => app.ui.text_edit.is_some(),
             MenuKind::Crop { .. } => !crate::crop_ui::pending(app),
+            MenuKind::PerspectiveCrop => crate::perspective_crop_ui::quad(app).is_none(),
             MenuKind::Tool => sampler_menu(menu) && !sampler_current(app, menu),
             _ => false,
         };
@@ -2589,6 +2794,7 @@ pub(crate) fn run(
     }
     crate::brush_picker::show_at(ui, app);
     crate::panels::preset_browser::show_shape_popover(ui, app);
+    crate::gradient_ui::show_picker(ui, app);
 }
 
 #[cfg(test)]
@@ -2604,11 +2810,18 @@ mod canvas_selection_menu_locked_and_adjustment_tests;
 mod canvas_selection_menu_mode_greying_tests;
 
 #[cfg(test)]
+#[path = "canvas_selection_menu_order_tests.rs"]
+mod canvas_selection_menu_order_tests;
+#[cfg(test)]
 #[path = "type_edit_menu_rows_tests.rs"]
 mod type_edit_menu_rows_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
+
+#[cfg(test)]
+#[path = "pasteboard_right_click_tools_tests.rs"]
+mod pasteboard_right_click_tools_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_pasteboard_entry_tests.rs"]
@@ -2703,6 +2916,81 @@ mod zoom_menu_entries_tests;
 #[cfg(test)]
 #[path = "eyedropper_copy_hex_32bit_tests.rs"]
 mod eyedropper_copy_hex_32bit_tests;
+
+#[cfg(test)]
+#[path = "../tools/perspective_crop_menu_tests.rs"]
+mod perspective_crop_menu_tests;
+
+#[cfg(test)]
+mod type_edit_menu_paste_attributes_tests {
+    use photocraft_doc::{LayerContent, LayerId};
+    use serde_json::json;
+
+    use super::tests::open_here;
+    use super::{PASTE_TEXT_ATTRIBUTES, Tool, available, choose, rows};
+    use crate::PhotocraftApp;
+    use crate::state::StyledTextClipboard;
+
+    #[test]
+    fn paste_text_attributes_row_order_enabling_and_live_edit() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 240, "height": 120})).unwrap();
+        app.ui.tool = Tool::Type;
+        let layer = app.run("type.create", json!({"text": "wrold", "size": 20, "x": 10, "y": 50, "fauxBold": false})).unwrap()["layer"].as_u64().unwrap();
+        let regular_style = match &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+            LayerContent::Text(t) => t.char_runs()[0].style.clone(),
+            _ => panic!("expected type layer"),
+        };
+
+        // Make it Faux Bold, then begin live editing.
+        app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+        assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
+        let menu = app.ui.canvas_tool_menu.clone().expect("edit menu opened");
+
+        // Listed directly after Paste without Formatting, which follows Paste, as #19578 measured.
+        let ids: Vec<&str> = rows(&menu).iter().flatten().map(|(_, id)| *id).collect();
+        let paste_pos = ids.iter().position(|id| *id == "edit.paste").unwrap();
+        assert_eq!(ids.get(paste_pos + 1), Some(&"edit.pasteSpecial.pasteWithoutFormatting"));
+        assert_eq!(ids.get(paste_pos + 2), Some(&PASTE_TEXT_ATTRIBUTES));
+
+        // Greyed with an empty clipboard.
+        assert!(!available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
+
+        // Enabled with text on the clipboard even when only a bare caret is active.
+        if let Some(ed) = app.ui.text_edit.as_mut() {
+            ed.anchor = 2;
+            ed.caret = 2;
+        }
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)], character_styles: Vec::new() });
+        assert!(available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
+
+        // Select All and choose Paste Text Attributes: Faux Bold clears, characters stay, edit stays live.
+        if let Some(ed) = app.ui.text_edit.as_mut() {
+            ed.anchor = 0;
+            ed.caret = 5;
+        }
+        choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert!(app.ui.text_edit.is_some(), "edit stays live");
+        let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else {
+            panic!("expected type layer");
+        };
+        assert_eq!(t.text, "wrold");
+        assert!(!t.char_runs()[0].style.faux_bold, "Faux Bold removed by pasted regular attributes");
+
+        // Plain clipboard text with no runs keeps the selection's attributes.
+        app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new(), character_styles: Vec::new() });
+        assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
+        choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert!(app.ui.canvas_tool_menu.is_none(), "reopened menu handled Paste Text Attributes");
+        let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else {
+            panic!("expected type layer");
+        };
+        assert!(t.char_runs()[0].style.faux_bold, "plain text without attributes leaves selection untouched");
+    }
+}
 
 #[cfg(test)]
 mod combine_single_layer_tests;

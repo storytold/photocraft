@@ -3,7 +3,7 @@
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
@@ -64,6 +64,36 @@ fn font_cycle_in_options_bar_edits_the_layer_and_can_be_undone() {
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps - 1, "one pick is one undoable step");
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
+}
+
+/// #2368: each Type > Font Preview Size choice draws the open family list's samples taller than the choice before
+/// it, Extra Large and Huge too.
+#[test]
+fn each_font_preview_size_draws_a_taller_sample_than_the_size_before_it() {
+    let shown: Vec<(&str, egui::Rect)> = ["small", "medium", "large", "extraLarge", "huge"]
+        .into_iter()
+        .map(|size| {
+            let mut app = app_with_layer();
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(&mut app, &ctx, &format!("type.fontPreviewSize.{size}"), json!({})).unwrap();
+            let mut h = bar_harness(app);
+            h.run_steps(4);
+            field(&h).click();
+            h.run();
+            // A family row's sample is named "<family>: Sample". Rows scrolled out of the list have no area, so take
+            // the tallest sample the list shows, whichever families the machine has.
+            let sample = h
+                .query_all_by_label_contains(": Sample")
+                .filter(|n| n.accesskit_node().role() == Role::Label)
+                .map(|n| n.rect())
+                .max_by(|a, b| a.height().total_cmp(&b.height()))
+                .unwrap_or_else(|| panic!("{size}: a family's sample in the open list"));
+            (size, sample)
+        })
+        .collect();
+    for ((smaller, smaller_sample), (larger, sample)) in shown.iter().zip(&shown[1..]) {
+        assert!(sample.height() > smaller_sample.height(), "{larger}'s sample {sample:?} is taller than {smaller}'s {smaller_sample:?}");
+    }
 }
 
 #[test]
@@ -190,7 +220,8 @@ fn options_bar_hover_previews_with_the_character_picker_also_shown() {
     h.run();
     h.query_all_by_label("Font family").next().unwrap().type_text("JetBrains Mono");
     h.run();
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     assert_eq!(font(&mut h), "JetBrains Mono");
     h.query_all_by_label("Font family").next().unwrap().hover();
@@ -246,14 +277,14 @@ fn hovering_a_font_adds_no_history_step_and_a_pick_adds_one() {
     let before = history_len(h.state());
     let layer = h.state().session.active().unwrap().active_layer.unwrap();
     type_family(&mut h, "JetBrains Mono");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").hover();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
     h.run();
     let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
     let photocraft_doc::LayerContent::Text(text) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
     assert_eq!(text.char_runs()[0].style.font_family, "JetBrains Mono", "the canvas previews the hovered family");
     assert_eq!(layer_font(h.state()), "Inter", "hover commits nothing");
     assert_eq!(history_len(h.state()), before, "hover adds no history step");
-    h.get_by_role_and_label(Role::TreeItem, "JetBrains Mono").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").click();
     h.run();
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
     assert_eq!(history_len(h.state()), before + 1, "the pick is one history step");

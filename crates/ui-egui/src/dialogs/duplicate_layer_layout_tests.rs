@@ -157,3 +157,54 @@ fn ok_and_cancel_are_stacked_right_of_the_rows() {
     assert!(ok.left() >= frame.right() && cancel.left() >= frame.right(), "the buttons stand right of the rows");
     assert!(ok.bottom() <= cancel.top(), "OK stands over Cancel");
 }
+
+/// #14613: the Artboard row stands in the Destination group between Document and Name. It is greyed on Canvas for a
+/// document without artboards, lists Canvas and the chosen document's artboards bottom to top once Document turns to
+/// one with artboards, preselecting the board of its active layer, and goes back to greyed Canvas when Document does.
+#[test]
+fn the_artboard_row_follows_the_chosen_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300, "name": "src"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    app.run("file.new", json!({"width": 600, "height": 400, "name": "ab"})).unwrap();
+    app.run("layer.new.artboard", json!({"name": "AB One", "rect": [0, 0, 200, 150]})).unwrap();
+    app.run("layer.new.artboard", json!({"name": "AB Two", "rect": [300, 100, 200, 150]})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Inside"})).unwrap();
+    let (src, ab) = (app.session.documents()[0].doc.id.0.to_string(), app.session.documents()[1].doc.id.0.to_string());
+    app.session.set_active(0);
+    super::duplicate_layer_ui::open(&mut app).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    let combo = |h: &H| {
+        let n = h.get_by_role_and_label(Role::ComboBox, "Artboard");
+        (n.accesskit_node().value().map(|v| v.to_string()), n.accesskit_node().is_disabled(), n.rect())
+    };
+    let (value, greyed, artboard) = combo(&h);
+    assert_eq!((value.as_deref(), greyed), (Some("Canvas"), true), "greyed on Canvas: src has no artboards");
+    let document = h.get_by_role_and_label(Role::ComboBox, "Document").rect();
+    let name = field(&h, "Name").rect();
+    assert!(destination(&h).contains_rect(artboard), "Artboard is inside the Destination group");
+    assert!(document.bottom() <= artboard.top() && artboard.bottom() <= name.top(), "Document, Artboard, Name");
+    let id = top(h.state());
+    set(h.state_mut(), id, "document", json!(ab)).unwrap();
+    h.run_steps(4);
+    let (value, greyed, _) = combo(&h);
+    assert_eq!((value.as_deref(), greyed), (Some("AB Two"), false), "AB Two holds ab's active layer");
+    h.get_by_role_and_label(Role::ComboBox, "Artboard").click();
+    h.run_steps(3);
+    // The open list's entries stand below the closed box; sorted by their place on screen.
+    let below = h.get_by_role_and_label(Role::ComboBox, "Artboard").rect().bottom();
+    let mut listed: Vec<(f32, &str)> = ["Canvas", "AB One", "AB Two"]
+        .into_iter()
+        .filter_map(|l| h.query_all_by_label(l).map(|n| n.rect().top()).filter(|y| *y >= below).reduce(f32::max).map(|y| (y, l)))
+        .collect();
+    listed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let listed: Vec<&str> = listed.into_iter().map(|(_, l)| l).collect();
+    assert_eq!(listed, ["Canvas", "AB One", "AB Two"], "Canvas, then the boards bottom to top");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    set(h.state_mut(), id, "document", json!(src)).unwrap();
+    h.run_steps(4);
+    let (value, greyed, _) = combo(&h);
+    assert_eq!((value.as_deref(), greyed), (Some("Canvas"), true), "back to greyed Canvas with src");
+}

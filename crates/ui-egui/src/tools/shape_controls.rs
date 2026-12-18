@@ -73,7 +73,7 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && !crate::blur_pins::gallery_open(app)
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
@@ -225,6 +225,8 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         .rotate_zone(RotateZone::Band)
         .reference_point(false)
         .inside_moves(false)
+        // The arrows stay the tool's: Path Selection nudges the selected components with them (#10920).
+        .session_arrows(false)
         .centre_mark(app.ui.tool == Tool::EllipseShape)
         .id_salt((BOX_LABEL, salt));
     if let Some(line) = line {

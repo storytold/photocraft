@@ -130,7 +130,7 @@ fn row_bands(top: i32, h: usize, rows: usize) -> Vec<(usize, usize)> {
     out
 }
 
-fn import_format(file: &PsdFile) -> (ColorMode, bool, bool, SampleType) {
+pub(crate) fn import_format(file: &PsdFile) -> (ColorMode, bool, bool, SampleType) {
     let mode = doc_mode(file.header.color_mode).unwrap_or(ColorMode::Rgb);
     let layered = matches!(mode, ColorMode::Grayscale | ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) && file.header.depth != 1;
     let multichannel = mode == ColorMode::Multichannel && file.header.depth != 1;
@@ -521,6 +521,29 @@ impl Ctx<'_> {
         l.mask = self.record_mask(rec, &name);
     }
 
+    /// A generative layer's prompt and variations (`pcGn`, #17243) become the field and leave
+    /// `psd_blocks`, where export writes them back from the field. Only a pixel layer has them. A
+    /// block that can't be read leaves the layer as the pixels it shows, with a warning: a later
+    /// version's block stays in `psd_blocks` as it is, so saving keeps it, and a damaged one is
+    /// dropped. Variations that don't fit in memory fail the open, as the layers' pixels do.
+    fn generative_block(&mut self, l: &mut Layer) {
+        use crate::generative_map::{PSD_KEY, ReadError};
+        let LayerContent::Raster(shown) = &l.content else { return };
+        let Some(data) = l.psd_blocks.iter().find(|(k, _)| *k == PSD_KEY).map(|(_, data)| Arc::clone(data)) else { return };
+        let format = shown.format();
+        let decoded = crate::generative_map::read(data.as_slice(), format, &self.ctl);
+        if !matches!(decoded, Err(ReadError::Newer(_))) {
+            l.psd_blocks.retain(|(k, _)| *k != PSD_KEY);
+        }
+        match decoded {
+            Ok(g) => l.generative = Some(Arc::new(g)),
+            Err(ReadError::Memory(e)) => self.allocation_failed(format!("layer \"{}\" generative variations: {e}", l.name)),
+            // The open checks its interrupt again before it returns a document.
+            Err(ReadError::Cancelled) => {}
+            Err(e) => self.warn(format!("layer \"{}\": its generative variations could not be read ({e}); it opens as the pixels it shows", l.name)),
+        }
+    }
+
     /// Tells that a layer's Dynamic Text layout is kept and saved but not drawn: `drawn` says
     /// whether the layer shows the file's pixels (else it is drawn as ordinary type).
     fn warn_dynamic_layout(&mut self, name: &str, layout: photocraft_doc::text::DynamicLayout, drawn: bool) {
@@ -684,6 +707,7 @@ impl Ctx<'_> {
         l.psd_blocks = blocks;
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
+        self.generative_block(&mut l);
         // Mask flag bit 3: the user mask was rendered from vector data. For
         // shape/text/smart layers the cached pixels already include that
         // coverage, so applying it again would double-mask.
@@ -776,6 +800,7 @@ impl Ctx<'_> {
             // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
             // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
+            source_size: None,
             vector_preview,
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
@@ -1227,6 +1252,91 @@ pub(crate) fn can_recover_layers(file: &PsdFile) -> bool {
     import_format(file).1 && !file.layers().is_empty()
 }
 
+/// The largest encoded merged image kept to be written back (#4089). A larger one is rendered
+/// again on save, as before, rather than held in memory for the whole session.
+const MAX_KEPT_MERGED_BYTES: u64 = 256 << 20;
+
+/// The bytes of the merged image read from the file between two checks for a cancel.
+const KEPT_MERGED_READ_CHUNK: usize = 4 << 20;
+
+/// The opened file's merged image, which a PSD save writes back while the document still shows
+/// what it showed when opened (#4089); the returned function records that state. Only a layered
+/// file with a real merged image (not the white placeholder) keeps one: in any other file the
+/// merged image is the document's own pixels, and writing those gives it back.
+///
+/// The kept copy is not in the import's memory estimate, which admits the file without it: it
+/// takes what the import's allowance has left (`psd_max_pixel_bytes` included), and when that is
+/// too little nothing is kept and a save renders the merged image as before.
+///
+/// Bytes left in the file are read in pieces of [`KEPT_MERGED_READ_CHUNK`], checking `ctl` between
+/// them, so a cancel during a slow read is seen; it fails with [`IoError::Cancelled`].
+pub(crate) fn merged_to_keep(
+    file: &PsdFile,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Option<impl FnOnce(&Document) -> photocraft_doc::PsdMergedImage + use<>>, crate::IoError> {
+    use crate::IoError;
+    let (_, layered, multichannel, _) = import_format(file);
+    let image = &file.image_data;
+    let known = !matches!(image.compression, craft_psd::compression::Compression::Unknown(_));
+    // An unassigned colour mode opens as RGB, which a save never writes the stored image for.
+    let known_mode = doc_mode(file.header.color_mode).is_some();
+    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() != Some(true) || !known {
+        return Ok(None);
+    }
+    let len = image.encoded_len();
+    // Bytes left in the source are read into a buffer that is kept as it is, and bytes in memory
+    // are copied once: either way the extra memory is the encoded length.
+    if len > MAX_KEPT_MERGED_BYTES || crate::psd_gate::consume_attempt_allowance(len).is_err() {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    match &image.stored {
+        // Read in pieces straight into the kept buffer, so a cancel is seen between them on slow
+        // storage and no second buffer is held. A failed read keeps nothing; the save then renders
+        // the merged image as before.
+        Some(stored) => {
+            let Ok(total) = usize::try_from(stored.len) else {
+                return Ok(None);
+            };
+            if data.try_reserve_exact(total).is_err() {
+                return Ok(None);
+            }
+            data.resize(total, 0);
+            let mut at = 0;
+            while at < total {
+                ctl.check().map_err(|_| IoError::Cancelled)?;
+                let end = total.min(at.saturating_add(KEPT_MERGED_READ_CHUNK));
+                let Some(part) = data.get_mut(at..end) else {
+                    return Ok(None);
+                };
+                if stored.source.get().read_at(stored.offset.saturating_add(at as u64), part).is_err() {
+                    return Ok(None);
+                }
+                at = end;
+            }
+        }
+        None => {
+            if data.try_reserve_exact(image.data.len()).is_err() {
+                return Ok(None);
+            }
+            data.extend_from_slice(&image.data);
+        }
+    }
+    let h = &file.header;
+    let (compression, version, channels, depth, mode, has_alpha) =
+        (image.compression.as_u16(), h.version.as_u16(), h.channels, h.depth, h.color_mode.as_u16(), file.merged_has_alpha());
+    Ok(Some(move |doc: &Document| photocraft_doc::PsdMergedImage {
+        compression,
+        data: Arc::new(data),
+        version,
+        channels,
+        depth,
+        mode,
+        has_alpha,
+        shows: Arc::new(photocraft_doc::CompositeState::of(doc)),
+    }))
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1240,6 +1350,9 @@ fn read_initial_metadata(
     let header = &file.header;
     // An unusable resolution is reported after the loop, once no later resource can set one.
     let (mut resolution_set, mut unusable_resolution) = (false, None);
+    // Each opened saved path's position among the file's saved path resources: the `pths` block
+    // lists them in that order.
+    let (mut saved_paths, mut path_ordinals) = (0usize, Vec::new());
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
@@ -1271,15 +1384,21 @@ fn read_initial_metadata(
                     }
                 }
             }
-            id if crate::vector_map::SAVED_PATHS.contains(&id) => match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
-                Some(path) => doc.paths.push(photocraft_doc::NamedPath {
-                    name: String::from_utf8_lossy(&resource.name).into_owned(),
-                    path,
-                    psd_raw: Some(Arc::new(resource.data.clone())),
-                    symmetry: None,
-                }),
-                None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
-            },
+            id if crate::vector_map::SAVED_PATHS.contains(&id) => {
+                match crate::vector_map::path_from_resource(&resource.data, header.width, header.height) {
+                    Some(path) => {
+                        path_ordinals.push(saved_paths);
+                        doc.paths.push(photocraft_doc::NamedPath {
+                            name: String::from_utf8_lossy(&resource.name).into_owned(),
+                            path,
+                            psd_raw: Some(Arc::new(resource.data.clone())),
+                            symmetry: None,
+                        });
+                    }
+                    None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+                }
+                saved_paths += 1;
+            }
             crate::vector_map::WORK_PATH => doc.work_path = crate::vector_map::path_from_resource(&resource.data, header.width, header.height),
             crate::vector_map::CLIPPING_PATH => {
                 let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
@@ -1298,6 +1417,10 @@ fn read_initial_metadata(
         ));
     }
     crate::guides_map::apply_colors(doc);
+    let first_path = doc.paths.len().saturating_sub(path_ordinals.len());
+    if let Some(opened) = doc.paths.get_mut(first_path..) {
+        crate::path_symmetry_map::apply(global, &path_ordinals, opened);
+    }
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
     // A 16/32-bit file whose layer block can't be parsed would otherwise open as a flattened
     // file without a word (#2700). The raw block is kept, but a PSD save writes the document's

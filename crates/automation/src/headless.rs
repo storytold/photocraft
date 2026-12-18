@@ -284,6 +284,13 @@ impl Headless {
         Some(std::fs::canonicalize(&location).unwrap_or(location))
     }
 
+    fn replaces_source(&self, requested: &str, source: &Path) -> bool {
+        if let Filesystem::Workspace(workspace) = &self.filesystem {
+            return workspace.replaces_file(requested, source);
+        }
+        self.saved_source_of(requested).is_some_and(|target| target == source)
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -318,7 +325,7 @@ impl Headless {
 
     /// Replace a smart object's contents with a file from the read root: the capability-scoped
     /// `layer.smartObjects.replaceContents`, which takes an ambient `path` and is refused in
-    /// automation (#8061). `params` is the command's own (`layer`).
+    /// automation (#8061). `params` is the command's own (`layer`, `fit`).
     pub fn replace_smart_object(&mut self, index: Option<usize>, path: &str, params: &Value) -> Result<Value, AutomationError> {
         self.on_doc(index, |this| {
             let mut opts = params.as_object().cloned().unwrap_or_default();
@@ -326,6 +333,8 @@ impl Headless {
             if matches!(&this.filesystem, Filesystem::TrustedLocal) {
                 return this.command_run("layer.smartObjects.replaceContents", Value::Object(opts));
             }
+            // A bad `fit` is refused before the file is read, as the command itself does.
+            photocraft_engine::smart_cmds::Fit::from_params("layer.smartObjects.replaceContents", params)?;
             let bytes = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace.read(path)?,
                 _ => {
@@ -462,6 +471,13 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let effective =
+            format.map(|f| f.trim_start_matches('.').to_ascii_lowercase()).or_else(|| target.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()));
+        if file_cmds::mockup_export_loses_editability(&doc, effective.as_deref())
+            && (stored_path.as_deref() == Some(target_text) || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source)))
+        {
+            return Err(AutomationError::BadRequest("Export the mockup to a different file to preserve the editable original.".into()));
+        }
         // Headless edits and saves often run back to back, before the idle pool drains.
         // Free unused filter buffers before allocating the encoder's working set (#1637).
         photocraft_raster::scratch::release();

@@ -118,13 +118,20 @@ impl SaveCopyFormats {
     }
 }
 
-/// Non-document files the shell saves (Swatches panel exports, toolbar presets): offered alone, so the dialog
-/// never swaps their extension for a document format's.
+/// Non-document files the shell saves (Swatches panel exports, toolbar presets, a menu set's `.mnu` file):
+/// offered alone, so the dialog never swaps their extension for a document format's. The menu-set type is the
+/// one the reference application's Save dialog shows for a menu set (#14450).
 const OTHER_SAVE_FILTERS: &[(&str, &[&str])] =
-    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"])];
+    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"]), ("Menu Customization", &["mnu"])];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
+
+/// The name File › Open gives the format of a file with extension `ext` ("TIFF" for `tif`), in any case; `None` for an
+/// extension it does not read.
+pub(crate) fn format_name(ext: &str) -> Option<&'static str> {
+    OPEN_FILTERS.iter().find(|(_, exts)| exts.iter().any(|known| ext.eq_ignore_ascii_case(known))).map(|(name, _)| *name)
+}
 
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does

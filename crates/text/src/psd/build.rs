@@ -1141,9 +1141,7 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             .map_or(3, |n| n as i64),
     };
     dict.set("AntiAlias", E::Int(antialias));
-    if dict.get("UseFractionalGlyphWidths").is_none() {
-        dict.set("UseFractionalGlyphWidths", E::Bool(true));
-    }
+    dict.set("UseFractionalGlyphWidths", E::Bool(layer.fractional_widths));
     let (shape_type, box_bounds) = match &layer.shape {
         // Type on a path: the path goes into the layer's `Txt2` frame ([`build_txt2`], #7962),
         // which only a file that already has a `Txt2` object for the layer gets; EngineData

@@ -647,6 +647,7 @@ fn prefix_partial_damage_context_occlusion_and_budget_are_conservative() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.1, 0.7, 0.3)),
         overprint: false,
+        fill: Default::default(),
     }));
     doc.layers[2].effects.items.push(Effect::BevelEmboss(bevel(BevelStyle::StrokeEmboss, true, 6.0, 0.0)));
     assert!(render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()).is_err());
@@ -769,6 +770,7 @@ fn fractional_gradient_layers_compare_as_bytes() {
         stops: stops.clone(),
         angle: 0.0,
         scale: 1.0,
+        aspect_ratio: 1.0,
         style: GradientStyle::Linear,
         reverse: false,
         opacity_stops: Vec::new(),
@@ -1248,6 +1250,7 @@ fn hard_stop_effects_and_gradient_maps_request_cpu() {
                     position: StrokePosition::Inside,
                     paint: paint.clone(),
                     overprint: false,
+                    fill: Default::default(),
                 }),
                 Effect::InnerGlow(glow(paint.clone(), GlowTechnique::Softer, 1.0, 0.0, GlowSource::Edge)),
                 Effect::OuterGlow(glow(paint, GlowTechnique::Softer, 1.0, 0.0, GlowSource::Edge)),
@@ -1342,6 +1345,7 @@ fn fills_and_dissolve() {
         let mut d = base_doc(64, 48);
         let stops = vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.6, Color::rgb(0.0, 1.0, 0.2)), (1.0, Color::rgb(0.1, 0.1, 0.9))];
         let fill = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops,
             angle: -20.0,
             scale: 0.6,
@@ -1405,6 +1409,24 @@ fn fills_and_dissolve() {
     l.opacity = 0.6;
     d.layers.push(l);
     check(&mut g, &d, "dissolve");
+}
+
+#[test]
+fn elliptical_gradient_fills_match_cpu_at_rotated_axes() {
+    let Some(mut g) = gpu() else { return };
+    for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+        for angle in [0.0, 37.0] {
+            for ratio in [2.0, 20.0] {
+                let mut d = base_doc(64, 48);
+                let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle, 0.8, style, false);
+                if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                    *aspect_ratio = ratio;
+                }
+                d.layers.push(Layer::new("Elliptical gradient", LayerContent::Fill(fill)));
+                check(&mut g, &d, &format!("elliptical {style:?} {angle} {ratio}"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1662,6 +1684,7 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
                     position: StrokePosition::Inside,
                     paint: FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }),
             ] {
                 let mut doc = Document::new("Gradient overlay centre", Size::new(400, 300), ColorMode::Rgb, SampleType::U8);
@@ -2076,7 +2099,7 @@ fn bevel(style: BevelStyle, up: bool, size: f32, soften: f32) -> Bevel {
 }
 
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> StrokeFx {
-    StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false }
+    StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false, fill: Default::default() }
 }
 
 pub(crate) fn checker_pattern() -> Pattern {
@@ -2256,6 +2279,25 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("stroke outside colour", vec![Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.95, 0.85, 0.1))))]),
         ("stroke inside gradient", vec![Effect::Stroke(stroke(3.0, StrokePosition::Inside, FxPaint::Gradient(gradient())))]),
         ("stroke centre pattern", vec![Effect::Stroke(stroke(5.0, StrokePosition::Center, pat_paint.clone()))]),
+        // #16766: a stroke's own fill settings, an unlinked pattern with a phase and a dithered gradient.
+        (
+            "stroke outside pattern unlinked with phase",
+            vec![Effect::Stroke(StrokeFx {
+                fill: photocraft_doc::StrokeFill { link: false, phase: (2.0, 1.0), ..photocraft_doc::StrokeFill::default() },
+                ..stroke(5.0, StrokePosition::Outside, pat_paint.clone())
+            })],
+        ),
+        (
+            "stroke outside gradient dither",
+            vec![Effect::Stroke(StrokeFx {
+                fill: photocraft_doc::StrokeFill { dither: true, ..photocraft_doc::StrokeFill::default() },
+                ..stroke(5.0, StrokePosition::Outside, FxPaint::Gradient(gradient()))
+            })],
+        ),
+        (
+            "stroke center gradient unaligned",
+            vec![Effect::Stroke(stroke(6.0, StrokePosition::Center, FxPaint::Gradient(Gradient { align: false, ..gradient() })))],
+        ),
         ("colour overlay", vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.7), color: Color::rgb(0.2, 0.7, 0.9) }]),
         (
             "gradient overlay",
@@ -2399,6 +2441,20 @@ fn layer_effects_every_kind() {
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A group whose mask reveals everything lays its effects out over the canvas, so a gradient stroke
+/// with Align with Layer off spans the canvas on the GPU too, not its children's bounds (#24408 review).
+#[test]
+fn unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = fx_doc(96, 80, SampleType::U8);
+    let mut group = Layer::group("group", vec![blob("child", d.pixel_format(), 46.0, 40.0, 14.0, [0.9, 0.4, 0.2])]);
+    group.blend = BlendMode::Normal;
+    group.mask = Some(LayerMask::reveal_all());
+    group.effects.items = vec![Effect::Stroke(stroke(6.0, StrokePosition::Center, FxPaint::Gradient(Gradient { align: false, ..gradient() })))];
+    d.layers.push(group);
+    fx_check(&mut g, &d, "unaligned gradient stroke on a reveal-all group");
 }
 
 /// A Normal inside or center stroke replaces the layer beneath it instead of blending with it
@@ -2904,7 +2960,9 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
         // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
-        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (3, true, false)] {
+        for (fill_kind, vector_stroke, masked) in
+            [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (2, true, true), (3, true, false)]
+        {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
             let mut clear = Color::rgb(0.9, 0.3, 0.1);
@@ -2972,21 +3030,31 @@ fn outside_strokes_under_the_edge_of_an_unfilled_line() {
     }
 }
 
-/// The same line across the border of the compositor's chunks: the edge pixels on either side
-/// estimate their coverage from the neighbours across it (#9659).
+/// A line crossing a chunk border (#9659), and lines running along it whose partly covered
+/// pixels need neighbours from the next or previous chunk (#25140).
 #[test]
 fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-    let mut d = fx_doc(1200, 70, SampleType::U8);
-    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
-    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
-    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
-    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
-    let mut l = Layer::new("line", LayerContent::Shape(sh));
-    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
-    d.layers.push(l);
-    fx_check(&mut g, &d, "unfilled line across a chunk border");
+    let mut check_line = |w, h, paths, opacity, what: &str| {
+        let mut d = fx_doc(w, h, SampleType::U8);
+        let path = Path::new(paths);
+        let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+        let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+        sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+        let mut l = Layer::new("line", LayerContent::Shape(sh));
+        l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::WHITE)))];
+        d.layers.push(l);
+        fx_check(&mut g, &d, what);
+    };
+    let crossing = Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)]);
+    check_line(1200, 70, vec![crossing], 1.0, "unfilled line across a chunk border");
+    let vertical = |x| Subpath::polyline(&[(x, 8.0), (x, 62.0)]);
+    check_line(1200, 70, vec![vertical(1026.5)], 1.0, "edge at x=1023");
+    check_line(70, 1200, vec![Subpath::polyline(&[(8.0, 1021.5), (62.0, 1021.5)])], 0.5, "faded edge at y=1024");
+    // Only half a pixel of the last line is on the canvas. The first line leaves opaque
+    // pixels at pool x=176, just past the final chunk's width, which must not count.
+    check_line(1200, 70, vec![vertical(176.5), vertical(1202.5)], 1.0, "partial final chunk");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.
