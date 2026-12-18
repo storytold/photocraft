@@ -1,4 +1,4 @@
-//! #22348: the Type task bar's Size field changes the size of the text being edited when the typed size commits.
+//! The Type task bar previews size drags and applies typed sizes on commit (#22348).
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -40,8 +40,11 @@ fn size(h: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
 
 #[test]
 fn dragging_size_resizes_the_selection_before_release() {
-    let mut h = editing();
-    let before = size(&h);
+    drag_size(&mut editing(), size);
+}
+
+fn drag_size(h: &mut Harness<'static, Box<PhotocraftApp>>, read_size: impl Fn(&Harness<'static, Box<PhotocraftApp>>) -> f32) {
+    let before = read_size(h);
     let start = h.get_by_role_and_label(Role::SpinButton, "Size").rect().center();
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     h.hover_at(start);
@@ -53,17 +56,17 @@ fn dragging_size_resizes_the_selection_before_release() {
     h.run_steps(1);
     h.hover_at(start + egui::vec2(24.0, 0.0));
     h.run_steps(2);
-    let larger = size(&h);
+    let larger = read_size(h);
     assert!(larger > before, "the selected text grows while dragging right");
 
     let end = start + egui::vec2(12.0, 0.0);
     h.hover_at(end);
     h.run_steps(2);
-    let smaller = size(&h);
+    let smaller = read_size(h);
     assert!(smaller < larger, "the selected text shrinks while dragging back");
     h.event(button(end, false));
     h.run_steps(2);
-    assert_eq!(size(&h), smaller, "release keeps the last preview");
+    assert_eq!(read_size(h), smaller, "release keeps the last preview");
 }
 
 /// Clicks the task bar's Size field, selects its text and types `typed`.
@@ -124,3 +127,7 @@ fn a_new_edit_session_shows_the_layer_size_not_an_old_draft() {
     }
     assert_eq!(size(&h), before, "the dropped edit changed nothing");
 }
+
+/// The type layer's task bar (selected and edited layer) has its own test file.
+#[path = "../../task_bar_type_layer_tests.rs"]
+mod task_bar_type_layer_tests;

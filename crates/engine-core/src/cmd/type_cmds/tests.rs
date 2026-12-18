@@ -136,6 +136,22 @@ fn absurd_type_size_and_tracking_are_rejected_as_bad_params() {
     assert_eq!(text_layer(&s, id).runs, before.runs);
 }
 
+#[test]
+fn set_style_accepts_hundredth_of_a_point_sizes() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"text": "abc", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    for size in [json!(0.01), json!(0.01_f32)] {
+        s.execute("type.setStyle", json!({"layer": id, "size": size})).unwrap();
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01);
+    }
+    let before = s.active().unwrap().history.entries().len();
+    assert!(matches!(
+        s.execute("type.setStyle", json!({"layer": id, "size": 0.009})),
+        Err(EngineError::BadParams { cmd, .. }) if cmd == "type.setStyle"
+    ));
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+}
+
 /// A font that arrives after the layer was drawn (served fonts on the web) re-renders it with
 /// no history step, and a clean document stays clean.
 #[test]
@@ -470,6 +486,19 @@ fn size_keys_need_a_type_layer() {
     assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, TYPE_SIZE_MIN_PT as f32, "bad steps fall back or clamp, never panic");
     assert_eq!(crate::commands::find("type.increaseSize").and_then(|c| c.shortcut), Some("Cmd+Shift+."));
     assert_eq!(crate::commands::find("type.decreaseSize").and_then(|c| c.shortcut), Some("Cmd+Shift+,"));
+}
+
+#[test]
+fn a_type_size_down_to_001_pt_is_accepted_and_below_it_refused() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": 0.01})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a new type layer takes the 0.01 pt minimum");
+    s.execute("type.setStyle", json!({"layer": id, "size": 0.05})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.05, "type.setStyle keeps a hundredth of a point");
+    s.execute("type.setStyle", json!({"layer": id, "size": f64::from(0.01f32)})).unwrap();
+    assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, 0.01, "a 0.01 that arrives widened from f32 is the minimum, not below it");
+    let e = s.execute("type.setStyle", json!({"layer": id, "size": 0.009})).unwrap_err();
+    assert!(e.to_string().contains("size must be between 0.01 and 1296 pt"), "{e}: just below the minimum stays a parameter error");
 }
 
 #[test]
@@ -1223,4 +1252,25 @@ fn apply_box_clamps_sizes_to_a_finite_minimum_and_maximum() {
     assert_eq!((t.transform.m[4], t.transform.m[5]), (5.0, 6.0));
     apply_box(&mut t, [0.0, 0.0, -20.0, 0.25]);
     assert_eq!(box_size(&t), (1.0, 1.0));
+}
+
+/// #6685: the `digits` key takes the Arabic-script digit styles; the layer text keeps the digits as typed.
+#[test]
+fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 5, "y": 50, "text": "Room 42, 7", "size": 30, "digits": "persian"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "range": [5, 7], "digits": "arabicIndic"})).unwrap();
+    let t = text_layer(&s, id);
+    assert_eq!(t.text, "Room 42, 7", "the typed digits stay");
+    let mut drawn = Vec::new();
+    let mut at = 0;
+    for r in t.char_runs() {
+        drawn.extend(std::iter::repeat_n(r.style.digits, t.text[at..at + r.len].chars().count()));
+        at += r.len;
+    }
+    let (p, a) = (Digits::Persian, Digits::ArabicIndic);
+    assert_eq!(drawn, [p, p, p, p, p, a, a, p, p, p], "the range takes Arabic-Indic, the rest keeps Persian");
+    for bad in ["arabic", "ArabicIndic", "farsi"] {
+        assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
+    }
 }
