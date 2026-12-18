@@ -427,6 +427,10 @@ fn legacy_recovery_without_owner_marker_remains_readable_and_discardable() {
     let entry = list_recovery(&dir).pop().expect("legacy entry is still listed");
     assert_eq!(recover(&entry).unwrap(), doc);
     assert_eq!(entry.info.original_path.as_deref(), Some("/old/file.pcraft"));
+    let updated = photocraft_format::autosave::list_updated_recovery(&dir).pop().expect("the updated profile can still read the legacy bundle");
+    assert_eq!(recover(&updated).unwrap(), doc);
+    assert_eq!(updated.info.original_path, None);
+    assert_eq!(updated.info.update_file, Some(photocraft_format::autosave::UpdateRecoveryFile::Detached));
     discard_recovery(&dir, &entry).unwrap();
     assert!(list_recovery(&dir).is_empty());
     std::fs::remove_dir_all(dir).unwrap();

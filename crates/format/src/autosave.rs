@@ -787,6 +787,7 @@ fn detached_recovery_info(mut info: RecoveryInfo) -> RecoveryInfo {
     info.update_file = Some(UpdateRecoveryFile::Detached);
     info
 }
+
 fn committed_manifest(bundle: &Path, key: &str) -> Result<Option<(crate::Manifest, u64, Hash)>> {
     if key.is_empty() || sanitize(key) != key || !metadata_if_present(bundle)?.is_some_and(|m| m.is_dir()) {
         return Ok(None);
