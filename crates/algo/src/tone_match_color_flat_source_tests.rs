@@ -75,6 +75,28 @@ fn flat_saturated_source_keeps_rgb_output_in_gamut() {
 }
 
 #[test]
+fn almost_flat_source_scale_is_continuous_with_flat_source() {
+    let target_pixels: Vec<[f32; 4]> = (0..16).map(|i| pixel([i * 16, i * 16, i * 16])).collect();
+    let target = lab_stats(&target_pixels, None).unwrap();
+    let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3] };
+    let almost_flat = LabStats { std: [1.0e-3; 3], ..flat };
+
+    let run = |source: &LabStats| {
+        let mut pixels = target_pixels.clone();
+        match_color(&mut pixels, &target, Some(source), &MatchColor::default());
+        pixels
+    };
+    let (flat_out, almost_out) = (run(&flat), run(&almost_flat));
+    for (a, b) in flat_out.iter().zip(&almost_out) {
+        for i in 0..3 {
+            assert!((a[i] - b[i]).abs() < 0.02, "{a:?} vs {b:?}");
+        }
+    }
+    let distinct: BTreeSet<[u8; 3]> = almost_out.iter().map(|p| std::array::from_fn(|i| (p[i] * 255.0).round() as u8)).collect();
+    assert!(distinct.len() > 8, "an almost flat source keeps the target's detail");
+}
+
+#[test]
 fn large_flat_rgb_source_has_exactly_zero_lab_deviation() {
     // A million ordinary 8-bit pixels exercises the cancellation in E[x²] - E[x]².
     let flat = pixel(FLAT);
