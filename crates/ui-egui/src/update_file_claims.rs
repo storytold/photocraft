@@ -702,22 +702,23 @@ impl UpdateDestinationClaim {
             return Err(report(invalid("the destination no longer names the file PhotoCraft wrote")));
         }
         // A guarded writer denies other writers until we have captured the content proof.
-        let digest = durability.as_ref().err().map(|_| content_digest(&writer)).transpose().map_err(report)?;
+        let digest = content_digest(&writer).map_err(report)?;
         // The verified reader keeps the same physical file live when the writer closes
         // and Windows finishes updating its write timestamp.
         drop(writer);
-        let identity = photocraft_io::FileIdentity::of_handle(&file).map_err(report)?;
+        let (protected, identity) = protect_published_document(&self.resolved, written, &file, digest).map_err(report)?;
         let mut claim = self.owner.pin_document(&self.path, &self.resolved, self.parent, Arc::clone(&self.name), file, identity).map_err(report)?;
+        // The claim retains the ordinary-share observer for subsequent saves.
+        drop(protected);
         claim.receiver_draft = self.mode.creates_receiver_file() || self.original.as_ref().is_some_and(|original| original.receiver_draft);
         // Keep the document's claim, but allow a durability retry to take the directory lease.
         drop(directory.take());
-        Ok(match (durability, digest) {
-            (Ok(()), _) => VerifiedUpdateSave::Durable(claim),
-            (Err(error), Some(digest)) => {
+        Ok(match durability {
+            Ok(()) => VerifiedUpdateSave::Durable(claim),
+            Err(error) => {
                 let file = PendingUpdateFile { claim, digest, parent: self.parent };
                 VerifiedUpdateSave::Unconfirmed { file, error: error.to_string() }
             }
-            (Err(error), None) => return Err(report(error)),
         })
     }
 }
@@ -738,6 +739,25 @@ fn resolve(path: &str) -> io::Result<(PathBuf, (u64, u64))> {
     let parent = resolved.parent().ok_or_else(|| invalid("the document has no parent directory"))?;
     let id = local_directory_id(parent)?;
     Ok((resolved, id))
+}
+
+/// Keep a protected read lease through claim creation and verify the bytes written by the editor.
+fn protect_published_document(
+    path: &Path,
+    written: photocraft_io::FileIdentity,
+    file: &File,
+    digest: blake3::Hash,
+) -> io::Result<(File, photocraft_io::FileIdentity)> {
+    let (protected, protected_identity) = read_protected_document(path)?;
+    let identity = photocraft_io::FileIdentity::of_handle(file)?;
+    if written.windows_file_id != protected_identity.windows_file_id
+        || written.len != protected_identity.len
+        || identity != protected_identity
+        || content_digest(&protected)? != digest
+    {
+        return Err(invalid("the published document changed before its protected claim was established"));
+    }
+    Ok((protected, identity))
 }
 
 fn read_document(path: &Path) -> io::Result<(File, photocraft_io::FileIdentity)> {
@@ -854,6 +874,46 @@ fn invalid(reason: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_publication_requires_the_saved_content_digest() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("document.pcraft");
+        let saved = b"editor bytes";
+        let different = b"changed data";
+        fs::write(&path, saved)?;
+        let written = photocraft_io::FileIdentity::of_path(&path)?;
+        fs::write(&path, different)?;
+        let (reader, observed) = read_document(&path)?;
+        assert_eq!(observed.windows_file_id, written.windows_file_id);
+        assert_eq!(observed.len, written.len);
+        let error = protect_published_document(&path, written, &reader, blake3::hash(saved)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert!(protect_published_document(&path, written, &reader, blake3::hash(different)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn successive_publications_keep_the_first_ordinary_claim_alive() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("document.pcraft");
+        let path = target.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(directory.path())?;
+        let first = owner.reserve_destination(path, None)?;
+        let publication = first.write_bytes(b"first document", &|_| {})?;
+        let VerifiedUpdateSave::Durable(first_claim) = first.published(publication).map_err(io::Error::other)? else {
+            panic!("first publication was not durable");
+        };
+        let second = owner.reserve_destination(path, Some(&first_claim))?;
+        let publication = second.write_bytes(b"second document", &|_| {})?;
+        let VerifiedUpdateSave::Durable(second_claim) = second.published(publication).map_err(io::Error::other)? else {
+            panic!("second publication was not durable");
+        };
+        assert_eq!(fs::read(&target)?, b"second document");
+        assert_eq!(second_claim.identity(), photocraft_io::FileIdentity::of_path(&target)?);
+        assert_eq!(first_claim.path(), second_claim.path());
+        Ok(())
+    }
 
     #[test]
     fn a_busy_folder_and_reserved_file_report_different_contention() -> io::Result<()> {
