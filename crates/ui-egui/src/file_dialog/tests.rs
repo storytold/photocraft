@@ -167,6 +167,23 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
+    use craft::host::Files;
+    let (mut app, files, _written) = app();
+    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+    assert!(!last_request(&files).fallback, "nothing is pending, so the native picker is used");
+    let first = app.file_dialog.take().unwrap().id;
+    files.forget(first);
+
+    // A native picker the app forgot but the service still shows.
+    files.pick(PickRequest::open("forgotten"));
+    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+    assert!(last_request(&files).fallback, "the new pick goes to the in-app picker instead of queueing behind the hidden one");
+}
+
+#[test]
 fn pdn_save_requests_a_native_copy_without_overwriting_the_source() {
     let (mut app, files, written) = app();
     let st = app.session.active_mut().unwrap();
@@ -1270,6 +1287,7 @@ fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmatio
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     let path = dir.to_string_lossy().into_owned();
+    app.run("layer.new.layer", json!({})).unwrap();
 
     let result = menus::invoke(&mut app, &ctx, "file.export.renderVideo", json!({})).unwrap();
     assert_eq!(result["fileDialog"], "folder");
@@ -1798,7 +1816,7 @@ fn every_open_format_has_its_own_filter() {
     all.sort_unstable();
     assert_eq!(named, all, "the named filters cover All Formats exactly");
     let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
-    for name in ["Photoshop", "Affinity", "HEIF", "PNG", "JPEG", "TIFF", "Portable Bitmap", "OpenEXR", "Radiance HDR", "Paint.NET"] {
+    for name in ["Photoshop", "Affinity", "HEIF", "PNG", "JPEG", "TIFF", "Portable Bitmap", "OpenEXR", "Radiance HDR", "Paint.NET", "PDF"] {
         assert!(names.contains(&name), "{name}");
     }
     // A command's own list replaces them all.
@@ -1820,6 +1838,41 @@ fn all_formats_lists_every_readable_codec_raw_and_preset_extension() {
     }
     let listed = filters::OPEN_EXTS.iter().chain(filters::OPEN_FILTERS.iter().flat_map(|(_, exts)| exts.iter())).any(|ext| *ext == "srf");
     assert!(!listed, "File › Open lists .srf, which the raw reader does not decode");
+}
+
+/// #15532: a dropped PDF opened, but File › Open hid .pdf files. The picker now lists them under
+/// All Formats and their own PDF type, and a PDF picked there opens like a dropped one.
+#[test]
+fn file_open_lists_and_opens_pdf_files() {
+    // The app's own importer, as the desktop app wires it, so the picked PDF really opens.
+    let files = Arc::new(ScriptedFiles::held());
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        files: Some(files.clone()),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.open_dialog_file().unwrap();
+    let asked = last_request(&files);
+    assert!(asked.filters[0].extensions.iter().any(|e| e == "pdf"), "All Formats lacks .pdf: {:?}", asked.filters[0]);
+    assert!(asked.filters.iter().any(|f| f.name == "PDF" && f.extensions.iter().any(|e| e == "pdf")), "no PDF type");
+    // A one-page PDF, written the way File › Save As writes one.
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    let pdf = photocraft_io::export(&s.active().unwrap().doc, "page.pdf", &Default::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("photocraft-15532-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page.pdf");
+    std::fs::write(&path, &pdf.bytes).unwrap();
+    let documents = app.session.documents().len();
+    // Tests open inline, so the document is there once the answer is handled.
+    answer(&files, Picked::Paths(vec![path]));
+    app.poll_file_dialog();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.session.documents().len(), documents + 1, "the PDF opened as a document");
 }
 
 /// The save types of a Save dialog suggesting `suggested`: (name, extensions).
@@ -1859,10 +1912,10 @@ fn save_as_offers_only_writable_formats_including_ico() {
         let subtype = name.rsplit('.').next().unwrap_or_default();
         assert!(!types.iter().any(|(_, exts)| exts.iter().any(|e| e == subtype)), "{name}: .{subtype} is offered");
     }
-    // File Open lists readable Save As formats in their own type. Export-only formats must
-    // stay absent from both Open filters rather than advertising an unavailable decoder.
+    // File Open lists readable Save As formats in their own type, PDF too (#16398). Export-only
+    // formats must stay absent from both Open filters rather than advertising an unavailable decoder.
     for (name, exts) in filters::SAVE_FILTERS {
-        for ext in exts.iter().filter(|e| **e != "pdf") {
+        for ext in exts.iter() {
             if photocraft_codecs::from_extension(ext).is_some_and(|format| !format.caps().read) {
                 assert!(!filters::OPEN_EXTS.contains(ext), "{name}: export-only .{ext} must not appear in All Formats");
                 assert!(!filters::OPEN_FILTERS.iter().any(|(_, open)| open.contains(ext)), "{name}: export-only .{ext} must not appear in an Open type");

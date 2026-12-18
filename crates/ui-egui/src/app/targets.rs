@@ -4,6 +4,9 @@ use super::{PhotocraftApp, Value, mask_thumbs_ui};
 #[path = "quick_mask_undo_mask_target_tests.rs"]
 mod quick_mask_undo_mask_target_tests;
 
+/// The paste commands, which write into a targeted mask instead of making a layer (#1035).
+const PASTE_IDS: [&str; 4] = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"];
+
 /// The active layer is an adjustment layer. It has no pixels, so painting and filling it edit its
 /// mask even when its icon thumbnail, not the mask, is the Layers panel's target, as in
 /// Photoshop (#4298).
@@ -11,16 +14,42 @@ pub(crate) fn adjustment_layer_active(st: &photocraft_engine::DocState) -> bool 
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)))
 }
 
+/// The active layer is a fill layer (Solid Color, Gradient or Pattern). It has no pixels to paste into.
+fn fill_layer_active(st: &photocraft_engine::DocState) -> bool {
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(_)))
+}
+
 /// The Mixer Brush refuses an adjustment layer's content instead of painting the mask it falls back to (#17750):
 /// measured on an Invert adjustment layer with a mask. Other adjustment kinds, and a layer with no mask, keep their
 /// behaviour (not measured).
 pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState) -> bool {
-    st.active_layer
-        .and_then(|id| st.doc.layer(id))
-        .is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)))
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(mixer_refuses_layer)
+}
+
+fn mixer_refuses_layer(l: &photocraft_doc::Layer) -> bool {
+    l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
 }
 
 impl PhotocraftApp {
+    /// The layer that is active before command `id` runs, when `id` is a paste; for
+    /// [`Self::target_pasted_layer`].
+    pub(crate) fn active_layer_before_paste(&self, id: &str) -> Option<Option<photocraft_doc::LayerId>> {
+        PASTE_IDS.contains(&id).then(|| self.session.active().and_then(|st| st.active_layer))
+    }
+
+    /// A paste that made a layer targets that layer's pixels: the mask target belonged to the layer
+    /// that was active, and Paste Into / Outside and a copied layer bring a mask of their own. A
+    /// paste into a mask or channel keeps its layer active, so its target stays.
+    pub(crate) fn target_pasted_layer<E>(&mut self, before: Option<Option<photocraft_doc::LayerId>>, result: &Result<Value, E>) {
+        let (Some(before), Ok(reply)) = (before, result) else { return };
+        let Some(active) = self.session.active().and_then(|st| st.active_layer) else { return };
+        if Some(active) != before && reply.get("layer").and_then(Value::as_u64) == Some(active.0) {
+            self.ui.mask_target = false;
+            self.ui.vector_mask_target = false;
+            self.ui.filter_mask_target = None;
+        }
+    }
+
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
     /// selection that was transferred into it on entry. Entered without a selection, the channel
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
@@ -46,6 +75,13 @@ impl PhotocraftApp {
         if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
             return params;
         }
+        // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
+        // ⌘V there wrote the pasted picture into that mask (#9863). A shown mask (⌥-click) or one targeted in the
+        // Channels panel still takes the paste, as the engine routes those itself (#1035).
+        // A fill layer has no pixels either, and a new one targets its mask the same way.
+        if PASTE_IDS.contains(&id) && self.session.active().is_some_and(|st| adjustment_layer_active(st) || fill_layer_active(st)) {
+            return params;
+        }
         // The panel's mask target is the active layer's: Rotate/Flip on a named layer turns that
         // layer, as the engine's admission keeps it (`channel_cmds::inject_target`).
         if photocraft_engine::channel_cmds::follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
@@ -54,7 +90,12 @@ impl PhotocraftApp {
         // A filter mask is painted, filled and filtered in place; it doesn't float or move, and
         // Edit › Transform, Apply Image and the dialog filters act on the smart object.
         // The Mixer Brush on measured adjustment content takes the mask only when it is targeted, not by a fallback.
-        let mixer_content = id == "paint.mixerBrush" && self.session.active().is_some_and(mixer_refuses_adjustment_content);
+        // The layer the command addresses (a script's `layer` param, else the active one), and not with a vector mask targeted.
+        let mixer_content = id == "paint.mixerBrush"
+            && !self.vector_mask_targeted()
+            && self.session.active().is_some_and(|st| {
+                photocraft_engine::cmd::layer_param(&self.session, &params).ok().and_then(|l| st.doc.layer(l)).is_some_and(mixer_refuses_layer)
+            });
         let target = if self.filter_mask_targeted() && photocraft_engine::channel_cmds::follows_filter_mask(id) {
             "filterMask"
         } else if self.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id) {

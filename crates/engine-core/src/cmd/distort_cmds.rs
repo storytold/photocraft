@@ -16,7 +16,7 @@ use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
 use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
-use photocraft_algo::warp::{Fold, warp_mesh_gray_ctl, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartFilter};
 use photocraft_geom::Rect;
@@ -255,17 +255,17 @@ pub fn puppet_surface_with(surf: &Surface, w: &PuppetWarp, interp: Interp, ctl: 
 
 /// Perspective-warps a surface's content.
 pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Surface {
-    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).unwrap_or_else(|| surf.clone())
+    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| surf.clone())
 }
 
 /// [`perspective_surface`], checking `ctl` per destination tile; `None` once it is cancelled.
-pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Result<Option<Surface>> {
     let b = surf.content_bounds();
     if PerspectiveMap::is_identity(planes) || b.is_empty() {
-        return Some(surf.clone());
+        return Ok(Some(surf.clone()));
     }
-    let Some(m) = PerspectiveMap::new(planes) else { return Some(surf.clone()) };
-    warp_mesh_surface_with(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, ctl)
+    let Some(m) = PerspectiveMap::new(planes) else { return Ok(Some(surf.clone())) };
+    Ok(warp_mesh_surface_checked(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, Outline::Antialiased, ctl)?)
 }
 
 /// Smart-filter hook: re-applies a stored Liquify / Puppet / Perspective Warp to a rendered
@@ -303,7 +303,7 @@ pub fn apply_to_surface_with(id: &str, params: &Value, surf: &Surface, canvas: R
         }
         PERSPECTIVE | PERSPECTIVE_SMART => {
             let planes = perspective_params(id, params).ok()?;
-            Some(perspective_surface_with(surf, &planes, interp(params), ctl).ok_or(EngineError::Cancelled))
+            Some(perspective_surface_with(surf, &planes, interp(params), ctl).and_then(|s| s.ok_or(EngineError::Cancelled)))
         }
         _ => None,
     }
@@ -338,8 +338,10 @@ pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<st
     if !(matches!(id, PUPPET | PERSPECTIVE | CONTENT_AWARE_SCALE) && names_layer(p)) {
         return None;
     }
-    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| {
-        if id == CONTENT_AWARE_SCALE { crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()) } else { pixel_layer_kind_of(s, layer, "layer") }
+    Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| match id {
+        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()),
+        PERSPECTIVE => pixel_layer_kind_of(s, layer, "layer").and_then(|()| perspective_selection(s, layer)),
+        _ => pixel_layer_kind_of(s, layer, "layer"),
     }))
 }
 
@@ -370,6 +372,21 @@ fn smart_layer(s: &Session) -> std::result::Result<(), String> {
         Some(LayerContent::Smart(_)) => Ok(()),
         _ => Err("the active layer is not a smart object".into()),
     }
+}
+
+/// Perspective Warp warps a pixel layer whole, whatever the selection, but is unavailable on a
+/// smart object while there is a selection, as in the reference application (#25055).
+fn perspective_selection(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.selection.is_some() && matches!(d.doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+        return Err("Perspective Warp can't be used on a smart object while there is a selection: deselect first".into());
+    }
+    Ok(())
+}
+
+fn active_perspective_selection(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().and_then(|d| d.active_layer).ok_or("no active layer")?;
+    perspective_selection(s, id)
 }
 
 fn check_locks(l: &Layer, group: Locks, position: bool) -> Result<()> {
@@ -649,25 +666,18 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     let planes = perspective_params(cmd, p)?;
     let id = target(s, p)?;
+    perspective_selection(s, id).map_err(EngineError::Other)?;
     let smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
     if PerspectiveMap::is_identity(&planes) && !smart {
         return Ok(json!({"layer": id.0, "changed": false, "planes": planes}));
     }
     let it = interp(p);
     let map = PerspectiveMap::new(&planes);
-    let mask_fn: MaskFn = Some(Box::new(move |m, sel, ctl| {
+    // The whole layer and its linked mask warp, whatever the selection (#25055): the preview shows
+    // the whole layer, and the reference application ignores the selection here.
+    let mask_fn: MaskFn = Some(Box::new(move |m, _, ctl| {
         let Some(map) = &map else { return Ok(m.clone()) };
-        let f = |x, y| map.map(x, y);
-        let whole = |m: &Surface| warp_mesh_gray_ctl(m, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled);
-        match sel {
-            Some(sel) => crate::transform_cmds::move_gray_selected(
-                m,
-                sel,
-                &|lifted, src| warp_mesh_surface_with(lifted, src, &f, Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled),
-                &whole,
-            ),
-            None => whole(m),
-        }
+        warp_mesh_gray_checked(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl)?.ok_or(EngineError::Cancelled)
     }));
     let warped = planes.clone();
     let name = cmd.to_owned();
@@ -677,8 +687,8 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         "Perspective Warp",
         p,
         true,
-        Box::new(move |surf, sel, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, sel, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
+        Box::new(move |surf, _, _, ctl| {
+            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
         }),
         mask_fn,
         None,
@@ -730,7 +740,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: Q,
-            enabled: pixel_layer,
+            enabled: |s| pixel_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE),
         },
@@ -740,7 +750,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Q,
-            enabled: smart_layer,
+            enabled: |s| smart_layer(s).and_then(|()| active_perspective_selection(s)),
             journal: true,
             run: |s, p| perspective(s, p, PERSPECTIVE_SMART),
         },

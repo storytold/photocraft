@@ -17,7 +17,7 @@
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
-//! others), keeping the colours. Tools without options (Rotate View, Ruler, Note, …) have
+//! others), keeping the colours. Tools without options (Ruler, Note, …) have
 //! nothing to reset.
 
 use craft::behavior::IconId;
@@ -198,6 +198,11 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         // Select: stays as the user left it, as measured (#13272).
         Tool::PathSelection => &["path_select_all_layers"],
+        // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
+        // keep what they hold, as they did before they were listed.
+        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+            &["shape_stroke_width_unit", "shape_radius_unit"]
+        }
         _ => &[],
     }
 }
@@ -287,7 +292,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_show_hover_bounds,
             move_expand_group_on_click,
             move_show_layers_hover_bounds,
-            transform
+            transform,
+            warp_guides
         ),
         Tool::RectMarquee | Tool::EllipseMarquee => {
             reset!(feather, anti_alias, marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
@@ -328,13 +334,39 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
         Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
-        Tool::Gradient => reset!(gradient_style, gradient_reverse, gradient_dither, gradient_classic, gradient_blend_mode, gradient_behind, fill_opacity),
+        Tool::Gradient => reset!(
+            gradient_style,
+            gradient_reverse,
+            gradient_dither,
+            gradient_classic,
+            gradient_blend_mode,
+            gradient_behind,
+            gradient_method,
+            gradient_transparency,
+            fill_opacity
+        ),
         Tool::PaintBucket => reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, tolerance, anti_alias, contiguous),
+        Tool::OutlineFill => reset!(
+            outline_fill_blend_mode,
+            outline_fill_clear,
+            outline_fill_behind,
+            outline_fill_opacity,
+            outline_fill_average,
+            outline_fill_all_layers,
+            outline_fill_shape,
+            outline_fill_style,
+            outline_fill_stroke_width,
+            outline_fill_stroke_location,
+            outline_fill_feather,
+            outline_fill_new_layer,
+            anti_alias
+        ),
         Tool::Type | Tool::VerticalType | Tool::HorizontalTypeMask | Tool::VerticalTypeMask => {
             reset!(type_font, type_style, type_size, type_aa, type_align, type_direction, type_style_defaults)
         }
         Tool::Zoom => reset!(zoom_scrubby, zoom_in, zoom_all_windows),
         Tool::Hand => reset!(hand_scroll_all),
+        Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
@@ -360,6 +392,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_fill_cmyk,
             align_edges,
             stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
             shape_stroke_color,
             shape_stroke_cmyk,
             shape_stroke,
@@ -382,6 +416,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_fill_color,
             shape_fill_cmyk,
             stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
             shape_stroke_color,
             shape_stroke_cmyk,
             shape_stroke,
@@ -406,6 +442,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_fill_color,
             shape_fill_cmyk,
             stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
             shape_stroke_color,
             shape_stroke_cmyk,
             shape_stroke,
@@ -426,6 +464,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
                 shape_fill_color,
                 shape_fill_cmyk,
                 stroke_width,
+                shape_stroke_width_unit,
+                shape_radius_unit,
                 shape_stroke_color,
                 shape_stroke_cmyk,
                 shape_stroke,
@@ -445,7 +485,6 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
-        | Tool::RotateView
         | Tool::HistoryBrush
         | Tool::DirectSelection
         | Tool::SliceSelect
