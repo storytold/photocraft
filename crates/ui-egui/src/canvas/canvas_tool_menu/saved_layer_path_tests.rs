@@ -80,3 +80,21 @@ fn a_cleared_selection_does_not_keep_the_saved_path_identity() {
     app.ui.selected_path = None;
     assert!(!crate::vector_ui::active_path_is_saved(&app), "the layer row is the fallback target now");
 }
+
+/// Both rows carry the name "layer": the target the anchors were selected on, and the first Escape's stage, belong to
+/// the row, not to the name.
+#[test]
+fn the_layer_row_and_the_saved_row_are_different_anchor_targets() {
+    let mut app = app();
+    let layer = app.session.active().unwrap().active_layer.unwrap().0;
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Layer(layer))));
+    let on_layer = crate::direct_select::Owner::current(&app).expect("an owner");
+    app.ui.direct_selection.escape_hidden = Some(0);
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert!(crate::direct_select::Owner::current(&app).is_some_and(|now| now != on_layer), "the saved row is another target");
+    assert_eq!(app.ui.direct_selection.escape_hidden, None, "another row starts the Escape presses again");
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    app.ui.direct_selection.escape_hidden = Some(0);
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
+}
