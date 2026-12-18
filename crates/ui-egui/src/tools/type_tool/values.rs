@@ -436,9 +436,14 @@ pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
         return None;
     }
     let targets = super::defaults::formatting_targets(app);
-    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).filter_map(|r| style_character_values(&r.style).caps);
+    let mut caps = targets.iter().flat_map(|(t, _)| t.char_runs()).map(|run| run.style.caps);
     let first = caps.next()?;
-    Some((first, caps.any(|c| c != first)))
+    let shown = match first {
+        photocraft_doc::text::Caps::Normal => Caps::Normal,
+        photocraft_doc::text::Caps::SmallCaps => Caps::SmallCaps,
+        photocraft_doc::text::Caps::AllCaps => Caps::AllCaps,
+    };
+    Some((shown, caps.any(|value| value != first)))
 }
 
 /// The target layer's anti-aliasing method, else the tool default.
