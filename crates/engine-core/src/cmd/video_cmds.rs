@@ -183,14 +183,15 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 /// Materialize the per-frame source index stack on a file-backed video layer before its frames are
-/// inserted, duplicated, or deleted, so legacy layers saved without `source_frames` preserve their
-/// existing 1:1 file mapping when reshaped.
+/// inserted, duplicated, or deleted. Legacy layers saved without `source_frames` may already have
+/// been reshaped before saving, so their existing slots are recorded as unknown (`None`) rather
+/// than fabricating positional file indices; `Replace Footage` re-establishes known provenance.
 fn ensure_source_frames(v: &mut VideoData) -> Option<&mut Vec<Option<usize>>> {
     if !matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
         return v.source_frames.as_mut().map(Arc::make_mut);
     }
     let n = v.frames.len();
-    Some(Arc::make_mut(v.source_frames.get_or_insert_with(|| Arc::new((0..n).map(Some).collect()))))
+    Some(Arc::make_mut(v.source_frames.get_or_insert_with(|| Arc::new(vec![None; n]))))
 }
 
 fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
@@ -641,7 +642,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let Some(source_index) = source_index else {
         return Err(EngineError::BadParams {
             cmd: "layer.videoLayers.reloadFrame".into(),
-            msg: "this frame has no source frame in the footage to reload".into(),
+            msg: "this frame has no known source frame in the footage to reload".into(),
         });
     };
     // The footage path is stored in the document.

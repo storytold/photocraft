@@ -1144,3 +1144,51 @@ fn reload_frame_tracks_source_frames_across_duplicate_delete_and_undo_redo() {
     assert_eq!(stack_pixels(&s, id, true), [CYAN, GREEN, YELLOW, BLUE]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Reshaping a legacy file-backed layer loaded without `source_frames` must keep provenance
+/// unknown (`None`) and refuse Reload Frame instead of fabricating shifted positional indices.
+#[test]
+fn reload_frame_refuses_reshaped_legacy_layer_without_source_frames() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
+    let dir = tmpdir("reload-legacy-unknown");
+    write_sequence(&dir, &["#ff0000", "#00ff00", "#0000ff"]);
+    let mut s = session();
+    let id = LayerId(s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": dir})).unwrap()["layer"].as_u64().unwrap());
+
+    // Simulate a legacy document saved after an Insert Blank Frame, before `source_frames` existed:
+    // slots hold [red, blank, green, blue] with `source_frames == None`.
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.edit("simulate legacy document", |doc, _| {
+        if let Some(v) = doc.layer_mut(id).unwrap().video.as_mut() {
+            v.source_frames = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    // Deleting the blank frame leaves [red, green, blue]; provenance must stay unknown (`None`),
+    // not be fabricated as [0, 2, 3].
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    write_sequence(&dir, &["#00ffff", "#ff00ff", "#ffff00"]);
+
+    let before_shown = stack_pixels(&s, id, false);
+    let before_orig = stack_pixels(&s, id, true);
+    assert_eq!(before_shown, [RED, GREEN, BLUE]);
+    let err = s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert_eq!(stack_pixels(&s, id, false), before_shown);
+    assert_eq!(stack_pixels(&s, id, true), before_orig);
+
+    // Replace Footage re-establishes known provenance so Reload Frame works again.
+    s.execute("layer.videoLayers.replaceFootage", json!({"path": dir})).unwrap();
+    write_png(&format!("{dir}/f1.png"), 8, 8, "#ffffff");
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(layer_pixel(&s, id), WHITE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
