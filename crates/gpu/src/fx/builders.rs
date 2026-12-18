@@ -14,10 +14,8 @@ fn flag(v: bool) -> f32 {
 
 impl B {
     /// Drop or Inner Shadow stages. Returns the number of maps written.
-    pub(super) fn shadow(&mut self, s: &Shadow, light: &GlobalLight, inner: bool) -> usize {
+    pub(super) fn shadow(&mut self, s: &Shadow, (dx, dy): (f32, f32), inner: bool) -> usize {
         // shadow_map
-        let angle = if s.use_global_light { light.angle } else { s.angle };
-        let (dx, dy) = offset(angle, s.distance);
         // #14933: a Size 1 inner shadow with Choke 0. `blur_kernel(1.0)` is the identity, and the
         // `× shape` step below would then remove the whole shadow, exactly as on the CPU. Both
         // compositors expand the inverted shape by the ¼–½–¼ taps instead
@@ -49,7 +47,7 @@ impl B {
             return self.blur(src, bw);
         }
         // The shifted map's distance field is the field shifted by the same whole pixels.
-        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::StrokeOutside }, r);
+        let f = self.field(if inner { FieldKind::ChokeInside } else { FieldKind::Spread }, r);
         let d = if dx == 0.0 && dy == 0.0 {
             f
         } else {
@@ -70,7 +68,9 @@ impl B {
             }
             GlowTechnique::Precise => {
                 let d = self.field(if inner { FieldKind::Inside } else { FieldKind::Outside }, g.size);
-                let solid = g.size * g.spread;
+                // #24009: the solid part is whole pixels, as `spread_split` rounds it for Softer
+                // and as the CPU's `glow_map` now does; the GPU must match it.
+                let solid = (g.size * g.spread).round();
                 let soft = (g.size + 1.0 - solid).max(1e-3);
                 let alpha_distance_scale = fx::precise_outer_glow_alpha_distance_scale(g, inner);
                 if alpha_distance_scale > 0.0 {

@@ -66,6 +66,7 @@ const F_TEXT_GAMMA: u32 = 8192u; // blend / atop / fx merge: type layer, mix cov
 const F_LAYER_SHAPE: u32 = 1048576u; // fx merge: B is the shape; layer = its colour at fill p0.x inside it × its alpha
 const F_SHAPELESS: u32 = 8388608u;   // blend / layer blend: Transparency Shapes Layer off, special eight (content alpha joins Fill; coverage = opacity × mask)
 const F_COVER: u32 = 16777216u;      // content: coverage record, k = alpha × mask × opacity (r: k >= 1, g: k <= 0, b: (1 − k) × 1024, a: k × 1024)
+const F_PREMERGE: u32 = 67108864u;   // fx merge / fx stroke: premerged layer (B already holds backdrop; mix A towards B by layer_tex.a)
 
 @group(0) @binding(0) var<uniform> chunk: Chunk;
 @group(0) @binding(1) var<uniform> op: Op;
@@ -270,15 +271,24 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 }
 
 // What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
-// photocraft_color::blend::level_lum (the 8-bit pixel's whole level, a half rounding down; integer
-// arithmetic, as float division is not exact).
+// photocraft_color::blend::level_lum, with the same arithmetic: the luminosity is rounded once to
+// a whole level, a half rounding down (#24420). Integers, as float division is not exact. Half-float
+// accumulation leaves these 8-bit compares to the CPU (Compositor::check_accumulation).
 fn color_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let sixteenths = u32(floor(dot(s, vec3(30.0, 59.0, 11.0)) * 16.0 + 0.5));
+    return f32((sixteenths + 799u) / 1600u);
+}
+
+// color_lum of a source: on 8-bit documents, of the 8-bit pixel nearest it, as
+// photocraft_color::blend::blend_rgb_8bit (only the backdrop keeps its fractions).
+fn source_lum(c: vec3<f32>) -> f32 {
     if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
     // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
     // value just below a half level up in f32.
     let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
-    let q = vec3<u32>(floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5)));
-    return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
+    return color_lum((floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5))) / 255.0);
 }
 
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
@@ -289,8 +299,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
-        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
+        case 7: { return select(cb, cs, source_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, source_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
@@ -889,7 +899,14 @@ fn gradient_t(d: vec2<i32>) -> f32 {
         case 1: { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }                  // Radial
         // Angle; the centre pixel (an overlay's, or any on an odd-sized frame) samples (0, 0)
         // exactly, where Rust's atan2 is 0 and Metal's is not.
-        case 2: { t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0); }
+        // A point on the start ray (and the centre) takes the start colour, as effects::gradient_t has it (#13061).
+        case 2: {
+            if (!overlay && along >= 0.0 && abs(across) <= 1e-5 * (abs(dx) + abs(dy))) {
+                t = 0.0;
+            } else {
+                t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0);
+            }
+        }
         case 3: { t = abs((along - corner) / (chord / 2.0)); }                  // Reflected
         case 4: { t = (abs(along) + abs(across)) / select(len / 2.0, max(len / 2.0 - 1.0, 0.5), overlay); } // Diamond
         default: { t = (along - corner) / chord + 0.5; }                        // Linear
@@ -897,6 +914,31 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     t = clamp(t, 0.0, 1.0);
     if (op.p0.z > 0.5) { t = 1.0 - t; }
     return t;
+}
+
+// Only genuine elliptical fills need perpendicular scaling. Keep the shared gradient
+// function for circular fills, other styles, and overlays.
+fn ellipse_fill_t(d: vec2<i32>, style: i32, ratio: f32) -> f32 {
+    let w = max(op.p1.z, 1.0);
+    let h = max(op.p1.w, 1.0);
+    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
+    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    let a = radians(op.p0.x);
+    let s = sin(a);
+    let c = cos(a);
+    let dx = f32(d.x) + 0.5 - cx;
+    let dy = f32(d.y) + 0.5 - cy;
+    let along = dx * c - dy * s;
+    let across = (dx * s + dy * c) * ratio;
+    let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
+    var reach: f32;
+    if (style == 1) {
+        reach = sqrt(along * along + across * across);
+    } else {
+        reach = abs(along) + abs(across);
+    }
+    let t = clamp(reach / (len / 2.0), 0.0, 1.0);
+    return select(t, 1.0 - t, op.p0.z > 0.5);
 }
 
 // photocraft_color::dither_noise: the gradient dither's position hash, in [0, 1).
@@ -910,7 +952,14 @@ fn dither_noise(d: vec2<i32>) -> f32 {
 
 fn layer_texel(d: vec2<i32>) -> vec4<f32> {
     if ((op.flags & F_GRADIENT) != 0u) {
-        let t = gradient_t(d);
+        let style = i32(op.p0.w);
+        let ratio = clamp(op.p3.x, 1.0, 20.0);
+        var t: f32;
+        if (ratio > 1.0 && (style == 1 || style == 4)) {
+            t = ellipse_fill_t(d, style, ratio);
+        } else {
+            t = gradient_t(d);
+        }
         var c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         // p2.w: dither (gradient fills), rounded to p2.z levels on integer documents.
         if (op.p2.w > 0.5) {
@@ -1067,7 +1116,13 @@ fn fs_atop(in: VOut) -> @location(0) vec4<f32> {
     if (op.mode == M_DISSOLVE) {
         return select(base, vec4(s.rgb, base.a), dissolve_noise(doc_px(p)) < s.a * op.opacity);
     }
-    let r = composite_g(op.mode, vec4(base.rgb, 1.0), s, op.opacity, (op.flags & F_TEXT_GAMMA) != 0u);
+    let gamma_on = (op.flags & F_TEXT_GAMMA) != 0u;
+    // Below 100% Fill only for the special eight (planner's `adjustment_fill`, #15696).
+    if (op.fill < 1.0) {
+        let r = composite_fill(op.mode, vec4(base.rgb, 1.0), s, op.opacity, op.fill, gamma_on);
+        return vec4(r.rgb, base.a);
+    }
+    let r = composite_g(op.mode, vec4(base.rgb, 1.0), s, op.opacity, gamma_on);
     return vec4(r.rgb, base.a);
 }
 
@@ -1326,9 +1381,10 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
 }
 
 // effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
-// noise with the axes swapped (not Dissolve's speckle).
+// noise with the axes swapped (not Dissolve's speckle); nothing moves at the gradient's end
+// (t >= 1, which may lie past the last colour stop), where a measured inner glow's interior is.
 fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
-    if (amount <= 0.0) { return t; }
+    if (amount <= 0.0 || t >= 1.0) { return t; }
     return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
 }
 
@@ -1363,12 +1419,29 @@ fn fx_composite(d: vec2<i32>, dst: vec4<f32>, s: vec4<f32>) -> vec4<f32> {
     return composite(op.mode, dst, s, 1.0);
 }
 
+// effects::local_coverage for an unfilled shape. Only those coverage seeds bind the
+// shape map. Its document-space neighbourhood is independent of the chunk pool.
+fn stroke_edge_coverage(d: vec2<i32>) -> f32 {
+    if (op.map_size.x == 0) { return 1.0; }
+    let a = map_value(d, 0.0);
+    if (a <= INSIDE_EPS) { return a; }
+    var mx = a;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            mx = max(mx, map_value(d + vec2<i32>(dx, dy), 0.0));
+        }
+    }
+    return min(a / mx, 1.0);
+}
+
 // Effect chain steps (`kind`): 0 A at `opacity` × alpha; 1 an opaque copy of A (a clipping base
 // for clipped layers' effects); 2 A's colour with alpha `opacity` inside B's shape (the layer
 // before its interior effects); 3 A with its alpha × B's alpha (the shape's own alpha); 4 the
 // vector stroke C over A, relative to the shape B, at `opacity`; 5 A's colour with alpha
 // `opacity` × A's alpha relative to B's (the layer within a filled shape's outline); 6 the
-// outside-stroke coverage seed (0, A's alpha); 7 A with alpha joined with the effect shape (map).
+// outside-stroke seed (0, A's alpha, edge coverage); 7 A with alpha joined with the effect shape (map);
+// 8 A replaced (premultiplied) by D, bound as layer_tex, by the vector stroke C's coverage relative
+// to the shape B.
 @fragment
 fn fs_fxinit(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
@@ -1388,8 +1461,14 @@ fn fs_fxinit(in: VOut) -> @location(0) vec4<f32> {
             if (a <= INSIDE_EPS) { return vec4(c.rgb, 0.0); }
             return vec4(c.rgb, op.opacity * min(c.a / a, 1.0));
         }
-        case 6: { return vec4(0.0, c.a, 0.0, 0.0); }
+        case 6: { return vec4(0.0, c.a, stroke_edge_coverage(doc_px(p)), 0.0); }
         case 7: { return vec4(c.rgb, max(c.a, map_value(doc_px(p), 0.0))); }
+        case 8: {
+            let a = textureLoad(tex_b, p, 0).a;
+            let s = textureLoad(tex_c, p, 0);
+            if (s.a <= 0.0 || a <= INSIDE_EPS) { return c; }
+            return mix_premul(c, textureLoad(layer_tex, p, 0), min(s.a / a, 1.0));
+        }
         default: { return vec4(c.rgb, c.a * op.opacity); }
     }
 }
@@ -1442,18 +1521,27 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     if ((op.flags & F_REPLACE) != 0u) {
         // effects.rs: a Normal inside stroke knocks the layer out by its coverage and adds the
         // stroke (`layer × (1 − coverage) + stroke × opacity × coverage`, premultiplied), also on
-        // Lab documents (no CIELAB mix).
+        // Lab documents (no CIELAB mix). When the layer was premerged into `tex_c`, replacing the
+        // layer reveals `tex_c` beneath the translucent part of the stroke.
         let sa = c.a * k;
         if (sa <= 0.0) { return dst; }
-        let kept = dst.a * (1.0 - clamp(m, 0.0, 1.0));
-        let ao = kept + sa;
-        return vec4((dst.rgb * kept + c.rgb * sa) / ao, min(ao, 1.0));
+        let cov = clamp(m, 0.0, 1.0);
+        let kept = dst.a * (1.0 - cov);
+        var bg = vec4(0.0);
+        var kept_bg = 0.0;
+        if ((op.flags & F_PREMERGE) != 0u) {
+            bg = textureLoad(tex_c, p, 0);
+            kept_bg = bg.a * max(cov - sa, 0.0);
+        }
+        let ao = kept + kept_bg + sa;
+        if (ao <= 0.0) { return dst; }
+        return vec4((dst.rgb * kept + bg.rgb * kept_bg + c.rgb * sa) / ao, min(ao, 1.0));
     }
     return fx_composite(d, dst, vec4(c.rgb, c.a * k));
 }
 
 // Outside strokes (A = the exterior result before them, B = the layer, C = coverage so far in
-// `.r` and, along a filled shape's outline (F_OUTLINE), the layer's alpha in `.g`, D
+// `.r`, layer alpha in `.g` and estimated edge coverage in `.b`, D
 // (`layer_tex`) = accumulated premultiplied colour). Each stroke takes its band × opacity not yet
 // covered above it; `kind` 0 accumulates that share of the stroke blended over A at full
 // coverage, `kind` 1 the coverage.
@@ -1464,25 +1552,24 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
     let a = textureLoad(tex_b, p, 0).a;
     let outline = (op.flags & F_OUTLINE) != 0u;
     let first = (op.flags & F_FIRST) != 0u;
-    var cover = 0.0;
-    var lay_a = 0.0;
     let vector = (op.flags & F_VECTOR) != 0u;
-    if (!first || outline || !vector) {
-        let cv = textureLoad(tex_c, p, 0);
-        cover = cv.r;
-        lay_a = cv.g;
-    }
+    let cv = textureLoad(tex_c, p, 0);
+    let cover = cv.r;
+    let lay_a = cv.g;
+    let premerged = (op.flags & F_PREMERGE) != 0u;
     var k = map_value(d, 0.0);
-    if (outline) {
+    if (premerged) {
+        if (!outline && vector && a > INSIDE_EPS) {
+            k = 0.0;
+        }
+    } else if (outline) {
         k = k * outline_share(a, lay_a);
     } else if (a > INSIDE_EPS) {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
-        if (vector) {
-            k = 0.0;
-        } else {
-            k = k * outline_share(a, lay_a);
-        }
+        // Shape layers without an outline use the estimate, or full coverage if none.
+        let edge = select(a, cv.b, vector);
+        k = k * outline_share(edge, lay_a);
     }
     var cov = k * op.opacity;
     if (op.mode == M_DISSOLVE) {
@@ -1490,7 +1577,7 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
         cov = select(0.0, 1.0, cov > 0.0 && dissolve_noise(d) < cov);
     }
     let share = cov * (1.0 - cover);
-    if (op.kind == 1) { return vec4(cover + share, lay_a, 0.0, 0.0); }
+    if (op.kind == 1) { return vec4(cover + share, lay_a, cv.b, 0.0); }
     var acc = vec4(0.0);
     if (!first) { acc = textureLoad(layer_tex, p, 0); }
     if (share > 0.0) {
@@ -1525,6 +1612,25 @@ fn mix_premul(a: vec4<f32>, b: vec4<f32>, k: f32) -> vec4<f32> {
     return vec4((a.rgb * a.a + (b.rgb * b.a - a.rgb * a.a) * k) / alpha, alpha);
 }
 
+fn mix_premul_g(a: vec4<f32>, b: vec4<f32>, k: f32, gamma_on: bool) -> vec4<f32> {
+    let lab = !gamma_on && (op.flags & F_LAB) != 0u;
+    if (!gamma_on && !lab) { return mix_premul(a, b, k); }
+    let alpha = a.a + (b.a - a.a) * k;
+    if (alpha <= 0.0) { return vec4(0.0); }
+    let wa = (1.0 - k) * a.a / alpha;
+    let wb = k * b.a / alpha;
+    if (lab) {
+        if (wa > 0.0 && wb > 0.0) {
+            let m = srgb_to_lab(a.rgb) * wa + srgb_to_lab(b.rgb) * wb;
+            return vec4(lab_to_srgb(m), alpha);
+        }
+        return mix_premul(a, b, k);
+    }
+    let g = op.p4.w;
+    let pw = wa * text_enc(a.rgb, g) + wb * text_enc(b.rgb, g);
+    return vec4(text_dec(pw, g), alpha);
+}
+
 // The layer with its interior effects (B) over the exterior result (A) in the layer's mode, then
 // layer opacity against the backdrop C. F_ATOP: C is a clipping base: effects were painted over
 // it as if opaque and the base keeps its alpha.
@@ -1538,7 +1644,14 @@ fn fs_fxmerge(in: VOut) -> @location(0) vec4<f32> {
         // fs_fxinit INIT_INSIDE then INIT_ALPHA, on the shape in B.
         l = vec4(l.rgb, select(0.0, op.p0.x, l.a > INSIDE_EPS) * min(l.a, 1.0));
     }
-    if (l.a > 0.0 && (op.flags & F_NO_LAYER) == 0u) { w = composite_g(op.mode, w, l, 1.0, (op.flags & F_TEXT_GAMMA) != 0u); }
+    if ((op.flags & F_NO_LAYER) == 0u) {
+        if ((op.flags & F_PREMERGE) != 0u) {
+            let k = min(textureLoad(layer_tex, p, 0).a, 1.0);
+            if (k > 0.0) { w = mix_premul_g(w, l, k, (op.flags & F_TEXT_GAMMA) != 0u); }
+        } else if (l.a > 0.0) {
+            w = composite_g(op.mode, w, l, 1.0, (op.flags & F_TEXT_GAMMA) != 0u);
+        }
+    }
     let atop = (op.flags & F_ATOP) != 0u;
     var before = c;
     if (atop) { before = vec4(c.rgb, 1.0); }

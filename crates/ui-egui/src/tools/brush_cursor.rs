@@ -82,7 +82,7 @@ fn is_plain(b: &BrushSettings) -> bool {
 
 /// The size and kind of the aliased cursor tip the `tool` has: the Pencil's, the Eraser's in Pencil mode, and the
 /// Eraser's square Block (`true`), which takes the block size.
-fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
+pub(super) fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     if crate::eraser_ui::block_mode(app, tool) {
         return Some((crate::eraser_ui::block_size(app), true));
     }

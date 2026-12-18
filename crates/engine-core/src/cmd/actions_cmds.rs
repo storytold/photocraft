@@ -136,13 +136,17 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
-    forget_attached_indices(id, &mut p);
-    if id == "actions.play"
-        && let Some(params) = p.as_object_mut()
-    {
-        // Legacy Batch and droplet steps can store a note alongside the action selector.
-        params.remove("note");
+    if id == "actions.play" {
+        // Deletion markers belong to saved calls. Honor the refusal here, then keep the internal
+        // marker out of actions.play's strict public parameter schema.
+        refuse_deleted(&p, "action", id)?;
+        if let Some(params) = p.as_object_mut() {
+            params.remove(&deleted_key("action"));
+            // Legacy Batch and droplet steps can store a note alongside the action selector.
+            params.remove("note");
+        }
     }
+    forget_attached_indices(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
@@ -1223,13 +1227,19 @@ fn update_calls_after_delete(list: &mut ActionList, deleted_index: usize, delete
                     "actions.conditional" => &["then", "else"],
                     _ => return,
                 };
-                let set = matches!(id, "file.automate.batch" | "file.automate.createDroplet").then(|| params.get("set").filter(|set| !set.is_null())).flatten();
-                let deleted_name_in_scope = match set {
-                    None => !name_survives,
-                    Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
-                };
-                let unqualified = set.is_none();
+                let unqualified = !matches!(id, "file.automate.batch" | "file.automate.createDroplet") || params.get("set").is_none_or(Value::is_null);
                 for &key in keys {
+                    // Each call names its own set: a Conditional branch its `thenSet`/`elseSet` (or the
+                    // older shared `set`), every other call `set`. Only a call into the deleted
+                    // action's set, or one by name alone, reached the deleted action.
+                    let scope = match id {
+                        "actions.conditional" => super::actions_edit_cmds::conditional_scope(params, key),
+                        _ => params.get("set").filter(|set| !set.is_null()),
+                    };
+                    let deleted_name_in_scope = match scope {
+                        None => !name_survives,
+                        Some(set) => !scoped_name_survives && set.as_str().is_some_and(|set| Some(set) == deleted.set.as_deref()),
+                    };
                     let Some(target) = params.get(key) else { continue };
                     if deleted_flag(params, key) {
                         continue;
@@ -1616,7 +1626,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Play Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":name|index, "set":name?, "from":step?, "actionDeleted":bool?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
+            params: r##"{"action":name|index, "set":name?, "from":step?, "actionDeleted":bool?} → {action, ran, failed?:{step, id, error}}. step and from are 0-based; steps switched off with actions.toggle are skipped. A "set" qualifies the name: the call plays that action set's child and fails when the set holds no action of that name, rather than reaching the action of that name in another set; a "set" that is not a name, or an empty one, is refused instead of ignored; a numeric "action" names a row of the list outright. Legacy saved steps may carry a note beside the action selector; playback discards it before dispatch. Stops at the first error (the command still returns ok, with failed set) and groups document edits in one Action: <name> history entry by default; actions.setHistory can retain per-step history. Nested calls are supported up to 16 levels; cycles are rejected. Recording stores a named call rather than its expanded commands. Each step is checked with Session::authorize when one is installed."##,
             enabled: always,
             run: play,
             journal: false,
@@ -1669,6 +1679,9 @@ mod tests;
 
 #[cfg(test)]
 mod playback_tests;
+
+#[cfg(test)]
+mod delete_scoped_calls_tests;
 
 #[cfg(test)]
 mod security_tests {

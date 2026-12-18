@@ -22,6 +22,10 @@ pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
 mod state;
+#[cfg(test)]
+mod type_convert_editing_greyed_tests;
+#[cfg(test)]
+mod type_menu_convert_slot_tests;
 pub mod view_cmds;
 pub mod workspace_ui;
 
@@ -29,14 +33,14 @@ pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
 pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
-pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
+pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
-pub(crate) use state::{retain_transform_modes, reveal_label, targeted_custom_shape_path};
+pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace or a pending crop). Both bars, the runtime's command gate and
@@ -130,6 +134,11 @@ fn is_dialog_step(command: &CommandRef) -> bool {
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
 pub(crate) fn allows(app: &PhotocraftApp, command: &CommandRef) -> bool {
+    // A pending crop greys the catalogue rows that have no command yet too (Clarity and dehaze…, Grain…, #17622): the
+    // gate passes ids nothing runs, so the crop's rule is asked here (#1918).
+    if !is_live(&command.id) && crate::crop_ui::blocks(app, &command.id) && crate::menu_catalog::CATALOG.iter().any(|entry| entry.3 == command.id) {
+        return false;
+    }
     let (gate, rules) = menu_gate(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
     gated(&gate, &rules, &refused(app), perspective, command)
@@ -146,7 +155,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::zoom_out_at_minimum;
+pub(crate) use state::{clipboard_kinds, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
@@ -191,7 +200,16 @@ mod layer_style_check_marks_tests;
 mod quick_mask_check_tests;
 
 #[cfg(test)]
+mod menu_colors_greyed_rows_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
+
+#[cfg(test)]
+mod smart_objects_separator_tests;
+
+#[cfg(test)]
+mod view_show_extras_dash_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
@@ -214,6 +232,9 @@ mod combine_shapes_menu_entries_tests;
 
 #[cfg(test)]
 mod bar_cursor_tests;
+
+#[cfg(test)]
+mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
@@ -252,6 +273,12 @@ mod open_recent_tests {
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
         assert_eq!(labels, vec!["a.png", "b.psd"]);
         assert!(rows.iter().any(|r| r.command.id == "file.clearRecent" && r.path == ["File", "Open Recent"]));
+
+        let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
+        assert!(!keymap.catalog().iter().any(|def| def.command.id.starts_with("file.openRecent.")));
+        assert!(keymap.catalog().iter().any(|def| def.command.id == "file.open"));
+        // The Menus tab reads the menu rows, which keep the slots, so one hidden earlier can be shown again.
+        assert!(crate::menus::base_rows(&app).iter().any(|r| r.command.id == "file.openRecent.0"));
 
         // Clear Recent Files empties the list.
         let ctx = app.ctx().clone();
@@ -443,3 +470,6 @@ mod perspective_crop_menu_states_tests;
 
 #[cfg(test)]
 mod view_snap_per_document_tests;
+
+#[cfg(test)]
+mod view_show_per_document_tests;
