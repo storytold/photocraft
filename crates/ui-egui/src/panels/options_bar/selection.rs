@@ -386,6 +386,10 @@ pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: 
     let compact = app.session.prefs().workspace.narrow_options_bar();
     if crate::option_cells::action(ui, label("Select Subject"), IconId::new("object_select"), true, compact).clicked() {
         let result = app.run("select.subject", serde_json::json!({}));
+        // On the model it is a job, which says what it found when it ends.
+        if let Some(job) = result.as_ref().ok().and_then(|v| v.get("job")).and_then(serde_json::Value::as_u64) {
+            app.jobs.subject_empty = Some((photocraft_engine::jobs::JobId(job), empty.to_owned()));
+        }
         crate::retouch_ui::report_smart_result(app, result, empty);
     }
 }
