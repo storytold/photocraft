@@ -155,18 +155,13 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         });
     }
     let byte_path = fmt == photocraft_color::PixelFormat::RGBA8 && mode == fmt.mode && selection.is_none();
-    let posterize = match adj {
-        Adjustment::Posterize { levels } if byte_path => {
-            Some(std::array::from_fn::<_, 256, _>(|i| (adjust::posterize(i as f32 / 255.0, *levels) * 255.0).round() as u8))
-        }
-        _ => None,
-    };
+    let table = byte_path.then(|| byte_channel_table(adj)).flatten();
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, mut tile)| {
             let rect = tc.rect();
             let tr = rect.intersect(&r);
-            if byte_path && matches!(adj, Adjustment::Invert | Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) {
+            if byte_path && (table.is_some() || matches!(adj, Adjustment::Invert | Adjustment::Threshold { .. })) {
                 let x = (tr.x0 - rect.x0) as usize * 4;
                 let mut data = std::sync::Arc::make_mut(&mut tile).bytes_mut();
                 let rows = data.as_chunks_mut::<{ TILE_SIZE as usize * 4 }>().0.iter_mut().skip((tr.y0 - rect.y0) as usize).take(tr.height() as usize);
@@ -182,8 +177,12 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
                             }
                         }
                         _ => {
-                            if let Some(table) = &posterize {
-                                pixels.for_each(|p| p[..3].iter_mut().for_each(|v| *v = table[*v as usize]));
+                            if let Some(table) = &table {
+                                for p in pixels {
+                                    for i in 0..3 {
+                                        p[i] = table[p[i] as usize][i];
+                                    }
+                                }
                             }
                         }
                     }
@@ -208,6 +207,29 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         }
     }
     Ok(())
+}
+
+/// Sample each channel once through the general path. Only adjustments whose RGB output
+/// depends independently on the corresponding input channel can use a neutral ramp.
+fn byte_channel_table(adj: &Adjustment) -> Option<[[u8; 3]; 256]> {
+    use photocraft_color::{ColorMode, PixelFormat};
+    use photocraft_doc::adjust::ToneSpace;
+
+    match adj {
+        Adjustment::Posterize { levels } => {
+            return Some(std::array::from_fn(|i| [(adjust::posterize(i as f32 / 255.0, *levels) * 255.0).round() as u8; 3]));
+        }
+        Adjustment::Levels { space: ToneSpace::Rgb, .. } | Adjustment::Curves { space: ToneSpace::Rgb, .. } | Adjustment::BrightnessContrast { .. } => {}
+        _ => return None,
+    }
+    let rect = Rect::new(0, 0, 256, 1);
+    let ramp: Vec<_> = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect();
+    let mut surface = Surface::from_interleaved(PixelFormat::RGBA8, rect, &ramp);
+    let out = adjusted(&surface, rect, adj, None, ColorMode::Rgb);
+    surface.write_region(rect, &out);
+    photocraft_raster::scratch::give(out);
+    let bytes = surface.to_interleaved(rect);
+    Some(std::array::from_fn(|i| [bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2]]))
 }
 
 #[cfg(test)]

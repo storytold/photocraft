@@ -616,7 +616,27 @@ fn byte_adjustments_match_general_path_across_channel_and_alpha_values() {
     }
     let source = Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes);
     let soft = Surface::with_default(PixelFormat::GRAY8, &[0.4]);
-    for adj in [Adjustment::Invert, Adjustment::Posterize { levels: 7 }, Adjustment::Threshold { level: 0.5 }] {
+    let mut levels = Adjustment::identity_levels();
+    if let Adjustment::Levels { master, per_channel, .. } = &mut levels {
+        master.gamma = 1.2;
+        per_channel[0].out_black = 0.15;
+        per_channel[2].in_white = 0.85;
+    }
+    let mut curves = Adjustment::identity_curves();
+    if let Adjustment::Curves { per_channel, .. } = &mut curves {
+        for (ch, mid) in per_channel.iter_mut().zip([0.2, 0.55, 0.8]) {
+            *ch = [(0.0, 0.0), (0.5, mid), (1.0, 1.0)].map(|(input, output)| photocraft_doc::adjust::CurvePoint { input, output }).to_vec();
+        }
+    }
+    for adj in [
+        Adjustment::Invert,
+        Adjustment::Posterize { levels: 7 },
+        Adjustment::Threshold { level: 0.5 },
+        levels,
+        curves,
+        Adjustment::BrightnessContrast { brightness: 23.0, contrast: -18.0, legacy: false },
+        Adjustment::BrightnessContrast { brightness: -13.0, contrast: 34.0, legacy: true },
+    ] {
         for selection in [None, Some(&soft)] {
             let expected = one_pass(&source, &adj, selection, ColorMode::Rgb);
             let mut actual = source.clone();
