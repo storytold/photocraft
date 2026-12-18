@@ -83,6 +83,12 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (colour and
+/// fill keys, a group's next tool, held tools) have none and follow the tools in catalog order.
+fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
+    crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
+}
+
 /// The Shortcuts For category a catalog row belongs to.
 /// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
 /// the workspaces. Application Menus is the last of the four and takes every other row, including a
@@ -130,7 +136,11 @@ pub(crate) fn shortcuts_for() -> Vec<Area> {
         Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
             .heading(tl!("Panel Menu Command"))
             .search_hint(tl!("Search in Panel Menus")),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA)
+            .heading(tl!("Tool Panel Command"))
+            .search_hint(tl!("Search in Tools"))
+            .order_by(toolbar_rank)
+            .with_icons(),
         Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
             .heading(tl!("Taskspace Command"))
             .search_hint(tl!("Search in Taskspaces")),
@@ -687,8 +697,8 @@ fn command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Resul
 /// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
 /// (D, X, the bracket keys) are not tools and keep today's handling.
 pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
-    let chord = binding.trigger.chord;
-    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+    let letter = binding.trigger.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt);
+    if !matches!(def.kind, CommandKind::Tool { .. }) || letter {
         return Ok(());
     }
     let key = binding.trigger.display(Platform::current());
@@ -698,7 +708,7 @@ pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String
 /// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
 /// chord, and every chord of a row that is not a tool, is stored as pressed.
 pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
-    let chord = &mut binding.trigger.chord;
+    let craft::keymap::Trigger::Keys { chord, .. } = &mut binding.trigger else { return binding };
     if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
         chord.mods.shift = false;
     }
@@ -710,8 +720,7 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
-    let chord = binding.trigger.chord;
-    let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
+    let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus
         || allowed
@@ -726,8 +735,8 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Pl
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
 /// given the same key, and the action's key then wins over the command's (#14310).
 fn action_key_note(binding: &Binding) -> Option<String> {
-    let chord = binding.trigger.chord;
-    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+    let function_key = binding.trigger.chord().is_some_and(|c| c.is_function_key() && !c.mods.is_none());
+    (function_key && !binding.trigger.is_hold())
         .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
