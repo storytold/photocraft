@@ -1493,3 +1493,16 @@ fn black_white_auto_reads_the_whole_input() {
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
+
+/// #25486: Equalize on a canvas whose dense buffers would be past the budget (a legal
+/// 300000 px a side) is refused before anything is read, and the document is unchanged,
+/// instead of aborting the process on the allocation.
+#[test]
+fn equalize_on_a_huge_canvas_is_refused_before_anything_is_read() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300000, "height": 300000, "background": "white"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Equalize"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+}

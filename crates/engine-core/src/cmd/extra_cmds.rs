@@ -118,6 +118,10 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         }
         let fmt = surf.format();
         let n = fmt.channels();
+        // The area is read whole into dense buffers held at once: its samples, their RGBA and the
+        // result (16 bytes each) and the selection coverage. Refused before anything is read when
+        // that is past the dense budget (#25486): a legal canvas can be 300000 px a side.
+        crate::allocation::check_dense(area, (n as u64).saturating_mul(4).saturating_add(36), label)?;
         let mut raw = surf.read_region(area);
         let orig: Vec<[f32; 4]> = raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)).collect();
         let w = area.width() as usize;
