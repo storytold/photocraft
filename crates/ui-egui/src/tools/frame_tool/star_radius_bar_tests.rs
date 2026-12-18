@@ -9,6 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 fn bar() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
     app.sync_views();
     app.ui.extras.snap = false;
