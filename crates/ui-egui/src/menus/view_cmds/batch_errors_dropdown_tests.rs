@@ -220,6 +220,8 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(3);
     assert!(alerts(h.state()).is_empty());
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(output), "a completed mixed run still wrote output");
 }
 
 #[test]
@@ -601,4 +603,42 @@ fn interactive_batch_remembers_folder_only_after_worker_completion() {
     assert!(future.join("a.png").is_file(), "the worker wrote the output");
     let id = open(&mut h);
     assert_eq!(params(&h, id)["output"], json!(future), "successful worker updates the folder");
+}
+
+#[test]
+fn logged_batch_with_no_successful_input_keeps_the_previous_output_folder() {
+    let (temp, input, _) = source(false);
+    let previous = temp.path().join("last-successful");
+    let attempted = temp.path().join("all-failed");
+    let unreadable = temp.path().join("unreadable");
+    std::fs::create_dir(&unreadable).unwrap();
+    std::fs::write(unreadable.join("unreadable.png"), b"not a PNG").unwrap();
+    let log = temp.path().join("all-failed.txt");
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().background_jobs = false;
+
+    let id = open(&mut h);
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(previous));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(previous.join("a.png").is_file(), "the first Batch wrote its output");
+
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous));
+    set(&mut h, id, "input", json!(unreadable));
+    set(&mut h, id, "output", json!(attempted));
+    set(&mut h, id, super::BATCH_ERRORS, json!("log"));
+    set(&mut h, id, "errorLog", json!(log));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(log_text(&log).contains("unreadable.png"), "the only input was logged as a failure");
+    assert!(!attempted.join("unreadable.png").exists());
+    assert_eq!(alerts(h.state())[0]["message"], BATCH_ERRORS_MESSAGE);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous), "logging every failed input does not make the folder successful");
 }

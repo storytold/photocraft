@@ -2038,9 +2038,14 @@ fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
     saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
 }
 
-/// Whether Batch finished rather than stopping partway through or failing to write its log.
+/// Whether this Batch report can replace the last successful interactive Output Folder.
 pub(crate) fn batch_output_completed(reply: &Value) -> bool {
-    reply.get("pending").and_then(Value::as_bool) != Some(true)
+    // Logging errors can still return a terminal report. Keep the prior folder when nothing was
+    // written and every attempted input failed; mixed results still produced output.
+    let all_failed = reply.get("files").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        && reply.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty());
+    !all_failed
+        && reply.get("pending").and_then(Value::as_bool) != Some(true)
         && reply.get("cancelled").and_then(Value::as_bool) != Some(true)
         && reply.get("stopped").is_none_or(Value::is_null)
         && reply.get("errorLogError").is_none_or(Value::is_null)
