@@ -626,7 +626,8 @@ pub struct PathWalker {
     stepped: Option<(f64, f64)>,
     /// Maximum steps this stroke may emit (defaults to [`MAX_STEPS_PER_STROKE`]).
     max_steps: u64,
-    /// Whether any due step was dropped because a per-segment or per-stroke budget ran out.
+    /// Whether any due step was dropped because a step or airbrush budget ran out (not speed
+    /// spacing's [`MIN_SPEED_STEP`] sub-pixel spatial density clamp).
     dropped: bool,
 }
 
@@ -660,7 +661,8 @@ impl PathWalker {
         self
     }
 
-    /// Whether any due step was dropped because the per-segment or per-stroke step budget ran out.
+    /// Whether any due step was dropped because the per-segment or per-stroke step or airbrush
+    /// budget ran out (excluding speed spacing's [`MIN_SPEED_STEP`] spatial density clamp).
     pub fn dabs_dropped(&self) -> bool {
         self.dropped
     }
@@ -835,6 +837,8 @@ impl PathWalker {
                         self.emit(lerp_pt(&a, &p, f), out);
                         n += 1;
                     }
+                    // Only flag budget exhaustion; reaching `max_n` is `MIN_SPEED_STEP` spatial
+                    // density clamping on slow strokes, not a truncated stroke.
                     if self.speed_acc >= iv && n < max_n {
                         self.dropped = true;
                     }
@@ -1552,6 +1556,9 @@ impl BackgroundEraserSpacing {
         if walker.step >= walker.max_steps {
             if walker.next_at <= end {
                 walker.dropped = true;
+                walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
+            } else {
+                walker.next_at -= len;
             }
             return;
         }
@@ -1593,6 +1600,10 @@ impl BackgroundEraserSpacing {
 
     fn finish(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, dabs: &mut Vec<Dab>) {
         if let Some(first) = walker.pending_first.take() {
+            if walker.step >= walker.max_steps {
+                walker.dropped = true;
+                return;
+            }
             self.stamp(walker, builder, first, dabs);
             self.nominal_step = 1;
         }
@@ -1633,7 +1644,8 @@ impl DabGenerator {
         self
     }
 
-    /// Whether any due primary dab was dropped because the stroke hit a step budget (#26103).
+    /// Whether any due primary dab was dropped because the stroke hit a step or airbrush budget
+    /// (#26103); speed spacing's sub-pixel density clamp does not set this.
     pub fn dabs_dropped(&self) -> bool {
         self.walker.dabs_dropped()
     }
@@ -1961,6 +1973,81 @@ mod walker_budget_tests {
         exact.finish(&mut dabs, &mut dual);
         assert_eq!(dabs.len(), 12);
         assert!(!exact.dabs_dropped(), "ending right at the budget without dropping any due dab stays quiet");
+    }
+
+    #[test]
+    fn background_eraser_budget_exhaustion_advances_spacing_carry() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 1.0,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let run = |xs: &[f64], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0).for_background_eraser();
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let pts: Vec<_> = xs.iter().map(|&x| StrokePoint::new(x, 0.0, 1.0)).collect();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        // Unrestricted stroke emits a second dab at x=2, so x=0,1,2 and x=0,2 both owe a dab past budget 1.
+        let (unrestricted_count, unrestricted_dropped) = run(&[0.0, 1.0, 2.0], None);
+        assert!(unrestricted_count > 1 && !unrestricted_dropped);
+        assert_eq!(run(&[0.0, 2.0], Some(1)), (1, true));
+        assert_eq!(run(&[0.0, 1.0, 2.0], Some(1)), (1, true), "sub-spacing segments must advance carry to report the dropped dab at x=2");
+        assert_eq!(run(&[0.0, 1.0], Some(1)), (1, false), "stopping before the next spacing slot stays quiet");
+    }
+
+    #[test]
+    fn background_eraser_zero_budget_blocks_initial_dab() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 1.0,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let one_pt = [StrokePoint::new(0.0, 0.0, 1.0)];
+
+        let mut zero = DabGenerator::new(&brush, 1.0).for_background_eraser().with_max_steps(0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        zero.push(&one_pt, &mut dabs, &mut dual);
+        zero.finish(&mut dabs, &mut dual);
+        assert!(dabs.is_empty(), "zero budget must not emit the initial dab");
+        assert!(zero.dabs_dropped(), "zero budget must report the blocked initial dab as dropped");
+
+        let mut one = DabGenerator::new(&brush, 1.0).for_background_eraser().with_max_steps(1);
+        dabs.clear();
+        one.push(&one_pt, &mut dabs, &mut dual);
+        one.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 1, "budget 1 still emits the initial dab");
+        assert!(!one.dabs_dropped(), "budget 1 emitting the only due dab stays quiet");
+    }
+
+    #[test]
+    fn slow_speed_spacing_density_clamp_is_not_reported_as_dropped() {
+        let brush = BrushSettings { size: 10.0, spacing_enabled: false, smoothing: Smoothing { enabled: false, ..Default::default() }, ..Default::default() };
+        let pt = |x: f64, t: f64| StrokePoint { time: t, ..StrokePoint::new(x, 0.0, 1.0) };
+        // Slow stroke (< 62 px/s at 16 ms samples): max_n clamps spatial density without hitting the step budget.
+        let mut slow = DabGenerator::new(&brush, 1.0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        slow.push(&[pt(0.0, 0.0), pt(0.4, 16.0), pt(0.8, 32.0)], &mut dabs, &mut dual);
+        slow.finish(&mut dabs, &mut dual);
+        assert!(!dabs.is_empty());
+        assert!(!slow.dabs_dropped(), "normal slow speed-spacing stroke must not report budget truncation");
+
+        // Exhausting the step budget on speed spacing still reports dropped dabs.
+        let mut capped = DabGenerator::new(&brush, 1.0).with_max_steps(1);
+        dabs.clear();
+        capped.push(&[pt(0.0, 0.0), pt(10.0, 40.0)], &mut dabs, &mut dual);
+        capped.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 1);
+        assert!(capped.dabs_dropped(), "speed-spacing stroke stopped by step budget reports dropped dabs");
     }
 }
 
