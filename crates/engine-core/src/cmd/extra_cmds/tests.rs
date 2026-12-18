@@ -1175,3 +1175,20 @@ fn pasted_layer_style_lands_in_canonical_order() {
     s.execute("layer.layerStyle.pasteLayerStyle", json!({"layer": target.0})).unwrap();
     assert_eq!(layer_of(&s, target.0).effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }
+
+#[test]
+fn rasterize_fill_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("layer.rasterize.layer", json!({})).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    assert!(!err.contains("internal error"), "{err}");
+    assert!(matches!(active(&s).content, LayerContent::Fill(_)));
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert!(!s.active().unwrap().is_dirty());
+}
