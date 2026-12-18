@@ -106,15 +106,41 @@ fn margin_area(limit: Rect, t: Rect, margin: i32) -> Rect {
     t.inflate(margin).intersect(&limit)
 }
 
-/// The haze colours of the last render that had to find them ([`prepare_haze`]): its document,
-/// area and colour mode, and the colours of its Dehaze layers in the order [`visible_layers`]
-/// lists them. A redraw of another tile of the same document reuses them.
+/// The haze colours of the last render that had to find them ([`prepare_haze`]): its document
+/// cut to [`haze_key`] (the root layers up to the topmost Dehaze layer), area and colour mode,
+/// and the colours of its Dehaze layers in the order [`visible_layers`] lists them. A redraw of
+/// another tile of the same document, or after an edit above the Dehaze layers, reuses them.
 type HazeMemo = (Document, Rect, photocraft_color::ColorMode, Vec<Option<[f32; 3]>>);
 static HAZE_MEMO: std::sync::Mutex<Option<HazeMemo>> = std::sync::Mutex::new(None);
 
+/// Drops the remembered haze colours (and the document copy that goes with them) when they are
+/// of document `doc`, closed or replaced.
+pub fn forget_haze(doc: photocraft_doc::DocId) {
+    retain_haze(|d| d != doc);
+}
+
+/// Drops the remembered haze colours unless they are of a document `keep` accepts (the open ones).
+pub fn retain_haze(keep: impl FnOnce(photocraft_doc::DocId) -> bool) {
+    let mut memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if memo.as_ref().is_some_and(|(d, ..)| !keep(d.id)) {
+        *memo = None;
+    }
+}
+
+/// What a haze colour depends on in `doc`: the document with its root layers cut after the
+/// topmost one that holds a Dehaze layer. A layer's haze colour is found from its input, which
+/// only the layers below it make, so an edit above that cut leaves the key, and the colours,
+/// as they were.
+fn haze_key(doc: &Document) -> Document {
+    let n = doc.layers.iter().rposition(|l| l.visible && !whole_image_adjustments(std::slice::from_ref(l)).is_empty()).map_or(0, |i| i + 1);
+    let mut key = doc.clone();
+    key.layers.truncate(n);
+    key
+}
+
 /// The adjustments of `doc`'s visible layers that read the whole image, in [`visible_layers`] order.
-fn whole_image_adjustments(doc: &Document) -> Vec<&photocraft_doc::Adjustment> {
-    visible_layers(&doc.layers)
+fn whole_image_adjustments(layers: &[Layer]) -> Vec<&photocraft_doc::Adjustment> {
+    visible_layers(layers)
         .into_iter()
         .filter_map(|l| match &l.content {
             LayerContent::Adjustment(a) if adjust::whole_image(a) => Some(a),
@@ -129,14 +155,15 @@ fn whole_image_adjustments(doc: &Document) -> Vec<&photocraft_doc::Adjustment> {
 /// layer there sees its whole input); the last such result is kept for the next render of the
 /// same document and area.
 fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A) -> Result<(), A::Error> {
-    let adjustments = whole_image_adjustments(doc);
+    let adjustments = whole_image_adjustments(&doc.layers);
     if adjustments.is_empty() || cx.haze.prepared() {
         return Ok(());
     }
     let address = |a: &photocraft_doc::Adjustment| std::ptr::from_ref(a) as usize;
+    let key = haze_key(doc);
     let remembered = {
         let memo = HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        memo.as_ref().filter(|(d, r, m, _)| *r == limit && *m == cx.mode && d == doc).map(|(.., colours)| colours.clone())
+        memo.as_ref().filter(|(d, r, m, _)| *r == limit && *m == cx.mode && *d == key).map(|(.., colours)| colours.clone())
     };
     let colours = match remembered {
         Some(colours) => colours,
@@ -147,7 +174,7 @@ fn prepare_haze<A: BufferAlloc>(doc: &Document, limit: Rect, cx: &Ctx, alloc: &A
             render_tile(doc, limit, 0, limit, &recorder, None, alloc)?;
             let found = recorder.haze.colours.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).unwrap_or_default();
             let colours: Vec<Option<[f32; 3]>> = adjustments.iter().map(|a| found.get(&address(a)).copied()).collect();
-            *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((doc.clone(), limit, cx.mode, colours.clone()));
+            *HAZE_MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, limit, cx.mode, colours.clone()));
             colours
         }
     };
@@ -692,7 +719,7 @@ pub fn composite_to_surface_with_interrupt(
 mod fallible_bands_tests {
     use super::*;
     use photocraft_color::{Color, ColorMode, SampleType};
-    use photocraft_doc::{Document, Fill, Knockout, Layer, LayerContent};
+    use photocraft_doc::{Adjustment, Document, Fill, Knockout, Layer, LayerContent};
     use photocraft_geom::Size;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -860,5 +887,37 @@ mod fallible_bands_tests {
         })
         .unwrap();
         assert_eq!(legacy, fallible);
+    }
+
+    fn fill(name: &str, gray: f32) -> Layer {
+        Layer::new(name, LayerContent::Fill(Fill::Solid(Color::rgb(gray, gray, gray))))
+    }
+
+    fn document() -> Document {
+        let mut doc = Document::new("haze key", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(fill("below", 0.5));
+        doc.layers.push(Layer::new("dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 50.0 })));
+        doc.layers.push(fill("above", 0.25));
+        doc
+    }
+
+    #[test]
+    fn edits_above_the_topmost_dehaze_layer_keep_the_haze_key() {
+        let doc = document();
+        let key = haze_key(&doc);
+        assert_eq!(key.layers.len(), 2, "the key stops at the Dehaze layer");
+
+        let mut above = doc.clone();
+        above.layers[2] = fill("above", 0.75);
+        above.layers.push(fill("another", 0.1));
+        assert!(haze_key(&above) == key, "a change above the Dehaze layer leaves the colours as they were");
+
+        let mut below = doc.clone();
+        below.layers[0] = fill("below", 0.6);
+        assert!(haze_key(&below) != key, "a change below it can change the colours");
+
+        let mut own = doc.clone();
+        own.layers[1] = Layer::new("dehaze", LayerContent::Adjustment(Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 60.0 }));
+        assert!(haze_key(&own) != key, "so can the layer's own settings");
     }
 }
