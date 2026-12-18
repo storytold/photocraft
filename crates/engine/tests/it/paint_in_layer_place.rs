@@ -110,11 +110,9 @@ fn locked_groups_take_new_layers_but_not_the_ones_edited_at_once() {
         s.execute("select.deselect", json!({})).unwrap();
         let g = id(s.execute("layer.new.group", json!({})).unwrap());
         s.execute("layer.setProps", json!({"layer": g.0, "locks": locks})).unwrap();
-        for (cmd, p) in [
-            ("layer.new.layer", json!({})),
-            ("layer.newAdjustmentLayer.invert", json!({})),
-            ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})),
-        ] {
+        for (cmd, p) in
+            [("layer.new.layer", json!({})), ("layer.newAdjustmentLayer.invert", json!({})), ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"}))]
+        {
             select(&mut s, g);
             let l = id(s.execute(cmd, p).unwrap());
             assert_eq!(children(&s, g).last(), Some(&l), "{cmd} goes inside the group locked with {locks}");
