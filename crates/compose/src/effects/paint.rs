@@ -619,15 +619,30 @@ pub fn shape_burst_t(e: f32, width: f32, center: bool) -> f32 {
     (t / 255.0).clamp(0.0, 1.0)
 }
 
-/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels.
-pub(super) fn paint_burst(dst: &mut Buffer, m: &Map, g: &Gradient, position: impl Fn(usize) -> f32, blend: BlendMode, opacity: f32) {
+/// Paints gradient `g` through coverage `m`, sampling the position only at covered pixels. `dither` adds
+/// the same noise as [`paint_gradient`]'s (a Shape Burst stroke's Dither, #16766).
+pub(super) fn paint_burst(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Gradient,
+    position: impl Fn(usize) -> f32,
+    dither: Option<Option<f32>>,
+    blend: BlendMode,
+    opacity: f32,
+) {
     let prepared = PreparedGradient::new(g);
+    let big = dst.rect;
+    let w = big.width().max(1) as usize;
     paint(
         dst,
         m,
         |i| {
             let t = position(i);
-            prepared.sample(if g.reverse { 1.0 - t } else { t })
+            let mut c = prepared.sample(if g.reverse { 1.0 - t } else { t });
+            if let Some(quantum) = dither {
+                crate::gradient_fill::dither_to(&mut c, big.x0 + (i % w) as i32, big.y0 + (i / w) as i32, quantum);
+            }
+            c
         },
         blend,
         opacity,

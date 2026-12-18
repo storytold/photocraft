@@ -19,7 +19,8 @@
 //! Shapes come from the layer's alpha (after its mask). A stroke's outer edge, and precise glows /
 //! chiselled bevels, use an exact Euclidean transform: a 5 × 5 chamfer's level sets are polygons,
 //! which a wide stroke shows as flat facets (#3646). Inside stroke edges and spread / choke keep the
-//! cheaper chamfer. Soft falloffs are two box blurs (a tent).
+//! cheaper chamfer, except that strokes measure the pixels near partly covered edge pixels to the
+//! edge their coverage places, in exact length (#15729). Soft falloffs are two box blurs (a tent).
 
 use photocraft_color::blend::BlendMode;
 use photocraft_doc::Pattern;
@@ -70,8 +71,8 @@ pub fn has_effects(layer: &Layer) -> bool {
 
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so
 /// growing or shrinking the layer repaints it everywhere, not only where its pixels changed: a
-/// Gradient Overlay, a gradient stroke (its frame is the shape's extent), and patterns linked with
-/// the layer without an effects reference point (overlays, pattern strokes and glows, and bevel
+/// Gradient Overlay, a gradient stroke (its frame is the shape's extent, or with Align with Layer
+/// off the layer's effects frame), and patterns linked with the layer without an effects reference point (overlays, pattern strokes and glows, and bevel
 /// textures tile from the frame's top-left).
 pub fn spans_frame(layer: &Layer) -> bool {
     let unanchored = layer.effects.reference.is_none();
@@ -80,12 +81,19 @@ pub fn spans_frame(layer: &Layer) -> bool {
         && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
             Effect::GradientOverlay { .. } => true,
             Effect::PatternOverlay { link, .. } => *link && unanchored,
-            Effect::Stroke(s) => matches!(s.paint, FxPaint::Gradient(_)) || pattern(&s.paint),
+            Effect::Stroke(s) => matches!(s.paint, FxPaint::Gradient(_)) || (s.fill.link && pattern(&s.paint)),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => pattern(&g.paint),
             Effect::BevelEmboss(b) => unanchored && b.texture.as_ref().is_some_and(|t| t.link),
             _ => false,
         })
 }
+
+/// How far (px) beyond a stroke's width the shape's alpha can still change its maps in a way that
+/// shows. A stroke's distance fields fit the edge direction of the partly covered seeds near the
+/// nearest one from the edge pixels around them, and those read their own neighbourhood, so one
+/// edge pixel's alpha reaches a little past the stroke's own width (measured: up to 2 px beyond
+/// the width and the bare 2 px of [`margin`], by under 0.04 of coverage).
+const STROKE_EDGE_FIT_REACH: f32 = 3.0;
 
 /// Pixels an effect stack can reach beyond the layer's shape.
 pub fn margin(layer: &Layer) -> i32 {
@@ -94,7 +102,7 @@ pub fn margin(layer: &Layer) -> i32 {
         let r = match e {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => s.distance + s.size,
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => g.size,
-            Effect::Stroke(s) => s.size,
+            Effect::Stroke(s) => s.size + STROKE_EDGE_FIT_REACH,
             Effect::Satin(s) => satin_distance(s) + s.size,
             Effect::BevelEmboss(b) => b.size + b.soften,
             _ => 0.0,
@@ -251,7 +259,8 @@ impl GradientShape {
 #[derive(Clone)]
 pub struct GradientStrokeLayout {
     pub shape: GradientShape,
-    pub frames: Vec<Rect>,
+    /// Per gradient stroke ([`FxMaps::stroke_frame`]); `None` spans the layer's effects frame.
+    pub frames: Vec<Option<Rect>>,
 }
 
 /// Effect maps derived from a layer's shape (its alpha), computed once over the layer's whole
@@ -360,8 +369,13 @@ impl FxMaps {
         self.gradient_shape.as_ref()
     }
 
-    /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built.
+    /// The frame of a gradient stroke `st` of this layer (see [`stroke_frame`]), if built. `None`
+    /// for a stroke with Align with Layer off: it spans the layer's effects frame, as an unaligned
+    /// Gradient Overlay does ([`crate::gradient_overlay_box`]).
     pub fn stroke_frame(&self, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
+        if matches!(&st.paint, FxPaint::Gradient(g) if !g.align) {
+            return None;
+        }
         self.frames.iter().find(|f| f.0 == stroke_widths(st).1.to_bits()).map(|f| f.1)
     }
 }
@@ -461,6 +475,10 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod inner_glow_noise_tests;
 
+#[cfg(test)]
+mod stroke_curve_tests;
+#[cfg(test)]
+mod stroke_fill_tests;
 #[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]

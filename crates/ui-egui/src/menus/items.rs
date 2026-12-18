@@ -403,8 +403,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
-/// the rest after a separator, as `Name (factor)`.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
@@ -424,7 +423,7 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         return;
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
-    rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
+    rows.splice(last + 1..last + 1, saved);
 }
 
 /// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
@@ -574,6 +573,35 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
+/// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
+/// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
+/// for a font that offers none of its features to the text's language.
+fn opentype_submenu_availability(bar: &mut MenuBar) {
+    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+    fn settle(node: &mut Node) -> bool {
+        match node {
+            Node::Item(item) => item.enabled,
+            Node::Submenu { children, enabled, .. } => {
+                // Every child is settled, so no nested submenu is skipped.
+                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+                *enabled = *enabled && any;
+                *enabled
+            }
+            _ => false,
+        }
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
+    for node in &mut menu.children {
+        if let Node::Submenu { label, children, enabled, .. } = node
+            && label == "OpenType"
+        {
+            *enabled = children.iter_mut().fold(false, |any, child| settle(child) | any);
+            break;
+        }
+    }
+}
+
 /// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
 /// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
 /// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
@@ -620,6 +648,7 @@ fn build(app: &PhotocraftApp) -> Built {
     // A coloured submenu's own row, while the titles are still the English ones its id names.
     menu_customization(app).tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
+    opentype_submenu_availability(&mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")

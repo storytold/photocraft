@@ -26,16 +26,16 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group, the
-/// targets the menu greys (#18500). Artboards keep their state, as in the menu rule. Not measured, so as before: a
-/// smart object, type or shape layer among several selected layers, and a linked partner that is hidden or locked.
+/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group or an
+/// artboard, the targets the menu greys (#18500, #25371). Not measured, so as before: a smart object, type or shape
+/// layer among several selected layers, and a linked partner that is hidden or locked.
 fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
     has_layer(s)?;
     let st = s.active().ok_or("no document")?;
     let doc = &st.doc;
-    // A group is refused whatever is selected with it.
-    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+    // A group (an artboard is one) is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(Layer::is_group) {
         return Err("Warp doesn't work on a group".into());
     }
     let targets = crate::transform_cmds::selection_targets(st);
@@ -951,6 +951,10 @@ mod warp_pref_hard_edge_tests;
 #[cfg(test)]
 #[path = "warp_custom_grid_tests.rs"]
 mod warp_custom_grid_tests;
+
+#[cfg(test)]
+#[path = "warp_artboard_refused_tests.rs"]
+mod warp_artboard_refused_tests;
 
 #[cfg(test)]
 #[path = "warp_several_targets_refused_tests.rs"]

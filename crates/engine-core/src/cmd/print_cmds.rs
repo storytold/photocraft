@@ -1671,6 +1671,16 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         }
         settings["copies"] = json!(1);
     }
+    // Managed colours asked for by name replace the remembered choice, so they are remembered with
+    // the profile this copy prints with: without it the next copy would have none to use.
+    let named = |v: &Value| v.get("printerProfile").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+    if matches!(p.get("colorHandling").and_then(Value::as_str), Some("photocraftManages" | "photoshopManages"))
+        && !named(&q)
+        && named(&fitted)
+        && let Some(o) = q.as_object_mut()
+    {
+        o.insert("printerProfile".into(), fitted["printerProfile"].clone());
+    }
     do_print_remembering(s, &fitted, &q, "file.printOneCopy")
 }
 
