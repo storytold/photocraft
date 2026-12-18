@@ -53,9 +53,10 @@ fn window(ctx: &Context) -> Vec2 {
     ctx.viewport_rect().size()
 }
 
-/// Whether this pass's input is the user's work: a key, a button press, a scroll or a pinch.
+/// Whether this pass's input is the user's work: a key, a button press, a scroll or a pinch. Reads the pass's raw
+/// events, which keep a key a shortcut consumed before the canvas ran (Enter closing the gradient picker).
 fn used(input: &InputState) -> bool {
-    input.events.iter().any(|event| {
+    input.raw.events.iter().any(|event| {
         matches!(
             event,
             Event::Key { pressed: true, .. } | Event::PointerButton { pressed: true, .. } | Event::Text(_) | Event::MouseWheel { .. } | Event::Zoom(_)
