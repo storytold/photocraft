@@ -662,6 +662,7 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui_kittest::kittest::NodeT;
 
     let mut app = new_app();
+    app.use_en_us_number_region_in_raw_ui();
     app.background_jobs = false;
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     let command = "filter.sharpen.unsharpMask";
