@@ -268,8 +268,9 @@ impl PhotocraftApp {
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
-            self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            return Ok(serde_json::json!({"path": "smart object", "warnings": []}));
+            let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
+            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
