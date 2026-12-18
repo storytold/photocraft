@@ -626,7 +626,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             fields.set("height", FieldValue::Number(h as f64));
             let params = vec![
                 Param::new("name", tl!("Name"), ParamKind::text("")).select_on_focus().not_remembered(),
-                crate::dialogs::filter_dialog::artboard_from_layers_preset::row(tl!("Preset")).not_remembered(),
+                crate::dialogs::filter_dialog::artboard_from_layers_preset::row(Label::from(tl!("Preset"))).not_remembered(),
                 Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, w)).not_remembered(),
                 Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, h)).not_remembered(),
                 choice(
