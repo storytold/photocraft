@@ -368,9 +368,21 @@ pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
 }
 
 fn next_artboard_name(doc: &Document) -> String {
-    let names: Vec<&str> = doc.artboards().into_iter().map(|b| b.1).collect();
-    let highest = names.iter().filter_map(|name| name.strip_prefix("Artboard ").and_then(|n| n.parse::<u64>().ok())).max().unwrap_or(0);
-    format!("Artboard {}", highest + 1)
+    let highest = doc
+        .artboards()
+        .into_iter()
+        .filter_map(|(_, name, _)| name.strip_prefix("Artboard "))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()))
+        .map(|digits| digits.trim_start_matches('0'))
+        .max_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .unwrap_or_default();
+    // Names come from the document and can contain more digits than a fixed-size integer.
+    let prefix = highest.trim_end_matches('9');
+    let zeros = "0".repeat(highest.len() - prefix.len());
+    match prefix.as_bytes().split_last() {
+        Some((last, rest)) => format!("Artboard {}{}{zeros}", &prefix[..rest.len()], char::from(*last + 1)),
+        None => format!("Artboard 1{zeros}"),
+    }
 }
 
 /// Dialog defaults for a new artboard: the next numbered name and the topmost board's size,
