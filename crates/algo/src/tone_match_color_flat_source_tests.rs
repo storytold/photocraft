@@ -79,7 +79,8 @@ fn almost_flat_source_scale_is_continuous_with_flat_source() {
     let target_pixels: Vec<[f32; 4]> = (0..16).map(|i| pixel([i * 16, i * 16, i * 16])).collect();
     let target = lab_stats(&target_pixels, None).unwrap();
     let flat = LabStats { mean: [50.0, 10.0, -20.0], std: [0.0; 3] };
-    let almost_flat = LabStats { std: [1.0e-3; 3], ..flat };
+    // This probe is inside the numerical low-spread guard, where continuity is intended.
+    let almost_flat = LabStats { std: [1.0e-5; 3], ..flat };
 
     let run = |source: &LabStats| {
         let mut pixels = target_pixels.clone();
@@ -94,6 +95,25 @@ fn almost_flat_source_scale_is_continuous_with_flat_source() {
     }
     let distinct: BTreeSet<[u8; 3]> = almost_out.iter().map(|p| std::array::from_fn(|i| (p[i] * 255.0).round() as u8)).collect();
     assert!(distinct.len() > 8, "an almost flat source keeps the target's detail");
+}
+
+#[test]
+fn low_but_measurable_source_uses_its_full_contrast_ratio() {
+    let mut pixels: Vec<[f32; 4]> = (0..32)
+        .map(|i| {
+            let level = 0.35 + i as f32 * 0.01;
+            [level, level, level, 1.0]
+        })
+        .collect();
+    let target = lab_stats(&pixels, None).unwrap();
+    let source = LabStats { mean: target.mean, std: [0.5; 3] };
+    assert!(source.std[0] > 1.0e-4);
+    assert!(target.std[0] > 1.0e-4);
+
+    match_color(&mut pixels, &target, Some(&source), &MatchColor::default());
+
+    let matched = lab_stats(&pixels, None).unwrap();
+    assert!((matched.std[0] - source.std[0]).abs() < 0.02, "measurable source contrast should match its measured spread, got {}", matched.std[0]);
 }
 
 #[test]

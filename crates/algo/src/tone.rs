@@ -180,12 +180,12 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
     }
     // A nearly flat source cannot supply useful contrast. Shift that channel's mean but
     // retain the target's deviations, just as for a nearly flat target. The source's
-    // contrast ratio is phased in over its first Lab unit of spread, so the scale moves
-    // continuously from 1 (flat source) to the full ratio instead of jumping at a cut-off.
-    const SOURCE_SPREAD_FULL: f32 = 1.0;
+    // contrast ratio is phased in only across the numerical low-spread guard. A real but
+    // low-contrast source still supplies its measured ratio instead of being attenuated.
+    const SOURCE_SPREAD_GUARD: f32 = 1e-4;
     let scale = |k: usize| {
         if target.std[k] > 1e-4 {
-            let weight = (src.std[k] / SOURCE_SPREAD_FULL).clamp(0.0, 1.0);
+            let weight = (src.std[k] / SOURCE_SPREAD_GUARD).clamp(0.0, 1.0);
             1.0 + weight * (src.std[k] / target.std[k] - 1.0)
         } else {
             1.0
