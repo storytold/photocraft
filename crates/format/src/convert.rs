@@ -125,6 +125,16 @@ fn opt_blob(b: &Option<Arc<Vec<u8>>>, sink: &mut dyn Sink) -> Option<Hash> {
     b.as_ref().map(|b| sink.blob(b))
 }
 
+/// The fractional widths setting (`/EngineDict /UseFractionalGlyphWidths`) in the EngineData of
+/// a type layer's `TySh` block, if it has one.
+fn tysh_fractional_widths(tysh: &[u8]) -> Option<bool> {
+    let t = craft_psd::text::envelope::parse_tysh(tysh)?;
+    let Some(craft_psd::descriptor::Value::RawData(data)) = t.text.get("EngineData") else {
+        return None;
+    };
+    craft_psd::engine_data::parse(data).ok()?.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(craft_psd::engine_data::Value::as_bool)
+}
+
 fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifest::VideoDataM {
     crate::manifest::VideoDataM {
         frames: v.frames.iter().map(|f| surface_m(f, sink)).collect(),
@@ -161,6 +171,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             orientation: t.orientation,
             antialias: t.antialias,
             warp: t.warp.clone(),
+            fractional_widths: (!t.fractional_widths).then_some(false),
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
         },
         LayerContent::Shape(s) => ContentM::Shape {
@@ -214,6 +225,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             interpolation: s.interpolation,
             perspective: s.perspective,
         },
+        LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
     };
     LayerM {
         id: l.id.0,
@@ -562,24 +574,34 @@ impl Loader<'_> {
                 orientation,
                 antialias,
                 warp,
+                fractional_widths,
                 dynamic,
-            } => LayerContent::Text(TextLayer {
-                text: text.clone(),
-                font_family: font_family.clone(),
-                size_pt: *size_pt,
-                color: *color,
-                transform: *transform,
-                cache: self.opt_surface(cache)?,
-                cache_from_file: *cache_from_file,
-                psd_raw: self.opt_blob(psd_raw)?,
-                runs: runs.clone(),
-                paragraphs: paragraphs.clone(),
-                shape: shape.clone(),
-                orientation: *orientation,
-                antialias: *antialias,
-                warp: warp.clone(),
-                dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
-            }),
+            } => {
+                let cache = self.opt_surface(cache)?;
+                let psd_raw = self.opt_blob(psd_raw)?;
+                // Not in the manifest: on, or what the layer's `TySh` says for a document saved
+                // before the manifest kept the setting, so its next re-render keeps it (#5608).
+                let fractional_widths =
+                    fractional_widths.unwrap_or_else(|| psd_raw.as_deref().and_then(|raw| tysh_fractional_widths(raw.as_slice())) != Some(false));
+                LayerContent::Text(TextLayer {
+                    text: text.clone(),
+                    font_family: font_family.clone(),
+                    size_pt: *size_pt,
+                    color: *color,
+                    transform: *transform,
+                    cache,
+                    cache_from_file: *cache_from_file,
+                    psd_raw,
+                    runs: runs.clone(),
+                    paragraphs: paragraphs.clone(),
+                    shape: shape.clone(),
+                    orientation: *orientation,
+                    antialias: *antialias,
+                    warp: warp.clone(),
+                    fractional_widths,
+                    dynamic: dynamic.map(photocraft_doc::text::DynamicText::normalized),
+                })
+            }
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
                     path: path.clone(),
@@ -651,6 +673,7 @@ impl Loader<'_> {
                 interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
+            ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
         };
         let mask = match &m.mask {
             Some(mm) => {

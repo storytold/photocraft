@@ -315,6 +315,18 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
+/// An area to six significant digits, and to no fewer than `round4`'s four decimals: `area × factor²`
+/// drops its float noise (0.00027200000000000005 is 0.000272), a tiny calibrated area keeps its
+/// digits rather than rounding to zero (#16552), and a large one loses nothing (#24854).
+fn round_area(v: f64) -> f64 {
+    if !v.is_finite() || v == 0.0 {
+        return v;
+    }
+    // Decimals for six significant digits; at most 400, past the smallest subnormal's 324.
+    let decimals = (5.0 - v.abs().log10().floor()).clamp(4.0, 400.0) as usize;
+    format!("{v:.decimals$}").parse().unwrap_or(v)
+}
+
 // ------------------------------------------------------------------ scale
 
 fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
@@ -485,16 +497,33 @@ fn gray_range(depth: SampleType) -> f64 {
     }
 }
 
+/// Grayscale/32 highlights in the Measurement Log use the low byte of the rounded level
+/// (#16522). Reduce it before the integer cast so even very large float samples wrap.
+fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
+    if hdr_gray && gray > 1.0 && gray.is_finite() {
+        return ((gray * 255.0).round() % 256.0) as usize;
+    }
+    (gray.clamp(0.0, 1.0) * 255.0).round() as usize
+}
+
 /// Split `mask` (w×h, true = selected) into 4-connected features and measure each against the
-/// gray image `gray` (0–1). Returns features in scan order of their first pixel; `origin` offsets
+/// gray image `gray` (0–1, or HDR). Returns features in scan order of their first pixel; `origin` offsets
 /// the reported bounds.
 pub fn measure_features(mask: &[bool], gray: &[f32], w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
-    measure_features_impl(mask, Some(gray), None, w, h, origin, range)
+    measure_features_impl(mask, Some(gray), None, (w, h), origin, ColorMode::Grayscale, range)
 }
 
 /// [`measure_features`] with gray values optional and, with `levels` (one plane of 0–255 levels per
 /// colour channel, as [`channel_levels`] gives), one histogram per channel instead of the gray one.
-fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[Vec<u8>]>, w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
+fn measure_features_impl(
+    mask: &[bool],
+    gray: Option<&[f32]>,
+    levels: Option<&[Vec<u8>]>,
+    (w, h): (usize, usize),
+    origin: (i32, i32),
+    mode: ColorMode,
+    range: f64,
+) -> Vec<Feature> {
     // Two-pass 4-connected components (selections touching only at a diagonal corner stay
     // separate features, matching Photoshop #16509).
     let mut label = vec![u32::MAX; w * h];
@@ -666,6 +695,7 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
     let exact = has_exact_median(range);
+    let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
     for y in 0..h {
         for x in 0..w {
             let l = label[y * w + x];
@@ -685,7 +715,7 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
                 {
-                    hist[(g.clamp(0.0, 1.0) * 255.0).round() as usize] += 1;
+                    hist[gray_histogram_bin(g, hdr_gray)] += 1;
                 }
                 if exact {
                     float_values[l as usize].push(gray[y * w + x]);
@@ -939,7 +969,7 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     let (gray, levels) = if needs_gray { gray_image(d, r, n, color)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
-    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), w, h, (r.x0, r.y0), range);
+    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
     if feats.is_empty() {
         return if d.selection.is_some() { Ok(None) } else { Err(EngineError::Other("the selection is empty".into())) };
     }
@@ -1397,7 +1427,7 @@ fn feature_values(m: &mut Map<String, Value>, f: &Feature, count: Option<usize>,
     if let Some(count) = count {
         m.insert("count".into(), json!(count));
     }
-    m.insert("area".into(), json!(f.area * factor * factor));
+    m.insert("area".into(), json!(round_area(f.area * factor * factor)));
     m.insert("perimeter".into(), json!(round4(f.perimeter * factor)));
     m.insert("circularity".into(), json!(round4(f.circularity())));
     m.insert("height".into(), json!(round4(f64::from(f.bounds.height()) * factor)));
@@ -1455,9 +1485,13 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(CMD, format!("unknown source `{other}` (auto|selection|ruler|count)"))),
     };
     // Numbered only once the rows exist, so a failed measurement does not use up a label.
-    // A count's row is "Count N" (#11775); the number is the shared one.
-    let word = if source == "count" { "Count" } else { "Measurement" };
-    let label = format!("{word} {}", s.analysis.next_measurement + 1);
+    // Each source uses its own prefix and independent sequence (#16513).
+    let (word, counter) = match source {
+        "ruler" => ("Ruler", s.analysis.next_ruler),
+        "count" => ("Count", s.analysis.next_count),
+        _ => ("Measurement", s.analysis.next_measurement),
+    };
+    let label = format!("{word} {}", counter + 1);
     let now = p.get("dateTime").and_then(Value::as_str).map(str::to_string).unwrap_or_else(now_iso);
     let factor = d.measurement.scale.factor();
     let mut rows: Vec<Map<String, Value>> = Vec::new();
@@ -1525,7 +1559,11 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     if rows.iter().all(Map::is_empty) {
         return Err(EngineError::Other(no_data_points(source)));
     }
-    s.analysis.next_measurement += 1;
+    match source {
+        "ruler" => s.analysis.next_ruler += 1,
+        "count" => s.analysis.next_count += 1,
+        _ => s.analysis.next_measurement += 1,
+    }
     let mut ids = Vec::new();
     for m in rows {
         s.analysis.next_row += 1;
@@ -1897,6 +1935,8 @@ mod analysis_straighten_selection_tests;
 #[cfg(test)]
 mod data_points_empty_set_tests;
 
+#[cfg(test)]
+mod area_rounding_tests;
 #[cfg(test)]
 mod data_points_one_list_tests;
 #[cfg(test)]

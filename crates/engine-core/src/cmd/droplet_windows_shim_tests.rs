@@ -32,7 +32,12 @@ fn cli_stub(dir: &str) -> String {
         "fn main() {\n    let a: Vec<String> = std::env::args().collect();\n    std::fs::write(std::env::var(\"STUB_OUT\").unwrap(), a[1..].join(\"\\n\")).unwrap();\n}\n",
     )
     .unwrap();
-    let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc");
+    // The `CARGO` of the run, not the compile-time one: the archive may be built on Linux, where
+    // that path does not exist here. Without a toolchain beside it, rustc comes from PATH.
+    let rustc = std::env::var_os("CARGO")
+        .map(|cargo| std::path::Path::new(&cargo).with_file_name("rustc.exe"))
+        .filter(|rustc| rustc.is_file())
+        .unwrap_or_else(|| "rustc".into());
     let build = std::process::Command::new(rustc)
         .args(["--edition", "2021", "--crate-name", "cli_stub", "-O"])
         .arg(&stub_rs)
