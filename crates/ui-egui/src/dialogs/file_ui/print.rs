@@ -258,6 +258,7 @@ fn follow_driver_paper(app: &mut PhotocraftApp, ctx: &egui::Context) {
     };
     let settings = dialog.fields().text("printerSettings").map(str::to_owned);
     let another = chosen != follow.printer;
+    let listed = chosen.is_some();
     if chosen.is_some() && (another || settings != follow.settings) {
         if another {
             // Edits before the first printer is known count; a printer chosen later starts over.
@@ -266,7 +267,7 @@ fn follow_driver_paper(app: &mut PhotocraftApp, ctx: &egui::Context) {
             follow.keep_turned |= !first;
         } else {
             // Properties… opened on the layout's orientation, so what it returns was chosen there, after any edit.
-            follow.edited = false;
+            follow.edited = edited;
             follow.keep_turned = false;
         }
         let asked = chosen.as_deref().and_then(|name| photocraft_engine::print_cmds::ask_driver_paper(&app.session, name, settings.as_deref()));
@@ -276,7 +277,8 @@ fn follow_driver_paper(app: &mut PhotocraftApp, ctx: &egui::Context) {
     } else {
         follow.edited |= edited;
     }
-    let answer = follow.pending.as_ref().map(|pending| pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).try_recv());
+    // An answer waits while its printer is gone from the list: it is that printer's alone.
+    let answer = follow.pending.as_ref().filter(|_| listed).map(|pending| pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).try_recv());
     match answer {
         Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         Some(answer) => {
@@ -303,7 +305,8 @@ fn follow_driver_paper(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Shows the driver's dialog for `job` on the settings chosen before, their paper included, else on the printer's own,
 /// turned to the layout's orientation. `craft_print::driver_settings_dialog` leaves the paper out of the settings it
 /// opens on, so a second visit would start on the printer's default paper and OK would choose that (#23929). `seed`
-/// gives the settings to open on and `dialog` shows them (`None` is Cancel). Returns whether the job has new settings.
+/// gives the settings to open on and `dialog` shows them (`None` is Cancel). Returns whether the job has new settings:
+/// OK on a seed that replaced settings the driver no longer takes counts, or the next print would be refused.
 pub(super) fn driver_dialog(
     job: &mut craft_print::Job,
     landscape: bool,
@@ -314,10 +317,12 @@ pub(super) fn driver_dialog(
     let Some(printer) = job.printer.clone() else {
         return Err(craft_print::Error::Spool(tl!("There is no default printer. Choose a printer.").to_string()));
     };
-    let seed = seed(&printer, job.driver_settings.as_ref().map(|s| s.dev_mode())).map_err(failed)?;
+    let earlier = job.driver_settings.as_ref().map(|s| s.dev_mode());
+    let seed = seed(&printer, earlier).map_err(failed)?;
+    let replaced = earlier.is_some_and(|earlier| *earlier != seed);
     let seed = photocraft_engine::print_cmds::turned_settings(&seed, landscape).unwrap_or(seed);
     // Some drivers answer Cancel with OK and the settings they were given.
-    let Some(chosen) = dialog(&printer, &seed).map_err(failed)?.filter(|chosen| *chosen != seed) else { return Ok(false) };
+    let Some(chosen) = dialog(&printer, &seed).map_err(failed)?.filter(|chosen| replaced || *chosen != seed) else { return Ok(false) };
     job.driver_settings = Some(craft_print::DriverSettings::new(printer, chosen));
     Ok(true)
 }
@@ -379,6 +384,14 @@ pub(super) fn driver_properties(
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
             }
             dialog.set_message(None);
+            // These rows are the driver's, not an edit: one made before the next pass then still counts.
+            let seen = PaperRows::of(dialog.fields());
+            app.ctx().data_mut(|d| {
+                let slot = egui::Id::unique(DRIVER_PAPER);
+                if let Some(follow) = d.get_temp::<DriverPaperFollow>(slot) {
+                    d.insert_temp(slot, DriverPaperFollow { seen, ..follow });
+                }
+            });
         }
         Some(Ok(None)) => dialog.set_message(None),
         Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),

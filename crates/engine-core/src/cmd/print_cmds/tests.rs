@@ -499,6 +499,7 @@ fn a_driver_page_names_its_paper_or_keeps_its_size() {
     }
     assert!(paper((288.0, 432.0)).prints((432.0, 288.0)), "the driver is turned to the layout");
     assert!(!paper(mm(100.0, 150.0)).prints((288.0, 432.0)), "10 x 15 cm is not 4 x 6 in");
+    assert!(!paper((287.8, 432.3)).prints((290.0, 432.0)), "the driver's page counts, not the paper named after it");
 }
 
 /// `file.print.page` takes an orientation and refuses any other value before asking a printer, so

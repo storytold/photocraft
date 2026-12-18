@@ -5,6 +5,7 @@ use std::{num::NonZeroIsize, sync::Arc};
 
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::FieldValue;
 use photocraft_engine::print_cmds::PrintExt as _;
 use serde_json::{Value, json};
 
@@ -154,6 +155,39 @@ fn the_paper_chosen_in_properties_becomes_the_layout_paper() {
     assert_eq!(layout(&mut app, id).0, "a5", "Cancel keeps a paper chosen by hand");
     properties(&mut app, |_| Some(settings(9, 1)));
     assert_eq!(layout(&mut app, id).0, "a4", "back to A4 in the driver");
+}
+
+#[test]
+fn a_paper_chosen_right_after_properties_stays() {
+    let (mut app, id) = opened(&[("Photo", PHOTO)], Value::Null);
+    settle(&mut app);
+    photocraft_engine::print_cmds::with_spooler(|| {
+        driver_properties(&mut app, NonZeroIsize::new(42), |job, _| driver_dialog(job, false, |_, _| Ok(settings(9, 0)), |_, _| Ok(Some(settings(120, 0)))));
+    });
+    set(&mut app, id, "paper", json!("a5"));
+    settle(&mut app);
+    assert_eq!(layout(&mut app, id).0, "a5");
+}
+
+/// A driver update can end settings chosen before: Properties… then opens on the printer's own.
+#[test]
+fn ok_replaces_settings_the_driver_no_longer_takes() {
+    let (mut app, id) = opened(&[("Photo", PHOTO)], Value::Null);
+    settle(&mut app);
+    let (rejected, own) = (settings(120, 0), settings(9, 0));
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open");
+    dialog.fields_mut().set("printerSettings", FieldValue::Text(rejected.to_hex()));
+    for (ok, kept) in [(false, &rejected), (true, &own)] {
+        photocraft_engine::print_cmds::with_spooler(|| {
+            driver_properties(&mut app, NonZeroIsize::new(42), |job, _| {
+                driver_dialog(job, false, |_, _| Ok(own.clone()), |_, seed| Ok(ok.then(|| seed.clone())))
+            });
+        });
+        let fields = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open").fields();
+        let hex = fields.text("printerSettings").expect("driver settings");
+        let held = craft_print::rgb::DevMode::from_hex(hex).expect("valid driver settings");
+        assert_eq!(held.as_bytes()[78], kept.as_bytes()[78], "OK: {ok}");
+    }
 }
 
 #[test]

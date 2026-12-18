@@ -1585,6 +1585,8 @@ pub struct DriverPaper {
     /// Portrait width and height in points: the named paper's ([`PAPERS`]), else the driver's own.
     pub size: (f64, f64),
     pub landscape: bool,
+    /// The driver's own portrait page, which `file.print` checks the layout against.
+    page: (f64, f64),
 }
 
 impl DriverPaper {
@@ -1600,13 +1602,13 @@ impl DriverPaper {
         let off = |p: &(&str, f64, f64)| (p.1 - width).abs().max((p.2 - height).abs());
         let named = PAPERS.iter().filter(|p| off(p) <= 1.0).min_by(|a, b| off(a).total_cmp(&off(b)));
         let round = |v: f64| (v * 100.0).round() / 100.0;
-        Some(Self { size: named.map_or((round(width), round(height)), |p| (p.1, p.2)), landscape: w > h })
+        Some(Self { size: named.map_or((round(width), round(height)), |p| (p.1, p.2)), landscape: w > h, page: (width, height) })
     }
 
     /// Whether a layout on a paper of `size` points prints on this one, either way round:
     /// `print_windows` turns the driver to the layout.
     pub fn prints(&self, size: (f64, f64)) -> bool {
-        driver_paper_matches(self.size, (size.0.min(size.1), size.0.max(size.1)))
+        driver_paper_matches(self.page, (size.0.min(size.1), size.0.max(size.1)))
     }
 }
 
