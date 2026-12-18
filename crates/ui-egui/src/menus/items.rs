@@ -25,6 +25,7 @@ pub fn is_live(id: &str) -> bool {
     photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
         || id.starts_with(super::DOCUMENT_ITEM)
+        || id.starts_with(SHOW_ALL_ITEM)
         || id == "view.proofSetup.custom"
         || id == "type.convertTextShape"
         || crate::tool_shortcuts::tool(id).is_some()
@@ -49,6 +50,32 @@ const PLACE_AFTER: &[(&str, &str)] = &[
     ("view.resetView", "view.rotateRight"),
     ("filter.other.colorToAlpha", "filter.other.offset"),
 ];
+
+/// Show All Menu Items (#14333): the row ending a menu that lost items to Edit › Menus. Its id is this prefix and the
+/// menu's path of English titles joined by [`SHOW_ALL_PATH_SEP`] (`menus.showAll:Edit > Transform`).
+pub(crate) const SHOW_ALL_ITEM: &str = "menus.showAll:";
+const SHOW_ALL_PATH_SEP: &str = " > ";
+
+/// The menu path a [`SHOW_ALL_ITEM`] row ends.
+pub(crate) fn show_all_path(id: &str) -> Option<Vec<String>> {
+    let path = id.strip_prefix(SHOW_ALL_ITEM)?;
+    (!path.is_empty()).then(|| path.split(SHOW_ALL_PATH_SEP).map(str::to_owned).collect())
+}
+
+/// The top-level menu shown with every row, the hidden ones too, for one open: Show All Menu Items chosen in it or a
+/// ⌘-click (Ctrl+click) on its title. The in-window bar forgets it once its menus close; the macOS bar, whose opens
+/// the app does not see, once another command runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ShowAll {
+    /// The menu's English title.
+    pub(crate) full: Option<String>,
+    /// The in-window bar opens that menu again (Show All Menu Items closed it) up to this pass: a few passes, since a
+    /// pass egui discards drops the open; none once the bar shows a menu.
+    pub(crate) reopen: Option<u64>,
+    /// The menu has shown as its own title's menu in this open: the overflow menu opening then takes its place. A menu
+    /// folded into "…" never has, so it stays whole there.
+    pub(crate) shown_as_title: bool,
+}
 
 /// The menu rows of one state of the app, built once and kept until a fact they show changes
 /// ([`MenuFacts`]): building them asks every command whether it can run, which on a document with
@@ -403,8 +430,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
-/// the rest after a separator, as `Name (factor)`.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
@@ -424,7 +450,7 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         return;
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
-    rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
+    rows.splice(last + 1..last + 1, saved);
 }
 
 /// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
@@ -454,7 +480,12 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
-    menu_customization(app).apply(&mut rows);
+    // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
+    let show_all = |path: &[String]| {
+        let at: Vec<&str> = path.iter().map(String::as_str).collect();
+        Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
+    };
+    menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
     rows
 }
 
@@ -660,6 +691,10 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         *enabled = false;
     }
+    // Show All Menu Items stays last when the layout ends a menu with Preferences, Exit or About (#14333).
+    for row in rows.iter().filter(|row| row.command.id.starts_with(SHOW_ALL_ITEM)) {
+        bar.tag_item(&row.command, ItemRole::ShowAllMenuItems);
+    }
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
@@ -712,6 +747,10 @@ mod layer_align_selection_label_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]
 mod quick_mask_shortcut_text_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "show_all_menu_items_tests.rs"]
+mod show_all_menu_items_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop

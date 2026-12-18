@@ -170,6 +170,8 @@ const MAX_SUGGESTIONS: usize = 3;
 const SPELLING_REPLACE: &str = "spelling.replace.";
 const SPELLING_NONE: &str = "spelling.none";
 const SPELLING_ADD: &str = "spelling.add";
+/// Ignore All: the word is not underlined, nor offered spelling rows, for the rest of the run (#8204).
+const SPELLING_IGNORE_ALL: &str = "spelling.ignoreAll";
 
 /// One menu row: label and command id. `None` is a separator.
 pub type Row<S = &'static str> = Option<(S, S)>;
@@ -393,8 +395,14 @@ pub const FAUX_ITALIC: &str = "type.fauxItalic";
 pub const LAYER_STYLE: &str = "layer.layerStyle.blendingOptions";
 
 /// Type edit rows that act on the whole layer (it may stop being type): the edit ends first.
-const ENDS_TYPE_EDIT: [&str; 5] =
-    ["type.rasterizeTypeLayer", "type.createWorkPath", "type.convertToShape", "type.convertToParagraphText", "type.convertToPointText"];
+pub(crate) const ENDS_TYPE_EDIT: [&str; 6] = [
+    "type.rasterizeTypeLayer",
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.convertToParagraphText",
+    "type.convertToPointText",
+    "type.togglePointParagraph",
+];
 
 /// The pasteboard menu's Select Custom Color… row.
 pub const PASTEBOARD_PICK: &str = "pasteboard.selectCustomColor";
@@ -1687,7 +1695,9 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
         return None;
     }
     let at = crate::type_tool::offset_at(app, photocraft_doc::LayerId(layer), doc[0], doc[1]);
-    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS})).ok()?;
+    // A word Ignore All took is not offered again.
+    let ignore = crate::type_tool::ignored_words(app);
+    let found = app.session.execute("edit.checkSpelling", json!({"action": "list", "layer": layer, "suggestions": MAX_SUGGESTIONS, "ignore": ignore})).ok()?;
     let hit = found["misspellings"].as_array()?.iter().find(|m| {
         let (a, b) = (m["start"].as_u64().unwrap_or(u64::MAX) as usize, m["end"].as_u64().unwrap_or(0) as usize);
         a <= at && at <= b
@@ -1702,13 +1712,14 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
 }
 
 /// The spelling rows heading the type edit menu (label, id): the suggestions, or a greyed note
-/// when there are none, then Add to Dictionary. Empty away from a misspelled word.
+/// when there are none, then Ignore All and Add to Dictionary. Empty away from a misspelled word.
 pub fn spelling_rows(menu: &CanvasToolMenu) -> Vec<(String, String)> {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return Vec::new() };
     let mut rows: Vec<(String, String)> = sp.suggestions.iter().enumerate().map(|(i, s)| (s.clone(), format!("{SPELLING_REPLACE}{i}"))).collect();
     if rows.is_empty() {
         rows.push(("No Spelling Suggestions".into(), SPELLING_NONE.into()));
     }
+    rows.push(("Ignore All".into(), SPELLING_IGNORE_ALL.into()));
     rows.push(("Add to Dictionary".into(), SPELLING_ADD.into()));
     rows
 }
@@ -1720,7 +1731,7 @@ fn is_spelling(menu: &CanvasToolMenu, command: &str) -> bool {
 
 /// Does a spelling row's label come from the UI (translated) rather than from the dictionary?
 pub fn spelling_label_is_ui(id: &str) -> bool {
-    matches!(id, SPELLING_NONE | SPELLING_ADD)
+    matches!(id, SPELLING_NONE | SPELLING_IGNORE_ALL | SPELLING_ADD)
 }
 
 /// The pasteboard colour a pasteboard menu row picks (`None` for Select Custom Color… or a row
@@ -1765,9 +1776,12 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
 }
 
 /// The `edit.checkSpelling` call a spelling row makes: replace the word with a suggestion, or add
-/// it to the user dictionary.
+/// it to the user dictionary. Ignore All changes no engine state: it is its own row id.
 fn spelling_call(menu: &CanvasToolMenu, command: &str) -> (String, Value) {
     let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return ("edit.checkSpelling".into(), json!({})) };
+    if command == SPELLING_IGNORE_ALL {
+        return (command.into(), json!({"word": sp.word}));
+    }
     let replace = command.strip_prefix(SPELLING_REPLACE).and_then(|n| n.parse::<usize>().ok()).and_then(|n| sp.suggestions.get(n));
     match replace {
         Some(to) => {
@@ -1783,9 +1797,28 @@ pub fn pasteboard_at(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let outside = doc.iter().all(|v| v.is_finite()) && (doc[0] < 0.0 || doc[1] < 0.0 || doc[0] >= w || doc[1] >= h);
+    // Every tool with the Brush Preset picker gets the pasteboard menu there (#25076); the Healing Brush, Color
+    // Replacement, Background Eraser and Remove tools are not measured and keep their picker.
     let uses_pasteboard_menu = matches!(
         tool,
-        Tool::Brush | Tool::SpotHealing | Tool::CloneStamp | Tool::Eraser | Tool::Blur | Tool::Dodge | Tool::Pen | Tool::PathSelection | Tool::QuickSelection
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::MixerBrush
+            | Tool::Eraser
+            | Tool::CloneStamp
+            | Tool::PatternStamp
+            | Tool::HistoryBrush
+            | Tool::ArtHistoryBrush
+            | Tool::Blur
+            | Tool::Sharpen
+            | Tool::Smudge
+            | Tool::Dodge
+            | Tool::Burn
+            | Tool::Sponge
+            | Tool::SpotHealing
+            | Tool::Pen
+            | Tool::PathSelection
+            | Tool::QuickSelection
     ) || (!path_menu(tool) && !crate::paint_mouse::has_brush_picker(tool));
     // The Gradient tool opens its preset picker there instead, where it opens one over the image (#17508).
     let uses_pasteboard_menu = uses_pasteboard_menu && !(tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app));
@@ -2331,9 +2364,15 @@ fn choose_eyedropper(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMe
     Ok(())
 }
 
-/// A spelling row: replace the word under the pointer (the caret lands after the replacement), or
-/// add it to the user dictionary.
+/// A spelling row: replace the word under the pointer (the caret lands after the replacement),
+/// ignore it for the rest of the run, or add it to the user dictionary.
 fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
+    if command == SPELLING_IGNORE_ALL {
+        if let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind {
+            crate::type_tool::ignore_all(app, &sp.word);
+        }
+        return Ok(());
+    }
     let (id, params) = engine_call(app, menu, command);
     let result = app.run(&id, params)?;
     if let Some(end) = result["end"].as_u64().map(|e| e as usize)
@@ -2386,10 +2425,16 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         // #19579: the alternates popup under the selection; the edit stays live.
         SHOW_ALTERNATES if app.ui.text_edit.is_some() => crate::type_tool::show_for_selection(app)?,
         _ => {
+            let mut params = json!({});
             if ENDS_TYPE_EDIT.contains(&command) {
+                // Ending the edit deletes a new layer left empty and selects a neighbour, so name the edited
+                // layer first: the command then refuses instead of changing the neighbour.
+                if let Some(edited) = app.ui.text_edit.as_ref().filter(|e| !e.mask).map(|e| e.layer) {
+                    params["layer"] = json!(edited);
+                }
                 crate::type_tool::commit(app);
             }
-            crate::menus::invoke(app, ctx, command, json!({}))?;
+            crate::menus::invoke(app, ctx, command, params)?;
         }
     }
     if format_edit {
@@ -2785,6 +2830,10 @@ mod type_edit_menu_rows_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
+
+#[cfg(test)]
+#[path = "pasteboard_right_click_tools_tests.rs"]
+mod pasteboard_right_click_tools_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_pasteboard_entry_tests.rs"]

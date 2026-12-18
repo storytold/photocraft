@@ -104,5 +104,6 @@ fn layers_minimum_width_grows_with_larger_ui_font_size() {
     crate::theme::set_ui_font_size(&ctx, photocraft_engine::prefs::UiFontSize::Large);
     h.run_steps(6);
     let large = spec(&dock_specs(h.state_mut()), "layers").limits.min.x;
+    assert_layers_header_intact(&h, "Large UI font size");
     assert!(large > small, "Large UI font size ({large}) must widen the Layers minimum past Small ({small})");
 }

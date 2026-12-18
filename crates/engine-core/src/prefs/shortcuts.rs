@@ -414,8 +414,9 @@ pub fn is_menu_command(id: &str) -> bool {
 
 /// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
 /// Select › Convert to Shape, Window › Workspace) whose engine definition has no menu path, or that are not bindable
-/// items at all, so the path alone doesn't show them as menu commands.
-const MENU_ONLY_COMMANDS: [&str; 16] = [
+/// items at all, so the path alone doesn't show them as menu commands. `type.togglePointParagraph` has no menu item
+/// either, but the dialog files its row under Type beside the two convert commands, so it takes the same key rule.
+const MENU_ONLY_COMMANDS: [&str; 17] = [
     "layer.vectorMask.revealAll",
     "layer.vectorMask.hideAll",
     "layer.vectorMask.currentPath",
@@ -432,6 +433,7 @@ const MENU_ONLY_COMMANDS: [&str; 16] = [
     "workspace.new",
     "workspace.delete",
     "workspace.lock",
+    "type.togglePointParagraph",
 ];
 
 /// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
@@ -550,6 +552,27 @@ impl ShortcutSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_preferences_discards_recent_file_shortcuts() {
+        use crate::prefs::SavedPrefsExt;
+
+        let bindings = json!({
+            "shortcuts": {"file.openRecent.0": "Cmd+1", "file.open": "Cmd+Shift+O"},
+            "alternateShortcuts": {"file.openRecent.12": ["Cmd+2"], "file.clearRecent": ["F7"]}
+        });
+        let mut saved = bindings.clone();
+        saved["shortcutSets"] = json!({"Custom": bindings});
+        let mut session = crate::Session::new();
+        assert!(session.load_prefs_json(&saved.to_string()).unwrap().is_empty());
+        let prefs = session.prefs();
+        for set in [&ShortcutSet::of(prefs), &prefs.shortcut_sets["Custom"]] {
+            assert!(!set.shortcuts.contains_key("file.openRecent.0"));
+            assert!(!set.alternate_shortcuts.contains_key("file.openRecent.12"));
+            assert_eq!(set.shortcuts["file.open"], "Cmd+Shift+O");
+            assert_eq!(set.alternate_shortcuts["file.clearRecent"], ["F7"]);
+        }
+    }
 
     #[test]
     fn normalize_shortcut_cmd_plus() {

@@ -1,6 +1,7 @@
 use super::*;
 use photocraft_engine::actions_cmds::ActionsExt;
 
+use crate::state::Tool;
 use craft::automation::actions::{ActionList, ActionStep};
 use craft::automation::ui::actions::{ActionSelection, ActionsEvent, ActionsHost};
 use craft::text::ui::spelling::CheckSpellingDialog;
@@ -469,6 +470,25 @@ fn nested_shell_actions_include_view_steps_and_propagate_failures() {
         }
         assert!(output.join("valid.png").exists(), "successful files remain available");
     }
+}
+
+#[test]
+fn nested_color_swap_moves_pending_profile_write_with_its_swatch() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let foreground = ([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4]);
+    let background = ([0.8, 0.7, 0.6], [0.4, 0.3, 0.2, 0.1]);
+    app.run("tools.setColors", json!({"foreground": foreground.0, "foregroundCmyk": foreground.1, "background": background.0, "backgroundCmyk": background.1}))
+        .unwrap();
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((foreground.0, foreground.1, Some("coated-cmyk".into())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((background.0, background.1, Some("coated-fogra39".into())));
+    add_action(&mut app, new_action("Swap", vec![("tools.swapColors".into(), json!({}))]));
+
+    let result = app.run("actions.play", json!({"action": "Swap"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    crate::tool_memory::persist(&mut app, &egui::Context::default());
+
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], "coated-fogra39");
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["background"], "coated-cmyk");
 }
 
 /// A played action's view steps are asked of the active document's canvas when they play, in order: after a step that
@@ -2185,6 +2205,46 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
         crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
         assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
+}
+
+#[test]
+fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
+    app.ui.tool = Tool::Brush;
+    app.ui.brush_tool = Tool::Brush;
+    app.ui.tool_brushes.push((Tool::Eraser, photocraft_engine::BrushSettings { size: 12.0, ..Default::default() }));
+    app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+    app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
+    add_action(
+        &mut app,
+        new_action(
+            "Eraser preset then brush",
+            vec![
+                ("tool.presets.select".into(), json!({"preset": "Partial Eraser", "deferBrush": true})),
+                ("tools.setBrush".into(), json!({"brush": {"size": 73.0}})),
+            ],
+        ),
+    );
+
+    let first = play(&mut app, &json!({"action": "Eraser preset then brush"})).unwrap();
+    assert_eq!(first["ran"], 1, "the selected preset is shown before the brush step: {first}");
+    assert!(first.get("failed").is_none(), "{first}");
+    assert_eq!(app.ui.tool, Tool::Eraser);
+    assert_eq!(app.session.tools.brush.size, 12.0, "the shell selection deferred its synthetic brush application");
+    assert!(app.session.tools.current_preset.is_none(), "the restored Eraser Chalk identity is cleared before the deferred step");
+
+    app.run("tools.setBrush", json!({"brush": {"size": 41.0}})).unwrap();
+    app.paused_playbacks.timer.as_mut().expect("Step by Step waits before the brush step").due = web_time::Instant::now();
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| playback::tick(&mut app, ui.ctx())).drop_without_applying_deltas();
+
+    assert_eq!(app.session.tools.brush.size, 73.0, "the recorded brush command still runs after the user edits between steps");
+    assert!(app.session.tools.current_preset.is_none(), "the explicit stored-brush patch clears brush-library identity");
+    assert!(app.paused_playbacks.timer.is_none());
+    assert_eq!(app.session.recording.playing, 0);
 }
 
 #[test]

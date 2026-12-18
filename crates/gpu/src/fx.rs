@@ -28,7 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use photocraft_compose::effects::FieldKind;
-use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern};
+use photocraft_doc::{Contour, Effect, GlobalLight, Layer, LayerContent, Pattern, Shadow};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::{Surface, Tile};
 
@@ -83,13 +83,21 @@ pub(crate) struct MapProgram {
 /// How far a field value depends on the shape, for a field exact up to `reach`.
 pub(crate) fn field_radius(kind: FieldKind, reach: i32) -> i32 {
     // The nearest seed lies within the reach (seeds may start up to 1 px in, at their sub-pixel
-    // edge); stroke fields classify seeds by their 3×3 local coverage, one more pixel.
+    // edge). The stroke fields below read further, around the edge pixels near the nearest seed.
     match kind {
         // A bevel field also looks at the edge pixels around the foot of the perpendicular (3 px
         // further); each of those takes its direction from the edge pixels within 3 px of it, and
         // those read their own 3×3 coverage neighbourhood (2 px). Measured, the smallest exact halo
         // is reach + 1 (`banded_bevel_fields_match_whole_region_on_anti_aliased_edges`).
         FieldKind::BevelInside | FieldKind::BevelOutside => reach + 9,
+        // A stroke's fields measure the edge pixels within 2 px of the nearest seed, each with its
+        // direction taken as a bevel field's is: as far as the bevel fields' halo.
+        FieldKind::StrokeOutside
+        | FieldKind::StrokeOutsideExact
+        | FieldKind::StrokeOutsideVector
+        | FieldKind::StrokeOutsideVectorChamfer
+        | FieldKind::StrokeInside
+        | FieldKind::StrokeInsideRaster => reach + 9,
         _ => reach + 3,
     }
 }
@@ -330,13 +338,47 @@ pub(crate) fn program(e: &Effect, light: &GlobalLight, vector_shape: bool) -> Ma
 pub(crate) fn program_with(e: &Effect, light: &GlobalLight, stroke_shape: StrokeShape, patterns: &[Pattern], anchor: (f64, f64)) -> MapProgram {
     let mut b = B { stages: Vec::new(), fields: Vec::new() };
     let maps = match e {
-        Effect::DropShadow(s) | Effect::InnerShadow(s) => b.shadow(s, light, matches!(e, Effect::InnerShadow(_))),
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => {
+            let angle = if s.use_global_light { light.angle } else { s.angle };
+            b.shadow(s, offset(angle, s.distance), matches!(e, Effect::InnerShadow(_)))
+        }
         Effect::OuterGlow(g) | Effect::InnerGlow(g) => b.glow(g, matches!(e, Effect::InnerGlow(_))),
         Effect::Satin(s) => b.satin(s),
         Effect::BevelEmboss(bv) => b.bevel(bv, light, patterns, anchor),
         Effect::Stroke(st) => b.stroke(st, stroke_shape),
         Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. } => return MapProgram::empty(),
     };
+    MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
+}
+
+/// Programs over a layer's ordinary shape, or one Drop Shadow's inverse-translated shape.
+pub(crate) fn layer_programs(
+    f: &crate::plan::FxLayer<'_>,
+    light: &GlobalLight,
+    stroke_shape: StrokeShape,
+    patterns: &[Pattern],
+    anchor: (f64, f64),
+) -> Vec<MapProgram> {
+    let mut enabled = f.layer.effects.items.iter().filter(|e| e.enabled());
+    if let Some((item, _)) = f.shadow {
+        return match enabled.nth(item) {
+            Some(Effect::DropShadow(s)) => vec![distant_shadow_program(s)],
+            _ => Vec::new(),
+        };
+    }
+    enabled
+        .map(|e| match e {
+            Effect::DropShadow(s) if photocraft_compose::effects::distant_drop_shadow(s) => MapProgram::empty(),
+            _ => program_with(e, light, stroke_shape, patterns, anchor),
+        })
+        .collect()
+}
+
+fn distant_shadow_program(shadow: &Shadow) -> MapProgram {
+    // Coordinate translation is already in the shape input. Keep the fractional AA and the
+    // spread, blur and contour stages in exactly the same program as a short Drop Shadow.
+    let mut b = B { stages: Vec::new(), fields: Vec::new() };
+    let maps = b.shadow(&photocraft_compose::effects::bounded_distant_shadow(shadow), (0.0, 0.0), false);
     MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
 }
 

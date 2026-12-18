@@ -200,17 +200,14 @@ mod tests {
                 let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, argv.clone(), &startup_options()).unwrap();
                 assert!(launch.is_version_query(), "{argv:?}");
             }
-            // The launcher asks with the profile header and the flag, without the helper's `--`.
-            let mut via_helper = craft_nightly::launch_arguments(Path::new(absolute()), &[]);
-            assert_eq!(via_helper.pop(), Some(OsString::from("--")));
-            via_helper.push(flag.into());
-            let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, via_helper, &startup_options()).unwrap();
-            assert!(launch.is_version_query());
-            // After `--` the flag is a file name, which the app opens instead of printing its version.
-            let literal = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from(flag)]);
-            let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, literal, &startup_options()).unwrap();
-            assert!(!launch.is_version_query(), "{flag} after -- names a file");
+            // After the launcher's `--` separator the flag is a file to open, not a version check.
+            let as_file = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from(flag)]);
+            let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, as_file, &startup_options()).unwrap();
+            assert!(!launch.is_version_query(), "{flag} after the separator");
         }
+        let via_helper = craft_nightly::version_query_arguments(Path::new(absolute()));
+        let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, via_helper, &startup_options()).unwrap();
+        assert!(launch.is_version_query());
         let non_version = craft_nightly::launch_arguments(Path::new(absolute()), &[OsString::from("--help")]);
         let launch = craft_nightly::parse_startup(BuildFlavor::NightlyV1, &spec, non_version, &startup_options()).unwrap();
         assert!(!launch.is_version_query());

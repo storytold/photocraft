@@ -757,7 +757,7 @@ fn tiff_admission(
     let admit = |snapshot: crate::memory::MemorySnapshot| {
         crate::memory::evaluate_psd_admission(required, spillable, caller_limit, opts.psd_high_memory_approved, opts.psd_approved_estimate, snapshot)
     };
-    if crate::psd_gate::is_holding_admission() {
+    if crate::psd_gate::in_enclosing_attempt() {
         // A nested, independent TIFF: the same-file continuation never gets here, because
         // `import_tiff_layered` admits once and `import_layered` does not admit again. It spends
         // the enclosing attempt's remaining allowance, and the caller's explicit bounds still

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use photocraft_color::ColorMode;
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, SmartContentsId, TextStyles};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Pattern, SmartContentsId, TextStyles};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -300,8 +300,28 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
     // source's, a copy re-laid out at the destination's resolution on its next edit (#9560).
     crate::canvas_geom::retarget_type_resolution(copies, dest.resolution_dpi);
     let new_canvas = copies.bounds() != dest.bounds();
-    prepare_shapes(&mut copies.layers, dest, new_canvas);
+    if copies.patterns.iter().any(|pat| !dest.patterns.iter().any(|d| d.id == pat.id)) {
+        let canvas = landing_canvas(dest, landed_patterns(copies, dest));
+        prepare_shapes(&mut copies.layers, &canvas, new_canvas);
+    } else {
+        prepare_shapes(&mut copies.layers, dest, new_canvas);
+    }
     Ok(())
+}
+
+/// The patterns `dest` holds once `copies` land in it: its own first (a pattern of an id it has stays its own),
+/// then the ones only the copies bring, which the landing adds. The copies' shapes paint with these.
+fn landed_patterns(copies: &Document, dest: &Document) -> Vec<Pattern> {
+    dest.patterns.iter().chain(copies.patterns.iter().filter(|pat| !dest.patterns.iter().any(|d| d.id == pat.id))).cloned().collect()
+}
+
+/// A canvas of `dest`'s size, mode, depth and profile holding `patterns`: the copies' shapes render for it as they
+/// will show in `dest` once landed.
+fn landing_canvas(dest: &Document, patterns: Vec<Pattern>) -> Document {
+    let mut canvas = Document::new("", dest.size, dest.mode, dest.depth);
+    canvas.icc_profile = dest.icc_profile.clone();
+    canvas.patterns = patterns;
+    canvas
 }
 
 /// Points the copies' type at `dest`'s character and paragraph styles, as the reference
@@ -372,11 +392,13 @@ pub(crate) fn land_text_styles(doc: &mut Document, styles: TextStyles) {
 pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx: i32, dy: i32) {
     if dx != 0 || dy != 0 {
         let mut snapshot = copies.clone();
-        // Vector caches are clipped and quantized for the destination, not the clipboard's source.
+        // Vector caches are clipped and quantized for the destination, not the clipboard's source, and painted with
+        // the patterns it holds once the copies land.
         snapshot.size = destination.size;
         snapshot.mode = destination.mode;
         snapshot.depth = destination.depth;
         snapshot.icc_profile = destination.icc_profile.clone();
+        snapshot.patterns = landed_patterns(copies, destination);
         for l in &mut copies.layers {
             crate::commands::translate_layer(&snapshot, l, dx, dy);
             crate::vector_cmds::translate_vectors(&snapshot, l, f64::from(dx), f64::from(dy));
@@ -458,6 +480,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Type re-lays out at the source's resolution, so it keeps its size in pixels.
     copies.resolution_dpi = sdoc.resolution_dpi;
     copies.text_styles.clone_from(&sdoc.text_styles);
+    // The copies' shapes render for the destination with the patterns they bring ([`landing_canvas`]).
+    copies.patterns.clone_from(&sdoc.patterns);
     for id in &ids {
         let src_layer = sdoc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
         let mut l = if selection_only {
@@ -524,7 +548,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     let (placed, measured, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
-        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
+        let paints = photocraft_compose::shape_paint::ShapePaints::new(&sdoc);
+        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds_with(l, &sdoc, &paints, sample)).collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
         // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
@@ -616,14 +641,20 @@ fn land_copies(
     // one the destination has added since.
     crate::canvas_geom::retarget_type_resolution(&mut copies, live.resolution_dpi);
     adopt_text_styles(&mut copies, &live.text_styles)?;
+    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     // Shape caches are clipped to the canvas they were rendered for: a canvas resized meanwhile
     // gets them rendered again for its size, or a shape beyond the old edge would stay hidden.
-    if live.bounds() != ddoc.bounds() {
-        prepare_shapes(&mut copies.layers, live, true);
+    // They render with the patterns the destination holds once they land (its own first, then
+    // the ones the copies bring), or a shape painted with a copied pattern would land unpainted.
+    // A pattern id the destination has taken meanwhile is its own once they land, so they render
+    // again for that too.
+    let held = |d: &Document, id: &str| d.patterns.iter().any(|q| q.id == id);
+    let rebound = sdoc.patterns.iter().any(|pat| held(ddoc, &pat.id) != held(live, &pat.id));
+    if live.bounds() != ddoc.bounds() || rebound {
+        prepare_shapes(&mut copies.layers, &landing_canvas(live, live.patterns.iter().chain(&patterns).cloned().collect()), true);
     }
     // Link groups the destination took meanwhile stay its own.
     remap_link_groups(&mut copies, live)?;
-    let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !live.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let linked = crate::edit_cmds::linked_to_land(live, &copies, "copy")?;
     let styles = std::mem::take(&mut copies.text_styles);
     let was = s.active().map(|st| st.doc.id);

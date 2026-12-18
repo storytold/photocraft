@@ -44,6 +44,9 @@ pub(crate) struct PanelEntry {
     pub states: StatesOf,
     /// Runs a fired command of the panel's command set; `false` when the command is not the panel's.
     pub run: fn(&mut PhotocraftApp, &egui::Context, &CommandRef) -> bool,
+    /// The dock adds only Close and Close Tab Group after the panel's own rows, none of its other rows (Float, Move
+    /// Panel To, Float Tab Group, Maximize Frame …), as the reference's Character panel menu ends (#20414).
+    pub closing_rows_only: bool,
 }
 
 /// The toolbar: a column of tool buttons that docks, floats and resizes in whole tool columns like a panel of its own.
@@ -75,7 +78,19 @@ fn runs_nothing(_: &mut PhotocraftApp, _: &egui::Context, _: &CommandRef) -> boo
 
 /// A panel with no menu rows, a 220-point least width and `least` points of body height, docked by default.
 const fn panel(id: &'static str, label: fn() -> String, icon: &'static str, least: f32, body: fn(&mut PhotocraftApp, &mut egui::Ui)) -> PanelEntry {
-    PanelEntry { id, label, icon, heights: None, min: [MIN_WIDTH, least], float_size: None, body, rows: no_rows, states: no_states, run: runs_nothing }
+    PanelEntry {
+        id,
+        label,
+        icon,
+        heights: None,
+        min: [MIN_WIDTH, least],
+        float_size: None,
+        body,
+        rows: no_rows,
+        states: no_states,
+        run: runs_nothing,
+        closing_rows_only: false,
+    }
 }
 
 /// A panel that floats by default at `size`.
@@ -140,6 +155,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         rows: crate::type_tool::character_menu_ui::panel_rows,
         states: crate::type_tool::character_menu_ui::source_states,
         run: crate::type_tool::character_menu_ui::run_fired,
+        closing_rows_only: true,
         ..panel(
             "character",
             || tl!("Character").to_string(),
@@ -202,7 +218,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
-    PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
+    PanelEntry {
+        heights: Some(BRUSHES_HEIGHTS),
+        states: super::brush_panel::export::source_states,
+        run: super::brush_panel::export::run_fired,
+        ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
+    },
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,
