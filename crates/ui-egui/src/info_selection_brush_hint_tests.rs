@@ -20,8 +20,9 @@ fn has_line(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> bool {
 
 #[test]
 fn info_shows_selection_brush_guidance_outside_the_canvas() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut session = photocraft_engine::Session::new();
+    session.edit_prefs(|prefs| prefs.interface.language = "en".into());
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
     crate::tool_memory::select(&mut app, Tool::SelectionBrush);
     for panel in ["navigator", "histogram", "info"] {
