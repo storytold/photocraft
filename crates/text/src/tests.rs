@@ -5940,3 +5940,362 @@ fn paragraph_only_edit_detects_subpoint_indent_change_at_large_values() {
     let indent = obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "1"]).and_then(E::as_f64).unwrap();
     assert!((indent - 144.1).abs() < 1e-4, "expected 144.1, got {indent}");
 }
+
+/// #23731: a parent-sheet cycle (e.g. sheet 1 -> sheet 1) or deep chain still checks the unvisited
+/// Normal sheet 0 before falling back to model defaults, keeping an unedited layer byte-identical.
+#[test]
+fn cyclic_paragraph_sheet_falls_back_to_normal_sheet_before_defaults() {
+    use crate::engine_data::Value as E;
+    let normal_sheet =
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("Normal".into())), ("5".into(), E::Dict(vec![("9".into(), E::Bool(true))]))]))]);
+    let cyclic_sheet = E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String("Loop".into())), ("5".into(), E::dict()), ("6".into(), E::Int(1))]))]);
+    let para_run = E::Dict(vec![
+        ("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), E::dict()), ("6".into(), E::Int(1))]))])),
+        ("1".into(), E::Int(6)),
+    ]);
+    let style_run = E::Dict(vec![
+        (
+            "0".into(),
+            E::Dict(vec![(
+                "0".into(),
+                E::Dict(vec![("0".into(), E::String(String::new())), ("6".into(), E::Dict(vec![("1".into(), E::Real(12.0)), ("11".into(), E::Int(1))]))]),
+            )]),
+        ),
+        ("1".into(), E::Int(6)),
+    ]);
+    let obj = E::Dict(vec![
+        (
+            "0".into(),
+            E::Dict(vec![
+                ("0".into(), E::String("Hello\r".into())),
+                ("5".into(), E::Dict(vec![("0".into(), E::Array(vec![para_run]))])),
+                ("6".into(), E::Dict(vec![("0".into(), E::Array(vec![style_run]))])),
+            ]),
+        ),
+        ("1".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(0))])]))])),
+        ("21".into(), E::Dict(vec![("1".into(), E::Array(vec![E::Real(1.0)]))])),
+    ]);
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+        ("0".into(), E::Dict(vec![("6".into(), E::Dict(vec![("0".into(), E::Array(vec![normal_sheet, cyclic_sheet]))]))])),
+        ("1".into(), E::Dict(vec![("1".into(), E::Array(vec![obj]))])),
+    ]);
+    let unedited = with_para(styled("Hello", CharStyle { size_pt: 12.0, ..Default::default() }), ParagraphStyle { hyphenate: true, ..Default::default() });
+    assert_eq!(crate::psd::build_txt2(&[(0, &unedited)], Some(&prev)), prev, "cycle guard must still inspect unvisited Normal sheet 0");
+}
+
+/// #23731: combined font-size + alignment edits on a merged bullet list (both small 3-item lists
+/// and 4,096-paragraph lists) keep `/5` grouped (preserving `BulletSequenceGenerator` and `/1`
+/// view), and truly over-budget alternating edits refuse with `Txt2Error::ParagraphRunsNotRefitted`
+/// rather than degrading to a viewless stub.
+#[test]
+fn combined_style_and_para_edit_on_merged_bullet_list_preserves_list_or_refuses() {
+    use crate::engine_data::Value as E;
+    for count in [3usize, 4096] {
+        let text: String = (0..count).map(|i| if i + 1 == count { "a" } else { "a\n" }).collect();
+        let ed_text = format!("{}\r", text.replace('\n', "\r"));
+        let total_utf16 = (count * 2) as i64;
+        let bullet_gen = E::Dict(vec![("99".into(), E::Name("BulletSequenceGenerator".into())), ("0".into(), E::String("+".into()))]);
+        let para_run = E::Dict(vec![
+            (
+                "0".into(),
+                E::Dict(vec![(
+                    "0".into(),
+                    E::Dict(vec![
+                        ("0".into(), E::String(String::new())),
+                        ("5".into(), E::Dict(vec![("0".into(), E::Int(0)), ("24".into(), E::Int(7)), ("36".into(), bullet_gen), ("37".into(), E::Int(1))])),
+                    ]),
+                )]),
+            ),
+            ("1".into(), E::Int(total_utf16)),
+        ]);
+        let style_run = E::Dict(vec![
+            (
+                "0".into(),
+                E::Dict(vec![(
+                    "0".into(),
+                    E::Dict(vec![("0".into(), E::String(String::new())), ("6".into(), E::Dict(vec![("1".into(), E::Real(12.0)), ("11".into(), E::Int(1))]))]),
+                )]),
+            ),
+            ("1".into(), E::Int(total_utf16)),
+        ]);
+        let obj = E::Dict(vec![
+            (
+                "0".into(),
+                E::Dict(vec![
+                    ("0".into(), E::String(ed_text)),
+                    ("5".into(), E::Dict(vec![("0".into(), E::Array(vec![para_run]))])),
+                    ("6".into(), E::Dict(vec![("0".into(), E::Array(vec![style_run]))])),
+                ]),
+            ),
+            ("1".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(0))])]))])),
+            ("21".into(), E::Dict(vec![("1".into(), E::Array(vec![E::Real(1.0)]))])),
+        ]);
+        let prev = crate::engine_data::write_bare(&[
+            ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+            ("0".into(), E::dict()),
+            ("1".into(), E::Dict(vec![("1".into(), E::Array(vec![obj]))])),
+        ]);
+
+        // Font size 12 -> 18 AND uniform Center stays 1 merged run and keeps view + bullet list.
+        let resized_center =
+            with_para(styled(&text, CharStyle { size_pt: 18.0, ..Default::default() }), ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+        let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &resized_center)], Some(&prev), 72.0).expect("grouped combined edit fits")).unwrap();
+        let out_obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+        assert!(out_obj.get("1").is_some(), "{count} paragraphs: view must be preserved");
+        let runs = out_obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+        assert_eq!(runs.len(), 1, "{count} paragraphs: merged /5 run stays grouped on combined style + paragraph edit");
+        assert_eq!(runs[0].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(2));
+        assert_eq!(runs[0].path(&["0", "0", "5", "36", "99"]).and_then(E::as_str), Some("BulletSequenceGenerator"));
+        assert_eq!(runs[0].path(&["0", "0", "5", "37"]).and_then(E::as_i64), Some(1));
+        assert_eq!(runs[0].path(&["0", "0", "5", "24"]).and_then(E::as_i64), Some(7));
+        let style_size = out_obj.path(&["0", "6", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "6", "1"]).and_then(E::as_f64);
+        assert_eq!(style_size, Some(18.0), "{count} paragraphs: style edit applied");
+
+        if count == 4096 {
+            // Font size 12 -> 18 AND alternating alignment across 4,096 paragraphs refuses rather than writing a viewless stub.
+            let mut resized_alt = styled(&text, CharStyle { size_pt: 18.0, ..Default::default() });
+            resized_alt.paragraphs = (0..count)
+                .map(|i| ParagraphRun {
+                    len: if i + 1 == count { 1 } else { 2 },
+                    style: ParagraphStyle { align: if i % 2 == 0 { TextAlign::Left } else { TextAlign::Right }, ..Default::default() },
+                })
+                .collect();
+            assert_eq!(crate::psd::build_txt2_at(&[(0, &resized_alt)], Some(&prev), 72.0), Err(crate::psd::Txt2Error::ParagraphRunsNotRefitted));
+        }
+    }
+}
+
+/// #23731: repairing a viewless object that owns `/5` paragraph data beside a framed sibling
+/// borrows the view from the sibling while preserving and updating the slot's own `/5` runs.
+#[test]
+fn frame_repair_of_viewless_object_preserves_its_own_paragraph_runs() {
+    use crate::engine_data::Value as E;
+    let style_run = |len: i64| {
+        E::Dict(vec![
+            (
+                "0".into(),
+                E::Dict(vec![(
+                    "0".into(),
+                    E::Dict(vec![("0".into(), E::String(String::new())), ("6".into(), E::Dict(vec![("1".into(), E::Real(12.0)), ("11".into(), E::Int(1))]))]),
+                )]),
+            ),
+            ("1".into(), E::Int(len)),
+        ])
+    };
+    let framed = E::Dict(vec![
+        (
+            "0".into(),
+            E::Dict(vec![
+                ("0".into(), E::String("One\r".into())),
+                (
+                    "5".into(),
+                    E::Dict(vec![(
+                        "0".into(),
+                        E::Array(vec![E::Dict(vec![
+                            (
+                                "0".into(),
+                                E::Dict(vec![(
+                                    "0".into(),
+                                    E::Dict(vec![("0".into(), E::String(String::new())), ("5".into(), E::Dict(vec![("0".into(), E::Int(0))]))]),
+                                )]),
+                            ),
+                            ("1".into(), E::Int(4)),
+                        ])]),
+                    )]),
+                ),
+                ("6".into(), E::Dict(vec![("0".into(), E::Array(vec![style_run(4)]))])),
+                ("9".into(), E::Dict(vec![("0".into(), E::Int(99))])),
+            ]),
+        ),
+        ("1".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("0".into(), E::Int(0))])]))])),
+    ]);
+    let bullet_gen = E::Dict(vec![("99".into(), E::Name("BulletSequenceGenerator".into())), ("0".into(), E::String("*".into()))]);
+    let viewless_with_list = E::Dict(vec![(
+        "0".into(),
+        E::Dict(vec![
+            ("0".into(), E::String("Two\r".into())),
+            (
+                "5".into(),
+                E::Dict(vec![(
+                    "0".into(),
+                    E::Array(vec![E::Dict(vec![
+                        (
+                            "0".into(),
+                            E::Dict(vec![(
+                                "0".into(),
+                                E::Dict(vec![
+                                    ("0".into(), E::String(String::new())),
+                                    (
+                                        "5".into(),
+                                        E::Dict(vec![("0".into(), E::Int(0)), ("24".into(), E::Int(5)), ("36".into(), bullet_gen), ("37".into(), E::Int(1))]),
+                                    ),
+                                ]),
+                            )]),
+                        ),
+                        ("1".into(), E::Int(4)),
+                    ])]),
+                )]),
+            ),
+            ("6".into(), E::Dict(vec![("0".into(), E::Array(vec![style_run(4)]))])),
+        ]),
+    )]);
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+        ("0".into(), E::Dict(vec![("8".into(), E::Dict(vec![("0".into(), E::Array(vec![crate::psd_path::point_frame()]))]))])),
+        ("1".into(), E::Dict(vec![("1".into(), E::Array(vec![framed, viewless_with_list]))])),
+    ]);
+    let one = styled("One", CharStyle { size_pt: 12.0, ..Default::default() });
+    let two_center =
+        with_para(styled("Two", CharStyle { size_pt: 12.0, ..Default::default() }), ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &one), (1, &two_center)], Some(&prev), 72.0).unwrap()).unwrap();
+    let slot1 = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[1];
+    assert!(slot1.get("1").is_some(), "view repaired from framed sibling");
+    assert!(slot1.path(&["0", "9"]).is_none(), "template glyph alternates dropped");
+    let p_props = slot1.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5"]).unwrap();
+    assert_eq!(p_props.get("0").and_then(E::as_i64), Some(2), "alignment updated to Center");
+    assert_eq!(p_props.path(&["36", "99"]).and_then(E::as_str), Some("BulletSequenceGenerator"), "slot's own bullet generator preserved");
+    assert_eq!(p_props.get("37").and_then(E::as_i64), Some(1));
+    assert_eq!(p_props.get("24").and_then(E::as_i64), Some(5));
+}
+
+/// #23731: legacy paragraph-refit edge cases:
+/// 1. An editable >1 MiB legacy run exceeding the copy budget refuses with
+///    `Txt2Error::ParagraphRunsNotRefitted` even if another paragraph's run lacks `ParagraphSheet`.
+/// 2. When a legacy text refit fails, stale `Model /Text` does not receive new-text paragraph lengths;
+///    when a 4,096-paragraph merged legacy run has 1 char appended + uniform Center, grouped refit
+///    updates both `Model /Text` and `Model /ParagraphRun` consistently.
+/// 3. An existing `/0 /6` numbered stub beside an uneditable legacy `ParagraphRun` gains `/5` on a
+///    paragraph edit without rebuilding its `/6` runs.
+#[test]
+fn legacy_paragraph_refit_budget_stale_text_and_existing_stub_edge_cases() {
+    use crate::engine_data::Value as E;
+
+    // 1. Editable >1 MiB run + uneditable 3rd paragraph run must still refuse with ParagraphRunsNotRefitted.
+    let big_run = E::Dict(vec![
+        (
+            "RunData".into(),
+            E::Dict(vec![(
+                "ParagraphSheet".into(),
+                E::Dict(vec![
+                    ("Name".into(), E::String(String::new())),
+                    ("Features".into(), E::Dict(vec![("Justification".into(), E::Int(0)), ("Blob".into(), E::String("x".repeat(600_000)))])),
+                ]),
+            )]),
+        ),
+        ("Length".into(), E::Int(4)),
+    ]);
+    let uneditable_run = E::Dict(vec![("RunData".into(), E::dict()), ("Length".into(), E::Int(2))]);
+    let mut prev_tree = crate::psd::parse_txt2(&styled_era_txt2("a\rb\rc", "ArialMT", 12.0, 1)).unwrap();
+    if let E::Array(arr) = prev_tree.get_mut("DocumentObjects").unwrap().get_mut("TextObjects").unwrap() {
+        arr[0].get_mut("Model").unwrap().set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![big_run, uneditable_run]))]));
+    }
+    let E::Dict(items) = prev_tree else { panic!("expected dict") };
+    let prev = crate::engine_data::write_bare(&items);
+    let mut mixed = styled("a\nb\nc", CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() });
+    mixed.paragraphs = vec![
+        ParagraphRun { len: 2, style: ParagraphStyle { align: TextAlign::Center, ..Default::default() } },
+        ParagraphRun { len: 2, style: ParagraphStyle { align: TextAlign::Right, ..Default::default() } },
+        ParagraphRun { len: 1, style: ParagraphStyle { align: TextAlign::Left, ..Default::default() } },
+    ];
+    assert_eq!(crate::psd::build_txt2_at(&[(0, &mixed)], Some(&prev), 72.0), Err(crate::psd::Txt2Error::ParagraphRunsNotRefitted));
+
+    // 2a. When legacy text refit fails (malformed StyleRun), stale `Model /Text` keeps its old ParagraphRun length.
+    let mut stale_tree = crate::psd::parse_txt2(&styled_era_txt2("Hello", "ArialMT", 12.0, 1)).unwrap();
+    let editable_para = E::Dict(vec![
+        (
+            "RunData".into(),
+            E::Dict(vec![(
+                "ParagraphSheet".into(),
+                E::Dict(vec![("Name".into(), E::String(String::new())), ("Features".into(), E::Dict(vec![("Justification".into(), E::Int(0))]))]),
+            )]),
+        ),
+        ("Length".into(), E::Int(6)),
+    ]);
+    if let E::Array(arr) = stale_tree.get_mut("DocumentObjects").unwrap().get_mut("TextObjects").unwrap() {
+        let model = arr[0].get_mut("Model").unwrap();
+        model.set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![editable_para]))]));
+        model.set("StyleRun", E::Dict(vec![("RunArray".into(), E::Int(0))]));
+    }
+    let E::Dict(items) = stale_tree else { panic!("expected dict") };
+    let stale_prev = crate::engine_data::write_bare(&items);
+    let appended_center = with_para(
+        styled("Hello!", CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() }),
+        ParagraphStyle { align: TextAlign::Center, ..Default::default() },
+    );
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &appended_center)], Some(&stale_prev), 72.0).unwrap()).unwrap();
+    let td0 = &out.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).unwrap()[0];
+    assert_eq!(td0.path(&["Model", "Text"]).and_then(E::as_str), Some("Hello\r"));
+    let td_para_len = td0.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap()[0].get("Length").and_then(E::as_i64);
+    assert_eq!(td_para_len, Some(6), "legacy paragraph length must stay consistent with stale Model /Text");
+    let num_align = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0]
+        .path(&["0", "0", "5", "0"])
+        .and_then(E::as_i64);
+    assert_eq!(num_align, Some(2), "numbered fallback carries Center alignment");
+
+    // 2b. Appending 1 char + Center to 4,096 uniform paragraphs in 1 merged legacy run succeeds via grouped refit.
+    let count = 4096usize;
+    let orig_text: String = (0..count).map(|i| if i + 1 == count { "a" } else { "a\n" }).collect();
+    let new_text = format!("{orig_text}b");
+    let mut merged_tree = crate::psd::parse_txt2(&styled_era_txt2(&orig_text.replace('\n', "\r"), "ArialMT", 12.0, 1)).unwrap();
+    let merged_para = E::Dict(vec![
+        (
+            "RunData".into(),
+            E::Dict(vec![(
+                "ParagraphSheet".into(),
+                E::Dict(vec![("Name".into(), E::String(String::new())), ("Features".into(), E::Dict(vec![("Justification".into(), E::Int(0))]))]),
+            )]),
+        ),
+        ("Length".into(), E::Int((count * 2) as i64)),
+    ]);
+    if let E::Array(arr) = merged_tree.get_mut("DocumentObjects").unwrap().get_mut("TextObjects").unwrap() {
+        arr[0].get_mut("Model").unwrap().set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![merged_para]))]));
+    }
+    let E::Dict(items) = merged_tree else { panic!("expected dict") };
+    let merged_prev = crate::engine_data::write_bare(&items);
+    let merged_center = with_para(
+        styled(&new_text, CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() }),
+        ParagraphStyle { align: TextAlign::Center, ..Default::default() },
+    );
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2_at(&[(0, &merged_center)], Some(&merged_prev), 72.0).unwrap()).unwrap();
+    let td0 = &out.path(&["DocumentObjects", "TextObjects"]).and_then(E::as_array).unwrap()[0];
+    assert_eq!(td0.path(&["Model", "Text"]).and_then(E::as_str), Some(format!("{}\r", new_text.replace('\n', "\r")).as_str()));
+    let td_runs = td0.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert_eq!(td_runs.len(), 1);
+    assert_eq!(td_runs[0].get("Length").and_then(E::as_i64), Some((count * 2 + 1) as i64));
+    assert_eq!(td_runs[0].path(&["RunData", "ParagraphSheet", "Features", "Justification"]).and_then(E::as_i64), Some(2));
+
+    // 3. Existing `/0 /6` numbered stub beside an uneditable legacy ParagraphRun gains `/5` without rebuilding `/6`.
+    let mut stub_tree = crate::psd::parse_txt2(&photoshop_era_txt2(&["Hello"])).unwrap();
+    let custom_style_run = E::Dict(vec![
+        (
+            "0".into(),
+            E::Dict(vec![(
+                "0".into(),
+                E::Dict(vec![
+                    ("0".into(), E::String(String::new())),
+                    ("6".into(), E::Dict(vec![("0".into(), E::Int(0)), ("11".into(), E::Int(1)), ("99".into(), E::Int(77))])),
+                ]),
+            )]),
+        ),
+        ("1".into(), E::Int(6)),
+    ]);
+    let existing_stub = E::Dict(vec![(
+        "0".into(),
+        E::Dict(vec![("0".into(), E::String("Hello\r".into())), ("6".into(), E::Dict(vec![("0".into(), E::Array(vec![custom_style_run]))]))]),
+    )]);
+    stub_tree.set("1", E::Dict(vec![("1".into(), E::Array(vec![existing_stub]))]));
+    let E::Dict(items) = stub_tree else { panic!("expected dict") };
+    let stub_prev = crate::engine_data::write_bare(&items);
+    let centered = with_para(styled("Hello", CharStyle::default()), ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+    let out_bytes = crate::psd::build_txt2_at(&[(0, &centered)], Some(&stub_prev), 72.0).unwrap();
+    let out = crate::psd::parse_txt2(&out_bytes).unwrap();
+    let slot0 = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert_eq!(slot0.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(2));
+    assert_eq!(
+        slot0.path(&["0", "6", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "6", "99"]).and_then(E::as_i64),
+        Some(77),
+        "existing stub's /6 runs must be preserved without rebuilding"
+    );
+    assert_eq!(crate::psd::build_txt2(&[(0, &centered)], Some(&out_bytes)), out_bytes, "re-saving populated stub stays byte-identical");
+}
