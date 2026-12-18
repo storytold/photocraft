@@ -443,7 +443,10 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
-        let id = doc.insert_above(None, g);
+        // Right above the active layer, or above the artboard holding it, since artboards stay
+        // top-level (#25786). Any other nested layer, or none, keeps the top of the stack.
+        let above = active.and_then(|a| doc.artboard_of(a).or_else(|| (doc.path_of(a)?.len() == 1).then_some(a)));
+        let id = doc.insert_above(above, g);
         if take {
             move_background_into(doc, id, rect);
         }
@@ -1849,6 +1852,9 @@ mod include_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/include_name_tests.rs"]
 mod include_name_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/new_artboard_stack_position_tests.rs"]
+mod new_artboard_stack_position_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_layers_history_name_tests.rs"]
