@@ -658,13 +658,15 @@ fn native_byte_tiles_match_frozen_sharpen_at_tile_and_canvas_edges() {
         let actual = crate::apply_tiled(&surface, &p, bounds, bounds, None, 19, Some(bounds));
         assert_eq!(actual.to_interleaved(bounds), expected.to_interleaved(bounds));
     }
-    // Disjoint extent one pixel outside `out` (inside the float path's r + 1 halo at radius = 0).
+    // Disjoint extents inside the float path's `exact::halo(radius)` (both radius = 0 with halo 1
+    // and small positive radius = 0.04 where `gaussian_kernel` collapses to `[1.0]` but halo is 2).
     let out = Rect::new(0, 0, 1, 1);
-    let extent = Rect::new(1, 0, 2, 1);
-    let mut red = Surface::new(PixelFormat::RGBA8);
-    red.write_region(extent, &[1.0, 0.0, 0.0, 1.0]);
-    let p = crate::FilterParams::UnsharpMask { amount: 150.0, radius: 0.0, threshold: 0.0 };
-    let expected = apply_reference(&red, &p, out, extent, None, Some(extent), 16);
-    let actual = crate::apply_tiled(&red, &p, out, extent, None, 16, Some(extent));
-    assert_eq!(actual.to_interleaved(out), expected.to_interleaved(out));
+    for (radius, extent) in [(0.0, Rect::new(1, 0, 2, 1)), (0.04, Rect::new(2, 0, 3, 1))] {
+        let mut red = Surface::new(PixelFormat::RGBA8);
+        red.write_region(extent, &[1.0, 0.0, 0.0, 1.0]);
+        let p = crate::FilterParams::UnsharpMask { amount: 150.0, radius, threshold: 0.0 };
+        let expected = apply_reference(&red, &p, out, extent, None, Some(extent), 16);
+        let actual = crate::apply_tiled(&red, &p, out, extent, None, 16, Some(extent));
+        assert_eq!(actual.to_interleaved(out), expected.to_interleaved(out), "radius {radius}");
+    }
 }

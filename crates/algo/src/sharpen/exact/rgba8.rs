@@ -8,6 +8,7 @@ use photocraft_raster::{Interrupt, Surface};
 
 pub(crate) struct Plan {
     kernel: Vec<f32>,
+    halo: i32,
     amount: f32,
     threshold: f32,
 }
@@ -15,18 +16,19 @@ pub(crate) struct Plan {
 impl Plan {
     pub(crate) fn new(surface: &Surface, params: &FilterParams, enabled: bool) -> Option<Self> {
         let FilterParams::UnsharpMask { amount, radius, threshold } = *params else { return None };
-        if !enabled || surface.format() != PixelFormat::RGBA8 || radius > 8.0 {
+        if !enabled || surface.format() != PixelFormat::RGBA8 || !super::valid_params(amount, radius, threshold) || radius > 8.0 {
             return None;
         }
-        Some(Self { kernel: crate::blur::gaussian_kernel(radius), amount: amount / 100.0, threshold: threshold / 255.0 })
+        Some(Self { kernel: crate::blur::gaussian_kernel(radius), halo: super::halo(radius), amount: amount / 100.0, threshold: threshold / 255.0 })
     }
 
     pub(crate) fn tile(&self, surface: &Surface, out: Rect, extent: Option<Rect>, ctl: &Interrupt) -> Option<Vec<u8>> {
         let r = self.kernel.len() / 2;
         let win = out.inflate(r as i32);
-        // Match the float path's halo (`r + 1`) when deciding whether a disjoint extent
-        // still clamps into the read window (e.g., `apply_tiled` with `radius == 0`).
-        let float_win = out.inflate(r as i32 + 1);
+        // Match the float path's `exact::halo(radius)` contract when deciding whether
+        // a disjoint extent clamps into the read window (including small positive radii
+        // where `gaussian_kernel` collapses to `[1.0]` while `exact::halo` expands by 2).
+        let float_win = out.inflate(self.halo);
         if extent.is_some_and(|e| win.intersect(&e).is_empty() && !float_win.intersect(&e).is_empty()) {
             return None;
         }
