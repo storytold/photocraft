@@ -3,8 +3,12 @@
 //! An adjustment with no editable settings can show a brief note while retaining its header and actions.
 
 use craft::behavior::IconId;
+use craft::behavior::{CollectionEvent, DisplayOrder, ItemSource, SelectionChange};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Label;
+use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use std::borrow::Cow;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
 #[cfg(test)]
@@ -38,6 +42,26 @@ enum Body {
     /// The active layer.
     Layer,
 }
+
+/// The two pages available for an Invert adjustment layer.
+struct InvertPages;
+
+impl DisplayOrder<usize> for InvertPages {
+    fn len(&self) -> usize {
+        2
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < 2).then_some(*key)
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(if at == 0 { tl!("Adjustment") } else { tl!("Mask") }))
+    }
+}
+
+impl ItemSource<usize> for InvertPages {}
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
 fn kind_icon(content: &LayerContent) -> &'static str {
@@ -101,6 +125,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
+        Some(l) if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
+            inspector.header(kind_label(l)).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!("Adjustment"))
+        }
         Some(l) if shown != Body::Document => {
             inspector.header(l.name.clone()).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!(&kind_label(l)).to_string())
         }
@@ -188,7 +215,11 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        adjustment_controls(app, ui, layer.id, adj);
+        if matches!(adj, photocraft_doc::Adjustment::Invert) {
+            invert_properties(app, ui, layer, adj);
+        } else {
+            adjustment_controls(app, ui, layer.id, adj);
+        }
     } else if layer.artboard().is_some() {
         crate::artboard_ui::properties(app, ui, layer);
     } else if layer.frame.is_some() {
@@ -197,6 +228,31 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
         // Transform, Align, the kind's sections and Quick Actions.
         crate::layer_props_ui::properties(app, ui, layer, components, several);
     }
+}
+
+/// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor.
+fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
+    let tab_id = ui.id().with(("invert-properties-tabs", layer.id.0));
+    let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
+    let strip = TabStrip::new(Label::from(tl!("Invert properties")))
+        .kind(TabKind::Text)
+        .shown(page)
+        .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(key) = keys.into_iter().last()
+        {
+            page = key.min(1);
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
+    if page == 0 {
+        crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
+    } else {
+        crate::mask_props_ui::properties(app, ui, layer);
+    }
+    ui.add_space(6.0);
+    super::adjustment_bottom_row::row(app, ui, layer.id, adj);
 }
 
 /// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
