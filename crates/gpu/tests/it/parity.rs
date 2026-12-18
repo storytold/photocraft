@@ -750,6 +750,14 @@ fn adjustments() -> Vec<Adjustment> {
             source: None,
         },
         Adjustment::GradientMap { stops: vec![(0.0, [0.0, 0.0, 0.0]), (1.0, [1.0, 1.0, 1.0])], reverse: true, dither: true, source: None },
+        // 8-bit slope-scaled dither where the slope changes at a stop (on a LUT knot: 0.4 × 4095
+        // is whole), so the shader's knot curve and LUT slope are checked against the CPU (#14700).
+        Adjustment::GradientMap {
+            stops: vec![(0.0, [0.0, 0.0, 0.0]), (0.4, [0.9, 0.2, 0.1]), (1.0, [1.0, 1.0, 1.0])],
+            reverse: false,
+            dither: true,
+            source: None,
+        },
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -20.0], preserve_luminosity: true },
         Adjustment::ColorBalance { shadows: [10.0, 0.0, 0.0], midtones: [0.0, 0.0, 0.0], highlights: [0.0, 0.0, 10.0], preserve_luminosity: false },
         Adjustment::SelectiveColor { relative: true, adjustments: selective() },

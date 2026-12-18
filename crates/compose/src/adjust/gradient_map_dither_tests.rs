@@ -67,10 +67,11 @@ fn diff_histogram(a: &Buffer, b: &Buffer) -> [usize; 16] {
     counts
 }
 
-/// A bin is within 10% of its reference count, rounded down, and never by more than 3 of the
-/// 1536 pixels. The second bound is what the tail bins can meet: 10% of a bin holding 4 pixels is
-/// under half a pixel, so a percentage band there would demand a count no dither reproduces. The
-/// two bins that hold the bulk of the pixels are held to the 10% alone.
+/// A bin is within 10% of its reference count, rounded down, but always allows at least 3 of the
+/// 1536 pixels: 3 is a floor on the slack, not a cap. The floor is what the tail bins can meet:
+/// 10% of a bin holding 4 pixels is under half a pixel, so a percentage band there would demand a
+/// count no dither reproduces. The two bins that hold the bulk of the pixels are held to the 10%
+/// alone, since 10% of them is well over 3.
 fn within_reference(got: usize, want: usize) -> bool {
     got.abs_diff(want) <= ((want as f32 * 0.10) as usize).max(3)
 }
