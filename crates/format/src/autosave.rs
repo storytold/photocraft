@@ -1398,17 +1398,17 @@ mod tests {
         let mut store = RecoveryStore::new(&dir);
         store.autosave_checked(&recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None).unwrap();
         assert_eq!(store.flush(), [(1, 1, Ok(()))]);
-        let old = recovery_entry(&dir, "refresh").unwrap();
+        let old = list_recovery(&dir).pop().unwrap();
         store.autosave_checked(&recovery_test_doc(1, 2, photocraft_color::ColorMode::Rgb), 2, None).unwrap();
         assert_eq!(store.flush(), [(1, 2, Ok(()))]);
-        let current = recovery_entry(&dir, "refresh").unwrap();
+        let current = recovery_entry(&dir, &old.info.key).unwrap();
         assert_ne!(old.committed_manifest, current.committed_manifest);
-        let old_intent = RecoveryTarget::new("refresh".into(), Some(old.committed_manifest.clone()));
+        let old_intent = RecoveryTarget::new(old.info.key.clone(), Some(old.committed_manifest.clone()));
         record_discard_intent(&dir, &old_intent).unwrap();
         let (refreshed, _) = recover_latest(&dir, old.clone()).unwrap();
         assert_eq!(refreshed.committed_manifest, current.committed_manifest);
 
-        let current_intent = RecoveryTarget::new("refresh".into(), Some(current.committed_manifest.clone()));
+        let current_intent = RecoveryTarget::new(current.info.key.clone(), Some(current.committed_manifest.clone()));
         record_discard_intent(&dir, &current_intent).unwrap();
         assert!(recover_latest(&dir, old).is_err());
         assert!(recover_latest(&dir, current.clone()).is_err());
