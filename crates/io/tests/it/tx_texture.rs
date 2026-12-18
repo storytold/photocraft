@@ -161,3 +161,14 @@ fn saving_as_tx_is_refused_rather_than_writing_a_plain_tiff() {
     let doc = photocraft_io::import("t.tx", &bytes).unwrap().document;
     assert!(photocraft_io::export(&doc, "t.tx", &photocraft_io::ExportOptions::default()).is_err());
 }
+
+#[test]
+fn an_explicit_selector_governs_over_the_tx_texture_override() {
+    let bytes = pyramid(true, false, 16, 16);
+    // Explicit PNG on TIFF bytes named .tx: the selector refuses, rather than the
+    // texture override silently returning a read-only TIFF document.
+    assert!(photocraft_io::import_with_options_as("texture.tx", &bytes, Some("png"), &Default::default()).is_err());
+    // Explicit TIFF reaches the ordinary TIFF decoder, not the read-only texture path.
+    let r = photocraft_io::import_with_options_as("texture.tx", &bytes, Some("tif"), &Default::default()).unwrap();
+    assert!(!r.source_read_only);
+}

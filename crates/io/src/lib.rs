@@ -1216,7 +1216,7 @@ fn import_stages(
         }
         Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
         // A `.tx` texture opens as its first MIP level, read-only.
-        Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
+        Route::Flat if as_ext.is_none() && is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options_as(name, bytes, as_ext, opts, ctl),
     }
 }
