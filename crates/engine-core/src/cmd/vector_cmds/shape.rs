@@ -170,9 +170,13 @@ pub(crate) fn translate_vectors_wrapped(doc: &Document, l: &mut Layer, dx: f64, 
 
 /// Moves a shape by `(dx, dy)`. A whole-pixel move shifts the rendered pixels as they are, so a
 /// shape from a PSD keeps Photoshop's anti-aliasing (as moved type does). The render is cut at
-/// the canvas, so a shape reaching past it renders again, as does a fractional move.
+/// the canvas, so a shape reaching past it renders again, as does a fractional move, and so does
+/// a shape painted with an unlinked pattern: that pattern stays where the document tiles it while
+/// the shape moves over it.
 pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64) {
     transform_shape(sh, &Affine::translate(dx, dy));
+    let unlinked = |f: &Fill| matches!(f, Fill::Pattern { link: false, .. });
+    let fixed_paint = sh.fill.as_ref().is_some_and(unlinked) || sh.stroke.as_ref().is_some_and(|s| unlinked(&s.paint));
     let whole = |v: f64| (v.fract() == 0.0 && v.abs() <= f64::from(i32::MAX)).then_some(v as i32);
     let canvas = doc.bounds();
     let inside = sh.cache.as_ref().is_some_and(|c| {
@@ -188,7 +192,7 @@ pub(crate) fn shift_shape(doc: &Document, sh: &mut ShapeLayer, dx: f64, dy: f64)
             && (y1 + stroke_pad) < canvas.y1 as f64
     });
     match (&mut sh.cache, whole(dx), whole(dy)) {
-        (Some(c), Some(dx), Some(dy)) if inside && stays_inside => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
+        (Some(c), Some(dx), Some(dy)) if inside && stays_inside && !fixed_paint => *c = crate::layer_multi_cmds::shift_surface(c, dx, dy),
         _ => refresh_shape(doc, sh),
     }
 }

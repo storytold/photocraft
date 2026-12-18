@@ -301,6 +301,9 @@ impl PhotocraftApp {
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
+        if home || !crate::type_font_preview::owner_shown(self) {
+            crate::type_font_preview::clear(self);
+        }
         // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
         if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
             self.hover_layer = None;
@@ -335,6 +338,8 @@ impl PhotocraftApp {
         tool_memory::persist(self, &ctx);
         // So are View › Extras, Show and Snap To (#3762).
         view_cmds::persist(self, &ctx);
+        // And the Color panel's options (#9592, #22756).
+        crate::color_panel_ui::persist(self);
         self.automation_input = false;
         native_menu::sync(self, &ctx);
     }

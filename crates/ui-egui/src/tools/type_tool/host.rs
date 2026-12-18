@@ -11,7 +11,7 @@ use photocraft_doc::text::ParagraphStyle;
 use photocraft_engine::type_cmds::leading_step_base;
 use photocraft_text::warp::{Placement, Warp};
 
-use super::editing::{kern_pair, selected_styles, step_char_metric, toggle_char_style, toggle_hyphenate};
+use super::editing::{kern_pair, selected_styles, start_list, step_char_metric, toggle_char_style, toggle_hyphenate};
 use super::layout::{deform, doc_point, doc_point_on_line, hit_at, is_vertical, layout};
 use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_range, insertion_style, text_layer};
 
@@ -19,12 +19,31 @@ use super::{Affine, Arc, PhotocraftApp, TextLayer, TextLayout, byte_of, byte_ran
 pub(crate) struct LayerHost<'a> {
     app: &'a mut PhotocraftApp,
     layer: LayerId,
+    copied: bool,
 }
 
 impl<'a> LayerHost<'a> {
     /// The host of `layer` in the active document.
     pub(crate) fn new(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
-        Self { app, layer }
+        Self { app, layer, copied: false }
+    }
+
+    /// The shared editor queues plain text for egui after calling copy_html. Publish that
+    /// copy once, with ownership tracking, or leave egui's plain copy intact on failure.
+    pub(super) fn finish_copy(&mut self, ctx: &egui::Context) {
+        if !self.copied {
+            return;
+        }
+        let Some(clip) = &self.app.ui.styled_text_clipboard else { return };
+        let Some(clipboard) = self.app.services.type_clipboard.as_mut() else { return };
+        let queued = ctx.output(|out| matches!(out.commands.last(), Some(egui::OutputCommand::CopyText(text)) if text == &clip.text));
+        if queued && !self.app.automation_input && clipboard.copy(&clip.text) {
+            ctx.output_mut(|out| out.commands.pop());
+            // The shell no longer sees CopyText, so invalidate the Paste menu here.
+            crate::menus::forget_clipboard_kinds(ctx);
+        } else {
+            self.app.ui.styled_text_clipboard = None;
+        }
     }
 
     /// PhotoCraft's measured horizontal selection shortcuts take 1/5 pt, rather than the shared editor's 2/10.
@@ -232,6 +251,7 @@ impl TextEditorHost for LayerHost<'_> {
 
     fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
         // Side channel for #18251: keep the selection's character runs beside the plain clipboard text.
+        self.copied = true;
         insertion_style::remember_selection(self.app, selection);
         None
     }
@@ -241,7 +261,17 @@ impl TextEditorHost for LayerHost<'_> {
         crate::type_transform::finish(self.app);
         // The engine inserts the whole text, its line breaks as `\n`; the caret goes after it.
         let end = range.start + insertion_style::stored_chars(text);
-        insertion_style::replace(self.app, range.start, range.end, text, kind).then(|| TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
+        if !insertion_style::replace(self.app, range.start, range.end, text, kind) {
+            return None;
+        }
+        // A typed space that makes the paragraph a list item (#17396) takes the typed characters away.
+        if kind == EditKind::Typed
+            && text == " "
+            && let Some(at) = start_list(self.app, end)
+        {
+            return Some(TextReplacement::new(at..at, TextSelection::caret_at(at)));
+        }
+        Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {

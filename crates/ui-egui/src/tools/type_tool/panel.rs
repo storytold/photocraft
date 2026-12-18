@@ -149,7 +149,8 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     } else if let Some(alert) = out.out_of_range.take() {
         crate::tools::option_cells::range_alert(app, ui, &alert);
     }
-    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
+    let owner = if anti_alias { crate::type_font_preview::PreviewOwner::CharacterPanel } else { crate::type_font_preview::PreviewOwner::PropertiesPanel };
+    values::follow_family(app, owner, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
