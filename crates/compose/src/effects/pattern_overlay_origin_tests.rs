@@ -11,9 +11,9 @@
 //! white, R red, G green, B blue, K black), equal runs counted after their letter and the count
 //! left out for a single pixel. `B×10 K×10 B×6` is therefore ten blue, ten black, six blue.
 
+use super::spans_frame;
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Layer, LayerContent, Pattern, ShapeLayer, StrokeFx, StrokePosition};
-use super::spans_frame;
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 

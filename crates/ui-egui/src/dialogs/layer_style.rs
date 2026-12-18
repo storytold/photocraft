@@ -1163,7 +1163,10 @@ fn relinked(style: &LayerStyle, doc: &Document, layer: LayerId) -> LayerStyle {
     let stroke_anchor = pattern_anchor(doc, layer);
     let overlay = overlay_pattern_anchor(doc, layer);
     for e in style.effects.iter_mut().filter(|e| matches!(e.kind, EffectKind::PatternOverlay | EffectKind::Stroke)) {
-        let anchor = match e.kind { EffectKind::PatternOverlay => overlay, _ => stroke_anchor };
+        let anchor = match e.kind {
+            EffectKind::PatternOverlay => overlay,
+            _ => stroke_anchor,
+        };
         if let Some(anchor) = anchor {
             relink_params(&mut e.params, anchor);
         }
@@ -1342,7 +1345,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// OK: replaces the layer's effects with the style's, as one history step.
 fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle, loaded: &[(EffectId, String)]) {
-    let Some((light, applied)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), relinked(style, &s.doc, layer)))
+    let Some((light, applied)) =
+        app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), relinked(style, &s.doc, layer)))
     else {
         return fail(app, "Layer Style target document changed".into());
     };
@@ -1527,10 +1531,12 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         .then_some(app.layer_style_target)
         .flatten()
         .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
-        .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| match kind {
-            EffectKind::PatternOverlay => overlay_pattern_anchor(&s.doc, layer),
-            _ => pattern_anchor(&s.doc, layer),
-        }));
+        .and_then(|(doc, layer)| {
+            app.session.active().filter(|s| s.doc.id == doc).and_then(|s| match kind {
+                EffectKind::PatternOverlay => overlay_pattern_anchor(&s.doc, layer),
+                _ => pattern_anchor(&s.doc, layer),
+            })
+        });
     // The check the effect has after the reset: the stored default's, else the factory one merged above, else the
     // instance's own. Decided once every value is merged, so a partial default's `angle` never reaches a lit effect.
     let lit = params.bool("useGlobalLight").or(lit_now) == Some(true);
