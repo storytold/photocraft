@@ -1,6 +1,6 @@
 //! Full Screen entry from the toolbar and View menu asks before changing the window mode (#19189).
 //! Keyboard cycling and the other screen modes retain their shell routes.
-use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
 use craft::ui::runtime::commands::{
     self, Binding, CommandDef, CommandDefError, CommandRef, CommandScope, CommandSet, EditCommand, FireSource, Fired, Platform,
 };
@@ -14,6 +14,7 @@ pub(crate) const PREF: &str = "view.screenMode.fullScreen.notice";
 
 pub(crate) struct PendingFullScreen {
     previous: ScreenMode,
+    waited_reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
 }
 
 /// A taking-only subset: it registers no commands and leaves the explicit modes in the shell queue.
@@ -113,13 +114,20 @@ pub(crate) fn finish_cycle(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
+    if let Some(open) = app.framework.dialogs.get::<StandardPrompt>().map(StackDialog::id) {
+        return Err(open);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let waited_reply = app.full_screen_wait_reply.take();
+    #[cfg(target_arch = "wasm32")]
+    let waited_reply = None;
     let prompt = StandardPrompt::custom(tl!("Press Tab to show or hide the panels. Move the pointer to a screen edge to reveal a hidden panel."))
         .title(tl!("Message"))
         .paragraph(tl!("Press F or Escape to return to Standard Screen Mode."))
         .button(PromptChoice::Proceed, tl!("Full Screen"))
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .dont_show_again()
-        .tag(PendingFullScreen { previous: app.ui.view.screen_mode });
+        .tag(PendingFullScreen { previous: app.ui.view.screen_mode, waited_reply });
     // Keep this notice unchecked after Reset All Warning Dialogs as well.
     let id = alerts::open_prompt(app, prompt)?;
     let _ = alerts::take_restored(app, PREF);
@@ -128,12 +136,27 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Result<DialogId, DialogId> {
 
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(pending) = answer.take_tag::<PendingFullScreen>() else { return false };
-    if answer.choice == PromptChoice::Proceed && app.ui.view.screen_mode == pending.previous && !app.session.documents().is_empty() {
+    let accepted = answer.choice == PromptChoice::Proceed && app.ui.view.screen_mode == pending.previous && !app.session.documents().is_empty();
+    if accepted {
         // Pure view state: the shell follows the confirmed mode next pass without a document command or History step.
         app.ui.view.screen_mode = ScreenMode::FullScreen;
         if answer.skip {
             alerts::remember_skip(app, PREF);
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(reply) = pending.waited_reply {
+        let result = if accepted {
+            serde_json::json!({"ok": true, "result": null})
+        } else {
+            let (error, error_code) = if answer.choice == PromptChoice::Cancel {
+                ("Full Screen mode was cancelled", "cancelled")
+            } else {
+                ("Full Screen mode could not be applied because the view or document changed", "command_disabled")
+            };
+            serde_json::json!({"ok": false, "error": error, "errorCode": error_code})
+        };
+        let _ = reply.send(result);
     }
     true
 }

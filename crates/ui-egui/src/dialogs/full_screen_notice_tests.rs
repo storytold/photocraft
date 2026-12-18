@@ -212,6 +212,70 @@ fn explicit_menu_automation_returns_an_answerable_prompt_without_waiting() {
 }
 
 #[test]
+fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
+    for command_method in ["engine.execute", "ui.menu.invoke"] {
+        for (answer_method, expected_mode, expected_ok) in [
+            ("ui.dialog.confirm", ScreenMode::FullScreen, true),
+            ("ui.dialog.cancel", ScreenMode::Standard, false),
+        ] {
+            let (requests, rx) = std::sync::mpsc::channel();
+            let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
+            let params = if command_method == "engine.execute" {
+                json!({"command":"view.screenMode.fullScreen","wait":true})
+            } else {
+                json!({"id":"view.screenMode.fullScreen","wait":true})
+            };
+            let (request, reply) = crate::ControlRequest::new(command_method, params);
+            requests.send(request).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().drain_control(&ctx);
+            assert!(reply.try_recv().is_err(), "the command stays pending while its prompt is open");
+            let dialog = pending(&h).value().to_string();
+
+            let (answer, answer_reply) = crate::ControlRequest::new(answer_method, json!({"dialog":dialog}));
+            requests.send(answer).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().drain_control(&ctx);
+            assert_eq!(answer_reply.try_recv().unwrap()["ok"], true, "the independent dialog answer is handled");
+            h.run_steps(4);
+            let completed = reply.try_recv().expect("the original waited request resolves exactly once");
+            assert_eq!(completed["ok"], expected_ok);
+            assert_eq!(h.state().ui.view.screen_mode, expected_mode);
+            assert!(reply.try_recv().is_err(), "the original request is not answered twice");
+        }
+    }
+
+    let (requests, rx) = std::sync::mpsc::channel();
+    let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
+    let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"view.screenMode.fullScreen"}));
+    requests.send(request).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    assert!(reply.try_recv().is_err(), "omitting wait retains its true default");
+    let dialog = pending(&h).value().to_string();
+    let (answer, answer_reply) = crate::ControlRequest::new("ui.dialog.cancel", json!({"dialog":dialog}));
+    requests.send(answer).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    assert_eq!(answer_reply.try_recv().unwrap()["ok"], true);
+    assert_eq!(reply.try_recv().unwrap()["errorCode"], "cancelled");
+
+    let (requests, rx) = std::sync::mpsc::channel();
+    let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
+    let (request, reply) = crate::ControlRequest::new(
+        "engine.execute",
+        json!({"command":"view.screenMode.fullScreen","wait":false}),
+    );
+    requests.send(request).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    let started = reply.try_recv().expect("wait:false returns immediately");
+    let dialog = started["result"]["dialog"].as_str().expect("the immediate result names the prompt");
+    assert_eq!(started["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":dialog}))["ok"], true);
+}
+
+#[test]
 fn view_menu_selection_waits_for_confirmation() {
     use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     use egui::accesskit::Role;
