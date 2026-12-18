@@ -96,12 +96,12 @@ struct RecoveryTarget {
     key: String,
     manifest: Option<Hash>,
     attempted_manifest: Option<Hash>,
-    unreadable_at_open: bool,
+    unreadable_at_open: Option<String>,
 }
 
 impl RecoveryTarget {
     fn new(key: String, manifest: Option<Hash>) -> Self {
-        Self { key, manifest, attempted_manifest: None, unreadable_at_open: false }
+        Self { key, manifest, attempted_manifest: None, unreadable_at_open: None }
     }
 
     /// Called while holding the key lock. An unsuccessful read leaves the attempted identity
@@ -114,7 +114,7 @@ impl RecoveryTarget {
             self.manifest = Some(attempted);
         }
         if current.is_none() {
-            self.unreadable_at_open = false;
+            self.unreadable_at_open = None;
         }
         Ok(current)
     }
@@ -285,7 +285,7 @@ const DISCARDED_SUFFIX: &str = ".recovery-discarded";
 const DISCARD_INTENT_SUFFIX: &str = ".recovery-discard-intent";
 
 fn record_discard_intent(dir: &Path, target: &RecoveryTarget) -> Result<()> {
-    if target.unreadable_at_open || sanitize(&target.key) != target.key {
+    if target.unreadable_at_open.is_some() || sanitize(&target.key) != target.key {
         return Ok(());
     }
     let key_hash = recovery_identity_hash(&target.key);
@@ -351,7 +351,7 @@ fn remove_entry_if_snapshot(dir: &Path, key: &str, expected: &Hash) -> Result<()
 }
 
 fn remove_entry_for_target(dir: &Path, target: &mut RecoveryTarget) -> Result<()> {
-    if target.manifest.is_none() && target.attempted_manifest.is_none() && !target.unreadable_at_open {
+    if target.manifest.is_none() && target.attempted_manifest.is_none() && target.unreadable_at_open.is_none() {
         return Ok(());
     }
     if sanitize(&target.key) != target.key {
@@ -367,8 +367,8 @@ fn remove_entry_for_target(dir: &Path, target: &mut RecoveryTarget) -> Result<()
         Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     let current = target.observe_snapshot(&bundle)?;
-    if target.unreadable_at_open {
-        return Err(std::io::Error::other("cannot discard a recovery snapshot whose initial identity could not be read").into());
+    if let Some(cause) = &target.unreadable_at_open {
+        return Err(std::io::Error::other(format!("cannot discard a recovery snapshot whose initial identity could not be read: {cause}")).into());
     }
     let Some(expected) = target.manifest.as_ref() else { return Ok(()) };
     let retired = dir.join(format!(".{lock_hash}-{identity_hash}-{expected}{DISCARDED_SUFFIX}"));
@@ -443,7 +443,7 @@ impl Autosaver {
         let key = sanitize(key);
         let target = match snapshot_digest(&recovery_bundle(&dir, &key)) {
             Ok(manifest) => RecoveryTarget::new(key, manifest),
-            Err(_) => RecoveryTarget { unreadable_at_open: true, ..RecoveryTarget::new(key, None) },
+            Err(error) => RecoveryTarget { unreadable_at_open: Some(error.to_string()), ..RecoveryTarget::new(key, None) },
         };
         Self::new_with_lease(dir, RecoveryLease::new(target, None))
     }
@@ -595,6 +595,9 @@ fn save_snapshot(writer: &mut PcraftWriter, dir: &Path, job: &mut Job, target: &
     let _lock = lock_recovery_write(dir, &target.key)?;
     let bundle = recovery_bundle(dir, &target.key);
     if target.observe_snapshot(&bundle)? != target.manifest {
+        if let Some(cause) = &target.unreadable_at_open {
+            return Err(std::io::Error::other(format!("autosave could not establish the existing snapshot identity at open: {cause}")).into());
+        }
         return Ok(None);
     }
     #[cfg(test)]
@@ -1378,12 +1381,25 @@ mod tests {
 
         // A directory at the manifest path deterministically makes initialization unreadable.
         let uncertain = Autosaver::new(&dir, "unreadable");
-        assert!(uncertain.lease.target.lock().unwrap().unreadable_at_open);
+        assert!(uncertain.lease.target.lock().unwrap().unreadable_at_open.is_some());
         std::fs::remove_dir(&manifest).unwrap();
         std::fs::rename(&held_manifest, &manifest).unwrap();
 
         let error = uncertain.discard().unwrap_err().to_string();
         assert!(error.contains("initial identity could not be read"));
+        assert!(error.contains("recovery manifest is not a regular file"));
+        assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
+        assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
+
+        std::fs::rename(&manifest, &held_manifest).unwrap();
+        std::fs::create_dir(&manifest).unwrap();
+        let writer = Autosaver::new(&dir, "unreadable");
+        std::fs::remove_dir(&manifest).unwrap();
+        std::fs::rename(&held_manifest, &manifest).unwrap();
+        writer.request(recovery_test_doc(1, 2, photocraft_color::ColorMode::Rgb), 2, None, SaveOptions::default());
+        let write_error = writer.flush().unwrap().unwrap_err().to_string();
+        assert!(write_error.contains("existing snapshot identity at open"));
+        assert!(write_error.contains("recovery manifest is not a regular file"));
         assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
         assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
 
