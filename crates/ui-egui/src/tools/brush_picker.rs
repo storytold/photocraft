@@ -609,7 +609,7 @@ fn gear_rows(ui: &mut egui::Ui, section: GearSection) {
         GearSection::Parts => pending_row(ui, "Show Additional Preset Info", Some(true)),
         // Append Default Brushes… comes before Import Brushes…, Export Selected Brushes… after it (#25082).
         GearSection::LibraryStart => pending_row(ui, "Append Default Brushes…", None),
-        GearSection::Library => pending_row(ui, "Export Selected Brushes…", None),
+        GearSection::Library => crate::brush_panel::export::menu_row(ui),
         GearSection::End => {
             pending_row(ui, "Get More Brushes…", None);
             pending_row(ui, "Converted Legacy Tool Presets", None);
