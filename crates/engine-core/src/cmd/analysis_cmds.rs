@@ -1751,9 +1751,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let bar_x = margin_x.min(w - px);
     let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
     let label = format!("{} {}", trim_num(length), sc.units);
-    compound(s, "Place Scale Marker", |s| {
+    compound(s, "Place Measurement Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
-        let (bar_id, removed) = s.edit("Place Scale Marker", |doc, active| {
+        let (bar_id, group_id, removed) = s.edit("Place Measurement Scale Marker", |doc, active| {
             // Outermost first: a marker nested in another goes with it, and is reported too.
             let removed: Vec<u64> = if remove_existing {
                 let markers = scale_marker_groups(doc);
@@ -1767,14 +1767,16 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 Vec::new()
             };
-            let mut l = Layer::raster("Scale Bar", fmt);
+            let mut l = Layer::raster("Marker Graphic", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
             }
             let id = l.id;
-            doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
+            let group = Layer::group(SCALE_MARKER_GROUP, vec![l]);
+            let group_id = group.id;
+            doc.layers.push(group);
             *active = Some(id);
-            Ok((id, removed))
+            Ok((id, group_id, removed))
         })?;
         let mut text_layer = Value::Null;
         if show_text {
@@ -1791,7 +1793,10 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             }
             text_layer = s.execute("type.create", tp)?["layer"].clone();
         }
-        let group = doc(s)?.layers.last().map(|l| l.id.0);
+        // The group is the active layer once the marker is placed, with or without the text (the text layer
+        // `type.create` made active is inside it).
+        s.select_layer(group_id)?;
+        let group = Some(group_id.0);
         Ok(
             json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
         )
@@ -1964,5 +1969,7 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_names_tests;
 #[cfg(test)]
 mod tests;

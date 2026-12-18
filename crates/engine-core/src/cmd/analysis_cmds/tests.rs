@@ -547,7 +547,7 @@ fn place_scale_marker_builds_one_group_in_one_step() {
     assert_eq!(g.name, "Measurement Scale Marker");
     let kids = g.children().unwrap();
     assert_eq!(kids.len(), 2, "bar + text");
-    let bar = kids.iter().find(|l| l.name == "Scale Bar").unwrap();
+    let bar = kids.iter().find(|l| l.name == "Marker Graphic").unwrap();
     let b = bar.surface().unwrap().content_bounds();
     assert_eq!(b.width(), 50);
     assert!(b.y1 < 300);
@@ -616,7 +616,7 @@ fn place_scale_marker_on_a_short_document_errors_without_panicking() {
         assert!(0 <= b[1] && b[1] < b[3] && b[3] <= i64::from(h), "{w}x{h}: bar on the canvas: {r}");
         assert_eq!(s.active().unwrap().history.past_len(), 1);
         let doc = d(&s);
-        let bar = doc.layers.last().unwrap().children().unwrap().iter().find(|l| l.name == "Scale Bar").unwrap();
+        let bar = doc.layers.last().unwrap().children().unwrap().iter().find(|l| l.name == "Marker Graphic").unwrap();
         assert_eq!(f64::from(bar.surface().unwrap().content_bounds().width()), r["pixels"].as_f64().unwrap(), "{w}x{h}");
     }
 }
