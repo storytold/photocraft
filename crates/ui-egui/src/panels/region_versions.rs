@@ -107,10 +107,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
-    version(
-        app,
-        (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint),
-    )
+    let view = (bar_view(app), new_type_size(app));
+    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -171,6 +169,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             keys,
             crate::menus::zoom_out_at_minimum(app),
             rows,
+            // A menu shown whole, and its reopen after Show All Menu Items (#14333).
+            (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
         ),
     )
 }
@@ -268,7 +268,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
-        "character" => version(app, (colours(app), type_defaults(app), text_target(app), crate::type_tool::families_key())),
+        "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
@@ -354,6 +354,12 @@ fn brush(app: &PhotocraftApp) -> (u64, u64) {
 fn type_defaults(app: &PhotocraftApp) -> impl Hash + '_ {
     let o = &app.ui.tool_options;
     (&o.type_font, &o.type_style, o.type_size.to_bits(), &o.type_aa, &o.type_align, &o.type_direction, &o.type_style_defaults)
+}
+
+/// The Type tool's computed size for new type, which the options bar and the Character panel show in place of the
+/// stored size. It follows the view's zoom, and a view command is no counted command.
+fn new_type_size(app: &PhotocraftApp) -> Option<u32> {
+    crate::type_tool::new_type_size(app).map(f32::to_bits)
 }
 
 /// The adjustment preview the Histogram counts while it shows: an adjustment layer's Properties drag (its proposed
@@ -505,7 +511,15 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
     );
-    let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
+    // The words Ignore All took change which words the type edit underlines.
+    let editing = (
+        text_target(app),
+        ui.pen.as_ref().map(|p| p.draft.knots.len()),
+        crate::canvas::tools::in_gesture(app),
+        crop,
+        task_bars,
+        crate::type_tool::ignored_words(app),
+    );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.

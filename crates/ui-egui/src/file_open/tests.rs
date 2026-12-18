@@ -112,6 +112,7 @@ fn tx_texture_does_not_acquire_its_path() {
         let st = app.session.active().unwrap();
         assert!(st.source_read_only, "automation: {automation}");
         assert!(st.path.is_none(), "automation: {automation}");
+        assert!(st.source_filename.is_none(), "automation: {automation}");
         assert_eq!(menus::invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
     }
     // The same bytes under a TIFF name keep their path, as before.
@@ -200,6 +201,63 @@ fn the_web_hands_over_contents_rather_than_paths() {
     answer(&mut app);
     let st = app.session.active().unwrap();
     assert_eq!((st.doc.name.as_str(), st.path.as_deref()), ("cat.png", None));
+}
+
+#[test]
+fn pathless_import_save_uses_source_filename_without_using_a_new_document_title() {
+    let image = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, vec![120; 4 * 4 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let tiff = photocraft_codecs::encode(&image, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, written) = app_over(files.clone());
+    app.services.import =
+        Some(Box::new(|name, bytes, opts| photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())));
+
+    for (name, bytes) in [("photo.jpg", jpeg.as_slice()), ("scan.tiff", tiff.as_slice())] {
+        app.open_bytes(name, bytes).unwrap();
+        let st = app.session.active().unwrap();
+        assert_eq!(st.path, None);
+        assert_eq!(st.source_filename.as_deref(), Some(name));
+        for command in ["file.save", "file.saveAs"] {
+            menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+            let request = files.requests().pop().expect("save picker request");
+            assert_eq!(request.file_name.as_deref(), Some(name), "{command} for {name}");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+        if name == "photo.jpg" {
+            app.run("layer.new.layer", json!({})).unwrap();
+            menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+            let request = files.requests().pop().expect("layered JPEG save picker request");
+            assert_eq!(request.file_name.as_deref(), Some("photo.psd"), "layered JPEG must keep the editable layered format");
+            files.answer(Picked::Cancelled).unwrap();
+            answer(&mut app);
+        }
+    }
+
+    let psdt = photocraft_io::export(&app.session.active().unwrap().doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psdt", &psdt).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None, "templates stay untitled for save suggestions");
+
+    let psb_doc = app.session.active().unwrap().doc.clone();
+    let psb = photocraft_io::export(&psb_doc, "poster.psb", &Default::default()).unwrap().bytes;
+    app.open_bytes("poster.psb", &psb).unwrap();
+    for command in ["file.save", "file.saveAs"] {
+        menus::invoke(&mut app, &egui::Context::default(), command, json!({})).unwrap();
+        let request = files.requests().pop().expect("save picker request");
+        assert_eq!(request.file_name.as_deref(), Some("poster.psb"), "{command}");
+        files.answer(Picked::Cancelled).unwrap();
+        answer(&mut app);
+    }
+
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "mockup.v4"})).unwrap();
+    assert_eq!(app.session.active().unwrap().source_filename, None);
+    menus::invoke(&mut app, &egui::Context::default(), "file.saveAs", json!({})).unwrap();
+    let request = files.requests().pop().expect("save picker request");
+    assert_eq!(request.file_name.as_deref(), Some("mockup.psd"));
+    files.answer(Picked::Cancelled).unwrap();
+    answer(&mut app);
+    assert!(written.borrow().is_empty(), "cancelled picker does not write");
 }
 
 #[test]
@@ -478,7 +536,9 @@ fn open_paths_reports_each_failure_without_panicking() {
     assert_eq!(n, 0);
     assert!(app.session.documents().is_empty());
     assert!(app.ui.status_error);
-    assert_eq!(open_error_messages(&app).len(), 4, "one modal alert per failure");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "one grouped alert for the batch's failures: {messages:?}");
+    assert_eq!(messages[0].lines().count(), 4, "every failure is a line of it: {}", messages[0]);
     assert!(app.ui.notices.is_empty());
     // Bad control params error instead of panicking.
     let ctx = egui::Context::default();
@@ -873,6 +933,36 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
     assert_eq!(app.ui.notices.iter().filter(|n| n.tone == craft::theme::variant::Tone::Bad).count(), 1);
+}
+
+/// #23908: opening more files than the background job limit queues the rest instead of failing
+/// them; they start as running opens end, and a queued file that cannot open reports once,
+/// grouped with its set's other failures.
+#[test]
+fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let before = app.session.documents().len();
+    let dir = tempfile::Builder::new().prefix("photocraft-batch-limit-").tempdir().unwrap().keep();
+    let write = |name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, png_bytes(800, 800)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let first: Vec<String> = (0..16).map(|i| write(&format!("img{i:02}.png"))).collect();
+    app.open_paths(&first);
+    // The second set starts while the first still runs: whatever has not finished is queued,
+    // never refused at the limit.
+    let mut second: Vec<String> = (16..20).map(|i| write(&format!("img{i:02}.png"))).collect();
+    second.push(dir.join("gone.png").to_string_lossy().into_owned());
+    app.open_paths(&second);
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert_eq!(app.session.documents().len(), before + 20, "every queued file opened");
+    let messages = open_error_messages(&app);
+    assert_eq!(messages.len(), 1, "only the missing file reports, in one grouped alert: {messages:?}");
+    assert!(messages[0].contains("gone.png"), "{}", messages[0]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Cancelling the place says so, places nothing and goes on with the queue.

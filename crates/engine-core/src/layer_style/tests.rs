@@ -56,20 +56,18 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     };
     let at = |px: &[[f32; 4]], x: usize, y: usize| px[y * 120 + x];
     let (plain, embossed) = (render(true, None), render(true, Some("stroke")));
-    // The stroked outline is bevelled inward, inside the stroke only (the stroke covers rows
-    // 15..25 above the shape and 65..75 below it; flat it is 0.753): its top edge faces the
-    // light, its bottom edge away from it, and the stroke's inner part stays flat.
-    for ((x, y), change) in [((60, 16), 1.0), ((60, 73), -1.0), ((60, 23), 0.0), ((60, 66), 0.0)] {
-        let (e, p) = (at(&embossed, x, y)[0], at(&plain, x, y)[0]);
-        let ok = if change > 0.0 {
-            e > p + 0.1
-        } else if change < 0.0 {
-            e < p - 0.1
-        } else {
-            (e - p).abs() < 1e-3
-        };
-        assert!(ok, "({x}, {y}): {e} vs {p}");
-    }
+    // #24006: an outside stroke embosses outward from the shape's own edge across the stroke
+    // band (rows 15..25 above the shape and 65..75 below it; flat it is 0.753): on the top band
+    // the highlight is strongest next to the shape (row 25) and fades toward the outer edge
+    // (row 15); on the bottom band the shadow is strongest next to the shape (row 65) and fades
+    // outward (row 75). The emboss stays in the stroke band.
+    let flat = at(&plain, 60, 23)[0];
+    let (near_top, far_top) = (at(&embossed, 60, 23)[0], at(&embossed, 60, 16)[0]);
+    let (near_bottom, far_bottom) = (at(&embossed, 60, 66)[0], at(&embossed, 60, 73)[0]);
+    assert!(near_top > far_top + 0.05, "the top band's highlight is next to the shape, fading outward: near {near_top}, far {far_top}");
+    assert!(near_top > flat + 0.05, "the top band is lit next to the shape: {near_top} vs flat {flat}");
+    assert!(near_bottom < far_bottom - 0.05, "the bottom band's shadow is next to the shape, fading outward: near {near_bottom}, far {far_bottom}");
+    assert!(near_bottom < flat - 0.05, "the bottom band is shaded next to the shape: {near_bottom} vs flat {flat}");
     // …while the layer's own pixels and the backdrop stay as they were (an Inner Bevel would
     // shade the rectangle's edge).
     for (x, y) in [(32, 30), (60, 45), (87, 62), (5, 5)] {

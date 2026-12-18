@@ -63,6 +63,7 @@ struct EffectState<'a> {
     layer: &'a Layer,
     items: Vec<&'a Effect>,
     rev: Vec<(usize, &'a Effect)>,
+    distant_shadows: Vec<Option<usize>>,
     fx: usize,
     content: Slot,
     lay_src: Slot,
@@ -101,10 +102,6 @@ pub const F_OUTLINE: u32 = 131072;
 /// Shape layer (outside strokes never show inside it, but for the part of an edge pixel the
 /// outline's estimated coverage leaves).
 pub const F_VECTOR: u32 = 64;
-
-/// Outside stroke on an unfilled shape: fill beneath its edge pixels, their coverage estimated
-/// (`effects::estimates_edge`).
-pub const F_ESTIMATE_EDGE: u32 = 33_554_432;
 
 /// Merge onto an opaque clipping base, keeping its alpha.
 pub const F_ATOP: u32 = 128;
@@ -174,6 +171,12 @@ pub const F_TEXT_GAMMA: u32 = 8192;
 /// `INIT_ALPHA` in the merge, for a layer with no interior effects between them.
 pub const F_LAYER_SHAPE: u32 = 1_048_576;
 
+/// `FxMerge` and `FxStroke` of a premerged layer (`effects::premerges_layer`): B holds the
+/// layer already blended onto the backdrop, so `FxMerge` mixes A towards B by the shape's alpha
+/// (in `layer_tex`) instead of compositing over A a second time (#23867), and `FxStroke` keeps its
+/// full outside band beneath that mix.
+pub const F_PREMERGE: u32 = 67_108_864;
+
 /// `Blend` / `LayerBlend` of a special-eight layer with Transparency Shapes Layer off: the pass
 /// carries the layer's mask (`MaskUse`) beside the already masked content. Coverage is Opacity ×
 /// mask alone, and the content's own alpha (the masked alpha over the mask) joins Fill inside the
@@ -222,11 +225,15 @@ pub const INIT_VSTROKE: i32 = 4;
 /// A's colour with alpha `opacity` × A's alpha relative to B's.
 pub const INIT_RELATIVE: i32 = 5;
 
-/// Outside-stroke coverage seed: (0, A's alpha).
+/// Outside-stroke coverage seed: (0, A's alpha, estimated edge coverage or 1).
 pub const INIT_COVER: i32 = 6;
 
 /// A with its alpha joined with the effect shape (the map).
 pub const INIT_OUTLINE: i32 = 7;
+
+/// A replaced by D (premultiplied) by the vector stroke C's coverage relative to the shape B: a premerged special-eight
+/// stroke, whose Fill-aware blend D already holds the backdrop A holds (`effects::paint_vector_stroke`).
+pub const INIT_VSTROKE_REPLACE: i32 = 8;
 
 /// `MapRef::item` of the layer's effect shape (`compose::layer_shape`) instead of an effect map.
 pub const SHAPE_MAP: usize = usize::MAX;
@@ -1024,6 +1031,11 @@ impl<'a> Planner<'a> {
         dst
     }
 
+    fn split_shape(&self, shape: &photocraft_doc::ShapeLayer) -> Option<(Surface, Surface)> {
+        let space = photocraft_compose::pattern::PatternSpace::of(self.cx.doc);
+        photocraft_compose::shape_split::split_with_patterns(shape, self.cx.canvas, self.cx.depth, self.cx.patterns, space)
+    }
+
     /// A stroked shape's fill or vector stroke alone (`compose::shape_split`), unmasked.
     fn shape_part(&mut self, layer: &'a Layer, role: Role, surface: Surface) -> Slot {
         let mut p = Pass::new(Kernel::Content, 0);
@@ -1038,7 +1050,7 @@ impl<'a> Planner<'a> {
     /// The layer masks apply once to both parts.
     fn stroked_shape(&mut self, layer: &'a Layer, clipped: &[&'a Layer], clip: Option<Rect>) -> Result<Option<Slot>, Unsupported> {
         let LayerContent::Shape(shape) = &layer.content else { return Ok(None) };
-        let Some((fill, stroke)) = photocraft_compose::shape_split::split(shape, self.cx.canvas, self.cx.depth) else { return Ok(None) };
+        let Some((fill, stroke)) = self.split_shape(shape) else { return Ok(None) };
         let content = self.shape_part(layer, Role::ShapeFill, fill);
         let mut content = self.clip_onto(clipped, content)?;
         if photocraft_compose::split_layer_fill(layer) {
@@ -1205,18 +1217,21 @@ impl<'a> Planner<'a> {
         if has_effects(layer) {
             return self.effects_hiding(layer, &[], base, true);
         }
-        let (content, opacity) = if photocraft_compose::split_layer_fill(layer)
+        let (content, opacity, fill) = if photocraft_compose::split_layer_fill(layer)
             && let Some(content) = self.stroked_shape(layer, &[], None)?
         {
-            (content, layer.opacity)
+            // Its content already has Fill merged in.
+            (content, layer.opacity, 1.0)
         } else {
-            (self.content(layer)?, opacity)
+            let (opacity, fill) = adjustment_fill(layer, opacity);
+            (self.content(layer)?, opacity, fill)
         };
         let mut p = Pass::new(Kernel::Atop, 0);
         p.a = Some(base);
         p.b = Some(content);
         p.mode = layer.blend;
-        p.opacity = opacity;
+        // Fill stays inside the special eight's blend, as for a layer that isn't clipped (#15696).
+        (p.opacity, p.fill) = (opacity, fill);
         p.flags = gamma_flag(layer);
         p.extra[3] = photocraft_compose::text_gamma(layer);
         Ok(self.emit(p))
@@ -1324,14 +1339,35 @@ impl<'a> Planner<'a> {
         check_effect_gradients(&items)?;
         check_effect_patterns(&items)?;
         let canvas = self.cx.canvas;
+        use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
+        let source = photocraft_compose::advanced::effects_source(layer);
+        let mut distant_shadows = vec![None; items.len()];
+        let mut shadow_bounds = Rect::EMPTY;
+        let mut source_bounds = None;
+        for (i, e) in items.iter().enumerate() {
+            let Effect::DropShadow(s) = e else { continue };
+            if !distant_drop_shadow(s) {
+                continue;
+            }
+            let source_bounds = *source_bounds.get_or_insert_with(|| photocraft_compose::effect_source_bounds(source.as_ref(), canvas));
+            let Some(offset) = DropShadowOffset::new(s, &self.cx.light) else { continue };
+            let footprint = offset.footprint(s, source_bounds);
+            if footprint.intersect(&canvas).is_empty() {
+                continue;
+            }
+            shadow_bounds = shadow_bounds.union(&footprint);
+            distant_shadows[i] = Some(self.fx.len());
+            let region = bounds::whole_or_window(footprint, canvas.inflate(drop_shadow_halo(s)));
+            self.fx.push(FxLayer { layer: source.clone(), region, bounds: sb, shadow: Some((i, offset)) });
+        }
+        let clip = if bounds::transparent_outside(layer) { region.union(&shadow_bounds) } else { canvas };
         let gb = photocraft_compose::gradient_overlay_frame_in(layer, sb);
-        let clip = if bounds::transparent_outside(layer) { region } else { canvas };
         // A stroked shape's vector stroke goes above its clipped layers and interior effects
         // (compose::split_parts): the fill and the stroke unmasked, the masks applied after.
         let split = match &layer.content {
-            LayerContent::Shape(sh) if sh.stroke.is_some() => photocraft_compose::shape_split::split(sh, canvas, self.cx.depth),
+            LayerContent::Shape(sh) if sh.stroke.is_some() => self.split_shape(sh),
             _ => None,
         };
         let (mut content, vstroke) = match split {
@@ -1358,7 +1394,7 @@ impl<'a> Planner<'a> {
         let fx = self.fx.len();
         // Maps are built from the layer without the masks that hide its effects, and cache under
         // their own key (`effects_source`; a layer whose masks don't hide them is borrowed).
-        self.fx.push(FxLayer { layer: photocraft_compose::advanced::effects_source(layer), region, bounds: sb });
+        self.fx.push(FxLayer { layer: source, region, bounds: sb, shadow: None });
         let outline = photocraft_compose::effect_outline(layer).is_some();
         // Without Transparency Shapes Layer the content's transparency also acts like fill
         // opacity within the shape (`effects::relative`).
@@ -1419,6 +1455,7 @@ impl<'a> Planner<'a> {
             layer,
             items,
             rev,
+            distant_shadows,
             fx,
             content,
             lay_src,
@@ -1483,6 +1520,14 @@ impl<'a> Planner<'a> {
         };
         for &(i, e) in &rev {
             if let Effect::DropShadow(s) = e {
+                let coverage = if photocraft_compose::effects::distant_drop_shadow(s) {
+                    let Some(shadow) = work.distant_shadows[i] else { continue };
+                    MapRef { fx: shadow, item: 0, map: 0 }
+                } else {
+                    map(i, 0)
+                };
+                // The paint writes a fresh accumulator. Zero coverage outside the map copies the
+                // preceding pixels throughout the clip that the merge will read.
                 // The layer hides the shadow beneath it where its fill is see-through, and wholly
                 // in a mode that blends with it (as the CPU renderer: `shadow_see_through`).
                 let flags = if s.knocks_out { F_KNOCKOUT } else { 0 };
@@ -1490,7 +1535,7 @@ impl<'a> Planner<'a> {
                 w = self.paint_k(
                     w,
                     content,
-                    Cov::Map(map(i, 0), 0.0),
+                    Cov::Map(coverage, 0.0),
                     &Paint::Color(s.color.to_rgb()),
                     s.common.blend,
                     s.common.opacity,
@@ -1546,7 +1591,9 @@ impl<'a> Planner<'a> {
         // relative to the shape (coverage within it), then the shape's alpha applies.
         // Blend Interior Effects as Group builds it at full fill; `effect_paints` applies the fill
         // once the interior effects are on.
-        let fill = if photocraft_compose::effects::groups_interior(layer) { 1.0 } else { layer.fill_opacity };
+        // A premerged special-eight layer takes Fill inside its blend below (`effects::fill_in_blend`).
+        let in_blend = photocraft_compose::effects::fill_in_blend(layer);
+        let fill = if photocraft_compose::effects::groups_interior(layer) || in_blend { 1.0 } else { layer.fill_opacity };
         let mut l = if relative {
             let c = self.retain(content);
             self.fx_init(clip, lay_src, Some(c), INIT_RELATIVE, fill)
@@ -1560,6 +1607,9 @@ impl<'a> Planner<'a> {
             p.a = Some(self.retain(w));
             p.b = Some(l);
             p.mode = layer.blend;
+            if in_blend {
+                p.fill = layer.fill_opacity;
+            }
             p.flags = gamma_flag(layer);
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
@@ -1636,6 +1686,9 @@ impl<'a> Planner<'a> {
         let vstroke = work.vstroke;
         let clip = work.clip;
         if let Some(mut s) = vstroke {
+            // A premerged special-eight stroke below 100 % Fill (not at Fill 0, `split_layer_fill`) takes Fill inside
+            // its blend, and that blend replaces the premerged pixel by the stroke's coverage.
+            let in_blend = work.premerge && photocraft_compose::effects::fill_in_blend(layer) && !photocraft_compose::split_layer_fill(layer);
             // A premerged layer's stroke takes the layer's mode against the backdrop and covers
             // the interior effects by its coverage (`effects::paint_vector_stroke`): the opaque
             // stroke blended onto the backdrop, with the stroke's alpha again.
@@ -1646,10 +1699,24 @@ impl<'a> Planner<'a> {
                 p.a = Some(self.retain(work.w));
                 p.b = Some(opaque);
                 p.mode = layer.blend;
+                if in_blend {
+                    p.fill = layer.fill_opacity;
+                }
                 p.flags = gamma_flag(layer);
                 p.extra[3] = photocraft_compose::text_gamma(layer);
                 p.clip = Some(clip);
                 let blended = self.emit(p);
+                if in_blend {
+                    let mut p = Pass::new(Kernel::FxInit, 0);
+                    p.a = Some(l);
+                    p.b = Some(self.retain(content));
+                    p.c = Some(s);
+                    p.d = Some(blended);
+                    p.adjust_kind = INIT_VSTROKE_REPLACE;
+                    p.clip = Some(clip);
+                    work.l = self.emit(p);
+                    return;
+                }
                 s = self.fx_init(clip, blended, Some(s), INIT_ALPHA, 1.0);
             }
             let mut p = Pass::new(Kernel::FxInit, 0);
@@ -1688,17 +1755,30 @@ impl<'a> Planner<'a> {
                 if in_w > 0.0 {
                     let paint = self.stroke_paint(st, anchor);
                     let frame = self.stroke_frame(work, st);
-                    l = self.paint(
-                        l,
-                        content,
-                        Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
-                        &paint,
-                        st.common.blend,
-                        st.common.opacity,
-                        if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
-                        clip,
-                        frame,
-                    );
+                    if st.common.blend == BlendMode::Normal && work.premerge {
+                        if !matches!(paint, Paint::None) {
+                            let mut p = self.fx_pass(l, content, &paint, st.common.blend, st.common.opacity, F_GATE | F_REPLACE | F_PREMERGE, clip, frame);
+                            self.release(l);
+                            p.adjust_kind = 0;
+                            p.map = Some(map(i, 1));
+                            p.params[2][3] = (in_w + 0.5).clamp(0.0, 1.0);
+                            p.extra[3] = 1.0;
+                            p.c = Some(self.retain(work.w));
+                            l = self.emit(p);
+                        }
+                    } else {
+                        l = self.paint(
+                            l,
+                            content,
+                            Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
+                            &paint,
+                            st.common.blend,
+                            st.common.opacity,
+                            if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
+                            clip,
+                            frame,
+                        );
+                    }
                 }
             }
         }
@@ -1736,6 +1816,9 @@ impl<'a> Planner<'a> {
     }
 
     fn effect_alpha(&mut self, work: &mut EffectState<'a>) {
+        if work.premerge {
+            return;
+        }
         let content = work.content;
         let mut l = work.l;
         let clip = work.clip;
@@ -1769,19 +1852,23 @@ impl<'a> Planner<'a> {
             .filter(|(_, st)| stroke_widths(st).1 > 0.0)
             .collect();
         if !outs.is_empty() {
-            // The layer's alpha rides along the coverage: `effects::outline_share`, the stroke's
-            // share beneath a partly covering layer (fill < 100 %) and under the edge pixels of
-            // a shape's estimated outline. The stroke pass reads it unconditionally, so a shape
-            // layer whose only effect is an outside stroke now pays this one init pass too.
+            // Seed the layer alpha and any edge estimate once for all outside strokes.
+            // The shape map includes neighbours across chunks and the apron of a paged effect.
+            let mut seed = Pass::new(Kernel::FxInit, 0);
+            seed.a = Some(self.retain(l));
+            seed.adjust_kind = INIT_COVER;
+            seed.clip = Some(clip);
+            if estimate_edge {
+                seed.map = Some(map(SHAPE_MAP, 0));
+            }
             let mut acc: Option<Slot> = None;
-            let ll = self.retain(l);
-            let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
+            let mut cover = Some(self.emit(seed));
             for (n, &(i, st)) in outs.iter().enumerate() {
                 let paint = self.stroke_paint(st, anchor);
                 let flags = F_STROKE_OUT
                     | if vector_shape { F_VECTOR } else { 0 }
-                    | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
                     | if outline { F_OUTLINE } else { 0 }
+                    | if work.premerge { F_PREMERGE } else { 0 }
                     | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.stroke_frame(work, st);
                 // Share × blended colour, then coverage (both read the coverage so far).
@@ -1871,9 +1958,10 @@ impl<'a> Planner<'a> {
             p.a = Some(w);
             p.b = Some(l);
             p.c = Some(self.retain(backdrop));
+            p.d = premerge.then(|| self.retain(content));
             p.mode = mode;
             p.opacity = layer.opacity;
-            p.flags = if atop { F_ATOP } else { 0 } | gamma_flag(layer);
+            p.flags = if atop { F_ATOP } else { 0 } | gamma_flag(layer) | if premerge { F_PREMERGE } else { 0 };
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             self.emit(p)
@@ -1884,9 +1972,10 @@ impl<'a> Planner<'a> {
             p.a = Some(w);
             p.b = Some(l);
             p.c = Some(self.retain(w));
+            p.d = premerge.then(|| self.retain(content));
             p.mode = mode;
             p.opacity = 1.0;
-            p.flags = gamma_flag(layer);
+            p.flags = gamma_flag(layer) | if premerge { F_PREMERGE } else { 0 };
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             let mut m = self.emit(p);
@@ -2058,7 +2147,8 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// Adjustment Fill belongs inside the special blend modes; other modes use it as coverage.
+/// Fill of an adjustment or a clipped layer belongs inside the special blend modes; other modes
+/// use it as coverage.
 fn adjustment_fill(layer: &Layer, opacity: f32) -> (f32, f32) {
     if layer.fill_opacity < 1.0 && photocraft_compose::psblend::fill_is_special(layer.blend) { (layer.opacity, layer.fill_opacity) } else { (opacity, 1.0) }
 }

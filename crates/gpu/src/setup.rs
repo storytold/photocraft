@@ -422,21 +422,14 @@ impl Compositor {
     }
 
     /// Whether the maps of an effect region are built per page cell (it exceeds the limit).
-    pub(crate) fn fx_paged(&self, region: Rect) -> bool {
-        region.width() > self.max_dim || region.height() > self.max_dim
+    pub(crate) fn fx_paged(&self, f: &plan::FxLayer<'_>) -> bool {
+        f.region.width() > self.max_dim || f.region.height() > self.max_dim || photocraft_compose::effects::distant_shadow_in_children(&f.layer)
     }
 
     /// How far beyond a page cell the effect maps of `f` must be computed to be exact in it.
     pub(crate) fn fx_apron(doc: &Document, f: &plan::FxLayer<'_>) -> i32 {
         let stroke_shape = fx::StrokeShape::of(f.layer.as_ref());
-        let progs: Vec<fx::MapProgram> = f
-            .layer
-            .effects
-            .items
-            .iter()
-            .filter(|e| e.enabled())
-            .map(|e| fx::program_with(e, &doc.global_light, stroke_shape, &doc.patterns, (0.0, 0.0)))
-            .collect();
+        let progs = fx::layer_programs(f, &doc.global_light, stroke_shape, &doc.patterns, (0.0, 0.0));
         let want = field_reaches(&progs);
         // Distance fields are exact one pixel inside the window they are computed from.
         progs.iter().map(|p| p.reach(&|k| want.get(&k).copied().unwrap_or(0))).max().unwrap_or(0).saturating_add(2)
@@ -449,11 +442,14 @@ impl Compositor {
             return Err(Unsupported(NO_EFFECT_MAPS.into()));
         }
         for f in &p.fx {
-            if self.fx_paged(f.region) {
+            if self.fx_paged(f) {
                 let side = i64::from(self.page) + 2 * i64::from(Self::fx_apron(doc, f));
                 if side > i64::from(self.device_max) {
                     return Err(Unsupported(format!("effects of `{}` reach too far to build per page", f.layer.name)));
                 }
+            }
+            if f.shadow.is_some() {
+                continue; // The ordinary entry below checks this layer's options once.
             }
             for e in f.layer.effects.items.iter().filter(|e| e.enabled()) {
                 // Effect noise is speckled in the CPU maps; keep CPU and GPU identical by

@@ -25,7 +25,8 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
+    // Selection Brush has its own marks. Keep Quick Selection's centre clear for the Alt subtraction badge.
+    if tool == Tool::SelectionBrush || (tool == Tool::QuickSelection && option) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -450,6 +451,10 @@ mod marquee_outline_drag_cursor_tests;
 #[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "../quick_selection_show_crosshair_tests.rs"]
+mod quick_selection_show_crosshair_tests;
 
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
