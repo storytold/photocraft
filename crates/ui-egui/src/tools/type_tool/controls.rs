@@ -261,7 +261,9 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        editor.show_at(ui, rect)
+        let output = editor.show_at(ui, rect);
+        host.finish_copy(ui.ctx());
+        output
     };
     app.canvas_tools.type_tool.editor = Some(out.response.id);
     super::editing::take_editor_focus(ui.ctx());

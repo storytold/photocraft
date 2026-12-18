@@ -256,7 +256,11 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if tool == Tool::Dodge && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
+    if (tool == Tool::Dodge && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        json!(points)
+    }
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.

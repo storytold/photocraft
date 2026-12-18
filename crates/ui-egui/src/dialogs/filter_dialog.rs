@@ -435,7 +435,12 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             _ => None,
         };
         if let Some(value) = value {
-            fields.set(param.key.clone(), value);
+            let remembered_key = if command == super::auto_blend_ui::COMMAND && param.key == super::auto_blend_ui::METHOD {
+                super::auto_blend_ui::LAST
+            } else {
+                param.key.as_str()
+            };
+            fields.set(remembered_key.to_owned(), value);
             changed = true;
         }
     }
@@ -895,6 +900,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
     }
 }
 
@@ -1452,6 +1460,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("center");
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
+    }
+    // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
+    // the preset, in the preview or at OK (#24019).
+    if command == "image.mode.colorTable"
+        && let Value::Object(params) = crate::color_table_ui::command_params(fields, Value::Object(std::mem::take(&mut map)))
+    {
+        map = params;
     }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);
