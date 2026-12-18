@@ -403,6 +403,8 @@ mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
 mod quick_mask_exit_all_white_tests;

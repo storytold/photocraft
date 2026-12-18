@@ -307,7 +307,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
                 }
             }
         }
-        let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
+        // Group from Layers counts up from the highest "Group N" like New Group (#25801); Group
+        // Layers keeps the first free number (not measured).
+        let name = opts.name.clone().unwrap_or_else(|| if from_layers { doc.next_numbered_layer_name("Group") } else { doc.next_layer_name("Group") });
         let mut group = Layer::group(name, vec![]);
         if let LayerContent::Group(g) = &mut group.content {
             g.expanded = expanded;
