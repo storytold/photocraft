@@ -34,6 +34,7 @@ const TABLES: &[Table] = &[
     ("layer_list_cmds", crate::layer_list_cmds::specs),
     ("filters", crate::filters::specs),
     ("filters_ext", crate::filters_ext::specs),
+    ("filter_layer", crate::filter_layer::specs),
     ("color_to_alpha_cmds", crate::color_to_alpha_cmds::specs),
     ("gallery_cmds", crate::gallery_cmds::specs),
     ("gradient_fill_cmds", crate::gradient_fill_cmds::specs),
@@ -65,6 +66,7 @@ const TABLES: &[Table] = &[
     ("exr_cmds", crate::exr_cmds::specs),
     ("type_extra_cmds", crate::type_extra_cmds::specs),
     ("type_spell_cmds", crate::type_spell_cmds::specs),
+    ("type_match_font_cmds", crate::type_match_font_cmds::specs),
     ("type_edit_steps", crate::type_edit_steps::specs),
     ("smart_cmds", crate::smart_cmds::specs),
     ("layer_multi_cmds", crate::layer_multi_cmds::specs),
@@ -85,6 +87,7 @@ const TABLES: &[Table] = &[
     ("warp_cmds", crate::warp_cmds::specs),
     ("artboard_cmds", crate::artboard_cmds::specs),
     ("distort_cmds", crate::distort_cmds::specs),
+    ("generative_cmds", crate::generative_cmds::specs),
     ("analysis_cmds", crate::analysis_cmds::specs),
     ("font_library_cmds", crate::font_library_cmds::specs),
     ("history_cmds", crate::history_cmds::specs),
@@ -141,6 +144,8 @@ pub fn install() -> Result<()> {
 /// all cut out of this one, it holds their hooks. A stage runs its hooks in the order written
 /// here: store comes last so that `sync_preset_store` runs after the other after-command hooks.
 pub fn register(install: &mut Install) {
+    // The compositor runs filter layers' filters through the engine's.
+    crate::filter_layer::install_renderer();
     install.incomplete.push(crate::param_check::INCOMPLETE);
     // Session slots, by owner crate. model:
     install.slot::<crate::color_cmds::ColorState>();
@@ -165,7 +170,7 @@ pub fn register(install: &mut Install) {
     hooks.recorded_step = Some(crate::layer_multi_cmds::recorded_step);
     hooks.before_command.push(crate::float_cmds::before_dispatch);
     hooks.admit.push(crate::channel_cmds::admit_quick_mask);
-    hooks.admit.push(crate::gradient_fill_cmds::admit_target_locks);
+    hooks.admit.push(crate::gradient_fill_cmds::admit_create);
     hooks.recorded_steps.push(("layer.newFillLayer.gradient", |s, id, p, pre_selected| {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));

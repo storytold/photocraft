@@ -461,6 +461,54 @@ fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> s
     }
 }
 
+/// Image › Adjustments › Exposure: [`has_adjustable`], refused in the CMYK, Lab, Indexed Color and
+/// Multichannel documents measured in #14630 (`Session::precondition` refuses Bitmap for every
+/// adjustment but Invert). The mode check also covers alpha and Quick Mask targets. Duotone keeps
+/// its existing behavior. Through `Session::precondition`, a targeted layer mask or filter mask
+/// never reaches this function: [`mask_target_enabled`](crate::channel_cmds::mask_target_enabled)
+/// answers for it first, with the mask's own precondition, so the CMYK, Lab, Indexed Color and
+/// Multichannel refusal above does not apply to masks (the Bitmap refusal, which runs earlier in
+/// `Session::precondition`, still does). Callers that call this function directly skip that
+/// mask routing.
+pub(crate) fn exposure_enabled(s: &Session) -> std::result::Result<(), String> {
+    exposure_mode_refusal(s)?;
+    if crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    has_adjustable(s)
+}
+
+/// The engine's refusal of Exposure in a document mode it does not take, `{mode}` being the mode's English name. Scripts
+/// and automation keep this text; the app shows it in the interface language ([`exposure_mode_refusal_parts`]).
+pub const EXPOSURE_MODE_REFUSAL: &str = "Exposure needs an RGB or Grayscale document (this one is {mode})";
+
+/// Splits `error` into what comes before the refusal and the mode it names, when it is [`EXPOSURE_MODE_REFUSAL`]
+/// alone or the end of a longer message after a `: ` (a refused command, a failed action step, a batch's first
+/// failure). `None` for any other text.
+pub fn exposure_mode_refusal_parts(error: &str) -> Option<(&str, &str)> {
+    let (head, tail) = EXPOSURE_MODE_REFUSAL.split_once("{mode}")?;
+    let (before, after) = error.rsplit_once(head)?;
+    (before.is_empty() || before.ends_with(": ")).then_some(())?;
+    Some((before, after.strip_suffix(tail)?))
+}
+
+/// The document-mode refusal of Exposure, independent of what the Channels panel targets.
+pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or("no document open")?;
+    let mode = match d.doc.mode {
+        ColorMode::Cmyk => Some("CMYK Color"),
+        ColorMode::Lab => Some("Lab Color"),
+        ColorMode::Indexed => Some("Indexed Color"),
+        ColorMode::Multichannel => Some("Multichannel"),
+        _ => None,
+    };
+    if let Some(m) = mode {
+        return Err(EXPOSURE_MODE_REFUSAL.replace("{mode}", m));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.

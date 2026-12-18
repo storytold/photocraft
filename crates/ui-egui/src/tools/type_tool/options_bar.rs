@@ -28,17 +28,26 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // horizontal target keeps the suite's caret.
         .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
-    bar = bar.font_picker(font_state.source());
+    bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
     // A mixed selection leaves the anti-aliasing menu without a shown method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
+    }
+    // A Type Mask edit has no text colour: the well shows "?" instead of one (#12081).
+    if !colour_applies(app) {
+        bar = bar.color_placeholder(IconId::new(NO_COLOUR_GLYPH));
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_bar_events(app, &out.edits);
     values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
+        // The "?" well still opens the Color Picker (Text Color); its OK changes nothing (`open_color_picker`, #12081).
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
+    }
+    if let Some(entry) = out.size_invalid_entry.take() {
+        // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
     }
     let ctx = ui.ctx().clone();
     for (pressed, command) in [(out.warp, "type.warpText"), (out.panels, "window.panel.character")] {
@@ -182,6 +191,17 @@ pub(super) fn finish_size_gestures<T>(app: &mut PhotocraftApp, events: &[EditEve
     }
 }
 
+/// The suite's glyph a colour well shows while no text colour applies (#12081).
+pub(crate) const NO_COLOUR_GLYPH: &str = "question_mark";
+
+/// Does a text colour apply to what the bar has in hand? A Type Mask session lays out a selection instead of glyphs,
+/// so while one is being edited the well has no colour to show and a colour picked changes nothing (#12081). Every other
+/// case applies one: the bar idle with either mask tool, a Type tool edit, and a mask click that edits an existing
+/// text layer, which holds a plain text session with `mask` false (#12075).
+pub(crate) fn colour_applies(app: &PhotocraftApp) -> bool {
+    !app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask)
+}
+
 /// Character and paragraph style at the selection, caret, or first run of selected layers.
 /// The paragraph at a collapsed caret is the caret's, as the options bar and Paragraph panel show it.
 pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
@@ -226,6 +246,10 @@ pub(super) fn kerning_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::K
         })
         .map(|r| (r.style.kerning, r.style.kern))
 }
+
+#[cfg(test)]
+#[path = "mask_color_swatch_tests.rs"]
+mod mask_color_swatch_tests;
 
 #[cfg(test)]
 #[path = "orientation_toggle_state_tests.rs"]

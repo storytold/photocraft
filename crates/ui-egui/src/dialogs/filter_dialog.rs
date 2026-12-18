@@ -41,6 +41,8 @@ pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choi
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+/// The Radius Round Corners' dialog opens at, in px.
+const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -48,6 +50,17 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+
+/// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
+/// range's 1 px minimum the first preview would show almost no rounding (#9820).
+fn round_corners_default(command: &str, p: &mut Param) {
+    if command == "shape.roundCorners"
+        && p.key == "radius"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = ROUND_CORNERS_RADIUS;
+    }
+}
 
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
@@ -161,9 +174,20 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
 fn full_resolution_preview(command: &str, params: &Value) -> bool {
     let choice = |key: &str| params.get(key).and_then(Value::as_str);
     FULL_RESOLUTION_PREVIEW.contains(&command)
+        || (command == "filter.distort.displace" && params["__mockupSurface"] == true)
         || command.starts_with("filter.gallery.")
         || (command == "image.mode.indexedColor" && choice("dither") != Some("none"))
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))
+}
+
+/// The filter a New Filter Layer command adds (`layer.newFilterLayer.blur.gaussianBlur` is
+/// `filter.blur.gaussianBlur`), whose rows and preview rules its dialog follows (#11408); any other
+/// command as it is.
+fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
+    match command.strip_prefix(photocraft_engine::filter_layer::NEW_PREFIX) {
+        Some(filter) => std::borrow::Cow::Owned(format!("filter.{filter}")),
+        None => std::borrow::Cow::Borrowed(command),
+    }
 }
 
 /// Proxy factor for a live preview of `command` with `params`, given the document's reduced factor
@@ -172,6 +196,13 @@ fn full_resolution_preview(command: &str, params: &Value) -> bool {
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
+    // the document's other filter layers in document pixels: full resolution.
+    if command == photocraft_engine::filter_layer::SET {
+        return 1;
+    }
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     if k <= 1 || full_resolution_preview(command, params) {
         return 1;
     }
@@ -251,11 +282,16 @@ pub const PREVIEWED: &[&str] = &[
     "edit.convertToProfile",
     // Previewed from the session's history (`canvas::filter_preview`), at full size (#8230).
     "edit.fade",
+    // Layer › Round Corners… (#9820): the rounded path, rendered at full size like Warp Text.
+    "shape.roundCorners",
 ];
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
+    command.starts_with("filter.")
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
+        || command == "plugin.run"
+        || PREVIEWED.contains(&command)
 }
 
 /// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
@@ -278,6 +314,8 @@ pub fn has_dialog(command: &str) -> bool {
         return false;
     }
     (command.starts_with("filter.")
+        // A new filter layer asks for its filter's parameters (#11408).
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
         || command.starts_with("select.modify.")
         || PREVIEWED.contains(&command)
         || matches!(
@@ -297,7 +335,7 @@ pub fn has_dialog(command: &str) -> bool {
 /// Whether a result of the dialog `key` is this family's: any engine command is run with the
 /// dialog's values. The family is listed after every family with its own handler.
 pub(crate) fn owns(key: &str) -> bool {
-    photocraft_engine::commands::find(key).is_some()
+    key == "filter.mockup.settings" || photocraft_engine::commands::find(key).is_some()
 }
 
 /// The byte offsets of the `:doc` markers of `spec`: parameters that name an open document.
@@ -409,6 +447,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -480,6 +520,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            round_corners_default(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -526,6 +567,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
+            }
+            if command == "image.adjustments.hdrToning" {
+                p = match p.key.as_str() {
+                    "radius" => p.truncated_range_display(0),
+                    "strength" => p.truncated_range_display(2),
+                    _ => p,
+                };
             }
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -958,7 +1006,7 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
-        if key == "edit.definePattern" {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         if let Some(canvas) = canvas {
@@ -1102,6 +1150,22 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     open_as(app, command, previews(command))
 }
 
+/// Edit-menu Define Brush Preset reports an empty source before asking for a name.
+pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use photocraft_color::{ColorMode, SampleType};
+
+    if app
+        .session
+        .active()
+        .is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
+        && photocraft_engine::brush_cmds::brush_source_is_empty(&app.session).is_ok_and(|empty| empty)
+    {
+        // The same message as the refusal after naming (#14281).
+        return Ok(crate::dialogs::alerts::alert(app, tl!(photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA)));
+    }
+    open(app, "edit.defineBrushPreset")
+}
+
 /// [`open`] with the Preview box whether or not `command`'s dialog has one. Rotate Canvas has none (#14462), but the
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
@@ -1114,7 +1178,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
-    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
+    let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -1137,6 +1201,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         Label::from(tl!("Scale Layer Effects"))
     } else if command == "edit.definePattern" {
         Label::from(tl!("Pattern Name"))
+    } else if command == super::define_brush_dialog::COMMAND {
+        Label::from(tl!("Brush Name"))
     } else {
         dialog_title(command, spec.label)
     };
@@ -1162,18 +1228,29 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     Ok(id)
 }
 
+/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
+const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
+
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
-fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
     use craft::ui::contract::{Props as _, ShowContainer as _};
+    let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
     let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
         let name = fields.text("name").unwrap_or_default().to_owned();
         craft::ui::layout_components::Row::new()
             .show(ui, |ui, _| {
+                preview.show(ui);
                 craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
-                    let shown =
-                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    // The field takes at most 240 UTF-16 units, as the reference application's does; the command
+                    // itself stays unlimited for scripts (#18231).
+                    let shown = craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone()))
+                        .width_chars(24)
+                        .max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS)
+                        .default_stop()
+                        .select_on_focus()
+                        .show(ui);
                     if let Some(value) = shown.value() {
                         fields.set("name", FieldValue::Text(value.clone()));
                     }
@@ -1917,6 +1994,14 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
+    if let Ok(r) = &outcome
+        && cmd == "file.automate.createDroplet"
+        && token.is_none()
+        && let Some(warning) = r.get("shimWarning").and_then(Value::as_str)
+    {
+        crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Create Droplet"), warning.to_owned()));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
@@ -2076,9 +2161,16 @@ pub(crate) fn preview_document_for_target(
 ) -> Option<Document> {
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
-    let (run_k, reduce_k) = if command == "type.warpText" { (1, k) } else { (k, 1) };
+    // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
+    let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
     let mut p = params.clone();
+    // Round Corners' preview names the layers OK rounds (`layers`, set by the canvas preview).
+    let round_corner_layers: Option<Vec<u64>> = if command == "shape.roundCorners" && p.get("layer").is_none_or(Value::is_null) {
+        p.as_object_mut().and_then(|o| o.remove("layers")).and_then(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()))
+    } else {
+        None
+    };
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -2124,6 +2216,16 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    if let Some(ids) = round_corner_layers {
+        // The session above selects the active layer alone: select the layers OK sees, so the one run below
+        // refuses (a locked layer among them) or rounds all of them, as OK does. The active layer stays
+        // selected, whatever its kind, or restoring would collapse the selection to it alone.
+        let mut ids: Vec<photocraft_doc::LayerId> = ids.into_iter().map(photocraft_doc::LayerId).collect();
+        if let Some(id) = active.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+        s.restore_layer_selection(active, &ids, active).ok()?;
+    }
     s.execute(command, p).ok()?;
     let result = &s.active()?.doc;
     // Calculations ran as its New Document result: show that channel's values as grey (#14530).
@@ -2294,6 +2396,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
+#[path = "define_brush_name_length_tests.rs"]
+mod define_brush_name_length_tests;
+#[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
 #[cfg(test)]
@@ -2433,6 +2538,9 @@ mod assign_profile_32bit_tests;
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
 
+#[cfg(test)]
+#[path = "../define_brush_empty_area_before_name_tests.rs"]
+mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;

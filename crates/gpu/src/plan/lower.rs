@@ -408,8 +408,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0] = [n as f32, if *tetrahedral { 1.0 } else { 0.0 }, if *dither { 1.0 } else { 0.0 }, 0.0];
             (16, p, Some(rows))
         }
-        // Identity on the CPU too (not evaluated there).
-        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => (0, p, None),
+        // Identity on the CPU too (not evaluated there). RAW Develop is never planned: the planner
+        // leaves it to the CPU (`Planner::adjust`).
+        Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } | Adjustment::RawDevelop { .. } => (0, p, None),
         // Identity when both are 0; every other setting is sent to the CPU by `adjustment_on_gpu`.
         Adjustment::ClarityDehaze { .. } => (0, p, None),
     }

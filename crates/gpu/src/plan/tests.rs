@@ -57,6 +57,16 @@ fn clarity_and_dehaze_is_composited_on_the_cpu() {
 }
 
 #[test]
+fn raw_develop_layers_fall_back_to_the_cpu() {
+    // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let mut doc = Document::new("raw", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("develop", LayerContent::Adjustment(Adjustment::RawDevelop { settings: Box::new(settings) })));
+    assert!(plan(&doc).unwrap_err().0.contains("RAW Develop"));
+}
+
+#[test]
 fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let lab_rules = [
         Adjustment::Invert,
@@ -270,6 +280,7 @@ fn shape_burst_stroke_defers_to_the_cpu() {
             position: StrokePosition::Outside,
             paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
             overprint: false,
+            fill: Default::default(),
         })
     };
     l.effects.items.push(stroke(GradientStyle::Linear));

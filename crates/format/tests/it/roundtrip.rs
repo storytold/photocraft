@@ -11,6 +11,24 @@ use photocraft_raster::Rgba8Image;
 
 const MODES: [ColorMode; 4] = [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab];
 
+#[test]
+fn elliptical_gradient_native_round_trip_and_omitted_legacy_ratio() {
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, GradientStyle::Radial, false);
+    let mut legacy = serde_json::to_value(&fill).unwrap();
+    legacy["Gradient"].as_object_mut().unwrap().remove("aspect_ratio");
+    assert_eq!(serde_json::from_value::<Fill>(legacy).unwrap(), fill, "older JSON defaults to circular geometry");
+    for ratio in [200.0 / 151.0, 20.0] {
+        if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+            *aspect_ratio = ratio;
+        }
+        let mut doc = Document::new("Elliptical fill", photocraft_geom::Size::new(800, 600), ColorMode::Rgb, SampleType::U8);
+        doc.layers.push(Layer::new("Gradient", LayerContent::Fill(fill.clone())));
+        let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+    }
+}
+
 /// Create inert historical conversion metadata with one native target and a separately stored original attachment.
 fn conversion_report() -> photocraft_doc::import_conversion::ImportConversion {
     use photocraft_doc::import_conversion::*;
@@ -1144,7 +1162,7 @@ fn path_text_shape_roundtrips() {
     let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     for id in ids {
         if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            t.shape = TextShape::Path { path: path.clone(), start: 12.5, end: Some(83.0), flip: true };
+            t.shape = TextShape::Path { path: path.clone(), start: 12.5, end: Some(83.0), flip: true, lower_half: false };
         }
     }
     let back = load_from_bytes(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap();
@@ -1152,7 +1170,7 @@ fn path_text_shape_roundtrips() {
         LayerContent::Text(t) => Some(t.shape.clone()),
         _ => None,
     });
-    assert_eq!(shape, Some(TextShape::Path { path, start: 12.5, end: Some(83.0), flip: true }));
+    assert_eq!(shape, Some(TextShape::Path { path, start: 12.5, end: Some(83.0), flip: true, lower_half: false }));
 }
 
 /// Area type (#218): the whole path, ops and fill rule included, survives .pcraft.

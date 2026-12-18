@@ -311,6 +311,34 @@ fn pending_style_is_the_dialogs_and_leaves_the_document_alone() {
     assert_eq!(rgba.len(), 32 * 32 * 4);
 }
 
+/// A stroke whose pattern only the document holds still shows in the swatch beside the other
+/// effects: the swatch's scratch session has the library's patterns, not the document's.
+#[test]
+fn the_swatch_shows_a_style_with_a_document_only_pattern_stroke() {
+    let mut s = session();
+    s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+    let library = photocraft_engine::Session::new().patterns.clone();
+    let builtin = library.items.first().unwrap().clone();
+    let mine = photocraft_doc::Pattern { id: "mine-id".into(), name: "Mine".into(), ..builtin };
+    s.edit("Pattern fixture", |doc, _| {
+        doc.patterns.push(mine.clone());
+        Ok(())
+    })
+    .unwrap();
+    let mut stroke = photocraft_engine::layer_style::effect_from_params("stroke", &json!({})).unwrap();
+    let Effect::Stroke(st) = &mut stroke else { panic!("not a stroke") };
+    st.paint = FxPaint::Pattern { name: "Mine".into(), id: "mine-id".into(), scale: 1.0 };
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let mut entries: Vec<Value> =
+        layer_effects(&s).iter().map(|e| json!({"kind": photocraft_engine::layer_style::kind_of(e), "params": {}, "fx": e})).collect();
+    entries.push(json!({"kind": "stroke", "params": {}, "fx": stroke}));
+    s.execute("layer.layerStyle.replace", json!({"layer": layer.0, "effects": entries})).unwrap();
+    assert!(layer_effects(&s).iter().any(|e| matches!(e, Effect::Stroke(_))));
+    let preset = pending_style(&library, &drafted(&s)).expect("the swatch builds");
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::DropShadow(_))), "{:?}", preset.effects);
+    assert!(preset.effects.iter().any(|e| matches!(e, Effect::Stroke(_))), "{:?}", preset.effects);
+}
+
 #[test]
 fn baked_gradient_overlay_keeps_endpoint_colours_on_reopen() {
     let mut s = session();
@@ -336,8 +364,9 @@ fn gradient_strokes_survive_the_dialog() {
     let style = drafted(&s);
     let stroke = style.instances(EffectKind::Stroke).next().unwrap();
     let params = &style.effect(stroke).unwrap().params;
-    assert!(params.get("color").is_none(), "the dialog doesn't model the gradient, so no colour is stored for it");
-    assert!(params.0.values().any(|v| matches!(v, StyleValue::Other(_))), "the gradient travels as unmodelled data");
+    // The page shows the stroke's Fill Type and its stops (#16766).
+    assert_eq!(params.get("fillType"), Some(&StyleValue::Text("gradient".into())));
+    assert!(matches!(params.get("stops"), Some(StyleValue::Gradient(g)) if g.color.len() == 2), "{:?}", params.get("stops"));
     reapply(&mut s);
     let strokes = strokes_of(&s);
     assert_eq!(strokes.len(), 1);

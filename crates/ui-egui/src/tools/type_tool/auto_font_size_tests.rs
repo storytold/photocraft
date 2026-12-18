@@ -316,7 +316,7 @@ fn the_type_preference_checkbox_has_its_tooltip_and_only_applies_on_ok() {
     h.hover_at(at);
     h.run_steps(90);
     assert!(h.query_all_by_role(Role::Tooltip).any(|node| {
-        node.accesskit_node().label().is_some_and(|text| text.contains("Calculate and set the default font size based on document resolution and zoom factor"))
+        node.accesskit_node().label().is_some_and(|text| text.contains("New type starts at a size that suits the document's resolution and the zoom."))
     }));
     h.get_by_role_and_label(Role::CheckBox, "Set default font size automatically").click();
     h.run_steps(4);

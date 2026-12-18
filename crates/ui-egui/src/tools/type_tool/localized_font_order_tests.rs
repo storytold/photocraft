@@ -18,6 +18,13 @@ fn localized_jetbrains_mono() -> Vec<u8> {
 
 /// JetBrains Mono with a Windows family-name record `name` in the language `lcid` (0x0411 Japanese, 0x0412 Korean).
 fn localized_jetbrains_mono_in(lcid: u16, name: &str) -> Vec<u8> {
+    let label: Vec<_> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    jetbrains_mono_with_family_record(1, lcid, &label)
+}
+
+/// The bundled JetBrains Mono with one more Windows family-name record (name ID 1) in `encoding` and `language`,
+/// storing `label` as given.
+fn jetbrains_mono_with_family_record(encoding: u16, language: u16, label: &[u8]) -> Vec<u8> {
     let mut bytes = photocraft_text::fonts::JETBRAINS_MONO_REGULAR.clone();
     let table_directory_end = 12 + 16 * usize::from(u16_at(&bytes, 4));
     let name_entry = (12..table_directory_end).step_by(16).find(|&entry| &bytes[entry..entry + 4] == b"name").expect("bundled font has a name table");
@@ -32,11 +39,11 @@ fn localized_jetbrains_mono_in(lcid: u16, name: &str) -> Vec<u8> {
         .step_by(12)
         .find(|&record| u16_at(&bytes, record) == 3 && u16_at(&bytes, record + 4) == 0x0409 && u16_at(&bytes, record + 6) == 4)
         .expect("bundled font has a Windows English full name");
-    let label: Vec<_> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
     assert!(label.len() <= usize::from(u16_at(&bytes, record + 8)));
     let label_start = strings + usize::from(u16_at(&bytes, record + 10));
-    bytes[label_start..label_start + label.len()].copy_from_slice(&label);
-    bytes[record + 4..record + 6].copy_from_slice(&lcid.to_be_bytes());
+    bytes[label_start..label_start + label.len()].copy_from_slice(label);
+    bytes[record + 2..record + 4].copy_from_slice(&encoding.to_be_bytes());
+    bytes[record + 4..record + 6].copy_from_slice(&language.to_be_bytes());
     bytes[record + 6..record + 8].copy_from_slice(&1u16.to_be_bytes());
     bytes[record + 8..record + 10].copy_from_slice(&(label.len() as u16).to_be_bytes());
 
@@ -106,4 +113,41 @@ fn default_preferences_list_a_font_by_its_name_in_the_interface_language() {
         assert_eq!(shown(korean, KOREAN_NAME), [KOREAN_NAME], "{korean}: the Korean name finds it");
     }
     assert_eq!(shown("en", ""), ["JetBrains Mono"]);
+}
+
+/// The Chinese family name of a font that stores it only in a Windows record in the PRC encoding (GBK, as 16-bit
+/// codes), as Chinese fonts of the GBK era do. #13425: such a font was listed and found only by its English name.
+const GBK_NAME: &str = "测试宋体";
+/// [`GBK_NAME`] in GBK: one 16-bit code per character.
+const GBK_CODES: [u16; 4] = [0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5];
+
+#[test]
+fn a_family_named_in_chinese_only_in_gbk_is_shown_and_found_by_that_name() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let record: Vec<u8> = GBK_CODES.into_iter().flat_map(u16::to_be_bytes).collect();
+    // Windows platform, PRC encoding (3), Chinese (PRC) language (0x0804).
+    let font = jetbrains_mono_with_family_record(3, 0x0804, &record);
+    for bytes in [photocraft_text::fonts::INTER_REGULAR.clone(), font] {
+        catalog.add_bytes(bytes, Source::Bundled, &Limits::default()).unwrap();
+    }
+    catalog.rescan();
+
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let families = FamilyInfos::of(&catalog);
+    let filters = FontFilters::default();
+
+    // With English names off, a Chinese interface shows the Chinese name; with them on, the English one. Either way
+    // the Chinese name finds the family, and the document keeps the English family.
+    for (english, label) in [(false, GBK_NAME), (true, "JetBrains Mono")] {
+        app.run("prefs.set", json!({"path": "type.showFontNamesInEnglish", "value": english})).unwrap();
+        let font_state = super::font_state(&app);
+        let rows = |query| family_rows(&catalog, &families, query, Some(&font_state.settings), &filters, &[], "zh-CN");
+        let listed = rows("");
+        let row = listed.iter().find(|row| row.family == "JetBrains Mono").expect("the family is listed");
+        assert_eq!(row.shown, label, "English names {english}");
+
+        let matched = rows(GBK_NAME);
+        assert_eq!(matched.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["JetBrains Mono"], "English names {english}");
+        assert_eq!(matched[0].shown, label, "English names {english}");
+    }
 }

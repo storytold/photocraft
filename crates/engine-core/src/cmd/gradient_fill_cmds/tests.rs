@@ -317,6 +317,9 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            // Where create put the handles: an Angle drag's points snap to their pixel centres (#13061).
+            let made = s.execute(GET, json!({})).unwrap();
+            let (from, to) = (pt(&made, "from"), pt(&made, "to"));
             // End dragged almost onto the start: below 1 % on this larger canvas.
             let g = s.execute(SET, json!({"to": short})).unwrap();
             assert!((g["scale"].as_f64().unwrap() - 1.0).abs() < 1e-3, "{style}: {g}");
@@ -328,6 +331,7 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            let to = pt(&s.execute(GET, json!({})).unwrap(), "to");
             let g = s.execute(SET, json!({"from": short_start})).unwrap();
             assert!(close(pt(&g, "to"), to), "{style}: end moved: {g}");
         }
@@ -523,8 +527,20 @@ fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
     let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
-    let burst =
-        Fill::Gradient { stops, angle, scale, style: GradientStyle::ShapeBurst, reverse, opacity_stops, midpoints, offset, dither, align, interpolation };
+    let burst = Fill::Gradient {
+        aspect_ratio: 1.0,
+        stops,
+        angle,
+        scale,
+        style: GradientStyle::ShapeBurst,
+        reverse,
+        opacity_stops,
+        midpoints,
+        offset,
+        dither,
+        align,
+        interpolation,
+    };
     set_active_fill(&mut s, burst);
     let g = s.execute(GET, json!({})).unwrap();
     assert_eq!(g["style"], "linear", "{g}");

@@ -72,6 +72,14 @@ fn grid_inks(line: GridLine, rgb: [u8; 3]) -> (Option<Color32>, Option<Color32>)
     }
 }
 
+/// The framework's line for a guide style, which has no dots.
+fn guide_style_line(style: GuideLineStyle) -> GuideLine {
+    match style {
+        GuideLineStyle::Lines => GuideLine::Solid,
+        GuideLineStyle::Dashed => GuideLine::Dashed,
+    }
+}
+
 fn orientation(vertical: bool) -> &'static str {
     if vertical { "vertical" } else { "horizontal" }
 }
@@ -150,10 +158,11 @@ fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f6
 /// its own colour or its look's. A guide that is not drawn is left out, so it takes no click and no drag.
 fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
     let mut out = Vec::with_capacity(list.vertical.len() + list.horizontal.len());
+    let stored_color = list.color_lookup();
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
             let Some(((color, line), span)) = place(boards, looks, vertical, position) else { continue };
-            let [r, g, b] = list.color(vertical, position).unwrap_or(color);
+            let [r, g, b] = stored_color(vertical, position).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
             guide.span = span;
             guide.color = Some(Rgba::rgb(r, g, b));
@@ -171,7 +180,7 @@ fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocR
 pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
     let Some(st) = app.session.active() else { return false };
     let g = &app.session.prefs().guides_grid_and_slices;
-    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_line(g.guide_style)));
+    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)));
     place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
 }
 
@@ -260,7 +269,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    if app.ui.extras.grid {
+    let show = app.document_show(Some(doc.id));
+    if show.grid {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
@@ -296,14 +306,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     };
     // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
     // same gate decides whether guides take clicks and snap.
-    let visible = app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
+    let visible = show.guides && app.ui.view.shows(show.canvas_guides);
     // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
     // The document's guides on an artboard document draw on their boards (#8650); a preview's draw as canvas guides.
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
-    let looks = Looks::new(g, (color, guide_line(g.guide_style)));
+    let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
     let shown = guides_of(list, &looks, &boards, app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
@@ -315,6 +325,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let tool = app.ui.tool;
     let mut bound = shown.clone();
     let mut guides = Guides::new("Guides", host.canvas_id(), Bind::bound(&mut bound))
+        // Dashed Lines, as measured in the reference application: one screen pixel on, one off; the gaps show the
+        // image on the canvas and are black on the pasteboard (#18989).
+        .pixel_dash_gap((page, Color32::BLACK))
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
@@ -392,8 +405,7 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             status = status.and(app.run("view.newGuide", params).map(drop));
             // A guide placed out of a ruler shows the guides.
             app.ui.view.extras = true;
-            app.ui.view.show.canvas_guides = true;
-            app.ui.extras.guides = true;
+            app.set_show_canvas_guides(true);
         }
         if let Err(e) = status {
             app.ui.status = e;
@@ -441,6 +453,9 @@ mod grid_styles_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod guide_dashed_style_tests;
 
 #[cfg(test)]
 #[path = "guide_alt_click_flip_tests.rs"]

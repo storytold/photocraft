@@ -230,6 +230,15 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             if waits {
                 return;
             }
+            // Keep the existing recordable command while Actions is recording. A picker
+            // choice refers to this document's retained history and requires local confirmation.
+            if app.session.recording.target.is_none() {
+                if let Err(reason) = crate::dialogs::history_copy::open(app) {
+                    app.ui.status = reason.as_str().to_owned();
+                    app.ui.status_error = true;
+                }
+                return;
+            }
             ("history.newDocument", json!({}))
         }
         _ => return,

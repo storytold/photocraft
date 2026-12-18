@@ -839,10 +839,10 @@ fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
 }
 
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
-/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
-/// encoding but Clarity and Dehaze, whose PSD block is not known yet (the export warns that the
-/// layer's settings are not written); the result is also empty for an [`Adjustment::Unsupported`]
-/// with a malformed key.
+/// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an encoding but
+/// Clarity and Dehaze, whose PSD block is not known yet (the export warns that the layer's
+/// settings are not written), and RAW Develop (#1755: no measured PSD layout yet); the result is
+/// also empty for an [`Adjustment::Unsupported`] with a malformed key.
 pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
     let block = |key: &[u8; 4], data: Vec<u8>| vec![(*key, data)];
     match adj {
@@ -886,6 +886,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             return block(b"mixr", encode::channel_mixer(matrix, *monochrome));
         }
+        // No measured PSD layout yet: the PSD writer warns that it is not written.
+        Adjustment::RawDevelop { .. } => {}
         Adjustment::Unsupported { psd_key, raw } => {
             let k = psd_key.as_bytes();
             if k.len() == 4 {
@@ -896,7 +898,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         // make the reference application refuse the file.
         Adjustment::ClarityDehaze { .. } => {}
     }
-    // Clarity and Dehaze, and an `Unsupported` block whose key is not four bytes, have no encoding.
+    // Clarity and Dehaze, RAW Develop and an `Unsupported` block whose key is not four bytes have
+    // no encoding.
     Vec::new()
 }
 

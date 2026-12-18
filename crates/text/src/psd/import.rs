@@ -374,6 +374,8 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
             layer.orientation = Orientation::Vertical;
         }
         apply_engine_data(&mut layer, &e, txt.as_deref(), k);
+        // Fractional widths is on unless the file says otherwise (#5608).
+        layer.fractional_widths = e.path(&["EngineDict", "UseFractionalGlyphWidths"]).and_then(E::as_bool) != Some(false);
     } else {
         layer.text = txt.unwrap_or_default().replace('\r', "\n");
     }

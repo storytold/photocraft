@@ -167,8 +167,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's Spread distance is measured for 8-bit RGB (#11995), 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::F32)) || cmyk8 {
+    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
+    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
+    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+        sel::ColorDistance::HalvedPairs
+    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
@@ -223,9 +226,21 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
             (area, img)
         };
-        sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+        let rgb8 = mode == ColorMode::Rgb && depth == SampleType::U8;
+        let mut region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias && !rgb8, None, distance);
+        if anti_alias
+            && rgb8
+            && let Some(ref mut region) = region
+        {
+            photocraft_algo::erase::apply_anti_alias_fringe(&img, area, (x, y), tolerance, region);
+        }
+        region
     };
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
+    // A region wholly outside the selection erases nothing and records no history step (#11997).
+    if s.active().and_then(|d| d.doc.selection.as_ref()).is_some_and(|m| !photocraft_algo::erase::region_selected(&region, m)) {
+        return Ok(damage(s, Rect::EMPTY, false));
+    }
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
     let dmg = s.edit("Magic Eraser", |doc, _| {
@@ -518,11 +533,15 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod magic_eraser_anti_alias_tests;
+#[cfg(test)]
 mod magic_eraser_cmyk_levels_tests;
 #[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
 mod magic_eraser_float_levels_tests;
+#[cfg(test)]
+mod magic_eraser_halved_rule_tests;
 #[cfg(test)]
 mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
