@@ -596,6 +596,7 @@ fn only_allocation_failures_are_fatal_to_a_layer_channel() {
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: 0,
+        filter_mask_bytes: 0,
         smart_contents: Default::default(),
         plld_sizes: Default::default(),
         vector_previews: Default::default(),
@@ -715,6 +716,7 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: MAX_UNFILTERED_BYTES - cost,
+        filter_mask_bytes: 0,
         smart_contents: Default::default(),
         plld_sizes: Default::default(),
         vector_previews: Default::default(),
@@ -767,4 +769,64 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
             assert_eq!(sm.cache.as_ref().unwrap().sample_channel(bounds.x0, bounds.y0, 1), 1.0);
         }
     }
+}
+
+/// #25489: decoded smart-filter masks are charged, by the tiles their rect takes, to one limit
+/// per import before they are decoded, then settled to the tiles kept. With room left for one
+/// mask, an all-white mask (pruned to nothing) gives its reservation back, the next mask is read,
+/// and the one after it is ignored with a warning and charged nothing.
+#[test]
+fn filter_masks_past_the_per_import_limit_are_ignored() {
+    let file = testgen::small(Version::Psd, Compression::Raw);
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mask_fmt = PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false);
+    let r = file.layers()[0].rect;
+    let bounds = Rect::new(r.left, r.top, r.right, r.bottom);
+    let cost = photocraft_raster::tile_storage_bytes(bounds, &mask_fmt);
+    assert!(cost > 0 && cost < MAX_FILTER_MASK_BYTES);
+    let mut source = Surface::new(fmt);
+    source.fill_rect(bounds, &[0.0, 1.0, 0.0, 1.0]);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::from_xywh(bounds.x0, bounds.y0, 1, 1), &[0.0]);
+    let white = LayerMask::reveal_all();
+    let effects = [
+        crate::smart_map::feid_item("white", &source, Some(&white), bounds, fmt).unwrap(),
+        crate::smart_map::feid_item("first", &source, Some(&mask), bounds, fmt).unwrap(),
+        crate::smart_map::feid_item("second", &source, Some(&mask), bounds, fmt).unwrap(),
+    ];
+    let mut cx = Ctx {
+        file: &file,
+        global: Vec::new(),
+        fmt,
+        mask_fmt,
+        cc: 3,
+        cmyk: false,
+        warnings: Vec::new(),
+        damaged: false,
+        fatal_error: None,
+        dpi: 72.0,
+        txt2: None,
+        filter_effects: effects.into(),
+        filter_masks: Default::default(),
+        unfiltered: Default::default(),
+        unfiltered_bytes: 0,
+        filter_mask_bytes: MAX_FILTER_MASK_BYTES - cost,
+        smart_contents: Default::default(),
+        plld_sizes: Default::default(),
+        vector_previews: Default::default(),
+        ctl: photocraft_raster::Interrupt::NONE,
+        done: 0,
+        uniform: Default::default(),
+        total: 0,
+    };
+    let stack = crate::smart_map::FilterStack::default();
+    let before = cx.filter_mask_bytes;
+    assert!(cx.filter_mask("white", &stack, "blank").is_none(), "an all-white mask is no mask");
+    assert_eq!(cx.filter_mask_bytes, before, "and keeps none of its reservation");
+    assert!(cx.filter_mask("first", &stack, "one").is_some(), "the mask that fits is read");
+    assert!(cx.filter_mask_bytes <= MAX_FILTER_MASK_BYTES);
+    let after_first = cx.filter_mask_bytes;
+    assert!(cx.filter_mask("second", &stack, "two").is_none(), "the mask past the limit is ignored");
+    assert_eq!(cx.filter_mask_bytes, after_first, "and charges nothing");
+    assert!(cx.warnings.iter().any(|w| w.contains("\"two\"") && w.contains("filter mask was ignored")), "{:?}", cx.warnings);
 }

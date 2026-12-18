@@ -71,6 +71,8 @@ pub(crate) struct Ctx<'a> {
     pub unfiltered: std::collections::HashMap<String, Option<Surface>>,
     /// Pixel bytes retained in [`Self::unfiltered`], held under [`MAX_UNFILTERED_BYTES`].
     pub unfiltered_bytes: u64,
+    /// Tile bytes retained in [`Self::filter_masks`], held under [`MAX_FILTER_MASK_BYTES`].
+    pub filter_mask_bytes: u64,
     /// Placed layers naming the same source share editable contents, not their placement.
     pub smart_contents: std::collections::HashMap<String, SmartContentsId>,
     /// Source sizes of `PlLd`-only placed layers, by source id (read once per embedded file).
@@ -422,12 +424,33 @@ impl Ctx<'_> {
             done.clone()
         } else {
             let item = self.filter_effects.iter().find(|i| i.id == placed);
-            let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
-                Ok(surface) => surface.flatten(),
-                Err(e) => {
-                    self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
-                    None
+            // Every distinct mask is kept until the import ends, so what they add up to is
+            // bounded, charged before a mask is decoded (#25489): past the limit it is ignored.
+            // The charge is the mask's whole rect, reserved before it is decoded, then settled
+            // to the tiles the decoded mask keeps: all-white tiles are pruned, and a mask that
+            // can't be decoded keeps none.
+            let reserved = item
+                .and_then(|i| i.mask.as_ref())
+                .map(|(rect, _)| charge_filter_mask(&mut self.filter_mask_bytes, rect, &self.mask_fmt, MAX_FILTER_MASK_BYTES));
+            let surface = if reserved == Some(None) {
+                self.warn(format!(
+                    "layer \"{name}\": the file's smart filter masks need more than {} MB; the filter mask was ignored",
+                    MAX_FILTER_MASK_BYTES >> 20
+                ));
+                None
+            } else {
+                let surface = match item.map(|item| crate::smart_map::mask_surface_from_item(item, self.mask_fmt.sample)).transpose() {
+                    Ok(surface) => surface.flatten(),
+                    Err(e) => {
+                        self.warn(format!("layer \"{name}\": {e}; the filter mask was ignored"));
+                        None
+                    }
+                };
+                if let Some(Some(charged)) = reserved {
+                    let kept = surface.as_ref().map_or(0, |s| photocraft_raster::stored_tiles_bytes(s.tile_count() as u64, &self.mask_fmt));
+                    self.filter_mask_bytes = self.filter_mask_bytes.saturating_sub(charged).saturating_add(kept.min(charged));
                 }
+                surface
             };
             self.filter_masks.insert(placed.to_string(), surface.clone());
             surface
@@ -979,6 +1002,20 @@ pub(crate) fn group_depth(file: &PsdFile) -> usize {
 /// masks, metadata, and the fill, type, placed and shape content read before.
 /// Most pixel bytes the smart-filter `FEid` sources may keep decoded across one import.
 const MAX_UNFILTERED_BYTES: u64 = 1 << 30;
+
+/// Most tile bytes the smart-filter masks may keep decoded across one import (#25489).
+const MAX_FILTER_MASK_BYTES: u64 = 1 << 30;
+
+/// Reserve in `used` the tiles a smart-filter mask over `rect` can keep once decoded, if that
+/// stays within `limit`. The bytes reserved; `None`, and nothing reserved, when it doesn't fit.
+fn charge_filter_mask(used: &mut u64, rect: &craft_psd::Rect, fmt: &PixelFormat, limit: u64) -> Option<u64> {
+    let cost = photocraft_raster::tile_storage_bytes(Rect::new(rect.left, rect.top, rect.right, rect.bottom), fmt);
+    let fits = used.saturating_add(cost) <= limit;
+    if fits {
+        *used += cost;
+    }
+    fits.then_some(cost)
+}
 
 const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
     b"luni", b"lyid", b"lnsr", b"lsct", b"lsdk", b"lspf", b"lclr", b"iOpa", b"clbl", b"infx", b"knko", b"tsly", b"lmgm", b"vmgm", b"brst", b"shmd", b"fxrp",
@@ -1573,6 +1610,7 @@ fn psd_to_document_global(
         filter_masks: Default::default(),
         unfiltered: Default::default(),
         unfiltered_bytes: 0,
+        filter_mask_bytes: 0,
         smart_contents: Default::default(),
         plld_sizes: Default::default(),
         vector_previews: Default::default(),

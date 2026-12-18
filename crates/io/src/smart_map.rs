@@ -227,9 +227,12 @@ pub(crate) fn mask_surface_from_item(item: &FilterEffectsItem, sample: SampleTyp
     let fmt = PixelFormat::new(ColorMode::Grayscale, sample, false);
     let mut surface = Surface::with_default(fmt, &[1.0]);
     let n = w.checked_mul(h).ok_or("the smart filter mask is too large")?;
-    let bytes = crate::pixels::interleave(&[Some(&plane)], &[crate::pixels::zero_sample(sample)], n, sample, &[false]);
-    surface.write_interleaved(GeomRect::new(rect.left, rect.top, rect.right, rect.bottom), &bytes);
+    // The file says how large the mask is: fallible, so a mask there isn't memory for is an error
+    // (the mask is then ignored) rather than an abort (#25489).
+    let bytes = crate::pixels::try_interleave(&[Some(&plane)], &[crate::pixels::zero_sample(sample)], n, sample, &[false]).map_err(|e| e.to_string())?;
+    let stored = surface.try_write_interleaved(GeomRect::new(rect.left, rect.top, rect.right, rect.bottom), &bytes);
     photocraft_raster::scratch::give(bytes);
+    stored.map_err(|e| format!("the smart filter mask could not be stored: {e}"))?;
     surface.prune();
     Ok(Some(surface))
 }
