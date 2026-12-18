@@ -99,6 +99,9 @@ pub struct CanvasToolMenu {
     pub has_path: bool,
     #[serde(default)]
     pub path_name: Option<String>,
+    /// Whether `path_name` "layer" is a saved path called that, not the active layer's own path (#23869).
+    #[serde(default)]
+    pub path_saved: bool,
     /// The selected tool when Space holds the Hand over it (`tool` is then the Hand): the menu
     /// closes when that tool changes (#11271).
     #[serde(default)]
@@ -1185,8 +1188,8 @@ fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec
     let st = app.session.active()?;
     let same = match target {
         PathRef::Work => name == "work",
-        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name),
-        PathRef::Layer(id) => name == "layer" && st.active_layer.is_some_and(|a| a.0 == id),
+        PathRef::Saved(i) => st.doc.paths.get(i).is_some_and(|p| p.name == name && (name != "layer" || menu.path_saved)),
+        PathRef::Layer(id) => name == "layer" && !menu.path_saved && st.active_layer.is_some_and(|a| a.0 == id),
         _ => false,
     };
     let components: Vec<_> = path.components().into_iter().filter(|c| heads.contains(&c.start)).collect();
@@ -2009,13 +2012,13 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     });
     let shape = shape_layer.is_some();
     let can_mask = layer.is_some_and(|l| !matches!(l.content, LayerContent::Shape(_))) && !locked;
-    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && n != "layer");
+    let saved = menu.path_name.as_deref().is_some_and(|n| n != "work" && (n != "layer" || menu.path_saved));
     let has_path = menu.has_path;
     let pending = pen_pending(app);
     let pending_layer = pending && (app.ui.tool_options.vector_mode == craft::draw::ui::VectorMode::Shape || app.ui.vector_mask_target);
     match command {
         "layer.vectorMask.fromPath" => has_path && can_mask && !pending_layer,
-        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer")),
+        "path.delete" => has_path && !pending_layer && (pending || menu.path_name.as_deref() != Some("layer") || menu.path_saved),
         "edit.defineCustomShape" | "path.toSelection" | "path.transform" | "paint.symmetryFromPath" => has_path,
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
@@ -2099,6 +2102,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         has_selection: false,
         has_path: false,
         path_name: None,
+        path_saved: false,
         under: None,
         sampler: None,
         sampler_at: None,
@@ -2215,6 +2219,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
 fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) {
     menu.has_selection = app.session.active().is_some_and(|s| s.doc.selection.is_some());
     menu.path_name = crate::vector_ui::active_path_name(app);
+    menu.path_saved = crate::vector_ui::active_path_is_saved(app);
     menu.has_path = menu.path_name.is_some() || pen_pending(app);
     if point_menu(menu.tool) && menu.has_path {
         menu.point = point.and_then(|(target, hit)| point_at(app, target, hit));
@@ -2540,12 +2545,12 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu)
     {
-        pen_dialogs::open_subpaths(app, command, &name, &subpaths);
+        pen_dialogs::open_subpaths(app, command, &name, &subpaths, menu.path_saved);
         return Ok(());
     }
     match command {
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
-            pen_dialogs::open(app, command, &name);
+            pen_dialogs::open_target(app, command, &name, !pending && menu.path_saved);
         }
         // The engine refuses these with no layer named unless two or more shape layers are selected and nothing
         // else (#18450), but the row is enabled for one shape layer with several components, whatever else is
@@ -2854,6 +2859,9 @@ mod path_selection_states_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod saved_layer_path_tests;
 
 #[cfg(test)]
 mod type_layer_menu_tests;

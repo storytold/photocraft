@@ -274,6 +274,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             if key == Some(PathRef::Work) {
                 app.ui.hidden_work_path = None;
             }
+            app.ui.selected_path_saved = key.as_ref().is_some_and(|key| is_saved_layer(&doc, key));
             let selected = key.and_then(|key| name_of(&doc, &key));
             // Another target starts the anchor tools' two Escape presses again (#12745); the same one keeps the stage.
             if selected != app.ui.selected_path {
@@ -298,6 +299,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
             let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
             // The renamed (or just saved) path stays the panel's target.
             if run(app, "path.rename", params).is_some() {
+                app.ui.selected_path_saved = matches!(key, PathRef::Saved(_) | PathRef::Work);
                 app.ui.selected_path = Some(text);
             }
         }
