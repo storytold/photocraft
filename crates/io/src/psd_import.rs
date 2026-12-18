@@ -704,6 +704,7 @@ impl Ctx<'_> {
         };
         let rendered = matches!(content, LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Smart(_));
         let mut l = Layer::new(name, content);
+        self.warn_unreadable_placed_warp(&l, rec, smart_key);
         l.psd_blocks = blocks;
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
@@ -734,6 +735,21 @@ impl Ctx<'_> {
             if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
                 cache.fill = f.clone();
             }
+        }
+    }
+
+    /// Warns for a smart object whose placed-layer warp can't be read. The stored pixels are the
+    /// reference application's warped render; only a re-render loses it. The layer id tells
+    /// same-named copies apart.
+    fn warn_unreadable_placed_warp(&mut self, l: &Layer, rec: &LayerRecord, smart_key: Option<&[u8; 4]>) {
+        if matches!(l.content, LayerContent::Smart(_))
+            && let Some(k) = smart_key
+            && rec.block(k).is_some_and(|b| blocks::placed_warp_unreadable(k, &b.data))
+        {
+            self.warn(format!(
+                "layer \"{}\" (id {}): its smart object warp could not be read; the layer keeps its warped pixels, but Replace Contents and other re-renders draw its contents without the warp",
+                l.name, l.id.0
+            ));
         }
     }
 
