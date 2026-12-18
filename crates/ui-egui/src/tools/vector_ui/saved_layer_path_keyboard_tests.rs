@@ -39,3 +39,17 @@ fn the_make_selection_shortcut_uses_the_saved_path() {
     assert!(app.ui.selected_path.is_none(), "the loaded saved path is no longer the target, as for any saved path");
     assert!(!active_path_is_saved(&app));
 }
+
+#[test]
+fn a_saved_path_called_layer_transforms_through_its_target_params() {
+    let mut app = app();
+    let mut params = PathRef::Saved(0).params(&app);
+    params["matrix"] = json!([1, 0, 0, 1, 4, 0]);
+    let st = app.session.active().unwrap();
+    let (saved_before, layer) = (st.doc.paths[0].path.clone(), st.active_layer.unwrap());
+    let shape_before = format!("{:?}", st.doc.layer(layer).map(|l| &l.content));
+    app.session.execute("path.transform", params).expect("the transform found the saved path");
+    let st = app.session.active().unwrap();
+    assert_ne!(st.doc.paths[0].path, saved_before, "the saved path moved");
+    assert_eq!(format!("{:?}", st.doc.layer(layer).map(|l| &l.content)), shape_before, "the shape layer's own path did not");
+}

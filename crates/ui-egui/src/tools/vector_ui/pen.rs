@@ -131,6 +131,7 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             // #12890: a live Work Path draft's clicks are History steps of their own, so ↩ and Esc add none; the finish
             // records only what the path does not hold yet.
             Some(LiveFinish::Skip) => {
+                app.ui.selected_path_saved = name == "layer";
                 app.ui.selected_path = Some(name);
                 return true;
             }
@@ -138,7 +139,11 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             Some(LiveFinish::Rest) => None,
             None => freeform.then_some("Freeform Pen"),
         };
-        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| app.ui.selected_path = Some(name))
+        let saved = name == "layer";
+        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| {
+            app.ui.selected_path_saved = saved;
+            app.ui.selected_path = Some(name);
+        })
     } else if let Some((id, existing)) = targeted_vector_mask(app) {
         // A targeted vector mask takes the new subpath (#196), as in Photoshop.
         let mut p = path_json(&existing);
@@ -161,7 +166,11 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         if target.is_some() {
             params["op"] = json!(op.unwrap_or("combine"));
         }
-        app.run("path.set", params).inspect(|_| app.ui.selected_path = Some(name))
+        let saved = name == "layer";
+        app.run("path.set", params).inspect(|_| {
+            app.ui.selected_path_saved = saved;
+            app.ui.selected_path = Some(name);
+        })
     };
     if let Err(e) = r {
         app.ui.status = e;
@@ -1065,8 +1074,7 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
-    // A draft resumed on a saved path called "layer" keeps selecting that saved path (#23869).
-    app.ui.selected_path_saved = matches!(&owner.target, super::PenTarget::Path { name, append: true } if name == "layer");
+    app.ui.selected_path_saved = false;
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
         _ => None,
