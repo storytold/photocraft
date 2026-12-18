@@ -63,7 +63,8 @@ pub struct Modal {
     /// Which dialog was opened.
     pub kind: ModalKind,
     /// The script's arguments as JSON strings (`[message, ...]`), each converted the way
-    /// `String(value)` converts it, as `$.writeln` does.
+    /// `String(value)` converts it, as `$.writeln` does, but `undefined` and `null` as the empty
+    /// string: a dialog shows no text there, not the word.
     pub args: Value,
 }
 

@@ -29,11 +29,12 @@ export CARGO_TARGET_DIR="$TMP/target" DIST="$TMP/dist" CRAFT_FONTS_DIR="$TMP/cra
 . "$HERE/dmg.sh"
 
 # package.sh only joins, signs and runs (`photocraft-cli --version`) the binaries, so any
-# executable stands in for them.
+# executable stands in for them: the app, the CLI and the script host the app ships beside it.
 bin="$CARGO_TARGET_DIR/$TRIPLE/release"
 mkdir -p "$bin"
 printf 'int main(void) { return 0; }\n' | cc -arch "$CC_ARCH" -x c -o "$bin/photocraft" -
 cp "$bin/photocraft" "$bin/photocraft-cli"
+cp "$bin/photocraft" "$bin/photocraft-script-host"
 # A licence with Finder info (what makehybrid gave every file): `cp` brings it into the bundle, so
 # the strip before signing is tested too.
 mkdir -p "$CRAFT_FONTS_DIR/fonts/test-sans"

@@ -219,19 +219,43 @@ fn a_failed_run_reports_its_error_in_the_status_and_the_output() {
     assert!(app.scripts.output_open && app.scripts.log.iter().any(|l| l.contains("at <main>")), "{:?}", app.scripts.log);
 }
 
-/// A run busy without a dialog offers Stop; Stop cancels it, and it ends as cancelled.
+/// A run busy without a dialog offers Stop; Stop cancels it, and it ends as the user's stop: not a
+/// failed run, and Script Output doesn't open for it.
 #[test]
 fn stop_cancels_a_busy_run() {
     let log = Log::default();
     let mut h = harness(vec![vec![Act::Spin]], &log, vec![]);
     start_named(h.state_mut(), "slow.jsx");
-    h.state_mut().scripts.run.as_mut().unwrap().started_ms -= STOP_AFTER_MS;
+    h.state_mut().scripts.run.as_mut().unwrap().busy_since_ms -= STOP_AFTER_MS;
     h.run_steps(4);
     h.get_by_label("Stop").click();
     h.run_steps(4);
     assert_eq!(log.cancels.get(), 1);
-    assert!(!h.state().scripts.running());
-    assert!(h.state().ui.status.contains("cancelled"), "{}", h.state().ui.status);
+    let app = h.state();
+    assert!(!app.scripts.running());
+    assert!(!app.ui.status_error && app.ui.status.contains("Stopped") && app.ui.status.contains("slow.jsx"), "{}", app.ui.status);
+    assert!(!app.scripts.output_open, "a stop is no failure to show");
+}
+
+/// The Stop window waits from when the run last went busy: answering a dialog of a run that
+/// started long ago doesn't bring it up at once.
+#[test]
+fn the_stop_window_waits_again_after_a_dialog() {
+    let log = Log::default();
+    let mut h = harness(vec![vec![dialog(ScriptDialog::Alert, json!(["Hi"])), Act::Spin]], &log, vec![]);
+    start_named(h.state_mut(), "long.jsx");
+    // Started long ago.
+    h.state_mut().scripts.run.as_mut().unwrap().busy_since_ms -= 10.0 * STOP_AFTER_MS;
+    h.run_steps(4);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(*log.answers.borrow(), [Value::Null]);
+    assert!(h.state().scripts.running());
+    assert!(h.query_by_label("Stop").is_none(), "no Stop right after the answer");
+    // Busy for long enough since the answer: Stop shows.
+    h.state_mut().scripts.run.as_mut().unwrap().busy_since_ms -= STOP_AFTER_MS;
+    h.run_steps(2);
+    assert!(h.query_by_label("Stop").is_some(), "Stop once the run has been busy a while");
 }
 
 /// While a script's dialog is open the app runs no other command, as under any modal dialog:
@@ -399,6 +423,36 @@ fn browse_runs_the_picked_script() {
     h.run_steps(4);
     let starts = log.starts.borrow();
     assert_eq!((starts[0].name.as_str(), starts[0].source.as_str()), ("hello.jsx", "alert('hi')"));
+}
+
+/// Browse's picker with a script service is the one Browse always had: titled "Load", its one
+/// filter "Script Files" with the same types, starting in the folder of the script picked last,
+/// which a pick remembers.
+#[test]
+fn browse_keeps_its_picker_title_filter_and_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("my scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tidy.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let files = Arc::new(ScriptedFiles::held());
+    let services = crate::Services { files: Some(files.clone()), scripts: Some(service(vec![vec![]], &log)), ..Default::default() };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    let ctx = egui::Context::default();
+    crate::menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    let request = files.requests().pop().expect("Browse asked for a file");
+    assert_eq!(request.title.as_deref(), Some("Load"));
+    assert_eq!(request.filters, [craft::host::FileFilter::new("Script Files", crate::dialogs::file_ui::SCRIPT_EXTENSIONS)]);
+    files.answer(Picked::Paths(vec![path])).expect("a picker is open");
+    app.poll_file_dialog();
+    assert_eq!(log.starts.borrow().len(), 1, "the picked script ran");
+    let dir = dir.to_string_lossy().into_owned();
+    assert_eq!(app.session.prefs().file_handling.scripts_folder, dir, "the pick's folder is remembered");
+    settle(&mut app);
+    crate::menus::invoke(&mut app, &ctx, "file.scripts.browse", json!({})).unwrap();
+    let again = files.requests().pop().expect("Browse asked again");
+    assert_eq!(again.directory.map(|d| d.to_string_lossy().into_owned()), Some(dir), "the next Browse starts there");
 }
 
 /// An action file Browse runs whose step fails says so, and that the steps before it ran: not
@@ -574,7 +628,9 @@ fn stop_script_at_a_dialog_ends_the_run_without_answering() {
         h.run_steps(6);
         assert_eq!(log.cancels.get(), 1, "the run was stopped");
         assert!(log.answers.borrow().is_empty(), "{:?}", log.answers.borrow());
-        assert!(!h.state().scripts.running() && !h.state().dialog_open());
+        let app = h.state();
+        assert!(!app.scripts.running() && !app.dialog_open());
+        assert!(!app.ui.status_error && !app.scripts.output_open, "a stop is no failure: {}", app.ui.status);
     }
 }
 

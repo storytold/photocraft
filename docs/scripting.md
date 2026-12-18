@@ -12,13 +12,16 @@ platform gains a test run or a feature.
 - Ask the user with `alert`, `confirm` and `prompt`. They open as the app's own dialogs, so the
   keyboard, screen readers and automation (`ui.inspect`, `ui.dialog.set`, `ui.dialog.confirm`,
   `ui.dialog.cancel`) handle them as any other. Their title always starts "Script: <name>", so a
-  script's own title can't make one pass for the app's.
+  script's own title can't make one pass for the app's. An argument given as `undefined` or
+  `null` shows as nothing, not as the word.
 - Read `app.name`, `app.version`, `$.os`, `app.documents` and `app.activeDocument`. A
   `Document` has `name`, `resolution` and `saved`, and setting `app.activeDocument` switches to
   it.
 
-A busy run offers **Stop** after half a second, and each of a script's dialogs has **Stop
-Script**, so a script that keeps asking can still be ended. While a script's dialog is open, the
+A busy run offers **Stop** once it has been busy for half a second (counted again after each of
+its dialogs), and each of a script's dialogs has **Stop Script**, so a script that keeps asking
+can still be ended. A run the user stops says so in the status bar; it is not reported as a
+failure and doesn't open Script Output. While a script's dialog is open, the
 app runs no other command, as under any of its own dialogs; the automation channel included.
 While the app is in another dialog (or another modal state, such as a pending crop), the script's
 next command waits, as a click would; the app notices a run that ended meanwhile (its host died)

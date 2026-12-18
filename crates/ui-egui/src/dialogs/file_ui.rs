@@ -35,7 +35,7 @@ fn opened(id: DialogId) -> Value {
 /// File › Scripts › Browse… lists Photoshop's script types (matching its filter, #2452) plus the
 /// JSON/text/droplet files the engine parses; selecting a Photoshop script gets the engine's
 /// "not Photoshop ExtendScript" error instead of hiding those files from the picker.
-const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
+pub(crate) const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
 
 /// File › Package (#14074): the platform folder picker, titled "Choose package destination" and starting in the
 /// document's folder every time (not the folder picked last). The chosen folder runs `file.package` with it as `dir`;

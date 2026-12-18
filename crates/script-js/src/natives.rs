@@ -107,9 +107,12 @@ pub(crate) fn command(ctx: &mut Context, id: &str, params: Value) -> JsResult<Va
 }
 
 /// Open a modal dialog of `kind` with the script's arguments as text, and return the user's
-/// answer, waited for in the host call.
+/// answer, waited for in the host call. An `undefined` or `null` argument is no text: the dialog
+/// shows nothing there (no message, the script's name alone as the title, an empty prompt), not
+/// the word.
 fn modal(ctx: &mut Context, kind: ModalKind, args: &[JsValue]) -> JsResult<JsValue> {
-    let args = Value::Array(value::texts(args, ctx)?.into_iter().map(Value::String).collect());
+    let given: Vec<JsValue> = args.iter().map(|a| if a.is_null_or_undefined() { JsValue::from(js_string!()) } else { a.clone() }).collect();
+    let args = Value::Array(value::texts(&given, ctx)?.into_iter().map(Value::String).collect());
     checkpoint(ctx)?;
     count(ctx, 0)?;
     let s = shared(ctx)?;

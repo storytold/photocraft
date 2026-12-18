@@ -398,8 +398,9 @@ fn dialog_arguments_are_shown_as_text() {
         ("-Infinity", "-Infinity"),
         ("-0", "0"),
         ("10n", "10"),
-        ("undefined", "undefined"),
-        ("null", "null"),
+        // No text, not the word: an alert of nothing shows nothing.
+        ("undefined", ""),
+        ("null", ""),
         ("true", "true"),
         ("new Error('boom')", "Error: boom"),
     ] {
@@ -413,6 +414,11 @@ fn dialog_arguments_are_shown_as_text() {
     let seen = answering("confirm('Sure?', true); ", &[]);
     assert_eq!(seen.result, Ok(()));
     assert_eq!(seen.dialogs[0].args, json!(["Sure?", "true"]));
+    // A default or title given as `undefined` or `null` is left out, not shown as the word.
+    let seen = answering("prompt('Name?', null, undefined); confirm('Sure?', undefined, null);", &[]);
+    assert_eq!(seen.result, Ok(()));
+    let shown: Vec<&Value> = seen.dialogs.iter().map(|m| &m.args).collect();
+    assert_eq!(shown, [&json!(["Name?", "", ""]), &json!(["Sure?", "", ""])]);
 }
 
 #[test]

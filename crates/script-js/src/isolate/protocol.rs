@@ -286,7 +286,8 @@ pub(crate) fn too_deep(body: &[u8]) -> bool {
 pub use crate::commands::{COMMANDS, Param, check_command, cut};
 
 /// Check a host's dialog arguments. They must look exactly as the script globals build them in
-/// process: a list of strings (`String(value)` for each argument), each at most
+/// process: a list of strings (`String(value)` for each argument, `''` for `undefined` and
+/// `null`), each at most
 /// [`MAX_TEXT_UNITS`] UTF-16 units. The frame cap ([`MAX_FROM_HOST`]) bounds their total.
 ///
 /// # Errors

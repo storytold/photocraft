@@ -204,6 +204,10 @@ exec /usr/lib/photocraft-nightly/photocraft-cli "$@"
 CLI_WRAPPER
     chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_CLI"
     rm -f "$NFPM_STAGE/usr/bin/photocraft-cli"
+    # The Nightly app looks for its script host next to itself, in /usr/lib/photocraft-nightly;
+    # /usr/bin/photocraft-script-host is the stable package's, which may be installed beside it.
+    install -m755 "$NFPM_STAGE/usr/bin/photocraft-script-host" "$NFPM_STAGE/usr/lib/photocraft-nightly/photocraft-script-host"
+    rm -f "$NFPM_STAGE/usr/bin/photocraft-script-host"
     mv "$NFPM_STAGE/usr/share/doc/photocraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
     sed -e "s#^Exec=photocraft\([[:space:]]\|$\)#Exec=$NFPM_BIN\1#" \
         -e "s|^TryExec=photocraft$|TryExec=$NFPM_BIN|" \
@@ -257,10 +261,14 @@ CLI_WRAPPER
   DROP_LIB_TREE=
   # shellcheck disable=SC2016
   [[ -d "$NFPM_STAGE/usr/lib" ]] || DROP_LIB_TREE='\|^  - src: \${STAGE}/usr/lib/|,+2d;'
+  # Nightly's script host is in its /usr/lib folder (the tree above), not /usr/bin.
+  DROP_BIN_HOST=
+  # shellcheck disable=SC2016
+  [[ -f "$NFPM_STAGE/usr/bin/photocraft-script-host" ]] || DROP_BIN_HOST='\|^  - src: \${STAGE}/usr/bin/photocraft-script-host$|,+2d;'
   DROP_ZSH_LINK=
   [[ -f "$NFPM_STAGE/usr/share/zsh/site-functions/_$NFPM_CLI" ]] || DROP_ZSH_LINK='\|^  - src: /usr/share/zsh/site-functions/|,/packager: deb/d;'
   # shellcheck disable=SC2016
-  sed "${DROP_LIB_TREE}${DROP_ZSH_LINK}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
+  sed "${DROP_LIB_TREE}${DROP_BIN_HOST}${DROP_ZSH_LINK}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
   for fmt in deb rpm; do
     if has "$fmt"; then (cd "$ROOT" && nfpm package -f "$WORK/nfpm.yaml" -p "$fmt" -t "$DIST/$BASENAME.$fmt"); fi
   done

@@ -20,8 +20,6 @@ use crate::PhotocraftApp;
 use crate::dialogs::params::{self, ParamFamily};
 use craft::host::{PickRequest, Picked};
 
-use crate::file_dialog::last_used_dir;
-
 /// What the platform needs to start a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptStart {
@@ -178,9 +176,13 @@ struct Active {
     gate: Gate,
     /// The app's time its commands have taken.
     app_time: Duration,
-    started_ms: f64,
+    /// When it last went busy: its start, or the answer to its last dialog. The Stop window
+    /// waits [`STOP_AFTER_MS`] from here.
+    busy_since_ms: f64,
     /// It has written a line: the output window opened for it.
     wrote: bool,
+    /// The user stopped it (Stop, Stop Script): its end is no failure.
+    stopped: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -237,8 +239,9 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         automation,
         gate,
         app_time: Duration::ZERO,
-        started_ms: crate::gpu_canvas::now_ms(),
+        busy_since_ms: crate::gpu_canvas::now_ms(),
         wrote: false,
+        stopped: false,
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -308,14 +311,26 @@ fn is_js(name: &str) -> bool {
 }
 
 /// File › Scripts › Browse…: a JavaScript file runs here, anything else goes to the engine's
-/// action scripts as before.
+/// action scripts as before. The picker is the one Browse always had: titled "Load", its one
+/// filter named for scripts (#13846), starting in the folder of the script picked last (#13848).
 fn browse(app: &mut PhotocraftApp) -> Result<Value, String> {
-    let request = in_last_dir(app, PickRequest::open("script").filter(tl!("Scripts"), &["jsx", "js", "jsxbin", "psjs", "ccjs", "json", "txt", "pcdroplet"]));
+    let mut request = PickRequest::open("script").title(tl!("Load")).filter(tl!("Script Files"), crate::dialogs::file_ui::SCRIPT_EXTENSIONS);
+    if let Some(dir) = app.scripts_start_dir() {
+        request = request.directory(dir);
+    }
     // The pick is answered in a later frame: what it runs keeps the gate of the request that
     // opened the picker, or takes the one of the frame that answers it (an agent may answer a
     // picker a person opened).
     let opened = (app.automation_input, app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }));
     app.ask_file(request, move |app, picked| {
+        // The folder is remembered when the pick is made, before anything is read or run, as
+        // the action-script picker does: a file that then can't run still counts as where the
+        // user went.
+        if let Picked::Paths(paths) = &picked
+            && let Some(first) = paths.first()
+        {
+            app.remember_scripts_folder(&first.to_string_lossy());
+        }
         let automation = opened.0 || app.automation_input;
         let answering = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None });
         let gate = joined(opened.1, answering).inspect_err(|e| app.scripts.log_line(e))?;
@@ -382,14 +397,6 @@ fn ran_action_script(app: &mut PhotocraftApp, name: &str, result: Result<Value, 
         }
     }
     result
-}
-
-/// `request`, starting in the folder of the most recent file when there is one.
-fn in_last_dir(app: &PhotocraftApp, request: PickRequest) -> PickRequest {
-    match last_used_dir(&app.ui.recent_files) {
-        Some(dir) => request.directory(dir),
-        None => request,
-    }
 }
 
 // ---------- running ----------
@@ -487,6 +494,15 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), Strin
             app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &active.name)]);
             app.ui.status_error = false;
         }
+        // The user's own Stop: said as such, not as a failure, and the output stays as the user
+        // left it.
+        Err(_) if active.stopped => {
+            let template = "Stopped script {name}";
+            let said = crate::i18n::fmt(tl!(template), &[("name", &active.name)]);
+            app.scripts.log_line(&said);
+            app.ui.status = said;
+            app.ui.status_error = false;
+        }
         Err(message) => {
             app.scripts.log_line(message);
             app.scripts.output_open = true;
@@ -522,6 +538,8 @@ fn answer(app: &mut PhotocraftApp, id: DialogId, value: Value) {
     }
     let Some(a) = app.scripts.run.as_mut() else { return };
     a.dialog = None;
+    // Busy again from here: the Stop window's wait starts over.
+    a.busy_since_ms = crate::gpu_canvas::now_ms();
     if let Err(e) = a.run.answer(value) {
         a.run.cancel();
         app.scripts.log_line(&e);
@@ -573,6 +591,7 @@ fn stop_at(app: &mut PhotocraftApp, id: DialogId) {
         && a.dialog.is_some_and(|open| open.id == id)
     {
         a.dialog = None;
+        a.stopped = true;
         a.run.cancel();
     }
 }
@@ -717,7 +736,7 @@ fn output_window(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// A small window to stop a run that is busy without a dialog.
 fn stop_window(ctx: &egui::Context, active: &mut Active) {
-    if crate::gpu_canvas::now_ms() - active.started_ms < STOP_AFTER_MS {
+    if crate::gpu_canvas::now_ms() - active.busy_since_ms < STOP_AFTER_MS {
         return;
     }
     let env = craft::ui::runtime::env::Env::of_root(ctx);
@@ -738,6 +757,7 @@ fn stop_window(ctx: &egui::Context, active: &mut Active) {
             });
         });
     if stop {
+        active.stopped = true;
         active.run.cancel();
     }
 }
