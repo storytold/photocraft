@@ -168,6 +168,18 @@ fn a_lone_range_fades_into_its_full_saturation() {
     assert!(factor > 0.99 * 512.0, "{factor}");
 }
 
+/// A range that changes only hue or lightness leaves saturation alone, also where it overlaps
+/// a range that changes saturation.
+#[test]
+fn hue_and_lightness_edits_leave_another_ranges_saturation_alone() {
+    let mut ranges = HueRange::defaults();
+    ranges[0].saturation = 100.0;
+    let alone = hue_range_tables(&ranges)[1].clone();
+    ranges[1].hue = 1.0;
+    ranges[2].lightness = 10.0;
+    assert_eq!(hue_range_tables(&ranges)[1], alone);
+}
+
 #[test]
 fn hostile_values_stay_finite() {
     for depth in [SampleType::U8, SampleType::F32] {

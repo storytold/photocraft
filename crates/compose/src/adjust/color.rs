@@ -19,13 +19,16 @@ pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
         let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
-        let max = if covering().count() == 1 { 512.0 } else { ADDED_MAX };
+        // Only ranges that change saturation add to it: a hue or lightness edit leaves it alone.
+        let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);
+        let max = if saturating().count() == 1 { 512.0 } else { ADDED_MAX };
         let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
             let change = factor(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), max) - 1.0;
             (acc.0 + w * r.hue, acc.1 + f64::from(w) * change, acc.2 + w * r.lightness / 100.0)
         });
-        // A hue one range covers fully, and no other, keeps that range's saturation as set.
-        let mut it = covering();
+        // A hue one range covers fully, and no other that changes saturation, keeps that range's
+        // saturation as set.
+        let mut it = saturating();
         let saturation = match (it.next(), it.next()) {
             (Some((r, w)), None) if w >= 1.0 => (r.saturation / 100.0).clamp(-1.0, 1.0),
             _ => amount(1.0 + factor_change) as f32,
