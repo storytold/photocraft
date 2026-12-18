@@ -154,13 +154,47 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
             false
         });
     }
+    let byte_path = fmt == photocraft_color::PixelFormat::RGBA8 && mode == fmt.mode && selection.is_none();
+    let posterize = match adj {
+        Adjustment::Posterize { levels } if byte_path => {
+            Some(std::array::from_fn::<_, 256, _>(|i| (adjust::posterize(i as f32 / 255.0, *levels) * 255.0).round() as u8))
+        }
+        _ => None,
+    };
     let done: Vec<_> = taken
         .into_par_iter()
-        .flat_map_iter(|(tc, tile)| {
+        .flat_map_iter(|(tc, mut tile)| {
+            let rect = tc.rect();
+            let tr = rect.intersect(&r);
+            if byte_path && matches!(adj, Adjustment::Invert | Adjustment::Posterize { .. } | Adjustment::Threshold { .. }) {
+                let x = (tr.x0 - rect.x0) as usize * 4;
+                let mut data = std::sync::Arc::make_mut(&mut tile).bytes_mut();
+                let rows = data.as_chunks_mut::<{ TILE_SIZE as usize * 4 }>().0.iter_mut().skip((tr.y0 - rect.y0) as usize).take(tr.height() as usize);
+                for row in rows {
+                    let pixels = row[x..x + tr.width() as usize * 4].as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] != 0);
+                    match adj {
+                        Adjustment::Invert => pixels.for_each(|p| p[..3].iter_mut().for_each(|v| *v = !*v)),
+                        Adjustment::Threshold { level } => {
+                            let cutoff = 100.0 * (level * 255.0).round() - 50.0;
+                            for p in pixels {
+                                let sum = 30 * u32::from(p[0]) + 59 * u32::from(p[1]) + 11 * u32::from(p[2]);
+                                p[..3].fill(if sum as f32 > cutoff { 255 } else { 0 });
+                            }
+                        }
+                        _ => {
+                            if let Some(table) = &posterize {
+                                pixels.for_each(|p| p[..3].iter_mut().for_each(|v| *v = table[*v as usize]));
+                            }
+                        }
+                    }
+                }
+                drop(data);
+                return vec![(tc, tile)];
+            }
             // A one-tile surface, so `adjusted` reads and writes this tile only.
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
-            let tr = tc.rect().intersect(&r);
+
             let out = adjusted(&one, tr, adj, selection, mode);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);

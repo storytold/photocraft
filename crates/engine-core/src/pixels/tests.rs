@@ -604,3 +604,24 @@ fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
     let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
     assert!(err.to_string().contains("tiles"), "{err}");
 }
+
+#[test]
+fn byte_adjustments_match_general_path_across_channel_and_alpha_values() {
+    let r = Rect::new(-3, 5, 253, 7);
+    let mut bytes = Vec::new();
+    for alpha in [false, true] {
+        for v in 0..=255u8 {
+            bytes.extend([v, !v, v.rotate_left(3), if alpha { v } else { 255 }]);
+        }
+    }
+    let source = Surface::from_interleaved(PixelFormat::RGBA8, r, &bytes);
+    let soft = Surface::with_default(PixelFormat::GRAY8, &[0.4]);
+    for adj in [Adjustment::Invert, Adjustment::Posterize { levels: 7 }, Adjustment::Threshold { level: 0.5 }] {
+        for selection in [None, Some(&soft)] {
+            let expected = one_pass(&source, &adj, selection, ColorMode::Rgb);
+            let mut actual = source.clone();
+            adjust_surface(&mut actual, &adj, selection, ColorMode::Rgb).unwrap();
+            assert_eq!(actual.to_interleaved(r), expected.to_interleaved(r));
+        }
+    }
+}
