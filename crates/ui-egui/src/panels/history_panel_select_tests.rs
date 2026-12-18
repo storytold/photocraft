@@ -368,7 +368,7 @@ fn scrolling_away_survives_a_change_that_adds_no_state() {
 fn a_new_state_at_the_history_limit_still_scrolls_into_view() {
     let mut app = app();
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = app.session.active().unwrap().history.past_len();
     run_filed(&mut app, "layer.new.layer", json!({}));
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");
@@ -398,7 +398,7 @@ fn a_new_state_at_the_history_limit_deselects_the_snapshot() {
     // At the limit, selecting the snapshot again by command adds a state with the same name and
     // drops the oldest: only the newest state tells the two apart.
     let st = app.session.active_mut().unwrap();
-    st.history.max_states = st.history.past_len();
+    st.history.max_states = st.history.entries().len();
     let past = st.history.past_len();
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), past, "the oldest state was dropped");

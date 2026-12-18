@@ -274,10 +274,11 @@ impl History {
         } else {
             self.discard_later_states();
         }
+        let max_past = self.max_states.saturating_sub(1);
         let mut evicted = Vec::new();
-        while self.undo.len() > self.max_states {
+        while self.undo.len() > max_past {
             // The History Brush's source doesn't fall off (as in Photoshop): the next oldest does.
-            let pinned = self.max_states > 1 && self.undo.front().is_some_and(|s| Some(s.id) == self.brush_source);
+            let pinned = self.undo.front().is_some_and(|s| Some(s.id) == self.brush_source);
             let at = usize::from(pinned);
             let Some(state) = self.undo.remove(at) else { break };
             if let Some(tiles) = &mut self.tiles {
@@ -1154,5 +1155,7 @@ fn tile_bytes(doc: &Document, seen: &mut HashSet<usize>) -> usize {
     n
 }
 
+#[cfg(test)]
+mod history_states_limit_tests;
 #[cfg(test)]
 mod tests;

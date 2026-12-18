@@ -706,7 +706,7 @@ fn grouping_preserves_nonlinear_history_and_a_one_state_limit() {
         let future = s.active().unwrap().history.row_id(s.active().unwrap().history.past_len()).unwrap();
         assert!(s.undo());
         if !nonlinear {
-            s.active_mut().unwrap().history.max_states = 1;
+            s.active_mut().unwrap().history.max_states = 2;
         }
         let before = s.active().unwrap().doc.clone();
         s.actions_mut().list = only("Many", (0..5).map(|i| ("layer.renameLayer".into(), json!({"name":format!("Name{i}")}))).collect());
