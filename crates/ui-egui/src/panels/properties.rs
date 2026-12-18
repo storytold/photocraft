@@ -3,7 +3,8 @@
 //! An adjustment with no editable settings can show a brief note while retaining its header and actions.
 
 use craft::behavior::IconId;
-use craft::behavior::{CollectionEvent, DisplayOrder, ItemSource, SelectionChange};
+use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
+use craft::ui::contract::{CollectionEvent, ShowCollection as _};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
@@ -232,7 +233,7 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
 
 /// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor.
 fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
-    let tab_id = ui.id().with(("invert-properties-tabs", layer.id.0));
+    let tab_id = ui.scope_id().with(("invert-properties-tabs", layer.id.0));
     let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
     let strip = TabStrip::new(Label::from(tl!("Invert properties")))
         .kind(TabKind::Text)
