@@ -25,8 +25,8 @@
 use photocraft_color::blend::BlendMode;
 use photocraft_doc::Pattern;
 use photocraft_doc::{
-    Bevel, BevelStyle, BevelTechnique, Contour, Effect, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle, Layer, Shadow,
-    StrokePosition,
+    Bevel, BevelStyle, BevelTechnique, Contour, Effect, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle, Layer, LayerContent,
+    Shadow, StrokePosition,
 };
 use photocraft_geom::Rect;
 
@@ -75,20 +75,22 @@ pub fn has_effects(layer: &Layer) -> bool {
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so
 /// growing or shrinking the layer repaints it everywhere, not only where its pixels changed: a
 /// Gradient Overlay, a gradient stroke (its frame is the shape's extent, or with Align with Layer
-/// off the layer's effects frame), and patterns linked with
-/// the layer without an effects reference point (pattern strokes, glows and bevel textures tile
-/// from the frame's top-left). A linked Pattern Overlay is not one of them: it tiles from the
-/// document origin, or from the reference point a layer move records (#14960), so a grown frame
-/// does not lay its grid out again.
+/// off the layer's effects frame), and patterns linked with the layer without an effects
+/// reference point (pattern strokes, glows and bevel textures tile from the frame's top-left). A
+/// linked Pattern Overlay is one of them only on the content kinds whose anchor is the frame's
+/// top-left: #14960's measured kinds (raster and group) tile from the document origin plus the
+/// recorded move phase, and a grown frame does not lay their grid out again (review).
 pub fn spans_frame(layer: &Layer) -> bool {
     let unanchored = layer.effects.reference.is_none();
     let pattern = |p: &FxPaint| unanchored && matches!(p, FxPaint::Pattern { .. });
     has_effects(layer)
         && layer.effects.items.iter().filter(|e| e.enabled()).any(|e| match e {
             Effect::GradientOverlay { .. } => true,
-            // The measured overlay grid does not follow the frame (see above), so it needs no
-            // relayout when the frame grows.
-            Effect::PatternOverlay { .. } => false,
+            // The grid of a linked Pattern Overlay follows the frame only on the content kinds
+            // whose anchor is the frame's top-left (see above): the measured kinds tile from the
+            // document origin plus the recorded move phase and need no relayout when the frame
+            // grows; the others anchor at the frame top-left and their grid shifts with it.
+            Effect::PatternOverlay { link, .. } => *link && unanchored && !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Group(_)),
             Effect::Stroke(s) => matches!(s.paint, FxPaint::Gradient(_)) || (s.fill.link && pattern(&s.paint)),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => pattern(&g.paint),
             Effect::BevelEmboss(b) => unanchored && b.texture.as_ref().is_some_and(|t| t.link),

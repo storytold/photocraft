@@ -12,7 +12,8 @@
 //! left out for a single pixel. `B×10 K×10 B×6` is therefore ten blue, ten black, six blue.
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Layer, Pattern, StrokeFx, StrokePosition};
+use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Layer, LayerContent, Pattern, ShapeLayer, StrokeFx, StrokePosition};
+use super::spans_frame;
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Surface;
 
@@ -245,6 +246,7 @@ fn a_pattern_stroke_without_a_reference_point_still_anchors_at_the_layer_corner(
         position: StrokePosition::Outside,
         paint: FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0 },
         overprint: false,
+        fill: Default::default(),
     })];
     let mut d = Document::with_background("Pattern overlay origin", Size::new(400, 300), ColorMode::Rgb, SampleType::U8, Color::WHITE);
     d.patterns.push(pat);
@@ -257,4 +259,35 @@ fn a_pattern_stroke_without_a_reference_point_still_anchors_at_the_layer_corner(
     // A move phase is the overlay's alone: the stroke reads the same with one recorded.
     let moved = flat(&with_move_phase(d, (5.0, 3.0)));
     assert_eq!(moved.px, b.px, "a recorded move phase does not move the pattern stroke's grid");
+}
+
+/// Review (eliets2): a linked Pattern Overlay's grid follows the frame only where the overlay's
+/// anchor is the frame's top-left. #14960 measured raster and group layers, whose anchor is the
+/// document origin plus the recorded move phase and a grown frame does not move it; the other
+/// content kinds (text, shape, smart object, adjustment and fill layers without a reference point)
+/// anchor at the frame top-left, so a grown frame shifts their grid and `spans_frame` must ask
+/// for the whole-frame relayout for them.
+#[test]
+fn spans_frame_follows_the_frame_only_where_the_overlay_anchor_is_the_frame() {
+    let pat = quad_pattern();
+    let mut shape_layer = Layer::new(
+        "Shape",
+        LayerContent::Shape(ShapeLayer {
+            path: photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(20.0, 20.0), (40.0, 20.0), (40.0, 40.0), (20.0, 40.0)])]),
+            fill: None,
+            ..Default::default()
+        }),
+    );
+    shape_layer.effects.items = vec![overlay(&pat, true, (0.0, 0.0))];
+    assert!(spans_frame(&shape_layer), "a shape layer's overlay anchors at the frame top-left, so a grown frame relayouts it");
+    // A stored reference point pins the grid; an unlinked overlay tiles from the document origin.
+    shape_layer.effects.reference = Some((10.0, 10.0));
+    assert!(!spans_frame(&shape_layer), "a stored reference point pins the grid, wherever the frame grows");
+    shape_layer.effects.reference = None;
+    shape_layer.effects.items = vec![overlay(&pat, false, (0.0, 0.0))];
+    assert!(!spans_frame(&shape_layer), "an unlinked overlay tiles from the document origin");
+    // The kinds #14960 measured: the grid sits on the document origin plus the move phase.
+    let mut raster = shape(SHAPE);
+    raster.effects.items = vec![overlay(&pat, true, (0.0, 0.0))];
+    assert!(!spans_frame(&raster), "the measured grid does not follow the frame");
 }
