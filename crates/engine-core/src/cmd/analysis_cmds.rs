@@ -506,6 +506,16 @@ fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
     (gray.clamp(0.0, 1.0) * 255.0).round() as usize
 }
 
+/// A 16-bit gray sample (`range` 32768) rounded to Photoshop's integer levels, as a 0..1 fraction.
+fn quantise_gray(raw: f64, range: f64) -> f64 {
+    if range == 32768.0 { (raw.clamp(0.0, 1.0) * 32768.0).round() / 32768.0 } else { raw }
+}
+
+/// The integer scale the median of a document of this gray `range` is taken at.
+fn median_scale(range: f64) -> f64 {
+    if range == 32768.0 { 32768.0 } else { 65535.0 }
+}
+
 /// Split `mask` (w×h, true = selected) into 4-connected features and measure each against the
 /// gray image `gray` (0–1, or HDR). Returns features in scan order of their first pixel; `origin` offsets
 /// the reported bounds.
@@ -692,6 +702,7 @@ fn measure_features_impl(
         })
         .collect();
     let mut sums = vec![0.0f64; n];
+    let median_scale = median_scale(range);
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
     let exact = has_exact_median(range);
@@ -708,19 +719,22 @@ fn measure_features_impl(
             let r = Rect::new(px, py, px + 1, py + 1);
             f.bounds = if f.bounds.is_empty() { r } else { f.bounds.union(&r) };
             if let Some(gray) = gray {
-                let g = f64::from(gray[y * w + x]);
+                let raw = f64::from(gray[y * w + x]);
+                // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
+                let g = quantise_gray(raw, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
                 sums[l as usize] += g;
+                // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
                 {
-                    hist[gray_histogram_bin(g, hdr_gray)] += 1;
+                    hist[gray_histogram_bin(raw, hdr_gray)] += 1;
                 }
                 if exact {
                     float_values[l as usize].push(gray[y * w + x]);
                 } else {
-                    values[l as usize].push((g.clamp(0.0, 1.0) * 65535.0).round() as u16);
+                    values[l as usize].push((g.clamp(0.0, 1.0) * median_scale).round() as u16);
                 }
             }
             for (hist, plane) in f.histograms.iter_mut().zip(levels.unwrap_or_default()) {
@@ -735,18 +749,18 @@ fn measure_features_impl(
         f.gray_mean = sums[i] / f.area.max(1.0) * range;
         f.gray_min *= range;
         f.gray_max *= range;
-        f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i]) * range };
+        f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i], median_scale) * range };
     }
     feats
 }
 
-fn median(v: &mut [u16]) -> f64 {
+fn median(v: &mut [u16], scale: f64) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
     // An even selection reports the lower of the two middle gray values.
     let (_, middle, _) = v.select_nth_unstable((v.len() - 1) / 2);
-    f64::from(*middle) / 65535.0
+    f64::from(*middle) / scale
 }
 
 /// Whether a document of this gray `range` takes its median from the samples themselves. A float
@@ -977,7 +991,8 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool) -> Result<
     let med = if has_exact_median(range) {
         median_f32(&mut selected().collect::<Vec<f32>>())
     } else {
-        median(&mut selected().map(|g| (g.clamp(0.0, 1.0) * 65535.0).round() as u16).collect::<Vec<u16>>()) * range
+        let scale = median_scale(range);
+        median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale) * range
     };
     Ok(Some((summary(&feats, med), feats)))
 }

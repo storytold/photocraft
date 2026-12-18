@@ -44,6 +44,7 @@ use defaults::apply;
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
+pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,

@@ -85,7 +85,7 @@ fn ruler_line(r: &Ruler) -> RulerLine {
 fn ruler(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document) {
     let factor = doc.measurement.scale.factor();
     let can_straighten = app.session.is_enabled("image.analysis.straightenLayer");
-    let line = doc.measurement.ruler.as_ref().map(ruler_line);
+    let line = super::canvas::live_ruler(app).as_ref().map(ruler_line);
     // The readouts are in the Units & Rulers unit, as the canvas's rulers are (#11989); pixels without a document.
     let rulers = app
         .session
