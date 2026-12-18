@@ -110,6 +110,9 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The running gesture is the selected Hand's own overview: its press began it. The Hand keeps its overview until
+    /// its release or cancel, so a gesture that another tool or a stand-in runs never counts as one.
+    overview_gesture: bool,
     /// The active document which an inactive Eyedropper gesture deliberately left active.
     inactive_eyedropper_from: Option<u64>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
@@ -145,6 +148,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            overview_gesture: false,
             inactive_eyedropper_from: None,
             #[cfg(test)]
             frames: None,
@@ -155,11 +159,11 @@ impl Default for CanvasTools {
 }
 
 /// The running overview with the document and canvas whose gesture it is. The Hand tool's overview stays set when
-/// another tool takes over the gesture (a tool letter pressed mid-drag), so it counts only while the Hand family is
-/// the tool running the gesture.
+/// another tool takes over the gesture (a tool letter pressed mid-drag), so it counts only for a gesture the Hand's own
+/// press began, and while the Hand family is the tool running it.
 fn running_overview(app: &PhotocraftApp) -> Option<(u64, CanvasHost, craft::ui::canvas::BirdsEyeView)> {
     let (doc, host) = app.canvas_tools.gesture_on?;
-    if app.canvas_tools.gesture_pick != GesturePick::Selected || family(app.ui.tool) != Family::Hand {
+    if !app.canvas_tools.overview_gesture || family(app.ui.tool) != Family::Hand {
         return None;
     }
     Some((doc, host, app.canvas_tools.hand.birds_eye_view()?))
@@ -930,6 +934,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
+    // With no gesture running, an overview the Hand still holds is a leftover (a tool letter took over its drag): a
+    // gesture this pass begins owns the overview only if the Hand's own press replaced it.
+    let leftover_overview = if tools.gesture_on.is_none() { tools.hand.birds_eye_view() } else { None };
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
     });
@@ -956,6 +963,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     match response.gesture {
         Some(GesturePhase::Begin) => {
             tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host));
+            let overview = tools.hand.birds_eye_view();
+            tools.overview_gesture =
+                tools.gesture_pick == GesturePick::Selected && family(tool) == Family::Hand && overview.is_some() && overview != leftover_overview;
             tools.inactive_eyedropper_from = if scoped_eyedropper { app.session.active().map(|state| state.doc.id.0) } else { None };
         }
         Some(GesturePhase::Commit | GesturePhase::Cancel) if tools.gesture_on.is_none_or(|(_, owner)| owner == host) => {

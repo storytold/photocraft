@@ -226,6 +226,33 @@ fn birds_eye_h_hold_from_brush_or_hand_keeps_old_display_zoom_and_restores_after
 }
 
 #[test]
+fn a_tool_letter_pressed_in_the_overview_drag_leaves_no_overview_for_later_gestures() {
+    let mut h = harness_sized(Tool::Hand, 3000, 2000);
+    let at = screen(&mut h, 1500.0, 1000.0);
+    down(&mut h, Key::H);
+    button(&mut h, at, true, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_some(), "H then mouse enters the overview");
+    down(&mut h, Key::B);
+    up(&mut h, Key::B);
+    up(&mut h, Key::H);
+    button(&mut h, at, false, Modifiers::NONE);
+    h.run_steps(3);
+    assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none(), "the gesture ended");
+    // The Hand is selected again, and Alt+press runs the Zoom tool it lends: no overview belongs to that gesture.
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(2);
+    let alt = Modifiers::ALT;
+    h.event(Event::ModifiersChanged(alt));
+    button(&mut h, at, true, alt);
+    h.run_steps(2);
+    assert!(crate::canvas::tools::in_gesture(h.state()), "the lent Zoom gesture runs");
+    assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none(), "a stand-in's gesture reports no overview");
+    assert!(crate::canvas::tools::birds_eye_view_on(h.state(), crate::canvas::CanvasHost::main(0)).is_none());
+    button(&mut h, at, false, alt);
+}
+
+#[test]
 fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag() {
     for behind in [false, true] {
         for background in [false, true] {
