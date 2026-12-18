@@ -1790,6 +1790,8 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             let id = l.id;
             doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
             *active = Some(id);
+            // The reference drops the selection when the marker is placed, in the same step (#25873).
+            doc.selection = None;
             Ok((id, removed))
         })?;
         let mut text_layer = Value::Null;
@@ -1980,5 +1982,7 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_selection_tests;
 #[cfg(test)]
 mod tests;
