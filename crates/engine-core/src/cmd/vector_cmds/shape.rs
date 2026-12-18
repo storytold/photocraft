@@ -559,13 +559,14 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. Only the Polygon tool's press-time operation names its addition ("Polygon
-/// Tool", storytold/photocraft#13320); any other value is refused.
+/// `addHistoryName`. The Polygon (#13320) and Triangle (#16975) tools can name their
+/// press-modifier additions "Polygon Tool" and "Triangle Tool", respectively.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\"")),
+        Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\" or \"Triangle Tool\"")),
     }
 }
 
@@ -579,7 +580,7 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon and Triangle press-modifier additions take
 /// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
@@ -1062,6 +1063,93 @@ pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) 
         return merge_shape_layers(s, &ids, Some(op), label, None);
     }
     shape_edit(s, &with(p, "op", json!(op)))
+}
+
+/// Layer › Round Corners… (#9820).
+const ROUND_CORNERS: &str = "shape.roundCorners";
+
+/// Why Round Corners leaves a live shape alone.
+const LIVE_SHAPE_REFUSAL: &str = "Round Corners works on shape layers drawn as paths; a live shape keeps its own corner radius in Properties";
+
+/// Whether layer `id` is a shape layer Round Corners can edit: one drawn as a path (with the Pen, a custom shape,
+/// combined shapes, converted type), not a live shape (every live shape is refused).
+fn is_path_shape(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id).is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.live.is_none()))
+}
+
+/// Round Corners is available while a selected layer is a shape layer drawn as a path.
+pub(super) fn has_path_shape(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().iter().any(|id| is_path_shape(&d.doc, *id)) { Ok(()) } else { Err(LIVE_SHAPE_REFUSAL.into()) }
+}
+
+/// Err unless layer `id` is a shape layer drawn as a path.
+fn check_path_shape(doc: &Document, id: LayerId) -> Result<()> {
+    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    match &l.content {
+        LayerContent::Shape(sh) if sh.live.is_some() => Err(EngineError::Other(LIVE_SHAPE_REFUSAL.into())),
+        LayerContent::Shape(_) => Ok(()),
+        _ => Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name()))),
+    }
+}
+
+/// The layers Round Corners edits: `layer`, or every selected shape layer drawn as a path (other selected layers,
+/// live shapes included, are left as they are), with how many corners it rounds. Refused when one is locked or none
+/// has a corner to round, so the command never reports a change it did not make.
+fn round_corner_targets(s: &Session, p: &Value, radius: f64) -> Result<(Vec<LayerId>, usize)> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let ids: Vec<LayerId> = if p.get("layer").is_some_and(|v| !v.is_null()) {
+        let id = layer_id(s, p)?;
+        check_path_shape(&d.doc, id)?;
+        vec![id]
+    } else {
+        d.selected_layers().iter().copied().filter(|id| is_path_shape(&d.doc, *id)).collect()
+    };
+    if ids.is_empty() {
+        return Err(EngineError::Other(LIVE_SHAPE_REFUSAL.into()));
+    }
+    let mut corners = 0;
+    for id in &ids {
+        let locks = d.doc.effective_locks(*id);
+        if locks.all || locks.pixels {
+            return Err(EngineError::Other("shape layer is locked".into()));
+        }
+        if let Some(LayerContent::Shape(sh)) = d.doc.layer(*id).map(|l| &l.content) {
+            corners += vector::corners::roundable_corners(&sh.path, radius);
+        }
+    }
+    if corners == 0 {
+        return Err(EngineError::Other("the path has no corner to round: its anchors are smooth, or its segments meet in a straight line".into()));
+    }
+    Ok((ids, corners))
+}
+
+/// Layer › Round Corners… (#9820): every corner anchor of the target shape layers' paths becomes an arc of
+/// `radius` tangent to both of its segments ([`vector::corners::round_path_corners`]), in one History step. The
+/// path is rewritten, so it saves like any edited path.
+pub(super) fn round_corners(s: &mut Session, p: &Value) -> Result<Value> {
+    let radius = match p.get("radius") {
+        None | Some(Value::Null) => return Err(bad(ROUND_CORNERS, "`radius` (px) is required")),
+        Some(v) => v.as_f64().ok_or_else(|| bad(ROUND_CORNERS, "`radius` must be a number (px)"))?,
+    };
+    if !radius.is_finite() || !(1.0..=10000.0).contains(&radius) {
+        return Err(bad(ROUND_CORNERS, "`radius` must be between 1 and 10000 px"));
+    }
+    let (ids, corners) = round_corner_targets(s, p, radius)?;
+    s.edit("Round Corners", |doc, _| {
+        for id in &ids {
+            let l = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+            let LayerContent::Shape(sh) = &l.content else {
+                return Err(EngineError::Other(format!("layer {} is not a shape layer", id.0)));
+            };
+            let mut rounded = ShapeLayer { path: vector::corners::round_path_corners(&sh.path, radius), psd_raw: None, cache: None, ..sh.clone() };
+            vector::flatten::validate_shape(&rounded.path, rounded.stroke.as_ref()).map_err(|e| bad(ROUND_CORNERS, e))?;
+            refresh_shape(doc, &mut rounded);
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.content = LayerContent::Shape(rounded);
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "corners": corners }))
 }
 
 pub(super) fn selection_to_shape(s: &mut Session, p: &Value) -> Result<Value> {

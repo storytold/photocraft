@@ -166,6 +166,22 @@ fn a_click_on_an_open_endpoint_is_one_step_pick_up_path() {
 }
 
 #[test]
+fn cmd_z_after_backspace_on_a_picked_up_path_keeps_drawing() {
+    let mut app = self::app();
+    click(&mut app, TRIANGLE[0]);
+    click(&mut app, TRIANGLE[1]);
+    key(&mut app, Key::Escape);
+    click(&mut app, TRIANGLE[1]);
+    click(&mut app, [180.0, 120.0]);
+    key(&mut app, Key::Backspace);
+    assert_eq!(steps(&app).last().map(String::as_str), Some("Delete Anchor Point"));
+    cmd_z(&mut app);
+    assert_eq!(steps(&app).last().map(String::as_str), Some("New Anchor Point"), "the delete is what was taken back");
+    assert!(app.ui.pen.is_some(), "and the path is still being drawn");
+    assert_eq!(draft_len(&app), Some(3));
+}
+
+#[test]
 fn alt_click_on_the_last_smooth_anchor_is_one_step_pick_up_path() {
     let mut app = app();
     let before = steps(&app).len();

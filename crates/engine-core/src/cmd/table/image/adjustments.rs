@@ -1,3 +1,5 @@
+use photocraft_color::ColorMode;
+
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
 /// The adjustment layers and the Image › Adjustments commands, generated from one table.
@@ -97,7 +99,17 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "New Adjustment Layer"],
             shortcut: None,
             params: with_new_layer_options(params),
-            enabled: has_doc,
+            enabled: match kind {
+                "brightnessContrast" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                _ => has_doc,
+            },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 let filled;
@@ -293,3 +305,7 @@ fn lookup_defaults(p: &Value) -> Value {
     }
     p
 }
+
+#[cfg(test)]
+#[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
+mod brightness_contrast_layer_bitmap_tests;

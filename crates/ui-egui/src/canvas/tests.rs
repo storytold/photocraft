@@ -1057,6 +1057,72 @@ fn live_strokes_into_a_feathered_mask_redraw_the_feathers_halo() {
     assert_eq!(stale, 0, "{stale} pixels of the feathered stroke were never redrawn (reach {reach})");
 }
 
+/// A stroke beneath a filter layer changes pixels as far as the filter reads past its dabs: the
+/// live redraws and the commit's redraw must cover that, or the filter shows cut off at the
+/// stroke's box.
+#[test]
+fn strokes_beneath_a_filter_layer_redraw_the_filters_reach() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 320, "height": 200, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let paint = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.newFilterLayer.blur.gaussianBlur", json!({"radius": 10})).unwrap();
+    app.run("layer.select", json!({"layer": paint.0})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 16, "hardness": 1.0}})).unwrap();
+    app.ui.tool = Tool::Brush;
+    let before = app.session.documents()[0].doc.clone();
+    let rev = app.session.documents()[0].revision;
+    let bounds = before.bounds();
+    let dk = canvas_display(&app, &before, None).1;
+    // What a canvas shows: `shown` with `damage` redrawn from `doc`.
+    let redraw = |shown: &mut photocraft_compose::Buffer, doc: &photocraft_doc::Document, damage: photocraft_geom::Rect| {
+        let r = damage.intersect(&bounds);
+        if r.is_empty() {
+            return;
+        }
+        let patch = photocraft_compose::render(doc, r);
+        let (w, pw) = (bounds.width() as usize, r.width() as usize);
+        for y in 0..r.height() as usize {
+            let at = (r.y0 as usize + y) * w + r.x0 as usize;
+            shown.px[at..at + pw].copy_from_slice(&patch.px[y * pw..][..pw]);
+        }
+    };
+    let stale = |shown: &photocraft_compose::Buffer, doc: &photocraft_doc::Document| {
+        let full = photocraft_compose::render(doc, bounds);
+        // A level or two of rounding aside.
+        shown.px.iter().zip(&full.px).filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| (x - y).abs() > 2.5 / 255.0)).count()
+    };
+    let mut live = photocraft_compose::render(&before, bounds);
+    let mut seen = (rev, dk);
+    let mut live_doc = before.clone();
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, m);
+    for x in (110..=200).step_by(10).map(f64::from) {
+        tool_event(&mut app, ToolEvent::Move { x, y: 100.0, pressure: 1.0 }, m);
+        let (doc, key) = display_doc(&mut app, 0);
+        if let Some(d) = damage_since(&app, 0, seen, (rev, key), dk, (seen.0, None)) {
+            redraw(&mut live, &doc, d);
+            seen = (rev, key);
+            live_doc = doc;
+        }
+    }
+    assert_ne!(seen, (rev, dk), "the live stroke produced damage");
+    assert_eq!(stale(&live, &live_doc), 0, "the live stroke's redraws cover the blur");
+    tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 100.0 }, m);
+    let st = &app.session.documents()[0];
+    assert_eq!(st.revision, rev + 1, "the stroke was committed");
+    let (after, now, last) = (st.doc.clone(), st.revision, (st.damage_from(), st.last_damage));
+    let d = damage_since(&app, 0, seen, (now, 0), dk, last).unwrap_or(bounds);
+    redraw(&mut live, &after, d);
+    assert_eq!(stale(&live, &after), 0, "the commit's redraw covers the blur");
+    // A canvas that had shown nothing of the stroke takes all of it from the commit's damage.
+    let mut fresh = photocraft_compose::render(&before, bounds);
+    let d = damage_since(&app, 0, (rev, dk), (now, 0), dk, last).unwrap_or(bounds);
+    redraw(&mut fresh, &after, d);
+    assert_eq!(stale(&fresh, &after), 0, "the committed stroke's damage covers the blur");
+}
+
 #[test]
 fn damage_grows_by_a_feathered_masks_reach() {
     use photocraft_doc::{Effect, Layer, LayerMask};

@@ -749,6 +749,24 @@ fn combine_region_matches_combine() {
     assert!(combine_region(None, None, SelectionMode::Subtract).is_none());
 }
 
+/// #25501: a selection with more than one channel (one a `.pcraft` file can hold) is added to and
+/// subtracted from like a gray one, rather than failing `write_region`'s length check.
+#[test]
+fn combine_region_adds_to_and_subtracts_from_a_multi_channel_selection() {
+    let region = Region { bbox: Rect::new(10, 10, 20, 20), mask: vec![255; 100] };
+    for format in [PixelFormat::RGBA8, PixelFormat::CMYKA8] {
+        let mut old = Surface::new(format);
+        old.fill_rect(Rect::new(0, 0, 15, 15), &vec![1.0; format.channels()]);
+        let added = combine_region(Some(&old), Some(&region), SelectionMode::Add).expect("something stays selected");
+        assert_eq!(added.pixel(5, 5)[0], 1.0, "{format:?}: the old selection stays");
+        assert_eq!(added.pixel(18, 18)[0], 1.0, "{format:?}: the region is added");
+        assert_eq!(added.pixel(25, 25)[0], 0.0, "{format:?}");
+        let taken = combine_region(Some(&old), Some(&region), SelectionMode::Subtract).expect("something stays selected");
+        assert_eq!(taken.pixel(5, 5)[0], 1.0, "{format:?}");
+        assert_eq!(taken.pixel(12, 12)[0], 0.0, "{format:?}: the region is taken away");
+    }
+}
+
 #[test]
 fn color_matcher_bounds_tightly_clustered_leaves() {
     let colors: Vec<_> = (0..1000).map(|i| [i as f32 * 1e-10, 0.0, 0.0, 1.0]).collect();

@@ -7,6 +7,7 @@
 //! - clipping groups (clipped layers composite *atop* their base)
 //! - pass-through vs isolated groups
 //! - adjustment layers (applied to the composite below)
+//! - filter layers (a filter applied to the composite below, see [`filter_layer`])
 //! - fill layers, Dissolve
 //!
 //! This is the reference the GPU backend (milestone M5) must match within 1/255. Compositing
@@ -22,6 +23,7 @@ pub mod bounds;
 pub mod cmyk;
 pub mod effects;
 pub mod fill_layout;
+pub mod filter_layer;
 pub mod filter_mask;
 pub mod gradient_fill;
 pub mod gray_bands;
@@ -47,6 +49,7 @@ use photocraft_raster::{Rgba8Image, Surface};
 use psblend as blend;
 
 pub use advanced::advanced_active;
+pub use filter_layer::has_filter_layers;
 
 mod composite;
 mod content;

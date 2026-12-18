@@ -70,7 +70,7 @@ pub fn sharpen_type(app: &mut PhotocraftApp) {
     super::clip::show_with_ancestors(&mut scaled, id);
     let ki = k as i32;
     let at = photocraft_geom::Rect::new(area.x0 * ki, area.y0 * ki, area.x1 * ki, area.y1 * ki);
-    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, id, None, at, max_side, false, false);
+    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, id, None, at, max_side, super::preview::Flat::box_phase(false, false), false);
     pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), PreviewPixels::new(image, uv));
 }
 

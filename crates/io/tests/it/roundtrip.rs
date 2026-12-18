@@ -452,7 +452,9 @@ fn psd_raw_resources_and_global_blocks_preserved() {
     // A PSD holds no `8B64` blocks (Photoshop refuses the file): a kept PSB block is written as `8BIM`.
     let mut expected = d.metadata.clone();
     expected.psd_global_blocks[1].0 = *b"8BIM";
-    assert_eq!(back.metadata, expected);
+    // The reopened document also holds the file's merged image for its next save (#4089).
+    assert!(back.metadata.psd_merged.is_some());
+    assert_eq!(photocraft_doc::Metadata { psd_merged: None, ..back.metadata }, expected);
 }
 
 #[test]

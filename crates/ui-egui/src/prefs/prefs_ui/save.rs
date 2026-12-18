@@ -189,6 +189,7 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     "Updated {n} linked smart objects changed on disk",
                 );
             }
+            crate::notices::io_result_warnings(app, &r, tl!("Updated linked smart objects changed on disk"));
         }
         Some(Err(e)) => app.ui.status = e.to_string(),
         None => {}

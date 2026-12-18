@@ -63,6 +63,8 @@ mod gradient_method_tests;
 #[cfg(test)]
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
+mod gradient_overlay_group_tests;
+#[cfg(test)]
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
 mod inner_shadow_local_angle_tests;
@@ -78,6 +80,8 @@ mod pattern_overlay_link_toggle_tests;
 mod pattern_overlay_picker_tests;
 #[cfg(test)]
 mod picker_canvas_sample_tests;
+#[cfg(test)]
+mod preview_swatch_size_tests;
 #[cfg(test)]
 mod satin_canvas_drag_tests;
 #[cfg(test)]
@@ -949,10 +953,15 @@ fn pattern_row(id: &str, name: &str, depth: usize, inputs: &PatternPresets) -> P
     }
 }
 
-/// The Gradients panel's presets resolved with the tool colours, for the Gradient field's select.
+/// The Gradient field's select: the Gradient Overlay's factory gradient first, under the name the reference
+/// application shows for it, "Gray, White" (#16710), then the Gradients panel's presets resolved with the tool colours.
+/// The page names the stops by the first preset they equal, so a new overlay reads "Gray, White" until its gradient
+/// is edited; the Gradients panel's library does not hold that gradient, unless the user has named one "Gray, White",
+/// which then stands in for it.
 fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    app.session
+    let library: Vec<(String, GradientStops)> = app
+        .session
         .presets()
         .gradients
         .iter()
@@ -961,7 +970,12 @@ fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
             let (stops, opacity) = p.fill_stops(fg, bg);
             (stops.len() >= 2).then(|| (p.name.clone(), gradient_field::stops_of_doc(&stops, &opacity)))
         })
-        .collect()
+        .collect();
+    // The page resolves a pick by name, first match: a library gradient the user named like the factory one keeps its
+    // own entry, so picking it applies its stops, not the factory ones.
+    let factory_name = tl!("Gray, White").to_string();
+    let factory = gradient_field::stops_from_json(&defaults("gradientOverlay")).filter(|_| library.iter().all(|(name, _)| *name != factory_name));
+    factory.map(|stops| (factory_name, stops)).into_iter().chain(library).collect()
 }
 
 /// What the Styles page's presets are built from: each style group's name and its styles' names, and the library the
