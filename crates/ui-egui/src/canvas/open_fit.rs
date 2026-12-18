@@ -39,9 +39,10 @@ pub(super) fn before_pass(ctx: &Context, canvas: Id, view: &mut View, ppp: f32) 
     }
 }
 
-/// After the canvas's pass ran `ran`: a pass whose last request was the open fit notes the window and the view it gave.
+/// After the canvas's pass ran `ran`: a pass whose last request was the open fit notes the window and the view it gave,
+/// unless the user already worked in the window in that pass.
 pub(super) fn after_pass(ctx: &Context, canvas: Id, ran: &[ViewRequest], view: &View, ppp: f32) {
-    if ran.last() == Some(&ViewRequest::Open) {
+    if ran.last() == Some(&ViewRequest::Open) && !ctx.input(used) {
         let fitted = Fitted { window: window(ctx), ppp, zoom: view.zoom, center: view.center, rotation: view.rotation };
         ctx.data_mut(|d| d.insert_temp(key(canvas), fitted));
     }
