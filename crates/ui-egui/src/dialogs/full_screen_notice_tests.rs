@@ -261,6 +261,24 @@ fn waited_menu_command_replies_once_after_the_separate_dialog_answer() {
 
     let (requests, rx) = std::sync::mpsc::channel();
     let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
+    let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"view.screenMode.fullScreen","wait":true}));
+    requests.send(request).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().drain_control(&ctx);
+    assert!(reply.try_recv().is_err(), "the waited request stays pending while the notice is open");
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().framework.dialogs.is_empty(), "Escape closes the notice");
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard, "Escape does not confirm Full Screen");
+    let cancelled = reply.try_recv().expect("Escape resolves the waited request");
+    assert_eq!(cancelled["ok"], false);
+    assert_eq!(cancelled["errorCode"], "cancelled");
+    h.run_steps(4);
+    assert!(reply.try_recv().is_err(), "the Escape answer is sent exactly once");
+
+    let (requests, rx) = std::sync::mpsc::channel();
+    let mut h = app_harness(app(ScreenMode::Standard, false).with_control(rx));
     let (request, reply) = crate::ControlRequest::new("engine.execute", json!({"command":"view.screenMode.fullScreen","wait":false}));
     requests.send(request).unwrap();
     let ctx = h.ctx.clone();
