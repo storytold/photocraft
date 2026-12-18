@@ -7,18 +7,22 @@ use std::sync::Arc;
 impl Surface {
     /// Map complete stored RGBA8 tiles. The caller must ensure that mapping the
     /// default pixel leaves it unchanged, so unstored tiles need no work.
-    pub fn map_stored_rgba8(&mut self, map: impl Fn(&mut [[u8; 4]]) + Sync) -> Result<(), String> {
+    pub fn map_stored_rgba8<M: FnMut(&mut [[u8; 4]])>(&mut self, mapper: impl Fn(&[[u8; 4]]) -> M + Sync) -> Result<(), String> {
         if self.format != PixelFormat::RGBA8 {
             return Err("expected an RGBA8 surface".into());
         }
         self.note_mutation();
         let visit = |tile: &mut Arc<Tile>| {
             if let Some(tile) = Arc::get_mut(tile) {
-                map(tile.bytes_mut().as_chunks_mut::<4>().0);
+                let mut bytes = tile.bytes_mut();
+                let pixels = bytes.as_chunks_mut::<4>().0;
+                mapper(pixels)(pixels);
+                drop(bytes);
                 tile.scratch_health()
             } else {
                 let data = {
                     let src = tile.try_bytes()?;
+                    let mut map = mapper(src.as_chunks::<4>().0);
                     let mut dst = scratch::take_cap(src.len());
                     let (blocks, tail) = src.as_chunks::<256>();
                     for block in blocks {
@@ -60,8 +64,8 @@ mod tests {
         let mut shared = unique.clone();
         let rotate = |[r, g, b, a]: [u8; 4]| [b, r, g, a];
         let map = |block: &mut [[u8; 4]]| block.iter_mut().for_each(|p| *p = rotate(*p));
-        shared.map_stored_rgba8(map).unwrap();
-        unique.map_stored_rgba8(map).unwrap();
+        shared.map_stored_rgba8(|_| map).unwrap();
+        unique.map_stored_rgba8(|_| map).unwrap();
         let actual = shared.tile(coord).unwrap().bytes();
         assert_eq!(&*actual, &*unique.tile(coord).unwrap().bytes());
         assert_eq!(&actual[264..], &input[264..]);

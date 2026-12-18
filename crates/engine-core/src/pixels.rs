@@ -128,7 +128,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         && s.tile_count() != 0
         && let Some(vibrance) = adjust::ByteVibrance::prepare(adj, s.tile_count() > 1)
     {
-        return s.map_stored_rgba8(|block| vibrance.map_block(block));
+        return s.map_stored_rgba8(|source| vibrance.mapper(source));
     }
     let r = s.content_bounds();
     if r.is_empty() {
