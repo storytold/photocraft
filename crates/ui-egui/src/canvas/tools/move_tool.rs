@@ -837,6 +837,15 @@ impl CanvasTool for MoveRun<'_> {
             {
                 return Cursor::System(CursorIcon::Default);
             }
+            // ⌘ held in the Move tool itself, over the canvas: the solid arrowhead, no cross (#25465). Only that case
+            // was measured; the pasteboard and the transform controls keep the cross.
+            if cx.mods.cmd
+                && app.ui.tool == Tool::Move
+                && at.is_some_and(|at| inside_document(app, [at.x, at.y]))
+                && crate::canvas::transform_controls_frame(app).is_none()
+            {
+                return Cursor::Painted(PaintedCursor::arrow(false));
+            }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
         })
     }
@@ -861,6 +870,9 @@ impl CanvasTool for MoveRun<'_> {
 #[cfg(test)]
 #[path = "move_board_stand_in_tests.rs"]
 mod move_board_stand_in_tests;
+#[cfg(test)]
+#[path = "move_ctrl_hover_cursor_tests.rs"]
+mod move_ctrl_hover_cursor_tests;
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;
