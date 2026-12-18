@@ -171,6 +171,9 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         }
     }
     write_settings(&mut fields, &state.settings);
+    let remembered = last.as_ref().is_some_and(|last| last.get("paper").is_some());
+    let follow = DriverPaperFollow { seen: PaperRows::of(&fields), keep_turned: remembered, ..DriverPaperFollow::default() };
+    app.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(DRIVER_PAPER), follow));
     let document_profile = app.session.active().map(|state| {
         let doc = &state.doc;
         if doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Lab {
@@ -200,6 +203,132 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
     }))
+}
+
+/// Where `take` keeps what it knows of the chosen printer's paper (`DriverPaperFollow`).
+const DRIVER_PAPER: &str = "print-driver-paper";
+
+/// The Paper and Orientation rows, to tell an edit of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PaperRows {
+    paper: String,
+    size: (f64, f64),
+    landscape: bool,
+}
+
+impl PaperRows {
+    fn of(fields: &DialogFields) -> Self {
+        let paper = fields.text("paper").unwrap_or_default().to_string();
+        let custom = (fields.number("paperWidth").unwrap_or(0.0), fields.number("paperHeight").unwrap_or(0.0));
+        let size = if paper == "custom" { custom } else { photocraft_engine::print_cmds::paper_size(&paper).unwrap_or(custom) };
+        Self { paper, size, landscape: fields.text("orientation") == Some("landscape") }
+    }
+}
+
+type DriverPaperAnswer = std::sync::mpsc::Receiver<Option<photocraft_engine::print_cmds::DriverPaper>>;
+
+/// How the open dialog follows the chosen printer's own paper.
+#[derive(Clone, Default)]
+struct DriverPaperFollow {
+    /// The printer whose paper was asked for last, and the driver settings (`printerSettings`) it was asked with.
+    printer: Option<String>,
+    settings: Option<String>,
+    pending: Option<std::sync::Arc<std::sync::Mutex<DriverPaperAnswer>>>,
+    /// The rows as the last pass left them.
+    seen: PaperRows,
+    /// The rows were edited since the dialog opened or the printer was chosen: the driver's answer is not taken.
+    edited: bool,
+    /// The rows hold an orientation somebody chose, which stays when the driver has that paper the other way round.
+    keep_turned: bool,
+}
+
+/// Preselects the paper and orientation the chosen printer's driver is set to, when the dialog opens, when another
+/// printer is chosen and when Properties… returns new settings (#23929), since `file.print` refuses a layout on
+/// another paper. An edit of the rows wins over an answer that comes later, and a layout that already prints on the
+/// driver's paper stays as it is. Where there is no driver to ask (CUPS) nothing changes.
+fn follow_driver_paper(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let slot = egui::Id::unique(DRIVER_PAPER);
+    let Some(mut follow) = ctx.data(|d| d.get_temp::<DriverPaperFollow>(slot)) else { return };
+    let Some(dialog) = app.framework.dialogs.get::<HostedPrint>() else { return };
+    let rows = PaperRows::of(dialog.fields());
+    let edited = rows != follow.seen;
+    let chosen = match &dialog.state().settings.destination {
+        Destination::Printer(name) if dialog.state().ready() => Some(name.clone()),
+        _ => None,
+    };
+    let settings = dialog.fields().text("printerSettings").map(str::to_owned);
+    let another = chosen != follow.printer;
+    if chosen.is_some() && (another || settings != follow.settings) {
+        if another {
+            // Edits before the first printer is known count; a printer chosen later starts over.
+            let first = follow.printer.is_none();
+            follow.edited = edited || (first && follow.edited);
+            follow.keep_turned |= !first;
+        } else {
+            // Properties… opened on the layout's orientation, so what it returns was chosen there, after any edit.
+            follow.edited = false;
+            follow.keep_turned = false;
+        }
+        let asked = chosen.as_deref().and_then(|name| photocraft_engine::print_cmds::ask_driver_paper(&app.session, name, settings.as_deref()));
+        follow.pending = asked.map(|answer| std::sync::Arc::new(std::sync::Mutex::new(answer)));
+        follow.printer = chosen;
+        follow.settings = settings;
+    } else {
+        follow.edited |= edited;
+    }
+    let answer = follow.pending.as_ref().map(|pending| pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).try_recv());
+    match answer {
+        Some(Err(std::sync::mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        Some(answer) => {
+            follow.pending = None;
+            if let (Ok(Some(paper)), false) = (answer, follow.edited)
+                && !(follow.keep_turned && paper.prints(rows.size))
+                && let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>()
+            {
+                let fields = dialog.fields_mut();
+                set_paper(fields, paper.size);
+                fields.set("orientation", FieldValue::Text(if paper.landscape { "landscape" } else { "portrait" }.into()));
+                // This pass has drawn the dialog already, and nothing else may wake an idle window.
+                ctx.request_repaint();
+            }
+        }
+        None => {}
+    }
+    if let Some(dialog) = app.framework.dialogs.get::<HostedPrint>() {
+        follow.seen = PaperRows::of(dialog.fields());
+    }
+    ctx.data_mut(|d| d.insert_temp(slot, follow));
+}
+
+/// Shows the driver's dialog for `job` on the settings chosen before, their paper included, else on the printer's own,
+/// turned to the layout's orientation. `craft_print::driver_settings_dialog` leaves the paper out of the settings it
+/// opens on, so a second visit would start on the printer's default paper and OK would choose that (#23929). `seed`
+/// gives the settings to open on and `dialog` shows them (`None` is Cancel). Returns whether the job has new settings.
+pub(super) fn driver_dialog(
+    job: &mut craft_print::Job,
+    landscape: bool,
+    seed: impl FnOnce(&str, Option<&craft_print::rgb::DevMode>) -> craft_print::rgb::Result<craft_print::rgb::DevMode>,
+    dialog: impl FnOnce(&str, &craft_print::rgb::DevMode) -> craft_print::rgb::Result<Option<craft_print::rgb::DevMode>>,
+) -> Result<bool, craft_print::Error> {
+    let failed = |e: craft_print::rgb::PrintError| craft_print::Error::Spool(e.to_string());
+    let Some(printer) = job.printer.clone() else {
+        return Err(craft_print::Error::Spool(tl!("There is no default printer. Choose a printer.").to_string()));
+    };
+    let seed = seed(&printer, job.driver_settings.as_ref().map(|s| s.dev_mode())).map_err(failed)?;
+    let seed = photocraft_engine::print_cmds::turned_settings(&seed, landscape).unwrap_or(seed);
+    // Some drivers answer Cancel with OK and the settings they were given.
+    let Some(chosen) = dialog(&printer, &seed).map_err(failed)?.filter(|chosen| *chosen != seed) else { return Ok(false) };
+    job.driver_settings = Some(craft_print::DriverSettings::new(printer, chosen));
+    Ok(true)
+}
+
+/// The settings Properties… opens on: the ones chosen before while the driver still takes them (a driver update can end
+/// that), else the user's own for the printer.
+fn driver_dialog_seed(printer: &str, earlier: Option<&craft_print::rgb::DevMode>) -> craft_print::rgb::Result<craft_print::rgb::DevMode> {
+    match earlier.filter(|earlier| craft_print::rgb::page(printer, Some(earlier)).is_ok()) {
+        Some(earlier) => Ok(earlier.clone()),
+        None => craft_print::rgb::user_settings(printer),
+    }
 }
 
 /// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
@@ -682,6 +811,8 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.fields_mut().set("printer", FieldValue::Text(name));
         }
     }
+    follow_driver_paper(app, ctx);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let bleed = dialog.take_action().as_deref() == Some(BLEED_ACTION);
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
@@ -694,7 +825,12 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if properties {
         let parent = WindowHost::of(ctx).main_window_handle();
-        driver_properties(app, parent, |job, parent| craft_print::driver_settings_dialog(job, Some(parent.get())));
+        let landscape = fields.text("orientation") == Some("landscape");
+        driver_properties(app, parent, |job, parent| {
+            driver_dialog(job, landscape, driver_dialog_seed, |printer, seed| craft_print::rgb::settings_dialog(printer, Some(seed), Some(parent.get())))
+        });
+        // The next pass takes the paper of the settings chosen.
+        ctx.request_repaint();
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;
