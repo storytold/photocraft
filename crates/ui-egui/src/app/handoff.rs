@@ -766,7 +766,7 @@ impl AppSidecars {
             disk_stamps,
             workspaces: WorkspaceSidecar { stored: app.workspaces.set.clone(), builtin: app.workspaces.set.builtin.clone() },
             tiff: TiffRemembered::capture(app.tiff_remembered),
-            nudge_serial: app.nudge_bundle.handoff_serial()?,
+            nudge_serial: app.nudge_bundle.handoff_serial(app.ctx().input(|input| input.time), crate::nudge_bundle::pause(app))?,
             data_set_preview_remembered: app.data_set_preview.export_handoff()?,
         };
         let bytes = serde_json::to_vec(&sidecars).map_err(|error| error.to_string())?;

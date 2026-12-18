@@ -64,8 +64,9 @@ impl NudgeBundle {
     /// An active bundle refers to this process's clock. After reset, carry only
     /// the serial so that the new editor cannot reuse an earlier coalescing key.
     #[cfg(windows)]
-    pub(crate) fn handoff_serial(&self) -> Result<u64, String> {
-        if self.last.is_some() {
+    pub(crate) fn handoff_serial(&self, now: f64, pause: Option<f64>) -> Result<u64, String> {
+        if self.last.as_ref().is_some_and(|last| !now.is_finite() || !last.at.is_finite() || now < last.at || pause.is_some_and(|pause| now - last.at <= pause))
+        {
             return Err("A previous nudge run is unsupported by this handoff version".into());
         }
         if self.started == u64::MAX {
@@ -192,5 +193,26 @@ mod tests {
         b.record(run, "layers", seen(2));
         b.reset();
         assert_ne!(b.join("layers", seen(2), 1.0), run);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn handoff_carries_expired_serial_without_reusing_a_live_run() {
+        let mut b = NudgeBundle::default();
+        at(&mut b, 10.0);
+        let run = b.join("layers", seen(1), 1.0);
+        b.record(run, "layers", seen(2));
+        assert!(b.handoff_serial(11.0, Some(1.0)).is_err());
+        assert!(b.handoff_serial(9.0, Some(1.0)).is_err());
+        assert!(b.handoff_serial(f64::NAN, Some(1.0)).is_err());
+        let mut invalid_last = NudgeBundle::default();
+        at(&mut invalid_last, f64::NAN);
+        let invalid_run = invalid_last.join("layers", seen(1), 1.0);
+        invalid_last.record(invalid_run, "layers", seen(2));
+        assert!(invalid_last.handoff_serial(10.0, Some(1.0)).is_err());
+        let serial = b.handoff_serial(11.1, Some(1.0)).unwrap();
+        let mut restored = NudgeBundle::from_handoff_serial(serial);
+        assert_ne!(restored.join("layers", seen(2), 1.0), run);
+        assert!(b.join("layers", seen(2), 1.0) == run, "capture leaves the source run intact");
     }
 }
