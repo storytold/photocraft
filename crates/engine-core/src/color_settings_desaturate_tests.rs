@@ -101,6 +101,27 @@ fn older_settings_load_off_at_20_and_a_stored_value_past_100_is_reported() {
     assert!(validate_settings(&wrong).is_err());
 }
 
+/// A settings file holding a percent past 100 (hand-edited) loads as 20 and is reported, as an
+/// out-of-range gamma or dot gain is: otherwise `validate_settings` refused every later edit.
+#[test]
+fn a_saved_percent_past_100_loads_as_20_and_is_reported() {
+    use crate::prefs::SavedPrefsExt as _;
+    let mut s = crate::session();
+    let mut file: Value = serde_json::from_str(&s.prefs_to_json()).unwrap();
+    file["colorSettings"]["desaturateMonitorColors"] = json!(150);
+    file["colorSettings"]["desaturateMonitorColorsOn"] = json!(true);
+    let invalid = s.load_prefs_json(&file.to_string()).unwrap();
+    assert!(
+        invalid.iter().any(|i| i.keys == ["colorSettings", "desaturateMonitorColors"] && i.value == json!(150)),
+        "the value is reported: {:?}",
+        invalid.iter().map(|i| &i.keys).collect::<Vec<_>>()
+    );
+    assert_eq!(settings(&s), (20, true), "the percent loads as 20; the box keeps its saved state");
+    s.execute(CMD, json!({"bpc": false})).unwrap();
+    s.execute(CMD, json!({"desaturateMonitorColorsOn": false})).unwrap();
+    assert_eq!(settings(&s), (20, false));
+}
+
 #[test]
 fn a_named_setup_turns_it_off_at_20() {
     let mut s = crate::session();
