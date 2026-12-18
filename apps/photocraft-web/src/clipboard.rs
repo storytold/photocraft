@@ -90,6 +90,9 @@ impl WebClipboard {
         let keys = &mut self.0.borrow_mut().keys;
         if down {
             keys.insert(code.to_owned());
+        } else if matches!(code, "MetaLeft" | "MetaRight") {
+            // Browsers on macOS can omit keyup while Command is held.
+            keys.clear();
         } else {
             keys.remove(code);
         }
@@ -292,8 +295,8 @@ impl Held {
     /// While `reading`, takes this frame's `events`, for up to [`HOLD_SECONDS`] from `now`; once
     /// the read is done (or that time is up), puts every held event back in front of them, in the
     /// order they came. With `press`, a ⌘V press for a paste from a menu goes first
-    /// ([`WebClipboard::take_press`]).
-    pub fn hold_or_release(&mut self, reading: bool, press: bool, now: f64, events: &mut Vec<egui::Event>) {
+    /// ([`WebClipboard::take_press`]). Returns whether the events are still held this frame.
+    pub fn hold_or_release(&mut self, reading: bool, press: bool, now: f64, events: &mut Vec<egui::Event>) -> bool {
         if press {
             let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
             self.events.splice(0..0, [key(true), key(false)]);
@@ -302,7 +305,7 @@ impl Held {
         if reading && !self.gave_up {
             if now - *self.since.get_or_insert(now) < HOLD_SECONDS {
                 self.events.append(events);
-                return;
+                return true;
             }
             self.gave_up = true;
         }
@@ -312,6 +315,7 @@ impl Held {
             all.append(events);
             *events = all;
         }
+        false
     }
 }
 

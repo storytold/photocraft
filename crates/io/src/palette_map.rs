@@ -5,10 +5,11 @@
 //! Data (768 bytes: 256 reds, 256 greens, 256 blues), its length in resource 1046 and the
 //! transparent entry in resource 1047; for Bitmap one plane of 1 bit per pixel, 1 = black.
 
+use craft_psd::resources::{ImageResource, ResolutionInfo, ids};
+use craft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, PsdFile};
 use photocraft_color::ColorMode;
+use photocraft_color::PixelFormat;
 use photocraft_doc::{ColorTable, Document};
-use photocraft_psd::resources::{ImageResource, ResolutionInfo, ids};
-use photocraft_psd::{ColorMode as PsdMode, Compression, Header, ImageData, PsdFile};
 
 /// Indexed Color Table Count: the number of colours in the table (u16).
 pub(crate) const COLOR_TABLE_COUNT: u16 = 1046;
@@ -19,22 +20,31 @@ const CHANNEL_RESOURCES: [u16; 4] = [1006, 1045, 1053, crate::channel_map::DISPL
 
 /// The PSD for an Indexed Color document with a colour table of at most 256 entries, one of them
 /// opaque, or a Bitmap document; None for any other document (it is written like the others). A
-/// document with alpha channels or a Quick Mask is written like the others too: the importer does
-/// not read the extra channels of these modes back, so they would be lost.
+/// document with alpha channels, or a Bitmap document with a Quick Mask, is written like the
+/// others too: the importer does not read those extra channels of these modes back, so they
+/// would be lost. An Indexed document's Quick Mask is written as Photoshop writes it: an 8-bit
+/// extra channel after the index plane, named in the channel resources and marked by 1022.
 /// A file past `size_limit` bytes is written as PSB (see `psd_export::fit_psd_size`); `None` keeps
 /// the version whatever the size.
-pub(crate) fn document_to_psd(doc: &Document, force_psb: bool, size_limit: Option<u64>) -> Option<(PsdFile, Vec<String>)> {
-    if !doc.channels.is_empty() || doc.quick_mask.is_some() {
-        return None;
+pub(crate) fn document_to_psd(
+    doc: &Document,
+    force_psb: bool,
+    size_limit: Option<u64>,
+    patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+) -> Result<Option<(PsdFile, Vec<String>)>, crate::IoError> {
+    if !doc.channels.is_empty() || (doc.quick_mask.is_some() && doc.mode != ColorMode::Indexed) {
+        return Ok(None);
     }
     let table = doc.color_table.as_ref().filter(|t| t.colors.len() <= 256 && (0..t.colors.len()).any(|i| Some(i) != t.transparent.map(usize::from)));
-    let (mode, plane, color_mode_data) = match doc.mode {
+    let (mode, mut plane, color_mode_data) = match doc.mode {
         ColorMode::Indexed => {
-            let table = table?;
+            let Some(table) = table else {
+                return Ok(None);
+            };
             (PsdMode::Indexed, indices(doc, table), palette(table))
         }
         ColorMode::Bitmap => (PsdMode::Bitmap, bits(doc), Vec::new()),
-        _ => return None,
+        _ => return Ok(None),
     };
     let mut warnings = Vec::new();
     if !flattens_losslessly(doc) {
@@ -42,7 +52,13 @@ pub(crate) fn document_to_psd(doc: &Document, force_psb: bool, size_limit: Optio
     }
     let version = crate::psd_export::psd_version(doc, force_psb);
     let depth = if mode == PsdMode::Bitmap { 1 } else { 8 };
-    let header = Header::new(version, doc.size.width, doc.size.height, 1, depth, mode);
+    let quick_mask = doc.quick_mask.as_ref().filter(|_| mode == PsdMode::Indexed);
+    if let Some(q) = quick_mask {
+        let surface = if q.surface.format() == PixelFormat::GRAY8 { q.surface.clone() } else { q.surface.convert(PixelFormat::GRAY8) };
+        plane.extend(surface.to_interleaved(doc.bounds()));
+    }
+    let channels = 1 + u16::from(quick_mask.is_some());
+    let header = Header::new(version, doc.size.width, doc.size.height, channels, depth, mode);
     let image_data = ImageData::encode(Compression::Rle, &plane, &header)
         .or_else(|_| ImageData::encode(Compression::Raw, &plane, &header))
         .unwrap_or(ImageData::new(Compression::Raw, plane));
@@ -63,10 +79,21 @@ pub(crate) fn document_to_psd(doc: &Document, force_psb: bool, size_limit: Optio
             resources.push(ImageResource::new(ids::ICC_PROFILE, icc.to_vec()));
         }
     }
+    if let Some(q) = quick_mask {
+        let name = [q.name.as_str()];
+        resources.push(ImageResource::new(1006, craft_psd::channel_resources::pascal_names(name)));
+        resources.push(ImageResource::new(1045, craft_psd::unicode_names::write(name)));
+        resources.push(ImageResource::new(crate::channel_map::DISPLAY_INFO, crate::channel_map::display_info(&[q], false)));
+        resources.push(ImageResource::new(crate::channel_map::ALPHA_IDENTIFIERS, crate::channel_map::alpha_identifiers(false, 1)));
+        // The Quick Mask is extra channel 1, after the index plane; not inverted.
+        resources.push(ImageResource::new(crate::channel_map::QUICK_MASK_INFO, vec![0, 1, 0]));
+    }
     // An imported transparency index that no longer applies is not copied either.
-    let keep = |id: u16, _: &[u8]| !CHANNEL_RESOURCES.contains(&id) && id != TRANSPARENCY_INDEX && id != COLOR_TABLE_COUNT;
-    let file = crate::multichannel_map::layerless_file(doc, header, image_data, color_mode_data, resources, keep, size_limit, &mut warnings);
-    Some((file, warnings))
+    let keep = |id: u16, _: &[u8]| {
+        !CHANNEL_RESOURCES.contains(&id) && id != crate::channel_map::QUICK_MASK_INFO && id != TRANSPARENCY_INDEX && id != COLOR_TABLE_COUNT
+    };
+    let file = crate::multichannel_map::layerless_file(doc, header, image_data, color_mode_data, resources, keep, size_limit, &mut warnings, patterns)?;
+    Ok(Some((file, warnings)))
 }
 
 /// Whether the merged image holds everything the layers do: no layer, or a single visible pixel
@@ -148,6 +175,10 @@ fn bits(doc: &Document) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[path = "indexed_quick_mask_psd_tests.rs"]
+mod indexed_quick_mask_psd_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use photocraft_color::{Color, SampleType};
@@ -162,7 +193,7 @@ mod tests {
     }
 
     fn round_trip(doc: &Document) -> (PsdFile, Document) {
-        let (file, _) = document_to_psd(doc, false, None).unwrap();
+        let (file, _) = document_to_psd(doc, false, None, None).unwrap().unwrap();
         let bytes = file.to_bytes().unwrap();
         let file = PsdFile::from_bytes(&bytes).unwrap();
         let back = crate::import("test.psd", &bytes).unwrap().document;
@@ -214,17 +245,17 @@ mod tests {
         assert_eq!(back.color_table, doc.color_table);
         for count in [0, 257] {
             doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0]; count], transparent: None });
-            assert!(document_to_psd(&doc, false, None).is_none(), "{count}");
+            assert!(document_to_psd(&doc, false, None, None).unwrap().is_none(), "{count}");
         }
         doc.color_table = None;
-        assert!(document_to_psd(&doc, false, None).is_none());
+        assert!(document_to_psd(&doc, false, None, None).unwrap().is_none());
     }
 
     #[test]
     fn indexed_import_bounds_malformed_count_and_transparency_resources() {
         let mut doc = document(1, 1, SampleType::U8, ColorMode::Indexed, &[0.0, 0.0, 0.0, 1.0]);
         doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
-        let (original, _) = document_to_psd(&doc, false, None).unwrap();
+        let (original, _) = document_to_psd(&doc, false, None, None).unwrap().unwrap();
         for (count, expected) in [(vec![0, 0], 1), (vec![1, 1], 256), (vec![255, 255], 256), (vec![0], 256)] {
             let mut file = original.clone();
             file.resources.retain(|r| r.id != COLOR_TABLE_COUNT);

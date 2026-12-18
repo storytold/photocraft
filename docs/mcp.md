@@ -1,5 +1,31 @@
 # MCP conventions
 
+## Set up
+
+Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
+
+1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
+   ([details below](#install-and-register)), or use the one a release ships
+   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A
+   `cargo build --release -p photocraft-cli` leaves the binary in `target/release`, not on `PATH`.
+2. Register it with your agent tool as a stdio MCP server, with absolute folders (replace
+   `/work/project` with an existing folder). You don't run this command in a terminal: the agent
+   tool starts it and talks to it over stdin and stdout. If `photocraft-cli` is not on the
+   tool's `PATH`, put the binary's absolute path in `command`.
+
+```json
+{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--headless","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
+```
+
+3. Restart the agent tool so it starts the server.
+
+With `--headless`, as above, the agent can open files only below the read root and save only
+below the write root; leaving a root out denies that direction of file access. See [Start a session](#start-a-session) for more
+read roots and what a write root allows. `--headless` runs an in-process engine session without
+a window; without it, a build with the suite's experimental `AI-MCP` flag may reach the open
+PhotoCraft window instead. To drive a running PhotoCraft from scripts or tests, start it with
+`photocraft --control <port>` and use `photocraft-cli mcp --bridge` (below).
+
 ## Install and register
 
 From the repository root, with the [source-build prerequisites](development.md#prerequisites)
@@ -21,17 +47,9 @@ Cargo's `install.root`, use that installation root's `bin` directory instead. Ad
 to the `PATH` inherited by the MCP client, not just an interactive shell, and restart
 the client after changing its environment.
 
-Register the installed command explicitly (replace `/work/project` with an existing folder):
-
-```sh
-claude mcp add photocraft -- photocraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project
-```
-
-Other MCP clients can use this bare-name configuration:
-
-```json
-{"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
-```
+Register the installed command with the configuration in [Set up](#set-up); agent tools with
+a command line for adding servers take the same command and arguments for the server they start:
+`photocraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project`.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/photocraft-cli`; those users
 can skip the source install. Other release locations are listed in the
@@ -50,12 +68,48 @@ not put the CLI on `PATH`.
 PhotoCraft follows the same conventions as FilmCraft #28. Start a headless session:
 
 ```sh
-photocraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project
+photocraft-cli mcp --headless \
+  --automation-read-root /work/project \
+  --automation-read-root /library/reference \
+  --automation-write-root /work/project
 ```
 
-Paths are relative to the corresponding root, or absolute paths beneath it; without a root that
-filesystem authority is absent. Bridge mode uses `--bridge` and `--control-token-file` as
-described in [development.md](development.md). UI tools require a running desktop app.
+Repeat `--automation-read-root` to grant ordered read directories in headless `mcp`, `serve`,
+or desktop `photocraft --control`. Both `--flag <dir>` and `--flag=<dir>` work and can be mixed;
+duplicate read roots are allowed. Relative file requests search the roots in launch order.
+Headless reads select the first existing regular file; only a missing file tries the next root.
+Directory, permission, path-escape and decoding errors stop headless requests instead of falling back.
+Desktop `app.open`, including bridged `doc_open`, also supports native directory `.pcraft`
+documents through the selected read capability. An earlier root's ZIP file wins over a later
+root's directory; loading errors in a selected directory are terminal. Directory opens have
+no implicit save target, even through the write root's capability, and need explicit layered
+Save As beneath the write root.
+All configured roots must be valid existing directories; an empty, missing or invalid root
+fails startup rather than being dropped.
+
+There is still only one `--automation-write-root`. Repeating it is a usage error (exit 2),
+even with an identical value or mixed flag syntax. Writes are relative to that root, with no
+fallback to any read root. Read and write authority are independent; a write root does not grant
+reads, and omitting either kind of root denies that direction of filesystem access.
+Absolute request paths must be beneath a corresponding granted root and are opened through
+its directory capability, without ambient filesystem resolution of the requested path.
+
+A document opened through a read root that does not share the write root's held directory
+capability has no implicit save target. The same configured root shares that capability;
+canonical filesystem identity is not inferred. Use an explicit `doc_save {path:"copy.pcraft"}`
+(or another supported layered format) beneath the write root to establish one. Aliases and nested roots conservatively also
+require explicit Save As; a flat export does not establish a save target. Existing restrictions
+on pathless saves still apply. These grants do not enable ambient asset reads or headless
+directory-bundle access; desktop directory `.pcraft` reads remain scoped to the granted capabilities.
+
+Bridge mode uses `--bridge` and `--control-token-file` as described in
+[development.md](development.md). Configure all roots on the desktop process; passing root flags
+to `photocraft-cli mcp --bridge` is a usage error because the bridge cannot grant them.
+UI tools require a running desktop app. The desktop environment variable
+`PHOTOCRAFT_AUTOMATION_READ_ROOT` supplies one fallback directory only when no explicit read-root
+flags are present; explicit flags replace it, preserving CLI order. Similarly, one explicit
+write-root flag overrides `PHOTOCRAFT_AUTOMATION_WRITE_ROOT`. These variables do not grant
+headless CLI file access.
 
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
@@ -72,17 +126,20 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` launch options (all but `--help`/`-h`) take one non-empty value each and cannot
-be repeated. Missing values, stray positional arguments and options for the wrong mode are
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+value. Value options take one non-empty value each; `--automation-read-root` may repeat to
+add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
 
 ## Tools and resources
 
-- `command_list`: discover engine ids, parameter docs and current enabled state; accepts
-  `filter` and `enabled_only`. Returns a bare JSON array of
-  `{id, label, menu, shortcut, params, enabled, disabledReason, needsDocument}` objects (see
+- `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
+  request `{"id": "layer.new.layer"}` for one full row with its parameter docs and disabled
+  reason. Every mode returns a bare JSON array. An exact id with no match returns `[]`.
+  The default still returns `{id, label, menu, shortcut, params, enabled, disabledReason,
+  needsDocument}` rows. `filter` and `enabled_only` work with either row format (see
   [Command list replies](control-protocol.md#command-list-replies)).
 - `command_run`: `id`, optional `params` and `wait`. Command parameters remain engine-defined.
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first
@@ -95,8 +152,8 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
 - `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
-Existing document/session/job/UI tools remain listed, including the documented
-`doc_render_preview` spelling. There are no hidden legacy aliases. Every tool has a title
+`render_preview` is the only preview tool listed. Existing clients can still call the
+`doc_render_preview` alias. Every listed tool has a title
 and all four annotation hints. Reads (`command_list`, `doc_inspect`, `session_list`, the
 previews, `ui_inspect`, `ui_screenshot`, `jobs_list`) are read-only and idempotent. `doc_new`,
 `doc_open`, `doc_place`, `doc_select` and the scoped exports (`doc_export_layers`,
@@ -144,9 +201,15 @@ result when the job ends. Meanwhile the server serves other calls (`doc_inspect`
 `notifications/progress` with the job's progress (0–1, `total` 1; for a batch, finished steps
 plus the current step's fraction, `total` the step count) and the job's `message`, increasing
 strictly and at most ten per second. `notifications/cancelled`, or the client dropping the
-request, cancels the job: the document stays unchanged and a cancelled batch runs no further
-step. A job that already finished before the cancellation arrived stays applied. Commands that
+request, cancels the job: the document stays unchanged (except for a filter's rasterize step,
+below) and a cancelled batch runs no further step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
+
+A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
+`"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
+the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
+it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+`edit.undo` takes back.
 
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls

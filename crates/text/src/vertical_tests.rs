@@ -267,7 +267,7 @@ fn psd_tysh_round_trips_orientation_and_writing_direction() {
     use crate::engine_data::Value as E;
     for o in [Orientation::Vertical, Orientation::Horizontal] {
         let t = TextLayer { orientation: o, ..vertical("縦書きAB", "Inter", 20.0) };
-        let bytes = crate::psd::build_tysh(&t, 72.0, None);
+        let bytes = crate::psd::build_tysh(&t, 72.0, None).unwrap();
         let back = crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap();
         assert_eq!(back.orientation, o);
         let parsed = crate::psd::parse_tysh(&bytes).unwrap();
@@ -277,9 +277,9 @@ fn psd_tysh_round_trips_orientation_and_writing_direction() {
     }
     // A file without `Ornt` but with a vertical writing direction imports as vertical.
     let t = TextLayer { orientation: Orientation::Vertical, ..vertical("ab", "Inter", 20.0) };
-    let mut parsed = crate::psd::parse_tysh(&crate::psd::build_tysh(&t, 72.0, None)).unwrap();
+    let mut parsed = crate::psd::parse_tysh(&crate::psd::build_tysh(&t, 72.0, None).unwrap()).unwrap();
     parsed.text.items.retain(|(k, _)| !k.is("Ornt"));
-    let back = crate::psd::text_layer_from_tysh(&crate::psd::write_tysh(&parsed), 72.0).unwrap();
+    let back = crate::psd::text_layer_from_tysh(&crate::psd::write_tysh(&parsed).unwrap(), 72.0).unwrap();
     assert_eq!(back.orientation, Orientation::Vertical);
 }
 
@@ -313,6 +313,7 @@ fn nearest_face_is_not_synthetically_emboldened() {
     }
 }
 
+/// Verifies half-em punctuation squeeze adjustments between consecutive Japanese full-width quotation and punctuation marks.
 #[test]
 fn punctuation_squeeze_removes_half_em_between_marks() {
     use crate::layout::{ClusterInfo, squeeze_punctuation};
@@ -323,10 +324,10 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
     let mut x = 0.0;
     for (i, (b, c)) in text.char_indices().enumerate() {
         clusters.push(ClusterInfo { range: b..b + c.len_utf8(), x, advance: 40.0, line: 0, rtl: false });
-        glyphs.push(crate::PlacedGlyph { face: 0, id: i as u32 + 1, x, y: 0.0, style: 0, orient: GlyphOrient::Horizontal });
+        glyphs.push(crate::PlacedGlyph { face: 0, id: i as u32 + 1, x, y: 0.0, style: 0, orient: GlyphOrient::Horizontal, line_center: None });
         x += 40.0;
     }
-    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs);
+    let cut = squeeze_punctuation(text, &mut clusters, &mut glyphs, None);
     // 、「 and 」。 each lose half an em.
     assert_eq!(cut, 40.0);
     let xs: Vec<f32> = clusters.iter().map(|c| c.x).collect();
@@ -339,14 +340,34 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .enumerate()
         .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 40.0 * i as f32, advance: 40.0, line: 0, rtl: false })
         .collect();
-    assert_eq!(squeeze_punctuation(text, &mut cl, &mut []), 20.0);
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 20.0, 60.0]);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
-    assert_eq!(squeeze_punctuation("東京", &mut none, &mut []), 0.0);
+    assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None), 0.0);
     let mut bad = vec![ClusterInfo { range: 50..60, x: 0.0, advance: 1.0, line: 0, rtl: false }; 3];
-    assert_eq!(squeeze_punctuation("", &mut bad, &mut []), 0.0);
-    assert_eq!(squeeze_punctuation("", &mut [], &mut []), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut bad, &mut [], None), 0.0);
+    assert_eq!(squeeze_punctuation("", &mut [], &mut [], None), 0.0);
+}
+
+/// #5608: with fractional widths off the squeeze cuts whole pixels, so 13 px cells keep whole-pixel
+/// positions where half an em would be 6.5 px.
+#[test]
+fn punctuation_squeeze_cuts_whole_pixels_without_fractional_widths() {
+    use crate::layout::{ClusterInfo, squeeze_punctuation};
+    let text = "「「a";
+    let cells = |text: &str| -> Vec<ClusterInfo> {
+        text.char_indices()
+            .enumerate()
+            .map(|(i, (b, c))| ClusterInfo { range: b..b + c.len_utf8(), x: 13.0 * i as f32, advance: 13.0, line: 0, rtl: false })
+            .collect()
+    };
+    let (mut exact, mut whole) = (cells(text), cells(text));
+    let exact_cut = squeeze_punctuation(text, &mut exact, &mut [], None);
+    let whole_cut = squeeze_punctuation(text, &mut whole, &mut [], Some(1.0));
+    assert!(exact_cut.fract() != 0.0, "the sample needs a fractional half em: {exact_cut}");
+    assert!(whole_cut > 0.0 && whole_cut.fract() == 0.0, "whole-pixel squeeze: {whole_cut}");
+    assert!(whole.iter().all(|c| c.x.fract() == 0.0), "whole-pixel positions: {:?}", whole.iter().map(|c| c.x).collect::<Vec<_>>());
 }
 
 #[test]
