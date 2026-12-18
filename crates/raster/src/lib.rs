@@ -955,6 +955,83 @@ impl Surface {
         Some(r)
     }
 
+    /// Apply a pointwise byte operation to every stored pixel, including tile padding.
+    /// Missing tiles and the default pixel are untouched. Returns false for the wrong
+    /// pixel width. Callers mapping an unbounded surface must preserve its default.
+    pub fn map_stored_pixels<const N: usize>(&mut self, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
+        if N == 0 || self.format.bytes_per_pixel() != N {
+            return false;
+        }
+        self.note_mutation();
+        // The same full tile can back many coordinates (solid fills in particular).
+        // A pointwise map takes it to the same bytes everywhere; retain that sharing.
+        let mut first = std::collections::HashMap::new();
+        let mut aliases = Vec::new();
+        self.tiles.retain(|&coord, tile| {
+            if Arc::strong_count(tile) > 1 {
+                let canonical = *first.entry(Arc::as_ptr(tile)).or_insert(coord);
+                if canonical != coord {
+                    aliases.push((coord, canonical));
+                    return false;
+                }
+            }
+            true
+        });
+        let visit = |tile: &mut Arc<Tile>| {
+            if let Some(unique) = Arc::get_mut(tile) {
+                let mut bytes = unique.bytes_mut();
+                let (groups, tail) = bytes.as_chunks_mut::<N>().0.as_chunks_mut::<64>();
+                for group in groups {
+                    *group = group.map(&map);
+                }
+                for p in tail {
+                    *p = map(*p);
+                }
+            } else {
+                // Like Tile::clone, retain an unreadable backing so the transaction detects it.
+                let Ok(source) = tile.try_bytes() else { return };
+                let mut bytes = scratch::overwrite_buffer(source.len());
+                let (pixels, trailing_bytes) = source.as_chunks::<N>();
+                let (groups, tail) = pixels.as_chunks::<64>();
+                if bytes.len() == source.len() {
+                    let (out, extra) = bytes.as_chunks_mut::<N>();
+                    let (dst, rest) = out.as_chunks_mut::<64>();
+                    for (out, group) in dst.iter_mut().zip(groups) {
+                        *out = group.map(&map);
+                    }
+                    for (out, &src) in rest.iter_mut().zip(tail) {
+                        *out = map(src);
+                    }
+                    extra.copy_from_slice(trailing_bytes);
+                } else {
+                    bytes.clear();
+                    for group in groups {
+                        bytes.extend_from_slice(group.map(&map).as_flattened());
+                    }
+                    bytes.extend(tail.iter().copied().flat_map(&map));
+                    bytes.extend_from_slice(trailing_bytes);
+                }
+                drop(source);
+                *tile = Arc::new(Tile::from_vec(bytes));
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.tiles.len() > 1 {
+            use rayon::prelude::*;
+            self.tiles.par_iter_mut().for_each(|(_, tile)| visit(tile));
+        } else {
+            self.tiles.values_mut().for_each(visit);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.tiles.values_mut().for_each(visit);
+        for (coord, canonical) in aliases {
+            if let Some(tile) = self.tiles.get(&canonical).cloned() {
+                self.tiles.insert(coord, tile);
+            }
+        }
+        true
+    }
+
     /// Coarse bounds: union of allocated tile rects.
     pub fn tile_bounds(&self) -> Rect {
         self.tiles.keys().fold(Rect::EMPTY, |r, c| r.union(&c.rect()))

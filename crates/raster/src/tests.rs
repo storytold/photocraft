@@ -1748,3 +1748,24 @@ fn the_shared_placeholder_covers_a_tile_of_every_format() {
         }
     }
 }
+
+#[test]
+fn stored_pixel_map_preserves_shared_tiles_and_missing_space() {
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    let first = TileCoord::new(-1, 0);
+    let second = TileCoord::new(1, 0);
+    let shared = surface.solid_tile(&[0.7, 0.5, 0.2, 1.0]);
+    surface.put_tiles([(first, shared.clone()), (second, shared)]);
+    let original = surface.clone();
+    let swap = |[r, g, b, a]: [u8; 4]| [b, g, r, a];
+    assert!(!surface.map_stored_pixels(|p: [u8; 2]| p));
+    assert_eq!(surface, original);
+    assert!(surface.map_stored_pixels(swap));
+    let a = surface.tile(first).unwrap();
+    assert!(std::sync::Arc::ptr_eq(a, surface.tile(second).unwrap()));
+    assert!(!std::sync::Arc::ptr_eq(a, original.tile(first).unwrap()));
+    assert!(surface.tile(TileCoord::new(0, 0)).is_none());
+    assert_ne!(surface, original);
+    assert!(surface.map_stored_pixels(swap));
+    assert_eq!(surface, original);
+}
