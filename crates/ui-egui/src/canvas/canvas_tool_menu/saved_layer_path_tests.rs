@@ -98,3 +98,16 @@ fn the_layer_row_and_the_saved_row_are_different_anchor_targets() {
     crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
     assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
 }
+
+/// A saved path named otherwise is no different from the layer's own path by name, so renaming it and selecting its row
+/// again is the same target: the Escape stage stays.
+#[test]
+fn renaming_a_path_and_selecting_its_row_again_keeps_the_target() {
+    let mut app = app();
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::rename(PathRef::Saved(0), "Cutout"));
+    app.ui.direct_selection.escape_hidden = Some(0);
+    crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+    assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
+    assert!(!app.ui.selected_path_saved, "only a saved path called layer carries the flag");
+}

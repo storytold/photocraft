@@ -1535,6 +1535,8 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if index < l.effects.items.len() {
             l.effects.items.remove(index);
+            // The legacy block kept beside the modern style would bring the deleted effect back on export.
+            l.psd_blocks.retain(|(key, _)| key != b"lrFX");
         }
         Ok(())
     })?;

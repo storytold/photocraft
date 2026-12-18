@@ -864,6 +864,8 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
+        // The legacy block kept beside the modern style no longer describes the layer, whatever moved.
+        dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
@@ -884,7 +886,6 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             dst.effects = payload;
-            dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         }
         // The received effects sit in Photoshop's canonical kind order, whatever order the source
         // list or the drag held (drop shadow last); same-kind instances keep their relative order.
@@ -895,6 +896,7 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(i) if i < src.effects.items.len() => {
                     src.effects.items.remove(i);
                     src.effects.psd_raw = None;
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }
                 Some(_) => {}
                 None => {
