@@ -415,6 +415,26 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn placing_a_lone_join_contour_on_a_shape_uses_the_requested_operation() {
+    use photocraft_doc::vector::{Path, PathOp, Subpath};
+
+    let mut s = session(8);
+    let mut contour = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    contour.op = PathOp::Join;
+    let path = crate::vector_cmds::path_json(&Path::new(vec![contour]));
+    s.execute("shape.presets.new", json!({"name": "Joined box", "path": path})).unwrap();
+    for (op, expected) in [("combine", PathOp::Combine), ("subtract", PathOp::Subtract), ("intersect", PathOp::Intersect)] {
+        let created = s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 30, 30]})).unwrap();
+        let id = LayerId(created["layer"].as_u64().unwrap());
+        s.execute("shape.presets.place", json!({"preset": "Joined box", "rect": [20, 20, 30, 20], "addTo": id.0, "op": op})).unwrap();
+        let layer = s.active().unwrap().doc.layer(id).unwrap();
+        let LayerContent::Shape(shape) = &layer.content else { panic!("not a shape layer") };
+        assert_eq!(shape.path.subpaths.len(), 2);
+        assert_eq!(shape.path.subpaths[1].op, expected);
+    }
+}
+
+#[test]
 fn moving_a_shape_by_position_moves_the_named_row_only() {
     use crate::presets::{Group, shapes::ShapePreset};
 
@@ -521,6 +541,69 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
         s.execute("tool.presets.select", json!({"preset": preset["name"]})).unwrap();
         assert_eq!(s.tools.foreground, expected);
     }
+}
+
+#[test]
+fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
+    use crate::actions_cmds::ActionsExt;
+
+    let mut s = crate::session();
+    let preset = s.execute("tool.presets.new", json!({"name": "Recorded Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.execute("actions.record", json!({"name": "Select Brush"})).unwrap();
+    let brush_base = serde_json::to_value(photocraft_paint::BrushSettings::default()).unwrap();
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true, "brushBase": brush_base})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "tool.presets.select");
+    assert_eq!(step.params["deferBrush"], true);
+    assert!(step.params.get("brushBase").is_none(), "transient destination brush leaked into the action: {}", step.params);
+    assert!(s.journal.last().is_some_and(|(id, params)| id == "tool.presets.select" && params.get("brushBase").is_none()));
+}
+
+#[test]
+fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
+    use std::sync::Arc;
+
+    let mut s = crate::session();
+    let preset = s
+        .execute("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.4, 0.6]}}))
+        .unwrap();
+    let tile = photocraft_paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
+    let destination = photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
+            key: "removed-library-tip".into(),
+            width: 2,
+            height: 2,
+            preview: Arc::new(tile.preview(2)),
+            full: Some(Arc::new(tile)),
+        })
+        .into(),
+        ..Default::default()
+    };
+    let before = (*s.tools.brush).clone();
+    let color = s.tools.foreground;
+
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), destination.clone()));
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap();
+
+    assert_eq!(*s.tools.brush, before, "deferred preflight does not install into the outgoing tool");
+    assert_eq!(s.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+
+    s.execute("tools.setColors", json!({"foreground": [0.8, 0.1, 0.3, 1.0]})).unwrap();
+    let mut missing = destination;
+    if let photocraft_paint::TipShape::Stored(tile) = &mut *missing.tip {
+        tile.full = None;
+        tile.key = "not-in-the-preset-store".into();
+    }
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), missing));
+    let rejected = s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap_err();
+    assert!(rejected.to_string().contains("not-in-the-preset-store"));
+    assert_eq!(s.tools.foreground, [0.8, 0.1, 0.3, 1.0], "an unavailable required tip leaves the committed color unchanged");
+    assert_eq!(*s.tools.brush, before);
+    assert_ne!(s.tools.foreground, color);
+    assert!(s.staged_tool_preset_brush_base.is_none());
 }
 
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
@@ -962,4 +1045,37 @@ fn an_applied_style_preset_lands_in_canonical_order() {
     let d = s.active().unwrap();
     let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
     assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
+}
+
+/// A style preset saved with a pattern stroke that has no pattern yet (a stroke just switched to Pattern) applies
+/// with the first library pattern, as `layer.layerStyle.stroke` does, copied into the document (#16766, #24408
+/// review): the stroke paints instead of naming no pattern.
+#[test]
+fn an_applied_style_preset_gives_a_pattern_stroke_without_a_pattern_the_library_one() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    let FxPaint::Pattern { id, .. } = &st.paint else { panic!("a pattern stroke: {:?}", st.paint) };
+    assert!(!id.is_empty(), "the stroke names a pattern");
+    assert!(d.doc.patterns.iter().any(|p| &p.id == id), "the pattern goes into the document");
+}
+
+/// With no usable pattern to give it, such a preset still applies, with a stroke that paints nothing (#24408 review).
+#[test]
+fn an_applied_style_preset_with_a_pattern_stroke_applies_without_any_pattern() {
+    use photocraft_doc::{Effect, FxPaint};
+    let mut s = session(8);
+    s.patterns.items.clear();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("style.presets.new", json!({"name": "Patterned", "effects": [["stroke", {"size": 4, "fillType": "pattern"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Patterned"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let [Effect::Stroke(st)] = l.effects.items.as_slice() else { panic!("one stroke: {:?}", l.effects.items) };
+    assert!(matches!(&st.paint, FxPaint::Pattern { name, id, .. } if name.is_empty() && id.is_empty()), "the stroke keeps its paint: {:?}", st.paint);
 }

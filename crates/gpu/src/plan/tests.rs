@@ -42,6 +42,16 @@ fn grayscale_gradient_map_at_8_and_16_bits_falls_back_to_the_cpu() {
 }
 
 #[test]
+fn raw_develop_layers_fall_back_to_the_cpu() {
+    // The planner has no RAW Develop kernel (#1755): lowering it as the identity would hide the layer's look.
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 1.0;
+    let mut doc = Document::new("raw", Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("develop", LayerContent::Adjustment(Adjustment::RawDevelop { settings: Box::new(settings) })));
+    assert!(plan(&doc).unwrap_err().0.contains("RAW Develop"));
+}
+
+#[test]
 fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let lab_rules = [
         Adjustment::Invert,
@@ -255,6 +265,7 @@ fn shape_burst_stroke_defers_to_the_cpu() {
             position: StrokePosition::Outside,
             paint: FxPaint::Gradient(Gradient { style, ..Gradient::default() }),
             overprint: false,
+            fill: Default::default(),
         })
     };
     l.effects.items.push(stroke(GradientStyle::Linear));
@@ -787,4 +798,19 @@ fn planning_reads_cached_rows_instead_of_rebuilding_them() {
         let (_, _, rows) = adjustment_program(a, Transfer::Srgb, SampleType::U8, ColorMode::Rgb);
         assert!(rows.as_ref() == Some(&planted), "{}: the plan rebuilt rows the cache held", a.label());
     }
+}
+
+#[test]
+fn cmyk_viewport_uses_cpu_for_ink_blends() {
+    let mut doc = Document::new("CMYK", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::raster("base", doc.pixel_format()));
+    let mut top = Layer::raster("ink", doc.pixel_format());
+    top.blend = BlendMode::Multiply;
+    doc.layers.push(top);
+    assert!(plan(&doc).is_err());
+    doc.layers[1].visible = false;
+    assert!(plan(&doc).is_ok());
+    doc.layers[1].visible = true;
+    doc.layers[1].blend = BlendMode::Hue;
+    assert!(plan(&doc).is_ok());
 }

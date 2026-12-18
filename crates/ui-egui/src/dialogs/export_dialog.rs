@@ -549,9 +549,10 @@ pub fn quick_export_selected_layers_png(app: &mut PhotocraftApp) -> Result<Value
 fn write_quick_pngs(app: &mut PhotocraftApp, docs: &[Document], paths: impl IntoIterator<Item = String>, new_files_only: bool) -> Result<Value, String> {
     let mut exported = Vec::new();
     for (doc, path) in docs.iter().zip(paths) {
-        crate::app::ensure_memory_to_save(doc, &path)?;
+        let settings = ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() };
+        crate::app::ensure_memory_to_save(doc, &path, &settings)?;
         let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(doc, &path, &ExportSettings { layer_alpha: true, xmp_all: false, ..Default::default() })?;
+        let (bytes, warnings) = export(doc, &path, &settings)?;
         // A file may have appeared at a generated path while the encoder was running.
         let write = if new_files_only {
             app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
@@ -805,7 +806,7 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         if u64::from(current.doc.size.width).saturating_mul(u64::from(current.doc.size.height)) > photocraft_compose::MAX_RENDER_PIXELS {
             return Err("image is too large for indexed PNG conversion; choose a smaller image size".into());
         }
-        crate::app::ensure_memory_to_save(&current.doc, "export.png")?;
+        crate::app::ensure_memory_to_save(&current.doc, "export.png", &settings(f))?;
         // Reuse the existing bounded Indexed Color conversion, with its existing quantizer defaults.
         // This affects the exported clone only; ordinary and Quick Export maps never carry this flag.
         session
@@ -1395,7 +1396,13 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
 fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, result: Result<PreviewPixels, String>) -> ExportPreview {
     match result {
         Ok(pixels) => {
-            let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+            // Nearest Neighbor magnifies to hard pixels but shrinks with linear sampling, so the fitted
+            // view of a picture larger than the well does not skip rows and columns.
+            let filter = if nearest(&work.settings) {
+                egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR }
+            } else {
+                egui::TextureOptions::LINEAR
+            };
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba);
             let texture = ctx.load_texture("export-preview", image, filter);
             let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
@@ -1545,9 +1552,10 @@ fn write_export_file(
     new_file_only: bool,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    let settings = source_scoped_settings(doc, f);
+    crate::app::ensure_memory_to_save(&out, path, &settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
-    let (bytes, warnings) = export(&out, path, &source_scoped_settings(doc, f))?;
+    let (bytes, warnings) = export(&out, path, &settings)?;
     let write = if new_file_only {
         app.services.write_new.as_mut().ok_or("no exclusive export writer configured")?
     } else {
@@ -1645,7 +1653,7 @@ fn write_layer_file(
     path: &str,
 ) -> Result<Value, String> {
     let out = export_for_encoding(doc, f, None, source_profile)?;
-    crate::app::ensure_memory_to_save(&out, path)?;
+    crate::app::ensure_memory_to_save(&out, path, settings)?;
     let export = app.services.export.as_ref().ok_or("no exporter configured")?;
     let (bytes, warnings) = export(&out, path, settings)?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;

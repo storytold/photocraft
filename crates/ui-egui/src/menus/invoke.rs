@@ -95,6 +95,11 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         authorize(id, &params)?;
     }
+    // The macOS bar shows a menu whole from Show All Menu Items until another command runs: the app does not see its
+    // menus open and close (#14333).
+    if app.services.native_menu.is_some() && !id.starts_with(super::SHOW_ALL_ITEM) {
+        app.menu_show_all = super::ShowAll::default();
+    }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
     if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
@@ -243,13 +248,17 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             }
         }));
     }
-    // Layer › Copy SVG, likewise, as plain text (#18300).
+    // Layer › Copy SVG, likewise, as plain text (#18300). The filter layers SVG can't hold are
+    // left out, and a notice lists them.
     if id == photocraft_engine::layer_svg_cmds::ID {
-        return Some(app.run(id, params.clone()).inspect(|r| {
-            if let Some(svg) = r.get("svg").and_then(Value::as_str) {
+        let r = app.run(id, params.clone());
+        if let Ok(v) = &r {
+            if let Some(svg) = v.get("svg").and_then(Value::as_str) {
                 ctx.copy_text(svg.to_string());
             }
-        }));
+            crate::notices::io_result_warnings(app, v, crate::i18n::t("Copied SVG"));
+        }
+        return Some(r);
     }
     if id == crate::type_tool::insertion_style::PASTE_PLAIN && params.as_object().is_none_or(|object| object.is_empty()) {
         return Some(crate::type_tool::insertion_style::plain_paste(app));
@@ -447,7 +456,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.wiaSupport" => {
             let r = app.run("file.import.wiaSupport", params.clone())?;
             if let Some((message, hint)) = wia_no_device_text(&r) {
-                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                // This notice requires an explicit OK; Escape and the title-bar close button do not answer it.
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message)
+                    .tone(craft::theme::variant::Tone::Bad, hint)
+                    .close_on_escape(false)
+                    .show_close_button(false);
                 crate::dialogs::alerts::show(app, alert);
             }
             Ok(r)
@@ -473,7 +486,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             let name = crate::file_open::display_name(&path);
                             let title = crate::i18n::fmt(tl!("{name} can't keep everything in this document"), &[("name", name.as_str())]);
                             let mut lines = losses;
-                            lines.push(tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.").to_string());
+                            lines.push(tl!("Choose a format that keeps it, such as PhotoCraft (.pcraft), or save a copy.").to_string());
                             crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
                             app.save_dialog_flow(None, choices, false, true)
                         }
@@ -528,6 +541,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             let choices = crate::FormatChoices::from_params(params, id)?;
             app.save_as_with(params.get("path").and_then(Value::as_str).map(str::to_string), choices)
         }
+        crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::start(app, ctx),
         _ => return Ok(None),
     };
     result.map(Some)
@@ -595,6 +609,19 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         })()),
         _ => None,
     }
+}
+
+/// Layer Content Options on a filter layer: its filter's dialog on the layer's parameters, as a
+/// double-click on its thumbnail opens it (the keyboard's way there, #11408). `None` when the
+/// active layer is not a filter layer.
+fn filter_layer_options(app: &mut PhotocraftApp) -> Option<EngineResult<Value>> {
+    let st = app.session.active()?;
+    let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))))?;
+    Some(match crate::filter_layer_dialog::open(app, layer) {
+        Ok(Some(dialog)) => Ok(dialog_reply(dialog)),
+        Ok(None) => Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("This filter has no settings to change.").into() }),
+        Err(e) => Err(EngineError::Other(e)),
+    })
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
@@ -696,6 +723,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
         // Fill dialog; other adjustment / fill / shape controls use Properties.
         "layer.layerContentOptions" => {
+            if let Some(r) = filter_layer_options(app) {
+                return r;
+            }
             if let Some(dialog) = crate::solid_fill_ui::open(app).or_else(|| crate::shape_fill_ui::open(app)) {
                 return Ok(dialog_reply(dialog));
             }
@@ -1037,7 +1067,9 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "type.convertToPointText" => Some((|| {
+        // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
+        // point text `ask_point_overflow` has nothing to ask.
+        "type.convertToPointText" | "type.togglePointParagraph" => Some((|| {
             if let Some(asked) = ask_point_overflow(app, params) {
                 return asked.map(dialog_reply);
             }
@@ -1229,6 +1261,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
+            // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
+            crate::transform_tool::hold_warp(app);
             let mode = crate::transform_tool::mode_for_command(id);
             crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
@@ -1347,6 +1381,7 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             app.ui.chrome.home = None;
             Ok(json!({"document": next}))
         })()),
+        _ if id.starts_with(super::SHOW_ALL_ITEM) => Some(show_all_items(app, ctx, id)),
         _ if id.starts_with(DOCUMENT_ITEM) => Some((|| {
             let count = app.session.documents().len();
             let next =
@@ -1360,6 +1395,21 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         })()),
         _ => None,
     }
+}
+
+/// Show All Menu Items (#14333): the top-level menu of the row's path shows every item, the hidden ones too, and the
+/// in-window bar opens it again (choosing the row closed it). The result lists the rows of the row's menu as they show
+/// now, so an agent sees what was hidden.
+fn show_all_items(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    let path = super::show_all_path(id).filter(|path| super::TOP_MENUS.contains(&path[0].as_str())).ok_or("no such menu")?;
+    app.menu_show_all = super::ShowAll { full: Some(path[0].clone()), reopen: Some(ctx.cumulative_pass_nr() + 4), shown_as_title: false };
+    ctx.request_repaint();
+    let items: Vec<Value> = super::menu_rows(app)
+        .into_iter()
+        .filter(|row| row.path.starts_with(&path))
+        .map(|row| json!({"id": row.command.id, "label": row.label, "path": row.path, "enabled": row.enabled}))
+        .collect();
+    Ok(json!({"menu": path, "items": items}))
 }
 
 /// Pointer-dependent shell command; pixel picking and selection remain engine commands. A gesture in progress needs

@@ -34,6 +34,7 @@ const TABLES: &[Table] = &[
     ("layer_list_cmds", crate::layer_list_cmds::specs),
     ("filters", crate::filters::specs),
     ("filters_ext", crate::filters_ext::specs),
+    ("filter_layer", crate::filter_layer::specs),
     ("color_to_alpha_cmds", crate::color_to_alpha_cmds::specs),
     ("gallery_cmds", crate::gallery_cmds::specs),
     ("gradient_fill_cmds", crate::gradient_fill_cmds::specs),
@@ -86,6 +87,7 @@ const TABLES: &[Table] = &[
     ("warp_cmds", crate::warp_cmds::specs),
     ("artboard_cmds", crate::artboard_cmds::specs),
     ("distort_cmds", crate::distort_cmds::specs),
+    ("generative_cmds", crate::generative_cmds::specs),
     ("analysis_cmds", crate::analysis_cmds::specs),
     ("font_library_cmds", crate::font_library_cmds::specs),
     ("history_cmds", crate::history_cmds::specs),
@@ -142,6 +144,8 @@ pub fn install() -> Result<()> {
 /// all cut out of this one, it holds their hooks. A stage runs its hooks in the order written
 /// here: store comes last so that `sync_preset_store` runs after the other after-command hooks.
 pub fn register(install: &mut Install) {
+    // The compositor runs filter layers' filters through the engine's.
+    crate::filter_layer::install_renderer();
     install.incomplete.push(crate::param_check::INCOMPLETE);
     // Session slots, by owner crate. model:
     install.slot::<crate::color_cmds::ColorState>();
@@ -180,6 +184,7 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::print_cmds::journal_params);
+    hooks.run_params.push(crate::presets::tools::journal_params);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {

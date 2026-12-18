@@ -703,6 +703,7 @@ pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId
     }
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+    crate::smart_cmds::mockup::retarget_inputs(doc, from, to);
 }
 
 /// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it
@@ -1051,7 +1052,10 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     let d = s.active()?;
-    Some(match &d.doc.layer(id)?.content {
+    let l = d.doc.layer(id)?;
+    Some(match &l.content {
+        // A generative layer: Rasterize › Layer keeps its pixels, drops its variations.
+        _ if l.generative.is_some() => "generative",
         LayerContent::Text(_) => "type",
         LayerContent::Shape(_) => "shape",
         LayerContent::Fill(_) => "fill",
@@ -1089,6 +1093,16 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
         }
         "shape" => {
             s.execute("layer.rasterize.shape", json!({"layer": id.0, "coalesce": key}))?;
+        }
+        "generative" => {
+            s.coalesce_request = Some(key.to_string());
+            let r = s.edit("Rasterize Layer", |doc, _| {
+                // The pixels showing stay; the prompt and the other variations go (#17243).
+                doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.generative = None;
+                Ok(())
+            });
+            s.coalesce_request = None;
+            r?;
         }
         "smart" => {
             s.coalesce_request = Some(key.to_string());
