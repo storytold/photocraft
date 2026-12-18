@@ -31,13 +31,29 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     if ids.filter_map(|id| d.doc.layer(id)).any(can_bake) { Ok(()) } else { Err("no selected layer has layer effects to rasterize".into()) }
 }
 
+/// The area rendered while baking `l`, with room for its effects.
+fn render_area(doc: &photocraft_doc::Document, l: &Layer) -> photocraft_geom::Rect {
+    photocraft_compose::layer_bounds(l, doc.bounds()).inflate(photocraft_compose::effects::margin(l).max(0))
+}
+
+/// Refuse an area the render buffer and its conversion cannot fit.
+fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
+    if !area.is_empty() {
+        crate::allocation::check_dense(area, 16 + 4 * fmt.channels() as u64, "Rasterize Layer Style")?;
+    }
+    Ok(())
+}
+
 /// Bake one layer (type, shape, fill and Smart Object content is rasterized first, in the same
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    if !d.doc.layer(id).is_some_and(can_bake) {
-        return Ok(false);
-    }
+    let (pre_area, fmt) = {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let Some(l) = d.doc.layer(id).filter(|l| can_bake(l)) else { return Ok(false) };
+        (render_area(&d.doc, l), d.doc.pixel_format())
+    };
+    // Preliminary type, shape and fill rasterization renders on its own, before the bake below.
+    check_render_area(pre_area, fmt)?;
     if let Some(kind) = crate::extra_cmds::kind_of(s, id) {
         crate::extra_cmds::rasterize_one(s, id, Some(kind), key)?;
     }
@@ -47,10 +63,10 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         if !matches!(l.content, LayerContent::Raster(_)) {
             return Err(EngineError::Other("the layer could not be rasterized".into()));
         }
-        let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         // The pixels (also those past the canvas) and everything the effects reach from them.
-        let area = photocraft_compose::layer_bounds(&l, canvas).inflate(photocraft_compose::effects::margin(&l).max(0));
+        let area = render_area(doc, &l);
+        check_render_area(area, fmt)?;
         let mut alone = l.clone();
         alone.visible = true;
         alone.opacity = 1.0;
@@ -62,8 +78,6 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         alone.excluded_channels = 0;
         let mut px = Surface::new(fmt);
         if !area.is_empty() {
-            // The render buffer and its conversion, checked before either is allocated.
-            crate::allocation::check_dense(area, 16 + 4 * fmt.channels() as u64, "Rasterize Layer Style")?;
             // Render the layer on its own with the document's settings (mode, depth, global
             // light, patterns), then put the real stack back.
             let stack = std::mem::replace(&mut doc.layers, vec![alone].into());
