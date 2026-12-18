@@ -443,8 +443,10 @@ fn adjustments() -> Vec<CommandSpec> {
                     eyedropped
                 } else if crate::adjust_params::user_keys(p).is_empty() {
                     crate::adjust_params::defaults_for_layer(kind, adj, mode)?
-                } else {
+                } else if matches!(adj, Adjustment::Grain { .. }) {
                     crate::adjust_params::layer_from_params(kind, p, adj, mode, id)?
+                } else {
+                    crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };
                 Ok(crate::adjust_params::warnings(kind, p))
             })?;

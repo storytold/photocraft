@@ -117,9 +117,10 @@ pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
     }
 }
 
-/// Apply Properties params over the current layer for both live previews and the final edit.
+/// Apply serialized Properties values, preserving imported Curves points in live previews.
+/// Grain also uses this for command edits so the preview and commit share the layer seed.
 pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
-    let mut next = from_command_params(kind, p, Some(base), mode)?;
+    let mut next = from_params(kind, p, Some(base), mode)?;
     if let (Adjustment::Grain { amount: before, .. }, Adjustment::Grain { amount: after, seed, .. }) = (base, &mut next) {
         if *before <= 0.0 && *after > 0.0 {
             assign_grain_seed(&mut next, layer);

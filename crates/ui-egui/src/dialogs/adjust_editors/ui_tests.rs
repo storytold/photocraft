@@ -167,6 +167,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
         "gradientMap" => json!({"reverse": true}),
         "selectiveColor" => json!({"reds": [15, -10, 5, 0]}),
         "colorLookup" => json!({"lut": "warm"}),
+        "grain" => json!({"amount": 40}),
         other => panic!("unhandled adjustment kind: {other}"),
     })
 }
@@ -746,12 +747,15 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
         let mut edited_params = committed_params.clone();
         edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
         let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
+        let live = values::to_params(&edited, &vcx, true);
+        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, id).unwrap();
         let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
         assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
         p["layer"] = json!(id.0);
         h.state_mut().run("layer.setAdjustment", p).unwrap();
         let (_, after) = layer(&h);
         let Adjustment::Curves { master, per_channel, .. } = &after else { panic!("{after:?}") };
+        assert_eq!(preview, after, "{name}: the live preview matches the committed edit");
         assert_eq!(per_channel[0].len(), 3, "{name}: the Red curve got its new point");
         assert_eq!(*master, file_master, "{name}: the composite curve is exactly the file's");
         assert_eq!(history_len(&h), steps + 1, "{name}: one history step");

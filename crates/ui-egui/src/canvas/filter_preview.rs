@@ -443,7 +443,7 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
     if fine < k && app.gpu.as_ref().is_some_and(|g| g.supports(&doc)) {
         k = fine;
     }
-    if k <= 1 {
+    if k <= 1 || photocraft_compose::proxy::grain_needs_full_preview(&doc, layer) {
         return None;
     }
     let fresh = matches!(&app.proxy, Some((d, r, kk, _)) if *d == doc_id && *r == revision && *kk == k);
