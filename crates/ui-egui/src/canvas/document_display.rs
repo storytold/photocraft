@@ -454,9 +454,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
     let regions = tools::claimed_regions(app, ctx, host);
 
-    // A new document's fit, made again while the window settles around its canvas (#24491).
+    // A new document's fit, made again while the window settles around its canvas (#24491). Followed by the document,
+    // its window and view, not by the canvas id: that one moves with the document's index when another one closes.
+    let fit_key = egui::Id::unique(("open fit", doc.id.0, host.window, host.view));
     if !measuring {
-        super::open_fit::before_pass(ctx, id, view, rect.size(), ppp);
+        super::open_fit::before_pass(ctx, fit_key, view, rect.size(), ppp);
     }
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
@@ -744,7 +746,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         view.set_from(&next, ppp);
     }
     if !measuring {
-        super::open_fit::after_pass(ctx, id, &queued, view, rect.size(), ppp);
+        super::open_fit::after_pass(ctx, fit_key, &queued, view, rect.size(), ppp);
     }
     Shown { output: canvas_output, response, guides, overlay_context }
 }

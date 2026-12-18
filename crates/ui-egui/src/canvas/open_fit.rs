@@ -29,7 +29,7 @@ struct Fitted {
     rotation: f32,
 }
 
-/// The open fits still followed, by canvas id: one map, so input anywhere in the window drops them all.
+/// The open fits still followed, by the key of their document's canvas: one map, so input anywhere in the window drops them all.
 type Fits = HashMap<Id, Fitted>;
 
 fn key() -> Id {
@@ -95,6 +95,7 @@ fn used(input: &InputState) -> bool {
                 | Event::Copy
                 | Event::Cut
                 | Event::Paste(_)
+                | Event::PasteImage(_)
         )
     })
 }
