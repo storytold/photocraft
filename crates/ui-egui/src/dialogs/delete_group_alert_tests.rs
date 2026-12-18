@@ -118,6 +118,32 @@ fn scripted_deletes_never_ask_and_group_only_is_a_param() {
     assert!(!exists(&app, folder) && !exists(&app, low), "without the param the group goes with its contents");
 }
 
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new(method, params);
+    let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("{method} replies at once") };
+    reply
+}
+
+#[test]
+fn engine_execute_deletes_the_group_without_asking_and_a_menu_click_still_asks() {
+    let (s, [background, folder, low, high]) = grouped();
+    let mut app = app_with(s);
+    let reply = control(&mut app, "engine.execute", json!({"command": COMMAND, "params": {"layer": folder.0}}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(app.framework.dialogs.is_empty(), "engine.execute got a question instead of a result: {reply}");
+    assert!(!exists(&app, folder) && !exists(&app, low) && !exists(&app, high), "the group goes with its contents");
+    let next = control(&mut app, "engine.execute", json!({"command": "layer.select", "params": {"layer": background.0}}));
+    assert_eq!(next["ok"], true, "the next command is not refused behind a question: {next}");
+
+    let (s, [_, folder, ..]) = grouped();
+    let mut app = app_with(s);
+    let reply = control(&mut app, "ui.menu.invoke", json!({"id": COMMAND}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    pending(&app);
+    assert!(exists(&app, folder), "a menu click deletes nothing until the question is answered");
+}
+
 #[test]
 fn the_panels_delete_button_asks_about_a_group() {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {

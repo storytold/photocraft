@@ -12,6 +12,9 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     photocraft_raster::spill::use_test_volume_space();
     let _scratch = crate::lock(&crate::PROCESS);
     let dir = std::env::temp_dir().join(format!("photocraft-engine-scratch-{}", std::process::id()));
+    // Open the scratch file under the test setup budget; the production configure below then
+    // reuses the open file for the same folder.
+    spill::configure_for_tests(&dir, 1).unwrap();
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
@@ -45,9 +48,8 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     assert_eq!(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(1, 1), vec![1.0, 0.0, 0.0, 1.0]);
     spill::settle();
 
-    // Force all tiles to disk, including the tile the failed edit will touch.
-    spill::configure(Some(&dir), 1).unwrap();
-    spill::settle();
+    // Force the fixture to disk without fighting the session's resident-memory budget.
+    spill::evict_all_for_tests();
     assert_eq!(spill::stats().resident_bytes, 0);
     // Damage only this test's scratch file; retain its exact contents to restore the backing.
     let mut file = spill::scratch_handle_for_tests().unwrap();
@@ -136,7 +138,7 @@ fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
         doc.layers.push(layer);
     }
     let cache = photocraft_compose::PrefixCache::default();
-    spill::configure(Some(&dir), 1).unwrap();
+    spill::configure_for_tests(&dir, 1).unwrap();
     spill::settle();
     assert_eq!(spill::stats().resident_bytes, 0);
     let mut file = spill::scratch_handle_for_tests().unwrap();
