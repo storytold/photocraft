@@ -314,6 +314,10 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         if def.paths.is_empty() && crate::move_hover::boundary_command(&def.command.id).is_some() {
             def.paths.push(vec!["Tools".into(), def.label.clone()]);
         }
+        // The one key for both type conversions is in no menu; it is filed under Type, beside them (#11645).
+        if def.paths.is_empty() && def.command.id == "type.togglePointParagraph" {
+            def.paths.push(vec!["Type".into(), def.label.clone()]);
+        }
         push_row(&mut rows, &mut index, def);
     }
 
@@ -1201,8 +1205,34 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
             let opened = if last { crate::adjust_dialog::open_last(app, id) } else { crate::adjust_dialog::open(app, id) };
             opened.map(|_| serde_json::Value::Null)
         } else {
-            let params = if command.params.is_null() { json!({}) } else { command.params.clone() };
-            crate::menus::invoke(app, ctx, id, params)
+            // A command that may stop the layer being type ends a running edit first, as the type menu's
+            // rows do; otherwise the edit stays open over a layer its session no longer owns.
+            let mut params = if command.params.is_null() { json!({}) } else { command.params.clone() };
+            let ends_edit = crate::canvas_tool_menu::ENDS_TYPE_EDIT.contains(&id);
+            let edit = app.ui.text_edit.as_ref().map(|e| (e.layer, e.mask, e.session.clone()));
+            match &edit {
+                // A Type Mask edit stays open: committing it turns the glyphs into a selection and deletes its
+                // working layer, which leaves the command nothing to act on. The command joins the session's
+                // history state, so Cancel still undoes the session and removes the working layer.
+                Some((_, true, session)) if ends_edit && params.get("coalesce").is_none() => params["coalesce"] = json!(session),
+                // The command acts on the edited layer. Ending the edit deletes a new layer left empty and selects
+                // a neighbour, so name the layer now: the command then refuses instead of changing the neighbour.
+                Some((layer, false, _)) if ends_edit && params.get("layer").is_none() => params["layer"] = json!(layer),
+                _ => {}
+            }
+            let commits = ends_edit && edit.as_ref().is_some_and(|(_, mask, _)| !mask);
+            // Injected input asks the host's automation policy before the edit ends, so a refused key leaves the
+            // edit open; `invoke` asks again, as for every other caller.
+            let allowed = match app.services.automation_command.as_ref() {
+                Some(authorize) if commits && app.automation_input => authorize(id, &params).map_err(|e| e.to_string()),
+                _ => Ok(()),
+            };
+            allowed.and_then(|()| {
+                if commits {
+                    crate::type_tool::commit(app);
+                }
+                crate::menus::invoke(app, ctx, id, params)
+            })
         };
         match r {
             Ok(_) => Outcome::Ran,
