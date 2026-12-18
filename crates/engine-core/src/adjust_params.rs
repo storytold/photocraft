@@ -1768,4 +1768,7 @@ mod brightness_contrast_limits_tests;
 mod gradient_map_default_gradient_tests;
 
 #[cfg(test)]
+mod gradient_map_layer_default_tests;
+
+#[cfg(test)]
 mod hue_saturation_sets_tests;

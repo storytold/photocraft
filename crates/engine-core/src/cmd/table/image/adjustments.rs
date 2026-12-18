@@ -100,6 +100,16 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: has_doc,
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                let mut gradient_params = p.clone();
+                if kind == "gradientMap" && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                    && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
+                    && !s.tools.mask_targeted
+                {
+                    crate::adjust_params::supply_gradient_map_source(&mut gradient_params, || {
+                        crate::adjust_params::gradient_map_default_source(crate::adjust_params::gradient_map_swatches(&s.tools))
+                    });
+                }
+                let p = &gradient_params;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);

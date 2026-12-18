@@ -109,6 +109,9 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if matches!(adj, Adjustment::GradientMap { .. }) {
+            app.adjust_previous = None;
+        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
