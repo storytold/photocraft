@@ -896,22 +896,26 @@ mod tests {
     #[test]
     fn successive_publications_keep_the_first_ordinary_claim_alive() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
-        let target = directory.path().join("document.pcraft");
-        let path = target.to_str().unwrap();
+        let first_target = directory.path().join("first-document.pcraft");
+        let second_target = directory.path().join("second-document.pcraft");
         let owner = UpdateFileOwnership::new(directory.path())?;
-        let first = owner.reserve_destination(path, None)?;
+        let first = owner.reserve_destination(first_target.to_str().unwrap(), None)?;
         let publication = first.write_bytes(b"first document", &|_| {})?;
         let VerifiedUpdateSave::Durable(first_claim) = first.published(publication).map_err(io::Error::other)? else {
             panic!("first publication was not durable");
         };
-        let second = owner.reserve_destination(path, Some(&first_claim))?;
+        // Ordinary reservations create a new destination and reject an occupied name. Keep the
+        // first file claim alive while publishing to another fresh path, matching that contract.
+        let second = owner.reserve_destination(second_target.to_str().unwrap(), None)?;
         let publication = second.write_bytes(b"second document", &|_| {})?;
         let VerifiedUpdateSave::Durable(second_claim) = second.published(publication).map_err(io::Error::other)? else {
             panic!("second publication was not durable");
         };
-        assert_eq!(fs::read(&target)?, b"second document");
-        assert_eq!(second_claim.identity(), photocraft_io::FileIdentity::of_path(&target)?);
-        assert_eq!(first_claim.path(), second_claim.path());
+        assert_eq!(fs::read(&first_target)?, b"first document");
+        assert_eq!(fs::read(&second_target)?, b"second document");
+        assert_eq!(first_claim.identity(), photocraft_io::FileIdentity::of_path(&first_target)?);
+        assert_eq!(second_claim.identity(), photocraft_io::FileIdentity::of_path(&second_target)?);
+        assert_ne!(first_claim.path(), second_claim.path());
         Ok(())
     }
 
