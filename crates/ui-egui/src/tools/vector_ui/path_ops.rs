@@ -23,6 +23,15 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
     selected.or(work).or_else(|| rows.iter().find(|r| r.kind == PathRow::Layer).map(key))
 }
 
+/// Is the active path a saved path called "layer", not the active layer's own path (#23869)? The selection is a
+/// bare name, so the Paths panel records which of the two it picked; every other way to select "layer" clears that.
+pub fn active_path_is_saved(app: &PhotocraftApp) -> bool {
+    app.ui.selected_path_saved
+        && app.ui.selected_path.as_deref() == Some("layer")
+        && active_path_name(app).as_deref() == Some("layer")
+        && app.session.active().is_some_and(|st| st.doc.paths.iter().any(|p| p.name == "layer"))
+}
+
 /// The commands that create a fill or adjustment layer and take a `"path"` as its vector mask.
 pub fn takes_path_mask(id: &str) -> bool {
     id.starts_with("layer.newFillLayer.") || id.starts_with("layer.newAdjustmentLayer.")
@@ -72,6 +81,9 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
         .ok_or_else(|| tl!("No path to make a selection from: draw one with the Pen tool or select one in the Paths panel.").to_string())?;
     let mut p = params.as_object().cloned().unwrap_or_default();
     p.insert("name".into(), json!(name));
+    if active_path_is_saved(app) {
+        p.insert("saved".into(), json!(true));
+    }
     let r = app.run("path.toSelection", Value::Object(p))?;
     deselect_loaded_path(app, &name);
     Ok(r)
@@ -139,10 +151,11 @@ pub fn shape_source_path(app: &PhotocraftApp) -> Option<String> {
 /// path is the target path afterwards. A shape layer's path or vector mask (`"layer"`) stays the active
 /// path, so layer targeting is unchanged.
 pub(crate) fn deselect_loaded_path(app: &mut PhotocraftApp, name: &str) {
-    if name == "layer" {
+    if name == "layer" && !active_path_is_saved(app) {
         return;
     }
     app.ui.selected_path = None;
+    app.ui.selected_path_saved = false;
     // Whichever path was loaded, nothing is the target path afterwards: a shown Work Path would
     // otherwise become the active path (a second ⌘↩ or the canvas menu's Delete Path acting on it).
     app.ui.hidden_work_path = app.session.active().and_then(|st| st.doc.work_path.clone().map(|p| (st.doc.id.0, p)));
@@ -183,6 +196,7 @@ pub(super) fn selected_document_geometry(app: &PhotocraftApp) -> Option<(String,
     let st = app.session.active()?;
     match app.ui.selected_path.as_deref()? {
         "work" => st.doc.work_path.as_ref().map(|p| ("work".into(), p)),
+        "layer" if active_path_is_saved(app) => st.doc.paths.iter().find(|p| p.name == "layer").map(|p| ("layer".into(), &p.path)),
         "layer" => None,
         name => st.doc.paths.iter().find(|p| p.name == name).map(|p| (p.name.clone(), &p.path)),
     }
@@ -315,7 +329,7 @@ fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
                 return Some((PathRef::Work, path));
             }
         }
-        Some(name) if name != "layer" => {
+        Some(name) if name != "layer" || active_path_is_saved(app) => {
             if let Some((index, saved)) = st.doc.paths.iter().enumerate().find(|(_, saved)| saved.name == name) {
                 return Some((PathRef::Saved(index), &saved.path));
             }
@@ -1230,7 +1244,7 @@ pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64
 /// The path Path Selection edits ([`target_path`]) and the command that moves all of it by `d`; a
 /// `drag` (not an arrow-key nudge) records the reference's "Drag Paths" step where it names one.
 /// `None` without such a path, and for a Type Path.
-fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
+pub(super) fn whole_path_move(app: &PhotocraftApp, [dx, dy]: [f64; 2], drag: bool) -> Option<(PathRef, &'static str, Value)> {
     let (target, path) = target_path(app)?;
     let moved_json = || photocraft_engine::vector_cmds::path_json(&path.transform(&Affine::translate(dx, dy)));
     let drag_name = drag && crate::path_components::drags_as_paths(app, target);

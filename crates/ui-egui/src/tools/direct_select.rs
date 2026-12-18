@@ -61,7 +61,8 @@ impl PathRef {
             PathRef::TypePath(id) => json!({"name": "layer", "layer": id, "typePath": true}),
             PathRef::Saved(i) => {
                 let name = app.session.active().and_then(|st| st.doc.paths.get(i)).map(|p| p.name.clone()).unwrap_or_default();
-                json!({"name": name})
+                // A bare "layer" is the active layer's path to the engine (#21546).
+                if name == "layer" { json!({"name": name, "saved": true}) } else { json!({"name": name}) }
             }
             // Never sent: edits to the Pen path being drawn don't go through the engine.
             PathRef::Pen => json!({}),
