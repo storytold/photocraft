@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask, Path, Subpath, VectorMask};
 
 const CANVAS: Size = Size { width: 70, height: 50 };
 
@@ -72,6 +72,60 @@ fn assert_same(a: &[Layer], b: &[Layer]) {
             _ => panic!("layer kinds differ for {}", a.name),
         }
     }
+}
+
+#[test]
+fn default_filled_raster_layers_round_trip_over_the_whole_canvas() {
+    let mut d = Document::new("default.ora", Size { width: 8, height: 6 }, ColorMode::Rgb, SampleType::U8);
+    let background = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    d.layers = vec![Layer::new("Background", LayerContent::Raster(background))].into();
+
+    let (back, _, _) = round_trip(&d);
+
+    assert_eq!(photocraft_compose::flatten(&d).px, photocraft_compose::flatten(&back).px);
+}
+
+#[test]
+fn default_filled_16_bit_layers_keep_their_sample_values() {
+    let mut d = Document::new("default16.ora", Size { width: 4, height: 3 }, ColorMode::Rgb, SampleType::U16);
+    let background = Surface::with_default(PixelFormat::RGBA16, &[0.5, 0.25, 0.75, 1.0]);
+    d.layers = vec![Layer::new("Background", LayerContent::Raster(background))].into();
+
+    let (back, _, _) = round_trip(&d);
+
+    let (a, b) = (photocraft_compose::flatten(&d), photocraft_compose::flatten(&back));
+    assert_eq!(a.px.len(), b.px.len());
+    for (x, y) in a.px.iter().zip(&b.px) {
+        for (x, y) in x.iter().zip(y) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
+        }
+    }
+}
+
+#[test]
+fn alpha_less_black_default_round_trips_as_opaque_canvas() {
+    let mut d = Document::new("gray-default.ora", Size { width: 4, height: 3 }, ColorMode::Rgb, SampleType::U8);
+    let background = Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+    d.layers = vec![Layer::new("Black", LayerContent::Raster(background))].into();
+
+    let (back, _, _) = round_trip(&d);
+
+    assert_eq!(photocraft_compose::flatten(&d).px, photocraft_compose::flatten(&back).px);
+}
+
+#[test]
+fn sparse_default_pixels_export_without_a_union_sized_float_buffer() {
+    let mut d = Document::new("sparse.ora", Size { width: 1000, height: 1000 }, ColorMode::Rgb, SampleType::U8);
+    let mut surface = Surface::with_default(PixelFormat::RGBA8, &[1.0, 1.0, 1.0, 1.0]);
+    surface.fill_rect(Rect::from_xywh(8000, 8000, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+    d.layers = vec![Layer::new("Sparse", LayerContent::Raster(surface))].into();
+
+    let out = export(&d).unwrap();
+    let mut archive = craft_ora::Archive::open(&out.bytes).unwrap();
+    let data = archive.entry("data/layer0.png", MAX_ENTRY).unwrap().unwrap();
+    let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
+    assert_eq!((width, height), (8002, 8002));
 }
 
 #[test]
@@ -539,6 +593,18 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
             l.mask = Some(LayerMask::reveal_all());
             with(&move |d| d.layers.push(l.clone()))
         }),
+        // A turned-off mask is kept by the document (Shift-click turns it back on); OpenRaster
+        // has nowhere to keep it.
+        ("disabled mask", {
+            let mut l = block("Masked", fmt, 0, 0, 20, 20, 9);
+            l.mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() });
+            with(&move |d| d.layers.push(l.clone()))
+        }),
+        ("disabled group mask", with(&|d| d.layers[3].mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() }))),
+        ("disabled vector mask", {
+            let square = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)])]);
+            with(&move |d| d.layers[1].vector_mask = Some(VectorMask { enabled: false, ..VectorMask::new(square.clone()) }))
+        }),
         ("clipped", with(&|d| d.layers[1].clipped = true)),
         ("channel blending", with(&|d| d.layers[0].excluded_channels = 1)),
         ("Blend If", with(&|d| d.layers[0].blend_if.set(0, [BlendRange { black: [128, 128], ..BlendRange::FULL }, BlendRange::FULL]))),
@@ -549,6 +615,19 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
         ("float", doc(SampleType::F32)),
         ("profile", with(&|d| d.icc_profile = Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()))),
         ("metadata", with(&|d| d.metadata.xmp = Some("<x/>".into()))),
+        // #23399: what the writer has no place for.
+        ("guides", with(&|d| d.guides.horizontal.push(10.0))),
+        ("slices", with(&|d| d.slices.list.push(photocraft_doc::Slice { id: 1, rect: Rect::from_xywh(0, 0, 10, 10), ..Default::default() }))),
+        ("notes", with(&|d| d.notes.push(photocraft_doc::Note::default()))),
+        ("colour label", with(&|d| d.layers[1].label = photocraft_doc::LabelColor::Red)),
+        ("layer links", with(&|d| d.layers[1].link_group = Some(1))),
+        ("layer XMP", with(&|d| d.layers[1].xmp = Some("<x/>".into()))),
+        ("video frames", {
+            let mut l = block("Video", fmt, 0, 0, 20, 20, 9);
+            let frame = l.surface().unwrap().clone();
+            l.video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 30.0));
+            with(&move |d| d.layers.push(l.clone()))
+        }),
     ]
 }
 

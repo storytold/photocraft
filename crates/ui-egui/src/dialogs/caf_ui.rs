@@ -13,7 +13,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use web_time::Instant;
 
 use craft::behavior::kurbo;
 use craft::imaging::ui::fill::{
@@ -281,6 +281,8 @@ impl FillSource for PcFillSource {
 
 #[cfg(test)]
 mod custom_alert_tests;
+#[cfg(test)]
+mod field_ranges_tests;
 #[cfg(test)]
 mod fill_settings_reset_tests;
 #[cfg(test)]
