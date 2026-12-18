@@ -410,7 +410,8 @@ const MAX_OUTLINE_PX: f64 = 2000.0;
 const LIMIT_SLACK_PX: f64 = 0.01;
 
 /// The diameter the size limit reads, in document pixels: the nominal one under Normal Brush Tip, the outline's own
-/// footprint under Full Size Brush Tip.
+/// footprint under Full Size Brush Tip. A soft Full Size ring is narrower than the reference application's, so a soft
+/// Full Size tip switches later than it does there (#25589).
 fn limited_diameter(tip: &BrushTip, full_size: bool) -> f64 {
     match &tip.outline {
         BrushTipOutline::Round { full_radius, .. } if full_size => 2.0 * full_radius,

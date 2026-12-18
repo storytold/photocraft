@@ -1,7 +1,7 @@
 //! #25361: a brush wider than 2000 screen pixels shows the precise crosshair instead of its outline.
 
 use craft::behavior::{Cursor, PaintedCursor};
-use egui::Modifiers;
+use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
 
@@ -80,4 +80,56 @@ fn every_painting_tool_switches() {
 fn the_standard_cursor_keeps_its_icon() {
     let mut h = harness(Tool::Brush);
     assert!(!crosshair(&mut h, "standard", 5000.0, 1.0, 1.0));
+}
+
+fn shown(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Cursor> {
+    h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone())
+}
+
+fn button(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, pressed: bool, modifiers: Modifiers) {
+    let pos = crate::guide_cursor_tests::screen(h, x, 150.0);
+    h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+    h.run_steps(2);
+}
+
+fn big_brush(h: &mut Harness<'static, Box<PhotocraftApp>>, size: f32) {
+    h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "normalTip"})).unwrap();
+    let brush = &mut h.state_mut().session.tools.brush;
+    brush.size = size;
+    brush.hardness = 1.0;
+}
+
+/// A stroke is painted with the cursor the pointer had before it, and it stays the crosshair until the button is up.
+#[test]
+fn the_crosshair_stays_during_a_stroke() {
+    let mut h = harness(Tool::Brush);
+    big_brush(&mut h, 2001.0);
+    hover(&mut h, 90.0, 150.0, Modifiers::NONE);
+    button(&mut h, 90.0, true, Modifiers::NONE);
+    for x in [120.0, 150.0, 180.0] {
+        hover(&mut h, x, 150.0, Modifiers::NONE);
+        assert_eq!(shown(&h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)), "mid-stroke at {x}");
+    }
+    button(&mut h, 180.0, false, Modifiers::NONE);
+    assert_eq!(shown(&h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)), "after the stroke");
+}
+
+/// Ctrl+Alt-drag resizes the brush: a tip that is too wide keeps the crosshair while the resize runs, and after it ends.
+#[test]
+fn the_crosshair_returns_after_the_resize_hud() {
+    let mut h = harness(Tool::Brush);
+    big_brush(&mut h, 2001.0);
+    let held = Modifiers { alt: true, ctrl: true, ..Default::default() };
+    hover(&mut h, 90.0, 150.0, held);
+    button(&mut h, 90.0, true, held);
+    // Down by 20 points changes the hardness, not the size, so the tip stays wide.
+    let to = crate::guide_cursor_tests::screen(&h, 90.0, 170.0);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    assert!(h.state().brush_resize.active(), "the resize runs");
+    assert_eq!(h.state().session.tools.brush.size.round(), 2001.0, "the size is the same");
+    button(&mut h, 90.0, false, held);
+    hover(&mut h, 120.0, 150.0, Modifiers::NONE);
+    assert!(!h.state().brush_resize.active(), "the resize is over");
+    assert_eq!(shown(&h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)));
 }
