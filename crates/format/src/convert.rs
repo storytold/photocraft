@@ -510,7 +510,13 @@ impl Loader<'_> {
                         blend: a.blend,
                         opacity: a.opacity,
                         fill_opacity: a.fill_opacity,
-                        effects: Effects { enabled: a.effects.enabled, items, psd_raw: self.opt_blob(&a.effects.psd_raw)?, reference: a.effects.reference, move_phase: a.effects.move_phase },
+                        effects: Effects {
+                            enabled: a.effects.enabled,
+                            items,
+                            psd_raw: self.opt_blob(&a.effects.psd_raw)?,
+                            reference: a.effects.reference,
+                            move_phase: a.effects.move_phase,
+                        },
                     })
                 }
                 None => None,
@@ -707,7 +713,13 @@ impl Loader<'_> {
                 // open normalises to Photoshop's canonical list order, as the PSD import does.
                 let mut items = m.effects.items.clone();
                 photocraft_doc::sort_effects_canonical(&mut items);
-                Effects { enabled: m.effects.enabled, items, psd_raw: self.opt_blob(&m.effects.psd_raw)?, reference: m.effects.reference, move_phase: m.effects.move_phase }
+                Effects {
+                    enabled: m.effects.enabled,
+                    items,
+                    psd_raw: self.opt_blob(&m.effects.psd_raw)?,
+                    reference: m.effects.reference,
+                    move_phase: m.effects.move_phase,
+                }
             },
             label: m.label,
             content,
