@@ -1659,6 +1659,112 @@ fn splash_preserves_erase_key_release_across_boundary() {
     assert!(!h.state().held_erase, "held_erase must be false after splash dismissal");
 }
 
+/// Regression test: holding a spring-loaded tool letter (`H`) across the splash appearance boundary
+/// and releasing it on a splash-blocked frame must still release the spring hold so the previous
+/// tool is restored once the splash dismisses.
+#[test]
+fn splash_preserves_spring_tool_release_across_boundary() {
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(8).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
+        app.ui.tool = crate::Tool::Brush;
+        app
+    });
+    h.run_steps(4);
+
+    let ctx = h.ctx.clone();
+    let start = ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(start);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    assert!(!h.state().splash_shortcuts_blocked(&ctx, start), "shortcuts must be allowed during appear delay");
+
+    // Press and hold `H` (Hand tool) before the splash appears.
+    h.event(egui::Event::Key { key: egui::Key::H, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().ui.tool, crate::Tool::Hand, "H must pick Hand tool while shortcuts are allowed");
+    assert!(h.state().ui.spring.is_some(), "holding H must record a spring-loaded tool hold");
+
+    // Advance past SPLASH_APPEAR_DELAY and past the default spring-loaded hold threshold (200 ms).
+    for _ in 0..30 {
+        let now = ctx.input(|i| i.time);
+        if h.state().splash_shortcuts_blocked(&ctx, now) && now >= start + 0.30 {
+            break;
+        }
+        h.step();
+    }
+    let blocked_now = ctx.input(|i| i.time);
+    assert!(h.state().splash_shortcuts_blocked(&ctx, blocked_now), "splash must block shortcuts after appear delay");
+    assert!(blocked_now >= start + 0.30, "elapsed time must exceed spring-loaded hold threshold");
+
+    // Release `H` on a splash-blocked frame.
+    h.event(egui::Event::Key { key: egui::Key::H, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().splash.is_some(), "releasing H must not dismiss the splash");
+    assert!(h.state().splash_shortcuts_blocked(&ctx, ctx.input(|i| i.time)), "splash must remain shortcut-blocked");
+
+    // Dismiss the splash and verify the previous tool (Brush) is restored and no spring hold remains.
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(3);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert!(h.state().ui.spring.is_none(), "spring hold must not remain stuck after splash dismissal");
+    assert_eq!(h.state().ui.tool, crate::Tool::Brush, "previous tool must be restored after releasing H across splash boundary");
+}
+
+/// Regression test: holding Toggle Preview Mode (`N` on Object Selection) across the splash
+/// appearance boundary and releasing it on a splash-blocked frame must clear the all-objects preview.
+#[test]
+fn splash_preserves_preview_mode_release_across_boundary() {
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(8).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
+        app.ui.tool = crate::Tool::ObjectSelection;
+        app
+    });
+    h.run_steps(4);
+
+    let ctx = h.ctx.clone();
+    let start = ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(start);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    assert!(!h.state().splash_shortcuts_blocked(&ctx, start), "shortcuts must be allowed during appear delay");
+
+    // Press and hold `N` before the splash appears.
+    h.event(egui::Event::Key { key: egui::Key::N, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().ui.tool_options.object_show_all_objects, "holding N must enable Object Selection all-objects preview");
+
+    // Advance past SPLASH_APPEAR_DELAY while holding `N`.
+    for _ in 0..16 {
+        if h.state().splash_shortcuts_blocked(&ctx, ctx.input(|i| i.time)) {
+            break;
+        }
+        h.step();
+    }
+    assert!(h.state().splash_shortcuts_blocked(&ctx, ctx.input(|i| i.time)), "splash must block shortcuts after appear delay");
+    assert!(h.state().ui.tool_options.object_show_all_objects, "preview must stay active while N is held");
+
+    // Release `N` on a splash-blocked frame.
+    h.event(egui::Event::Key { key: egui::Key::N, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().splash.is_some(), "releasing N must not dismiss the splash");
+    assert!(h.state().splash_shortcuts_blocked(&ctx, ctx.input(|i| i.time)), "splash must remain shortcut-blocked");
+    assert!(!h.state().ui.tool_options.object_show_all_objects, "releasing N across splash boundary must clear preview");
+
+    // Dismiss the splash and verify preview stays off.
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(2);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert!(!h.state().ui.tool_options.object_show_all_objects, "preview must remain off after splash dismissal");
+}
+
 fn identity_app() -> Box<PhotocraftApp> {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 8, "height": 6})).unwrap();

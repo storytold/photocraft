@@ -77,6 +77,32 @@ impl PhotocraftApp {
         splash.should_render(now) && self.ui.notices.is_empty() && !self.system_ready() && !self.splash_automation_active(ctx)
     }
 
+    /// Drains blocked framework commands while the splash renders, forwarding only `FirePhase::Release`
+    /// events for untargeted held commands (`tools.togglePreviewMode`, `tools.temporary.erase`, and
+    /// spring-loaded tool keys) so holds started during the appear delay cannot stay stuck.
+    fn drain_splash_blocked_commands(&mut self) {
+        use craft::ui::runtime::commands::{CommandSet as _, FirePhase, FireSource};
+        self.framework.declined.clear();
+        for f in std::mem::take(&mut self.framework.fired) {
+            if f.target.is_some() || f.phase != FirePhase::Release {
+                continue;
+            }
+            let id = f.command.id.as_str();
+            if id == crate::tool_shortcuts::PREVIEW_MODE {
+                crate::tool_shortcuts::preview_mode_key(self, f.phase);
+                continue;
+            }
+            if id == "tools.temporary.erase" {
+                crate::hold_keys::erase_key(self, f.phase);
+                continue;
+            }
+            let keyed_tool = (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
+            if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool.map(crate::panels::tool_commands::tool_of)) {
+                crate::spring_tools::command_released(self, id, crate::tool_shortcuts::letter(self, tool).unwrap_or(tool.key()), f.time);
+            }
+        }
+    }
+
     /// Updates and renders the startup splash screen if active, returning `true` when the splash
     /// drew this pass in place of the main workspace body.
     fn run_splash_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
@@ -209,11 +235,7 @@ impl PhotocraftApp {
             // tick finds them taken.
             crate::shortcut_dispatch::record_view_commands(self);
             if self.splash_shortcuts_blocked(ctx, now) {
-                for f in std::mem::take(&mut self.framework.fired) {
-                    if f.target.is_none() && f.command.id == "tools.temporary.erase" && f.phase == craft::ui::runtime::commands::FirePhase::Release {
-                        crate::hold_keys::erase_key(self, f.phase);
-                    }
-                }
+                self.drain_splash_blocked_commands();
             } else {
                 shortcuts::handle(self, ctx);
             }
