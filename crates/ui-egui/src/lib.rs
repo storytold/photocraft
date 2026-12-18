@@ -1065,6 +1065,12 @@ pub(crate) mod testing {
                             }
                         }
                     }
+                    // A window that loses focus ends the press without a release: the put-backs end with it.
+                    egui::Event::WindowFocused(false) => {
+                        pointer.down = false;
+                        pointer.offset = egui::Vec2::ZERO;
+                        events.push(egui::Event::WindowFocused(false));
+                    }
                     other => events.push(other),
                 }
             }
