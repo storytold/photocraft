@@ -263,8 +263,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 if *dither {
                     let (px, py) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
                     // The slope-scaled noise is the 8-bit fix for banding (#14700): 16- and 32-bit
-                    // documents keep the ordered dither they had, and so does an unrounded buffer
-                    // (`None`), which has no levels to band.
+                    // documents keep the ordered dither they had, and so does a buffer of unknown
+                    // depth (`None`). The 8-bit Gradient Map command passes `Some(U8)` (engine
+                    // `pixels.rs`), so it writes what its adjustment-layer preview shows.
                     let d = if depth == Some(SampleType::U8) {
                         let (a, _b) = gradient_dither(px, py);
                         let eps = 1.0 / 255.0;
