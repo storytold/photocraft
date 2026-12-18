@@ -691,6 +691,15 @@ fn an_old_files_font_names_in_english_takes_the_new_default() {
 }
 
 #[test]
+fn changing_the_layer_mask_double_click_row_answers_the_first_use_question() {
+    let key = "tools.doubleClickLayerMaskLaunchesSelectAndMask";
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![(key.to_string(), Some(true))]);
+    assert_eq!(values["tools.layerMaskDoubleClickAnswered"], true);
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![("tools.showTooltips".to_string(), Some(false))]);
+    assert!(values.get("tools.layerMaskDoubleClickAnswered").is_none(), "other rows leave the question to come");
+}
+
+#[test]
 fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
     // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
     const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;

@@ -1271,10 +1271,27 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
-pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
+/// `add_to` joins the shape to that shape layer with the given path operation instead of making a
+/// new layer: the tool's `fill` and `stroke` are then not sent, and no placement is recorded (a
+/// join into the layer just placed retires its record).
+pub fn finish_custom_shape(
+    app: &mut PhotocraftApp,
+    rect: [f64; 4],
+    keep: bool,
+    fill: Value,
+    stroke: Value,
+    add_to: Option<(photocraft_doc::LayerId, &'static str)>,
+) {
     let key = app.ui.presets_ui.shape().to_string();
     let name = shape_name(&key);
-    let params = json!({"rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
+    let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
+    if let Some((target, op)) = add_to {
+        params["addTo"] = json!(target.0);
+        params["op"] = json!(op);
+    } else {
+        params["fill"] = fill;
+        params["stroke"] = stroke;
+    }
     // A shape picked by position whose library changed since falls back to the first shape of its name.
     let r = match app.run("shape.presets.place", merged(shape_ref(&key, true), params.clone())) {
         Ok(v) => Some(v),
@@ -1291,7 +1308,12 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
         let doc = app.session.active().map(|st| st.doc.id);
         let layer = r.get("layer").and_then(Value::as_u64);
         if let (Some(doc), Some(layer)) = (doc, layer) {
-            app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            if add_to.is_none() {
+                app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            } else if app.ui.presets_ui.placed_custom_shape == Some((doc, layer)) {
+                // A join edits the existing layer: its earlier placement must not keep a box round the combined path.
+                app.ui.presets_ui.placed_custom_shape = None;
+            }
         }
     }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {
@@ -1529,6 +1551,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Ask to save the list, then put a chosen file's tool presets in its place.
     #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
+    /// Make a brush preset of the selected tool preset, enabled for a preset of a brush tool.
+    #[command(label = "Convert to Brush Preset")]
+    ConvertOne,
     /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
     #[command(label = "Convert All to Brush Presets…")]
     ConvertAll,
@@ -1562,7 +1587,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
         &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
-        &[C::ConvertAll],
+        &[C::ConvertOne, C::ConvertAll],
         &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
@@ -1616,6 +1641,8 @@ pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPr
 #[derive(MemoProps)]
 struct ToolPresetsMenuFacts {
     selected: bool,
+    /// The selected listed preset belongs to a tool that converts to a brush preset.
+    convertible: bool,
     sorted: bool,
     current_tool_only: bool,
     style: ToolPresetsListStyle,
@@ -1629,6 +1656,9 @@ impl ToolPresetsMenuFacts {
     fn of(app: &PhotocraftApp) -> Self {
         ToolPresetsMenuFacts {
             selected: visible_tool_preset(app).is_some(),
+            convertible: visible_tool_preset(app)
+                .and_then(|name| tool_presets::listed(app).into_iter().find(|(preset, _)| *preset == name))
+                .is_some_and(|(_, tool)| photocraft_engine::presets::tools::converts_to_brush_preset(&tool)),
             sorted: app.session.presets().tool_presets_sorted,
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
@@ -1645,6 +1675,7 @@ impl ToolPresetsMenuFacts {
         vec![
             (C::Rename.into(), CommandState::new().enabled(self.selected)),
             (C::Delete.into(), CommandState::new().enabled(self.selected)),
+            (C::ConvertOne.into(), CommandState::new().enabled(self.convertible)),
             (C::SortByTool.into(), checked(self.sorted)),
             (C::ShowAll.into(), checked(!self.current_tool_only)),
             (C::ShowCurrent.into(), checked(self.current_tool_only)),
@@ -1707,6 +1738,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LoadPresets => tl!("Load Tool Presets…"),
         C::SavePresets => tl!("Save Tool Presets…"),
         C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertOne => tl!("Convert to Brush Preset"),
         C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
@@ -1757,6 +1789,15 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
         ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertOne => {
+            // The picker stays as it is; the panel menu reveals the new brush preset, as its row menu does.
+            if let Some(name) = visible_tool_preset(app)
+                && run(app, "tool.presets.convert", json!({"preset": name})).is_some()
+                && !app.ui.tool_preset_picker
+            {
+                let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            }
+        }
         ToolPresetsCommand::ConvertAll => {
             crate::dialogs::convert_tool_presets_dialog::open(app);
         }
@@ -1862,6 +1903,24 @@ fn item_key_parts(key: &str) -> (String, Option<String>, Option<String>) {
         (parts[parts.len() - 1].to_string(), Some(parts[parts.len() - 2].to_string()), Some(parts[0].to_string()))
     } else {
         (key.to_string(), None, None)
+    }
+}
+
+/// The gradient preset a picker row key names: a top group's preset by its bare name, or a subgroup's preset (a legacy
+/// gradient) by its qualified key `Parent<sep>Subgroup<sep>Preset` (#23542).
+pub(crate) fn gradient_of_key<'a>(
+    groups: &'a [photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>],
+    key: &str,
+) -> Option<&'a photocraft_engine::presets::gradients::GradientPreset> {
+    match item_key_parts(key) {
+        (name, Some(subgroup), Some(parent)) => groups
+            .iter()
+            .filter(|group| group.name == parent)
+            .flat_map(|group| &group.subgroups)
+            .filter(|sub| sub.name == subgroup)
+            .flat_map(|sub| &sub.items)
+            .find(|preset| preset.name == name),
+        (name, ..) => groups.iter().flat_map(|group| &group.items).find(|preset| preset.name == name),
     }
 }
 
@@ -2457,7 +2516,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
             // A subgroup preset's key starts with its folder's qualified path: a rename rewrites that prefix
-            // (a top group's presets key by bare name, so they are not affected, even one named like the group).
+            // (a top group's presets key by bare name, so they are not affected). The selection holds item keys
+            // only, so a preset whose bare name equals the renamed group is not inside it (#23542 review).
             if let Some(selected) = ui.selected.get(panel.id).cloned()
                 && selected.starts_with(&format!("{group}{SUBGROUP_SEP}"))
             {
@@ -2757,9 +2817,14 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         if fill.is_some() {
             set_current(app, ui, name.clone());
             picked = Some(name);
-        } else if run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some() {
-            app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
-            set_current(app, ui, name);
+        } else {
+            // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
+            // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
+            let (preset, subgroup, _) = item_key_parts(&name);
+            if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+                app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+                set_current(app, ui, name);
+            }
         }
     }
     if !out.events.is_empty() {
@@ -2784,8 +2849,9 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 // The layer's gradient, under the ringed preset's name.
                 Some(fill) => {
                     let mut params = fill.stops.clone();
+                    // The ringed row's key is qualified for a legacy (subgroup) gradient: the new preset takes its bare name.
                     let name = match &selected {
-                        Some(PresetKey::Item(name)) => name.clone(),
+                        Some(PresetKey::Item(key)) => item_key_parts(key).0,
                         _ => "Custom".to_string(),
                     };
                     params["name"] = json!(name);

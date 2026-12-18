@@ -159,6 +159,10 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
 /// authority denies surfaces its error (the trusted compositor path has no gate installed, so
 /// this reads ambiently only when the caller established one and it refuses).
 pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
+    apply_smart_filters_in(None, placed, sm, canvas)
+}
+
+fn apply_smart_filters_in(doc: Option<&Document>, placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
     if !sm.filters_enabled || !sm.smart_filters.iter().any(|f| f.visible) {
         return Ok(placed.clone());
     }
@@ -166,7 +170,7 @@ pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> 
     // Edge pixels repeat at the canvas ∪ placed-content edge, as for layer filters.
     let extent = canvas.union(&placed.content_bounds());
     for f in sm.smart_filters.iter().filter(|f| f.visible) {
-        cur = apply_smart_filter(f, sm, &cur, filter_bounds(f, placed, canvas), extent, &JobCtx::new())?;
+        cur = apply_smart_filter(doc, f, sm, &cur, filter_bounds(f, placed, canvas), extent, &JobCtx::new())?;
     }
     Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
         Some(m) => photocraft_compose::filter_mask::mix(placed, &cur, m),
@@ -239,21 +243,45 @@ fn works_in_object(f: &SmartFilter) -> bool {
 /// One visible smart filter over `cur`, blended with its blend mode and opacity. `Err` when the
 /// requesting session's authority denies the filter's params: callers surface the error instead of
 /// rendering (and caching) unfiltered pixels.
-fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: Rect, extent: Rect, ctx: &JobCtx) -> Result<Surface> {
+fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: Rect, extent: Rect, ctx: &JobCtx) -> Result<Surface> {
     // Equalize bypasses `apply_filter_to_surface_in` (the gate there), so check the command first.
     crate::jobs::authorize_render_command(&f.command, &f.params)?;
-    let params = crate::distort_cmds::placed_puppet_params(&f.command, &f.params, sm);
-    let rendered = if f.command == "image.adjustments.equalize" {
+    let mut params = crate::distort_cmds::placed_puppet_params(&f.command, &f.params, sm);
+    let mockup = f.command == "filter.distort.displace" && f.params["__mockupSurface"] == true;
+    if mockup {
+        super::mockup::check_render_extent(doc.map_or(canvas, Document::bounds))?;
+        let depth = super::mockup::amount(&f.params, "__mockupDepth", 100.0, 200.0);
+        for key in ["horizontal", "vertical"] {
+            if let Some(scale) = f.params[key].as_f64() {
+                params.to_mut()[key] = serde_json::json!(scale * f64::from(depth));
+            }
+        }
+    }
+    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
+
+    let rendered = if let Some(plane) = projected {
+        // A flat plane has straight projected lines. Its weave and mortar
+        // still affect lighting below, so they do not warp the contour.
+        Some(plane)
+    } else if mockup && f.params["__mockupMode"] == "architecture" {
+        Some(cur.clone())
+    } else if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
         crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)?
     };
-    let out = match rendered {
+    let mut out = match rendered {
         // Unknown ids (e.g. Photoshop filters we don't implement) leave the pixels alone.
         Some(out) => out,
         None => cur.clone(),
     };
+    if mockup
+        && f.params["__mockupMode"] != "architecture"
+        && let Some(doc) = doc
+    {
+        super::mockup::shade(doc, &mut out, &f.params, ctx)?;
+    }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
@@ -599,7 +627,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         warnings.extend(omitted);
         Ok(image)
     })?;
-    Ok((Some(apply_smart_filters(&placed, sm, doc.bounds())?), warnings))
+    Ok((Some(apply_smart_filters_in(Some(doc), &placed, sm, doc.bounds())?), warnings))
 }
 
 /// [`render`], reporting progress per smart filter to `ctx` and stopping between filters once it
@@ -657,7 +685,10 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
             Some(*key)
         })
         .collect();
-    let deepest = keys.iter().enumerate().rev().find_map(|(i, key)| stack_cache::get(key).map(|stage| (i + 1, stage)));
+    // Lighting samples another layer at render time. Cache only stages below
+    // that dependency so updated base pixels cannot replay stale lighting.
+    let cacheable = filters.iter().position(|f| f.params["__mockupSurface"] == true).unwrap_or(filters.len());
+    let deepest = keys[..cacheable].iter().enumerate().rev().find_map(|(i, key)| stack_cache::get(key).map(|stage| (i + 1, stage)));
     let (done, mut cur) = match deepest {
         Some(hit) => hit,
         None => (0, placed()?),
@@ -674,8 +705,10 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
             Some(b) => b,
             None => *object_bounds.insert(filter_bounds(f, &placed()?.surface, canvas)),
         };
-        cur = Stage { surface: apply_smart_filter(f, sm, &cur.surface, bounds, cur.extent, ctx)?, extent: cur.extent };
-        stack_cache::put(*key, &cur);
+        cur = Stage { surface: apply_smart_filter(Some(doc), f, sm, &cur.surface, bounds, cur.extent, ctx)?, extent: cur.extent };
+        if i < cacheable {
+            stack_cache::put(*key, &cur);
+        }
     }
     ctx.progress(1.0, "");
     Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {

@@ -433,6 +433,10 @@ fn adjustments() -> Vec<CommandSpec> {
                 if matches!(adj, Adjustment::Unsupported { .. }) {
                     return Err(EngineError::Other("this adjustment can't be edited (kept as imported)".into()));
                 }
+                if matches!(adj, Adjustment::RawDevelop { .. }) {
+                    // A layer kept through a mode conversion is shown, not edited, where its filter is refused.
+                    crate::lens_cmds::raw_mode_of(mode).map_err(EngineError::Other)?;
+                }
                 let kind = adjustment_kind(adj);
                 // No params resets to the defaults; otherwise params merge over the current values.
                 *adj = if let Some(eyedropped) = eyedropped {

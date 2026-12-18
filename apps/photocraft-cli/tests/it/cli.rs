@@ -1619,6 +1619,32 @@ fn batch_later_input_replaces_a_same_named_output() {
 }
 
 #[test]
+fn droplet_reports_a_refused_error_log_even_when_the_image_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("source.png");
+    write_png(&input, 8, 4, 3);
+    let original = std::fs::read(&input).unwrap();
+    let droplet = dir.path().join("copy.pcdroplet");
+    let output = dir.path().join("copies");
+    let options = json!({"destination": "folder", "errorLog": input});
+    std::fs::write(&droplet, json!({"photocraftDroplet": 1, "action": {"steps": []}, "options": options}).to_string()).unwrap();
+    let run = || bin().arg("droplet").arg(&droplet).arg(&input).arg("--out").arg(&output).output().unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(output.join("source.png").is_file(), "{stderr}");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("errorLog") && stderr.contains("must not replace"), "{stderr}");
+
+    // A file failure and a log refusal must both reach stderr.
+    std::fs::write(&input, b"broken image").unwrap();
+    let result = run();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("FAIL") && stderr.contains("source.png") && stderr.contains("must not replace"), "{stderr}");
+}
+
+#[test]
 fn droplet_reports_per_file_export_warnings_without_failing() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("alpha.png");

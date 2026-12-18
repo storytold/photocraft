@@ -211,14 +211,15 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
         }
         LayerContent::Smart(sm) => shift_smart(sm, dx, dy),
         LayerContent::Group(g) => g.children.iter_mut().for_each(|c| shift_layer(c, dx, dy)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => {}
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
 
 fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) => canvas,
+        // A filter layer filters the whole canvas beneath it, as an adjustment does.
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
     }
 }
@@ -348,6 +349,12 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     if b.is_empty() {
         return Err(other("the layer is empty, so there is nothing to convert"));
     }
+    // A filter layer reads the canvas it is on (Mosaic lays its grid from the canvas origin, a
+    // blur repeats the canvas's edges): the contents keep the whole region uncropped, so they
+    // render what the cache holds.
+    if sub.layers.iter().any(|l| any_layer(l, &|x| matches!(x.content, LayerContent::Filter(_)))) {
+        b = region;
+    }
     let fmt = doc.pixel_format();
     let mut cache = buffer_to_surface(&buf, fmt);
     cache = photocraft_algo::resample::crop_surface(&cache, b);
@@ -423,7 +430,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
 /// the parent's instances ([`super::commit_child`]), which would then sit inside the new smart object's contents
 /// and no longer be found, so the edits could only be lost.
-fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
+pub(super) fn refuse_open_contents(s: &Session, ids: &[LayerId]) -> Result<()> {
     fn holds(l: &Layer, open: &[SmartContentsId]) -> bool {
         matches!(&l.content, LayerContent::Smart(sm) if open.contains(&sm.contents_id)) || l.children().is_some_and(|c| c.iter().any(|l| holds(l, open)))
     }
@@ -449,7 +456,7 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
 /// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
+pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {
@@ -467,6 +474,7 @@ fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_op
     for slice in doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)) {
         slice.layer = Some(to);
     }
+    super::mockup::retarget_inputs(doc, from, to);
 }
 
 // ---------- contents ----------
@@ -480,7 +488,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         if let LayerContent::Smart(sm) = &mut copy.content {
             // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
             if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
-                super::contents::compose_fit(sm, &m, pixels);
+                super::contents::compose_fit(sm, &m, None, pixels);
             }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();

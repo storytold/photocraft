@@ -1,6 +1,6 @@
 //! ⌥[ on the bottom row of the Layers panel selects the top row, and ⌥] on the top row the bottom
 //! one, as in the reference application (#17631). Between the ends each press moves one row, and
-//! no press adds a History state. ⇧⌥[ / ⇧⌥] (add to the selection) still stop at the ends.
+//! no press adds a History state.
 
 use photocraft_doc::LayerId;
 use serde_json::json;
@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::Session;
 
 /// Bottom to top: Background, Red, Top. Panel rows: Top, Red, Background.
-fn session() -> (Session, [LayerId; 3]) {
+pub(super) fn session() -> (Session, [LayerId; 3]) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     let bg = s.active().unwrap().doc.layers[0].id;
@@ -46,23 +46,16 @@ fn select_below_and_above_wrap_around_the_ends_without_history_states() {
 }
 
 #[test]
-fn adding_to_the_selection_still_stops_at_the_ends() {
+fn adding_to_the_selection_wraps_at_both_ends() {
     let (mut s, [bg, red, top]) = session();
-    s.execute("layer.select", json!({"layer": red.0})).unwrap();
-    for _ in 0..2 {
-        s.execute("layer.addBelowToSelection", json!({})).unwrap();
-        assert_eq!(active(&s), bg);
+    for (cmd, first, wrapped) in [("layer.addBelowToSelection", bg, top), ("layer.addAboveToSelection", top, bg)] {
+        s.execute("layer.select", json!({"layer": red.0})).unwrap();
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(active(&s), first);
+        assert!(s.active().unwrap().is_layer_selected(red));
+        assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(active(&s), wrapped);
+        assert_eq!(s.active().unwrap().selected_layers(), [bg, red, top]);
     }
-    s.execute("layer.select", json!({"layer": red.0})).unwrap();
-    for _ in 0..2 {
-        s.execute("layer.addAboveToSelection", json!({})).unwrap();
-        assert_eq!(active(&s), top);
-    }
-    let mut sel = s.active().unwrap().selected_layers().to_vec();
-    sel.sort();
-    assert_eq!(sel, {
-        let mut want = vec![red, top];
-        want.sort();
-        want
-    });
 }

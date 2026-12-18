@@ -732,6 +732,8 @@ impl PhotocraftApp {
             let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
         }
         let r = (pending.then)(self, picked);
+        // A Save All save the answer just wrote leaves a recording before anything else runs.
+        crate::dialogs::save_all::note_current_save(self);
         if let Err(e) = &r
             && e != CANCELLED
         {

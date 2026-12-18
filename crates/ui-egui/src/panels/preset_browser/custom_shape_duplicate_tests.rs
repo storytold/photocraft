@@ -98,12 +98,12 @@ fn placing_the_second_places_it() {
     // The Custom Shape tool draws the shape the panel or picker chose.
     let placed = active_layer(&app);
     app.ui.presets_ui.custom_shape = second;
-    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
     assert_ne!(active_layer(&app), placed, "the tool draws a new layer");
     assert_eq!(active_shape_knots(&app), 4, "the tool draws the square");
     let square = active_layer(&app);
     app.ui.presets_ui.custom_shape = custom_keys(&app)[0].clone();
-    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
     assert_ne!(active_layer(&app), square, "the first draws a layer of its own");
     assert_eq!(active_shape_knots(&app), 3, "and the triangle for the first");
 }
@@ -115,7 +115,7 @@ fn a_stale_key_falls_back_to_the_name() {
     let [first, second] = <[String; 2]>::try_from(custom_keys(&app)).unwrap();
     perform(&mut app, PresetEvent::Delete(PresetKey::Item(first)));
     app.ui.presets_ui.custom_shape = second;
-    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
     assert_eq!(active_shape_knots(&app), 4);
     assert!(!app.ui.status_error, "no error left behind: {}", app.ui.status);
 }
@@ -152,7 +152,7 @@ fn renaming_another_shape_to_the_selected_name_keeps_the_selection() {
     assert_ne!(square, "B", "a shared name is keyed by position");
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id), Some(&square), "the selection stays on the square");
     assert_eq!(app.ui.presets_ui.custom_shape, square, "the tool keeps the square");
-    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+    finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
     assert_eq!(active_shape_knots(&app), 4, "the tool draws the square");
     apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]);
     assert_eq!(library(&app), [("B".to_string(), 3)], "Delete deletes the square");
@@ -235,7 +235,7 @@ fn deleting_an_earlier_shape_keeps_the_tool_on_its_shape() {
         apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Delete(PresetKey::Item(keys[0].clone()))]);
         assert_eq!(library(&app), [("TriS".to_string(), 4), ("TriS".to_string(), 5)]);
         assert_eq!(app.ui.presets_ui.custom_shape, custom_keys(&app)[chosen - 1], "shape {chosen} moved up");
-        finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null));
+        finish_custom_shape(&mut app, [20.0, 20.0, 100.0, 100.0], true, json!(null), json!(null), None);
         assert!(!app.ui.status_error, "{}", app.ui.status);
         assert_eq!(active_shape_knots(&app), knots, "the tool draws shape {chosen}");
     }

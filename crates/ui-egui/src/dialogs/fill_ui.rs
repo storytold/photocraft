@@ -14,7 +14,9 @@ use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes};
+use crate::dialogs::blend_options::{
+    BEHIND, CLEAR, blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes,
+};
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -162,11 +164,14 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
             .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
-    rows.extend(blending_rows(app, preserve, true));
-    let transparency = has_transparency(app, &fill_target(app));
-    for row in rows.iter_mut().filter(|row| row.key == "mode") {
-        *row = with_painting_modes(row.clone(), transparency);
-    }
+    // A lock forces Preserve Transparency on. An editable checkbox keeps its value
+    // when the user switches back from Behind or Clear (#16707).
+    let transparency = preserve.is_none() && has_transparency(app, &fill_target(app));
+    rows.extend(blending_rows(app, preserve, true).into_iter().map(|row| match row.key.as_str() {
+        "mode" => with_painting_modes(row, transparency),
+        "preserveTransparency" => row.enabled_when_in("mode", BlendMode::LAYER_MODES.map(|m| m.key())),
+        _ => row,
+    }));
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
@@ -271,6 +276,10 @@ fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
 pub fn params(f: &DialogFields, held: &Value) -> Value {
     let contents = f.text("contents").unwrap_or("foreground");
     let mut p = blending_params(f);
+    if matches!(f.text("mode"), Some(BEHIND | CLEAR)) {
+        // The disabled box keeps its value in the dialog only.
+        p.remove("preserveTransparency");
+    }
     p.insert("contents".into(), json!(contents));
     match contents {
         "color" => {

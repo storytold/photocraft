@@ -222,3 +222,40 @@ fn a_drag_from_the_arrow_keeps_the_value_on_release() {
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the release closed the popup");
     assert!((opacity(&h) - dragged).abs() < 0.01, "the release keeps the dragged value: {} vs {dragged}", opacity(&h));
 }
+
+/// A close that is not Escape (a command that closes the open popups, as a key command or a modal does) keeps the
+/// slider value (#18643 review).
+#[test]
+fn a_close_by_command_keeps_the_slider_value() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+    let dragged = opacity(&h);
+    assert!(dragged < 100.0, "drag moved the value: {dragged}");
+
+    craft::ui::runtime::overlay::close_popups(&h.ctx);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the command closed the popup");
+    assert_eq!(opacity(&h), dragged, "a close by command keeps the dragged value");
+    assert!((f64::from(h.state().ui.tool_options.fill_opacity) - dragged).abs() < 0.01, "and so does the stored opacity");
+}
+
+/// A popup that closes while the Gradient bar is not drawn leaves nothing behind: an opacity set meanwhile stays when
+/// the bar is drawn again (#18643 review).
+#[test]
+fn an_opacity_set_while_the_bar_was_away_is_not_overwritten() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+
+    h.state_mut().ui.tool = Tool::PaintBucket;
+    h.run_steps(4);
+    craft::ui::runtime::overlay::close_popups(&h.ctx);
+    h.run_steps(4);
+    h.state_mut().ui.tool_options.fill_opacity = 70.0;
+    h.state_mut().ui.tool = Tool::Gradient;
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool_options.fill_opacity, 70.0, "the opacity set while away stays");
+}
