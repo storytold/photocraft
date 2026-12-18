@@ -17,6 +17,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// open on.
 fn bar() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
     app.ui.tool = Tool::Gradient;
     app.ui.tool_options.gradient_classic = true;
@@ -152,6 +153,7 @@ fn closing_the_alert_returns_the_keyboard_to_gradient_shortcuts() {
         let mut h = Harness::builder().with_size(vec2(1600.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
+            app.use_en_us_number_region();
             app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
             app.ui.tool = Tool::Gradient;
             app.ui.tool_options.gradient_classic = true;
