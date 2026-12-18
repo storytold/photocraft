@@ -32,6 +32,8 @@ impl PhotocraftApp {
         self.finish_captures(finished, None);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = channel.next_request() {
+            // A Color panel preference an earlier request changed reaches the panel before this one edits it.
+            crate::color_panel_ui::adopt_outside_change(self);
             let reply = crate::control::handle(self, ctx, &req);
             channel.settle(req, reply, self.document_identity(), settle);
             // `ui.set` may have changed the edit target: the next request sees its colours.

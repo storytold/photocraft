@@ -348,7 +348,13 @@ pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surfac
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
     let f = floating(st)?;
-    f.parts.moved(&st.doc, f.offset.0 + extra.0, f.offset.1 + extra.1).ok()
+    let (dx, dy) = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    if (dx, dy) == (0, 0) {
+        // A drop at the origin keeps the original pixels. Re-compositing the piece would
+        // change translucent pixels, most visibly when a copy overlaps its source.
+        return Some((*st.doc).clone());
+    }
+    f.parts.moved(&st.doc, dx, dy).ok()
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -428,12 +434,19 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
         }
         return Ok(json!({"dropped": true, "offset": [0, 0]}));
     }
-    s.edit(&name, |doc, _| {
+    let placed = s.edit(&name, |doc, _| {
         f.parts.place(doc, dx, dy)?;
         let sel = f.parts.outline().or(doc.selection.as_ref());
         doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
         Ok(())
-    })?;
+    });
+    // A drop that fails (a moved mask that cannot be allocated) changed nothing: the piece floats on.
+    if placed.is_err()
+        && let Some(st) = s.active_mut()
+    {
+        st.floating = Some(f);
+    }
+    placed?;
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
@@ -443,6 +456,7 @@ fn keeps_floating(id: &str) -> bool {
         id,
         "select.float"
             | "select.drop"
+            | "file.export.saveForWebLegacy"
             | "layer.copyToDocument"
             | "file.scripts.imageProcessor"
             | "brush.mixer.sample"
@@ -506,6 +520,10 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 /// that may run again once the piece has dropped, on the pixels and selection it will change).
 /// Then [`before_command`]: the piece drops before any other command, and Undo puts it back.
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
+    // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
+    if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
+        return Ok(None);
+    }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;
     }

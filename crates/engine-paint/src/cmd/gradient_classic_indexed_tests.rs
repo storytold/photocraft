@@ -60,9 +60,11 @@ fn a_mask_target_in_an_indexed_document_keeps_painting_the_gradient() {
     let mut s = crate::session();
     let mut doc = Document::with_background("idx", Size::new(64, 32), ColorMode::Indexed, SampleType::U8, Color::WHITE);
     doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    // New Layer is refused in this mode, so the document is built with a masked layer, as a file can carry one.
+    let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+    layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+    doc.layers.push(layer);
     s.add_document(doc, None);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     let steps = s.active().unwrap().history.past_len();
     let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "dither": false, "target": "mask"});
     s.execute("paint.gradient", params).unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));

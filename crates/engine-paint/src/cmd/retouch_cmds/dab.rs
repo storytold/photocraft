@@ -1,8 +1,8 @@
 use super::sampling::{AllLayers, sample_all_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
-    Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, run_stroke, sponge, string, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
+    Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
@@ -778,13 +778,23 @@ fn airbrush_build_up(cmd: &str, brush: &BrushSettings) -> bool {
     cmd == "paint.dodge" && brush.build_up
 }
 
+/// Does a stroke of `cmd` with this brush consume point timestamps? Dodge Airbrush build-up
+/// (#12682) and Smudge with Brush Settings › Spacing unchecked (#23527, speed-paced dabs like
+/// Brush). Other retouching commands and `LiveDab` callers keep untimed distance spacing.
+fn timed_points(cmd: &str, brush: &BrushSettings) -> bool {
+    airbrush_build_up(cmd, brush) || (cmd == "paint.smudge" && !brush.spacing_enabled)
+}
+
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
 /// (`apply_dab_stroke`). Blur, Sharpen and Smudge can sample all layers.
 pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     mode_refusal(s, cmd)?;
     let airbrush = airbrush_build_up(cmd, &s.tools.brush);
-    let (stroke, id) = parse_brush_timed(s, p, cmd, airbrush)?;
+    let timed = timed_points(cmd, &s.tools.brush);
+    let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
+    reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
+    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -936,6 +946,9 @@ pub struct LiveDab {
     /// The stroke keeps laying dabs while the pointer is held still (Dodge with Airbrush on,
     /// #12682), so its points keep the time the canvas gave them.
     airbrush: bool,
+    point_bounds: PointBounds,
+    /// Keeps point timestamps (`timed_points`): Dodge Airbrush and Smudge with Spacing off.
+    timed: bool,
 }
 
 impl LiveDab {
@@ -950,7 +963,8 @@ impl LiveDab {
         let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
         let p = &captured;
         let airbrush = airbrush_build_up(cmd, &s.tools.brush);
-        let (stroke, id) = parse_brush_timed(s, p, cmd, airbrush)?;
+        let timed = timed_points(cmd, &s.tools.brush);
+        let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
         let effect = tool.clone();
@@ -1020,6 +1034,11 @@ impl LiveDab {
         neighborhood: DabNeighborhood,
         effect: impl FnOnce(&Surface) -> DabEffect,
     ) -> Result<Self> {
+        // Background Eraser initializes without points so it can disable the transparency lock
+        // before painting. `push` checks the bounds when those points arrive (#8666).
+        if !stroke.points.is_empty() {
+            reject_huge_stroke(cmd, &stroke)?;
+        }
         let colors = crate::color_channels::explicit(p, crate::channel_cmds::color_count(&doc))?;
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
@@ -1059,6 +1078,8 @@ impl LiveDab {
             footprint_mods: false,
             points: Vec::new(),
             airbrush: airbrush_build_up(cmd, &stroke.brush),
+            point_bounds: PointBounds::EMPTY,
+            timed: timed_points(cmd, &stroke.brush),
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -1135,8 +1156,8 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// The position and pressure of `pts` are used, and - for a Dodge stroke with Airbrush build-up
-    /// on - their times; no stroke takes the tilt or rotation (#12682).
+    /// The position and pressure of `pts` are used, and — for Dodge with Airbrush build-up on
+    /// (#12682) or Smudge with Spacing off (#23527) — their times.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1148,17 +1169,23 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        // A held pointer's repeats only reach a stroke that builds up in time, and their points are
-        // kept as its command parses them - with the time when it parses one, so the commit that
-        // takes these pixels matches the stroke it re-paints (#12682).
+        // Keep each point's time only for commands that parse times (`self.timed`), so live
+        // previews and commits agree for every `LiveDab` caller (#12682, #23527).
         let pts: Vec<_> = pts
             .iter()
             .map(|q| StrokePoint {
                 pressure_present: q.pressure_present,
-                time: if self.airbrush { q.time } else { 0.0 },
+                time: if self.timed { q.time } else { 0.0 },
                 ..StrokePoint::new(q.x, q.y, q.pressure)
             })
             .collect();
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.ctx.brush)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.generator.push(&pts, &mut self.pending, &mut self.dual_pending);
         let dmg = self.run_new_dabs();
@@ -1210,7 +1237,7 @@ impl LiveDab {
         let (Some((tool, brush)), Some(base)) = (self.tool.take(), self.base) else {
             return Err(bad(&self.cmd, "this stroke's commit renders itself"));
         };
-        let (stroke, id) = parse_brush_timed(s, &self.params, &self.cmd, self.airbrush)?;
+        let (stroke, id) = parse_brush_timed(s, &self.params, &self.cmd, self.timed)?;
         let (now, _) = DabTool::parse(s, &self.cmd, &self.params, &stroke)?;
         if now != tool || stroke.brush != *brush || id != self.id {
             return Err(bad(&self.cmd, "the brush, tool options or layer changed during the stroke"));

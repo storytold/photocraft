@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
 //! gradient, followed by Reverse and Dither.
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::{CancelReason, EditEvent, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -14,7 +14,7 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, PopupSliderEscape};
 use photocraft_doc::BlendMode;
 use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
@@ -65,16 +65,20 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
     })
 }
 
+/// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,
+/// Background, Lock All / locked transparent or image pixels, and a solid colour fill (#18633).
+fn behind_ok(app: &PhotocraftApp) -> bool {
+    crate::canvas::paint_target(app) == serde_json::json!("pixels")
+        && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind)
+        && crate::brush_mode_menu::gradient_behind_enabled(app)
+}
+
 /// The Classic gradient's Mode list for the current target.
 pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>> {
-    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
-    let target = crate::canvas::paint_target(app);
-    let pixels = target == serde_json::json!("pixels");
-    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
     blend_modes(
-        pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind),
-        target == serde_json::json!("mask"),
-        indexed,
+        behind_ok(app),
+        crate::canvas::paint_target(app) == serde_json::json!("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
         document_greyed(app),
     )
 }
@@ -110,7 +114,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
     let target = crate::canvas::paint_target(app);
-    let pixels = target.as_str() == Some("pixels");
+    let behind_ok = behind_ok(app);
     // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
     let mask_controls = target.as_str() == Some("mask")
         && app.session.active().is_some_and(|st| {
@@ -118,6 +122,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
         });
     let blends = mode_entries(app);
+    let methods: Vec<Entry<String>> =
+        [("perceptual", "Perceptual"), ("linear", "Linear"), ("classic", "Classic"), ("smooth", "Smooth"), ("stripes", "Stripes")]
+            .iter()
+            .map(|(id, label)| Entry::new((*id).to_owned(), tl!(label).to_owned()))
+            .collect();
     let open_editor;
     let presets;
     {
@@ -152,7 +161,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // list. Pass Through is never a gradient entry, so the field shows its unlisted label.
                 let shown = if bitmap {
                     Some(BlendMode::PassThrough)
-                } else if o.gradient_behind && pixels {
+                } else if o.gradient_behind && behind_ok {
                     None
                 } else {
                     Some(o.gradient_blend_mode)
@@ -170,26 +179,75 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     o.gradient_blend_mode = mode.unwrap_or(BlendMode::Normal);
                 }
             }
+            let mut out_of_range = None;
+            let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
                 // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
-                    .scrub_by_label()
-                    .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
-                    app.ui.tool_options.fill_opacity = next as f32;
+                    // Only the label scrubs; a drag on the field selects its text (#16814).
+                    .label_scrub_only()
+                    .popup_slider(1.0..=100.0)
+                    // The arrow is a Tab stop of its own named "Opacity slider"; Enter or Space opens the slider (#18643).
+                    .popup_slider_focus_stop()
+                    // The open slider is one edit: Escape puts back the value from before it opened, also while a
+                    // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
+                    .step(1.0)
+                    .popup_slider_escape(PopupSliderEscape::Restore)
+                    .codec(codec)
+                    .show(ui);
+                match shown.value().copied() {
+                    Some(Some(next)) => app.ui.tool_options.fill_opacity = next as f32,
+                    // Empty text commits no number: the value stays, as the reference keeps it.
+                    Some(None) => blank = true,
+                    None => {}
                 }
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened, as does a
+                // drag the window's focus loss ends. A field no longer drawn (the bar away) leaves the opacity as it is, so
+                // a value set meanwhile stays.
+                for event in &shown.edit.events {
+                    if let EditEvent::Cancel { reason, before: Some(Mixed::Same(Some(before))), .. } = event
+                        && *reason != CancelReason::Removed
+                    {
+                        app.ui.tool_options.fill_opacity = *before as f32;
+                    }
+                }
+                // A value typed out of range is clamped, and the reference says so (#18640).
+                out_of_range = shown.out_of_range.clone();
             });
+            if let Some(out_of_range) = out_of_range {
+                crate::tools::option_cells::range_alert(app, ui, &out_of_range);
+            } else if blank {
+                // The reference reports the range for an empty field too (#18640).
+                crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
+            }
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_reverse = on;
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_dither)).label(tl!("Dither").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_dither = on;
+        }
+        // Classic gradient only (the effective mode: a fill layer is live): Transparency, between Dither and Method
+        // (#12009).
+        if classic
+            && let Some(on) =
+                Checkbox::new(Bind::given(app.ui.tool_options.gradient_transparency)).label(tl!("Transparency").to_owned()).show(ui).value().copied()
+        {
+            app.ui.tool_options.gradient_transparency = on;
+        }
+        // Method: the interpolation, in both modes, Smooth by default (#12004).
+        let mut method = app.ui.tool_options.gradient_method.clone();
+        labelled(ui, tl!("Method:"), |ui| {
+            Select::new(tl!("Method:").to_owned(), Bind::bound(&mut method), &methods).show(ui);
+        });
+        // Only a pick writes: every write moves the tool options' revision, which an idle bar must leave alone.
+        if method != app.ui.tool_options.gradient_method {
+            app.ui.tool_options.gradient_method = method;
         }
     }
     if open_editor {
@@ -206,8 +264,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 #[cfg(test)]
+#[path = "../../gradient_opacity_slider_popup_tests.rs"]
+mod gradient_opacity_slider_popup_tests;
+#[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_range_alert_tests.rs"]
+mod gradient_opacity_range_alert_tests;
 
 /// The gradient preset picker's open state between passes, kept in egui's memory: it is the bar's popup, not a setting.
 #[derive(Clone, Copy, Default)]
@@ -255,7 +320,7 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
 /// arrow's popup too.
 fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
     let mut open = true;
-    crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open);
+    let _ = crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open, &crate::panels::preset_browser::GradientPickerFor::Tool);
     if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }
@@ -272,6 +337,10 @@ mod gradient_mask_target_greyed_modes_tests;
 #[cfg(test)]
 #[path = "greyed_mode_reset_tests.rs"]
 mod greyed_mode_reset_tests;
+
+#[cfg(test)]
+#[path = "mode_by_document_tests.rs"]
+mod mode_by_document_tests;
 
 #[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]
@@ -327,9 +396,18 @@ mod bitmap_threshold_label_tests {
     #[test]
     fn mode_field_on_a_targeted_mask_in_bitmap_keeps_the_stored_mode() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 32, "mode": "bitmap", "background": "white"})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        let mut doc = photocraft_doc::Document::with_background(
+            "bmp",
+            photocraft_geom::Size::new(64, 32),
+            photocraft_color::ColorMode::Bitmap,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
+        let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layers.push(layer);
+        app.session.add_document(doc, None);
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         app.ui.tool = Tool::Gradient;
         app.ui.tool_options.gradient_classic = true;

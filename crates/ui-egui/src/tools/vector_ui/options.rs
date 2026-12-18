@@ -6,8 +6,8 @@ use craft::draw::ui::pen::PathOptionsPopover;
 use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
-use craft::ui::display::{Divider, Text};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
+use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::{Label, UnitKind};
@@ -41,9 +41,10 @@ fn document_ppi(app: &PhotocraftApp) -> f64 {
     app.session.active().map_or(72.0, |st| f64::from(st.doc.resolution_dpi))
 }
 
-/// A line of muted help text in the bar.
+/// A line of muted help text in the bar. It stays one line, cut at the end when the bar runs out of room: a
+/// wrapped hint makes the bar's line taller than the shell's options slot (#21965).
 fn hint(ui: &mut egui::Ui, text: &str) {
-    Text::new(label(text)).show(ui);
+    Text::new(label(text)).elide(Elide::End).show(ui);
 }
 
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
@@ -189,13 +190,22 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     // Photoshop's Pen lists Shape, Path and a greyed Pixels; the other pens keep theirs.
     let offered: &[(VectorMode, bool)] = if tool == Tool::Pen { &PEN_MODES } else { &OTHER_PEN_MODES };
+    // Photoshop's Freeform Pen stays in Path mode in an Indexed Color document (#12840). The
+    // mode is shared with the other pens, so one set to Shape elsewhere is reset here too. Only a
+    // change is written: every write moves the tool options' revision.
+    let path_only = tool == Tool::FreeformPen && indexed_document(app);
+    if path_only && app.ui.tool_options.vector_mode != VectorMode::Path {
+        app.ui.tool_options.vector_mode = VectorMode::Path;
+    }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
     // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
     // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
     // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the other pens keep theirs.
-    if tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app) {
+    // behaviour, and the Curvature Pen keeps its.
+    if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
+        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+    {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
     Divider::vertical().show(ui);
@@ -206,7 +216,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         let ppi = document_ppi(app);
         let o = &app.ui.tool_options;
         let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        let out = StrokeCells::new(&look, ppi).corners(true).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+        // An options bar's field in the Shape tools' unit (#16812, #16814).
+        let unit = o.shape_stroke_width_unit;
+        let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
+        if let Some(unit) = out.unit {
+            app.ui.tool_options.shape_stroke_width_unit = unit;
+        }
         for event in &out.events {
             match event.value() {
                 Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
@@ -250,9 +265,21 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        // PLAN: `PathOptionsOutput::pick_color` (key PATH_OPTIONS_COLOR_KEY) is answered by the owner of the colour picker dialog.
-        let _ = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
             .show(ui, &mut open.path_options);
+        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
+        if clicked(&out.response) {
+            open.path_options = !open.path_options;
+            // The popover was drawn this frame with the old flag: draw it again with the new one.
+            ui.ctx().request_repaint();
+        }
+        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
+        if out.pick_color.is_some() {
+            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+                crate::notices::error(app, message);
+            }
+        }
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
@@ -441,18 +468,18 @@ fn picked_gradient(paint: &Paint, base: &photocraft_doc::Fill) -> Option<photocr
 /// The `shape.edit` patch of `change` on the layer `sh`; `None` when the change is no edit. `gradients` are the fill's
 /// and the stroke's [`ChipLibrary::gradient`](crate::shape_paint_ui::ChipLibrary::gradient), which a gradient paint
 /// is laid over.
-fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients: &[photocraft_doc::Fill; 2]) -> Option<Edit> {
+fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients: &[photocraft_doc::Fill; 2], inks: [Option<[f32; 4]>; 2]) -> Option<Edit> {
     let plain = |field, patch| Some(Edit { field, patch, recent: None, gradient: None });
     let width_now = sh.stroke.as_ref().map_or(0.0, |s| s.width);
     match change {
         fw::ShapeChange::Fill(paint) => Some(Edit {
             field: "fill",
-            patch: json!({"fill": crate::shape_paint_ui::fill_param(paint, &gradients[0])}),
+            patch: json!({"fill": crate::shape_paint_ui::fill_param(paint, &gradients[0], inks[0])}),
             recent: crate::shape_paint_ui::solid_rgb(paint),
             gradient: picked_gradient(paint, &gradients[0]),
         }),
         fw::ShapeChange::Stroke { paint, width, .. } => {
-            let color = crate::shape_paint_ui::fill_param(paint, &gradients[1]);
+            let color = crate::shape_paint_ui::fill_param(paint, &gradients[1], inks[1]);
             let stroke = if color.is_null() {
                 Value::Null
             } else {
@@ -540,6 +567,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let groups = crate::shape_gradient_ui::ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = crate::shape_gradient_ui::ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [sh.fill.clone(), sh.stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library = crate::shape_paint_ui::ChipLibrary::new(
         &recent_colors,
         &app.session.presets().swatches,
@@ -559,6 +587,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
     let stop_color = library.color_requested;
+    let inks = library.inks(cmyk_document);
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;
@@ -567,7 +596,11 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let prefix = |field: &str| format!("shape-{doc:?}-{}-{field}", id.0);
     for event in &events {
         let Some(change) = event.value() else { continue };
-        let Some(edit) = edit_of(change, &sh, &paint_gradients) else { continue };
+        let Some(edit) =
+            edit_of(change, &sh, &paint_gradients, if matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) { [None; 2] } else { inks })
+        else {
+            continue;
+        };
         let mut patch = edit.patch;
         patch["layer"] = json!(id.0);
         if let Some(key) = history_keys::coalesce(&prefix(edit.field), event) {
@@ -641,3 +674,7 @@ mod custom_shape_path_make_tests;
 #[cfg(test)]
 #[path = "triangle_path_make_tests.rs"]
 mod triangle_path_make_tests;
+
+#[cfg(test)]
+#[path = "pen_hint_bar_height_tests.rs"]
+mod pen_hint_bar_height_tests;
