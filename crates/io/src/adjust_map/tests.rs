@@ -59,6 +59,41 @@ fn pencil_curves_read_and_write_the_map_form() {
     assert_eq!(write(&a)[0].1, block);
 }
 
+#[test]
+fn point_curves_write_the_extra_section_photoshop_does() {
+    // `curv` of the corpus file photoshop/adjustments/rgb16/curves-per-channel.psd: red and blue
+    // curves in the legacy lists, repeated after `Crv ` (version 4) with their channel index.
+    let reference: &[u8] = &[
+        0, 0, 1, 0, 0, 0, 10, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255, 67, 114, 118, 32, 0, 4, 0,
+        0, 0, 2, 0, 1, 0, 3, 0, 20, 0, 0, 0, 150, 0, 128, 0, 255, 0, 255, 0, 3, 0, 3, 0, 0, 0, 0, 0, 100, 0, 128, 0, 230, 0, 255,
+    ];
+    let extra_at = |d: &[u8]| d.windows(4).position(|w| w == b"Crv ");
+    // Channel index -> point record (count and points) of the extra section.
+    let records = |d: &[u8]| {
+        let mut at = extra_at(d).expect("no `Crv ` section") + 4;
+        assert_eq!(&d[at..at + 2], [0, 4], "extra section version");
+        let n = u32::from_be_bytes(d[at + 2..at + 6].try_into().unwrap());
+        at += 6;
+        let mut out = std::collections::BTreeMap::new();
+        for _ in 0..n {
+            let channel = u16::from_be_bytes([d[at], d[at + 1]]);
+            let len = 2 + 4 * usize::from(u16::from_be_bytes([d[at + 2], d[at + 3]]));
+            out.insert(channel, d[at + 2..at + 2 + len].to_vec());
+            at += 2 + len;
+        }
+        out
+    };
+    let ours = &write(&parse(b"curv", reference, None, Channels::Rgb))[0].1;
+    let (theirs, ours_records) = (records(reference), records(ours));
+    for (channel, record) in &theirs {
+        assert_eq!(ours_records.get(channel), Some(record), "channel {channel}");
+    }
+    // Every curve in the legacy lists is in the extra section too, and the block still reads back.
+    let legacy = u32::from_be_bytes(ours[3..7].try_into().unwrap());
+    assert_eq!(ours_records.keys().map(|&c| 1u32 << c).sum::<u32>(), legacy);
+    assert_eq!(write(&parse(b"curv", ours, None, Channels::Rgb))[0].1, *ours);
+}
+
 /// A two-stop `grdm` (version 1) whose stops are the colour structures `a` and `b`.
 fn grdm_with(a: (u16, [u16; 4]), b: (u16, [u16; 4])) -> Vec<u8> {
     let mut v = write_gradient_map(&[(0.0, [0.0; 3]), (1.0, [1.0; 3])], false, false);
@@ -150,8 +185,8 @@ fn rt(a: Adjustment) {
     assert_eq!(back, a);
 }
 
-/// Photoshop keeps the colorize triplet at byte 4 and the master triplet at byte 10, and fills
-/// the inactive one with its defaults: colorize (30, 25, 0), master (0, 0, 0). The colorize hue
+/// Photoshop keeps the colorize triplet at byte 4 and the master triplet at byte 10; a set that
+/// was never given gets its defaults: colorize (30, 25, 0), master (0, 0, 0). The colorize hue
 /// is stored signed (200 -> -160).
 #[test]
 fn hue2_writes_each_triplet_in_its_own_slot() {
@@ -159,9 +194,9 @@ fn hue2_writes_each_triplet_in_its_own_slot() {
         let blocks = write(a);
         (0..6).map(|i| bei16(&blocks[0].1, 4 + 2 * i).unwrap_or(i16::MIN)).collect()
     };
-    let on = Adjustment::HueSaturation { hue: 200.0, saturation: 40.0, lightness: 10.0, colorize: true, ranges: HueRange::defaults() };
+    let on = Adjustment::HueSaturation { hue: 200.0, saturation: 40.0, lightness: 10.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     assert_eq!(triplets(&on), [-160, 40, 10, 0, 0, 0]);
-    let off = Adjustment::HueSaturation { hue: -30.0, saturation: 20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults() };
+    let off = Adjustment::HueSaturation { hue: -30.0, saturation: 20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     assert_eq!(triplets(&off), [30, 25, 0, -30, 20, 5]);
 }
 
@@ -172,12 +207,12 @@ fn roundtrips() {
     rt(Adjustment::Posterize { levels: 4 });
     rt(Adjustment::BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false });
     rt(Adjustment::BrightnessContrast { brightness: -150.0, contrast: 100.0, legacy: true });
-    rt(Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults() });
-    rt(Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 0.0, colorize: true, ranges: HueRange::defaults() });
+    rt(Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: HueRange::defaults(), inactive: None });
+    rt(Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 0.0, colorize: true, ranges: HueRange::defaults(), inactive: None });
     let mut ranges = HueRange::defaults();
     ranges[0] = HueRange { hue: 15.0, saturation: -40.0, lightness: 10.0, bounds: [-60.0, -20.0, 10.0, 30.0] };
     ranges[4].saturation = 25.0;
-    rt(Adjustment::HueSaturation { hue: -10.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges });
+    rt(Adjustment::HueSaturation { hue: -10.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None });
     rt(Adjustment::Exposure { exposure: 1.5, offset: -0.01, gamma: 0.9 });
     let lc = |a: u16, b: u16| LevelsChannel { in_black: f32::from(a) / 255.0, in_white: f32::from(b) / 255.0, gamma: 1.2, out_black: 0.0, out_white: 1.0 };
     rt(Adjustment::Levels { master: lc(10, 240), per_channel: [lc(0, 255), lc(5, 250), lc(20, 200)], space: ToneSpace::Rgb, black: LevelsChannel::default() });
@@ -926,6 +961,42 @@ fn legacy_brit_without_cged() {
     assert_eq!(a, Adjustment::BrightnessContrast { brightness: 10.0, contrast: -10.0, legacy: true });
 }
 
+/// Photoshop 27.11 with the issue's F(r,g,b) = (r, 0.25 + 0.5g, 0.125 + 0.25b): BGR data
+/// swaps the output red and blue, RGB table order the input axes (#9126).
+#[test]
+fn color_lookup_data_and_table_order_are_baked_in() {
+    let f = |r: f32, g: f32, b: f32| [r, 0.25 + 0.5 * g, 0.125 + 0.25 * b];
+    let mut cube = String::from("LUT_3D_SIZE 2\n");
+    for i in 0..8 {
+        let [r, g, b] = f((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32);
+        cube.push_str(&format!("{r} {g} {b}\n"));
+    }
+    let en = |t: &str, val: &str| Value::Enumerated { type_id: craft_psd::descriptor::Id::new(t), value: craft_psd::descriptor::Id::new(val) };
+    // The node at input (1, 0, 0) for each order.
+    let cases = [
+        ("rgbOrder", "bgrOrder", f(1.0, 0.0, 0.0)),
+        ("bgrOrder", "bgrOrder", [0.125, 0.25, 1.0]),
+        ("rgbOrder", "rgbOrder", f(0.0, 0.0, 1.0)),
+        ("bgrOrder", "rgbOrder", [0.375, 0.25, 0.0]),
+    ];
+    for (data, table, want) in cases {
+        let desc = Descriptor::new("null")
+            .with("LUTFormat", en("LUTFormatType", "LUTFormatCUBE"))
+            .with("dataOrder", en("colorLookupOrder", data))
+            .with("tableOrder", en("colorLookupOrder", table))
+            .with("LUT3DFileData", Value::RawData(cube.clone().into_bytes()));
+        let mut block = vec![0, 1];
+        block.extend(VersionedDescriptor::new(desc).to_bytes());
+        let a = parse(b"clrL", &block, None, Channels::Rgb);
+        let Adjustment::ColorLookup { lut: Some(t), size: 2, .. } = &a else { panic!("{a:?}") };
+        assert_eq!(&t[3..6], &want, "data {data}, table {table}");
+        // Saved with the default orders, the baked table reads back unchanged.
+        let back = parse(b"clrL", &write(&a)[0].1, None, Channels::Rgb);
+        let Adjustment::ColorLookup { lut: Some(b), .. } = &back else { panic!("{back:?}") };
+        assert_eq!(b, t, "data {data}, table {table}");
+    }
+}
+
 /// #8615: an offset at the very end of `usize` reads nothing instead of overflowing `at + 4`
 /// (or `at + 2`).
 #[test]
@@ -958,4 +1029,45 @@ fn gradient_map_keeps_photoshops_stops_midpoints_and_smoothness() {
     assert_eq!(back, a);
     let Adjustment::GradientMap { source: Some(again), .. } = &back else { panic!() };
     assert_eq!(again.stops.len(), 2, "two stops in the file, not the baked ones");
+}
+
+/// Both `hue2` triplets survive a read and write (#14747): the hidden set is kept, with its
+/// colorize hue signed in the file and 0..360 in the model, and a set at its defaults reads as
+/// none.
+#[test]
+fn hue2_keeps_the_hidden_set() {
+    let triplets = |a: &Adjustment| -> Vec<i16> {
+        let blocks = write(a);
+        (0..6).map(|i| bei16(&blocks[0].1, 4 + 2 * i).unwrap_or(i16::MIN)).collect()
+    };
+    let off = Adjustment::HueSaturation {
+        hue: 20.0,
+        saturation: 10.0,
+        lightness: -5.0,
+        colorize: false,
+        ranges: HueRange::defaults(),
+        inactive: Some([200.0, 40.0, -10.0]),
+    };
+    assert_eq!(triplets(&off), [-160, 40, -10, 20, 10, -5]);
+    rt(off);
+    let on = Adjustment::HueSaturation {
+        hue: 100.0,
+        saturation: 50.0,
+        lightness: 0.0,
+        colorize: true,
+        ranges: HueRange::defaults(),
+        inactive: Some([20.0, 10.0, -5.0]),
+    };
+    assert_eq!(triplets(&on), [100, 50, 0, 20, 10, -5]);
+    // A block cut after the active colorize triplet still reads, without a hidden set.
+    let cut = write(&on)[0].1.get(..10).map(|b| parse(b"hue2", b, None, Channels::Rgb));
+    assert!(matches!(cut, Some(Adjustment::HueSaturation { hue: 100.0, colorize: true, inactive: None, .. })), "{cut:?}");
+    rt(on);
+    // A Photoshop block with Colorize off and its colorize slot at the defaults reads as `None`
+    // and writes the same bytes back.
+    let defaults = Adjustment::HueSaturation { hue: 20.0, saturation: 10.0, lightness: -5.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
+    let bytes = write(&defaults)[0].1.clone();
+    let back = parse(b"hue2", &bytes, None, Channels::Rgb);
+    assert_eq!(back, defaults);
+    assert_eq!(write(&back)[0].1, bytes);
 }

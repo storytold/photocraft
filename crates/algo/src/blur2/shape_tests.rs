@@ -364,6 +364,20 @@ fn nonuniform_custom_kernel_matches_weighted_reference_through_kernel_and_tiles(
     close(&apply_tiled(&surface, &p, rect, rect, None, 4, None).read_region(rect), "apply_tiled");
 }
 
+/// A one-row kernel offset from the centre reuses the same prefix slot on every output row.
+#[test]
+fn offset_custom_kernel_keeps_the_correct_source_row() {
+    let src = image(Rect::new(-3, -2, 4, 15), 4, true);
+    let ctx = Ctx { bounds: src.rect, mode: ColorMode::Rgb, alpha: true };
+    let out = Rect::new(-1, -5, 3, 18);
+    for row in [0, 4] {
+        let mut mask = Image::new(Rect::new(0, 0, 5, 5), 1);
+        mask.data[row * 5 + 2] = 1.0;
+        let prepared = crate::shape_blur::Prepared::custom(2.0, &mask, &photocraft_raster::Interrupt::NONE).unwrap();
+        exact(&prepared.run(&src, out, &ctx), &weighted_reference(&mask, 2, &src, out, true));
+    }
+}
+
 /// A fragmented custom mask (alternating coverage, about size² / 2 runs) would make every
 /// output row scan millions of windows; it is refused, while a smooth disc of the same radius
 /// and a fully fragmented small kernel are accepted.

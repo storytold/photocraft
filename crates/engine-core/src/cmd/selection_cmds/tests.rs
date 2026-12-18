@@ -739,6 +739,46 @@ fn lasso_polygon() {
     assert_eq!(coverage(&s, 2, 2), 1.0);
 }
 
+/// A non-finite x takes the full-width rows; finite points keep the narrow band.
+#[test]
+fn lasso_band_is_full_width_for_a_non_finite_x() {
+    use super::polygon_window_rect;
+    let area = photocraft_geom::Rect::new(0, 0, 100, 100);
+    let finite = [(10.0f32, 10.0f32), (20.0, 10.0), (10.0, 20.0)];
+    let band = polygon_window_rect(&finite, area);
+    assert!(band.x0 > 0 && band.x1 < 100);
+    let wide = [(10.0f32, 10.0f32), (1e40f64 as f32, 10.0), (10.0, 20.0)];
+    let band = polygon_window_rect(&wide, area);
+    assert_eq!((band.x0, band.x1), (0, 100));
+}
+
+/// Non-finite or huge coordinates (of either axis) take the full-width rows too: a narrow band
+/// could cut coverage that an edge's `f32` crossing reaches outside the vertices' columns.
+#[test]
+fn lasso_band_is_full_width_for_a_non_finite_y_or_a_huge_coordinate() {
+    use super::polygon_window_rect;
+    let area = photocraft_geom::Rect::new(0, 0, 100, 100);
+    for pts in
+        [[(10.0f32, f32::INFINITY), (20.0, -1.0), (20.0, 2.0)], [(-1e10, -1e9), (600.0, 1.0), (0.0, 1.0)], [(10.0, 10.0), (20.0, f32::NAN), (10.0, 20.0)]]
+    {
+        let band = polygon_window_rect(&pts, area);
+        assert_eq!((band.x0, band.x1), (0, 100), "{pts:?}");
+    }
+}
+
+/// The lasso command refuses an outline whose rows x edges work passes the lasso limit, as the
+/// Select and Mask edits do, before rasterizing anything.
+#[test]
+fn lasso_refuses_too_many_edge_samples() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 1000})).unwrap();
+    let zigzag: Vec<[u32; 2]> = (0..80_000).map(|i| if i % 2 == 0 { [1, 0] } else { [2, 999] }).collect();
+    let e = s.execute("select.lasso", json!({"points": zigzag})).unwrap_err().to_string();
+    assert!(e.contains("too many edges"), "{e}");
+    assert!(s.active().unwrap().doc.selection.is_none());
+    assert!(s.execute("select.lasso", json!({"points": [[0, 0], [20, 0], [0, 20]]})).is_ok());
+}
+
 /// The previous per-sample padding and cropping, kept as the oracle for the row-wise ones.
 fn old_pad_mask(m: &[f32], w: usize, h: usize, pad: usize, outside_empty: bool) -> Vec<f32> {
     let pw = w + 2 * pad;
@@ -835,26 +875,25 @@ fn check_windowed_tool_feather(tool: &str) {
         Rect::new(75, 65, 75, 80),
         Rect::new(-5, -5, 200, 170),
     ];
+    let mut soft_selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    soft_selection.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
+    soft_selection.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
     for (case, r) in shapes.into_iter().enumerate() {
         for aa in [false, true] {
-            for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
-                let pts = [
-                    (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
-                    (r.x1 as f32, r.y0 as f32),
-                    (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
-                    (r.x0 as f32, r.y1 as f32),
-                ];
-                let input = if tool == "lasso" {
-                    sel::polygon(&pts, area, aa)
+            let pts =
+                [(r.x0 as f32 + 0.125, r.y0 as f32 + 0.375), (r.x1 as f32, r.y0 as f32), (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125), (r.x0 as f32, r.y1 as f32)];
+            let input = if tool == "lasso" {
+                sel::polygon(&pts, area, aa)
+            } else {
+                let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                if tool == "ellipse" {
+                    shape = sel::ellipse_surface(r, area, aa);
                 } else {
-                    let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                    if tool == "ellipse" {
-                        shape = sel::ellipse_surface(r, area, aa);
-                    } else {
-                        shape.fill_rect(r.intersect(&area), &[1.0]);
-                    }
-                    sel::mask_from_surface(Some(&shape), area)
-                };
+                    shape.fill_rect(r.intersect(&area), &[1.0]);
+                }
+                sel::mask_from_surface(Some(&shape), area)
+            };
+            for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
                 let mask = sel::feather(&input, area.width() as usize, area.height() as usize, radius);
                 for m in ["replace", "add", "subtract", "intersect"] {
                     for has_old in [false, true] {
@@ -862,10 +901,7 @@ fn check_windowed_tool_feather(tool: &str) {
                         s.execute("file.new", json!({"width": area.width(), "height": area.height()})).unwrap();
                         if has_old {
                             s.edit("soft selection", |doc, _| {
-                                let mut old = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                                old.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
-                                old.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
-                                doc.selection = Some(old);
+                                doc.selection = Some(soft_selection.clone());
                                 Ok(())
                             })
                             .unwrap();

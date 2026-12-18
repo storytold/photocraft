@@ -470,6 +470,41 @@ fn adjustment_fill_changes_the_special_blend_modes() {
     }
 }
 
+/// #15696: clipping an opaque layer to an opaque base that it covers hides nothing, so its Fill
+/// keeps the special eight's blend instead of reading as Opacity, in every depth.
+#[test]
+fn clipped_layer_fill_blends_like_an_unclipped_one() {
+    let modes = [
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+    ];
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        for mode in modes {
+            let mut d = Document::new("clip fill", Size::new(1, 1), ColorMode::Rgb, depth);
+            let fmt = d.pixel_format();
+            for (name, rgb) in [("base", [90.0, 110.0, 130.0]), ("top", [200.0, 150.0, 80.0])] {
+                let mut l = Layer::raster(name, fmt);
+                let c = rgb.map(|v: f32| v / 255.0);
+                l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [c[0], c[1], c[2], 1.0]));
+                d.layers.push(l);
+            }
+            let top = d.layers.last_mut().unwrap();
+            top.blend = mode;
+            top.fill_opacity = 0.3;
+            let unclipped = px(&d, 0, 0);
+            d.layers.last_mut().unwrap().clipped = true;
+            let clipped = px(&d, 0, 0);
+            assert!(clipped.iter().zip(unclipped).all(|(c, u)| (c - u).abs() < 1e-4), "{depth:?} {mode:?}: {clipped:?} vs {unclipped:?}");
+        }
+    }
+}
+
 /// One opaque pixel: `top` in `mode` over `bottom`, in a document of `depth`.
 fn blend_px(depth: SampleType, mode: BlendMode, bottom: [f32; 3], top: [f32; 3]) -> [f32; 4] {
     let mut d = Document::new("b", Size::new(1, 1), ColorMode::Rgb, depth);
@@ -1137,14 +1172,28 @@ fn hue_saturation_roundtrips_and_desaturates() {
     }
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [0.8, 0.3, 0.1, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 0.0, saturation: -100.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 0.0,
+            saturation: -100.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     let p = buf.px[0];
     assert!((p[0] - p[1]).abs() < 1e-5 && (p[1] - p[2]).abs() < 1e-5);
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [1.0, 0.0, 0.0, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 120.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 120.0,
+            saturation: 0.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     assert!(close4(buf.px[0], [0.0, 1.0, 0.0, 1.0]));
@@ -1386,7 +1435,7 @@ fn only_cmyk_stacks_with_ink_adjustments_render_on_their_inks() {
 fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
     use photocraft_color::convert::cmyk_to_rgb;
     let ranges = photocraft_doc::adjust::HueRange::defaults();
-    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone() };
+    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone(), inactive: None };
     let balance =
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 0.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 0.0, -20.0], preserve_luminosity: true };
     for adj in [hue, balance] {
@@ -1407,7 +1456,7 @@ fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
         assert!((0..3).all(|i| (got[i] - want[i]).abs() < 1e-3), "{}: {got:?} vs {want:?}", adj.label());
     }
     // Colorize separates its colour again (black included), so it stays on the screen colour.
-    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges };
+    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges, inactive: None };
     assert!(!adjust::cmy_adjustment(&colorize) && !adjust::cmyk_channel_adjustment(&colorize));
 }
 
@@ -1587,6 +1636,7 @@ fn stroke(size: f32, position: StrokePosition) -> Effect {
         position,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })
 }
 
@@ -1685,6 +1735,231 @@ fn drop_shadow_falls_away_from_light() {
 }
 
 #[test]
+fn distant_drop_shadows_paint_shadow_only_tiles_without_distance_padding() {
+    let ink = [0.0, 0.0, 0.0, 1.0];
+    for distance in [300, 500, 600, 1_000, 5_000] {
+        let mut d = doc_white(1_400.max(distance as u32 + 200), 200);
+        let mut sq = solid_layer("source", Rect::new(32, 50, 132, 150), [1.0, 0.0, 0.0, 1.0]);
+        sq.effects.items = vec![Effect::DropShadow(shadow(distance as f32, 180.0))];
+        d.layers.push(sq);
+        assert!(close4(px(&d, 82 + distance, 100), ink), "{distance}px shadow");
+        assert!(close4(px(&d, 82 + distance / 2, 100), [1.0; 4]), "{distance}px gap");
+    }
+
+    let mut d = doc_white(200, 200);
+    let mut sq = solid_layer("off-canvas source", Rect::new(-29_968, 50, -29_868, 150), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(Shadow { use_global_light: true, ..shadow(30_000.0, 0.0) })];
+    d.global_light.angle = 180.0;
+    d.layers.push(sq);
+    assert!(close4(px(&d, 82, 100), ink));
+    assert!(close4(px(&d, 20, 100), [1.0; 4]));
+
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let tile = Rect::new(64, 80, 96, 112);
+    let maps = crate::fx_cache::effect_maps_with(&d.layers[1], tile, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0 && maps.bytes() < 32 * 1024, "{} bytes for a 32px tile", maps.bytes());
+}
+
+#[test]
+fn distant_shadow_spread_agrees_between_overlapping_windows() {
+    let mut d = doc_white(1_160, 2_000);
+    let mut source = solid_layer("source", Rect::new(32, 100, 33, 101), [1.0, 0.0, 0.0, 1.0]);
+    source.surface_mut().unwrap().fill_rect(Rect::new(32, 1_900, 33, 1_901), &[1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(Shadow { size: 1_000.0, ..shadow(1_000.0, 180.0) })];
+    d.layers.push(source);
+
+    let wide = render(&d, Rect::new(1_032, 580, 1_033, 702));
+    assert!(close4(wide.px[0], [0.0, 0.0, 0.0, 1.0]), "inside the bounded spread");
+    let separate = px(&d, 1_032, 700);
+    assert!(close4(separate, [1.0; 4]), "outside the bounded spread");
+    assert!(close4(wide.px[120], separate), "independent window size must not change coverage");
+}
+
+#[test]
+fn distant_group_effect_pages_reuse_same_window_within_a_band() {
+    let mut d = doc_white(800, 120);
+    let mut source = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut inner = Layer::group("inner", vec![source]);
+    inner.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    d.layers.push(outer);
+    let group = &d.layers[1];
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let rect = Rect::new(630, 40, 640, 50);
+    cx.set_fx_clip(rect);
+    assert!(effect_region(group, rect, &cx).1);
+    let first = effect_maps(group, rect, &cx);
+    let again = effect_maps(group, rect, &cx);
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let wider = effect_maps(group, Rect::new(630, 40, 644, 54), &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &wider));
+    cx.set_fx_clip(Rect::new(50, 40, 60, 50));
+    let after_band = effect_maps(group, rect, &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &after_band));
+}
+
+#[test]
+fn opposing_distant_child_and_parent_shadows_sample_a_bounded_off_canvas_window() {
+    // The child's shadow travels left off-canvas, then the parent's shorter rightward shadow
+    // translates it back onto untouched canvas. This exercises nested effect sampling rather
+    // than only checking the parent's gradient frame or the requested-region helper.
+    let mut d = doc_white(200, 100);
+    let mut child = solid_layer("source", Rect::new(82, 40, 102, 60), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let mut parent = Layer::group("translated parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(550.0, 180.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 42, 50), [0.0, 0.0, 0.0, 1.0]), "the opposing translations carry the child shadow back onto untouched canvas");
+    assert!(close4(px(&d, 92, 50), [1.0, 0.0, 0.0, 1.0]), "the original child remains visible");
+    assert!(close4(px(&d, 65, 50), [1.0; 4]), "the translated shadow gap stays clear");
+
+    let mut without_child_effect = d.clone();
+    if let LayerContent::Group(group) = &mut without_child_effect.layers[1].content {
+        group.children[0].effects.items.clear();
+    }
+    assert!(close4(px(&without_child_effect, 42, 50), [1.0; 4]), "without the child effect no shadow returns to the canvas");
+
+    // The parent shadow requests this source-space window from its child. It is far outside
+    // the canvas, but the child's own map and shifted shadow stay proportional to that tile.
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let child = match &d.layers[1].content {
+        LayerContent::Group(group) => &group.children[0],
+        _ => panic!("expected the parent layer to remain a group"),
+    };
+    let requested_source = Rect::new(-518, 40, -498, 60);
+    assert!(!cx.canvas.contains_rect(&requested_source));
+    let (region, clipped) = effect_region(child, requested_source, &cx);
+    assert!(clipped);
+    let request_halo = requested_source.inflate(effects::local_margin(child).saturating_mul(2));
+    assert!(region.width() <= request_halo.width());
+    assert!(region.height() <= request_halo.height());
+    let maps = crate::fx_cache::effect_maps_with(child, requested_source, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0, "the child shadow window must contain maps");
+    assert!(maps.bytes() < 32 * 1024, "the off-canvas child request built {} bytes", maps.bytes());
+}
+
+#[test]
+fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
+    fn document(canvas_width: u32) -> (Document, StrokeFx) {
+        let mut d = doc_white(canvas_width, 100);
+        let mut child = solid_layer("off-canvas source", Rect::new(1_300, 20, 1_320, 40), [1.0, 0.0, 0.0, 1.0]);
+        child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+
+        let st = StrokeFx {
+            common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            size: 4.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Gradient(Gradient {
+                stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+                style: photocraft_doc::GradientStyle::Linear,
+                ..Gradient::default()
+            }),
+            overprint: false,
+            fill: Default::default(),
+        };
+        let mut group = Layer::group("styled parent", vec![child]);
+        group.effects.items = vec![Effect::Stroke(st.clone()), Effect::DropShadow(shadow(600.0, 0.0))];
+        d.layers.push(group);
+        (d, st)
+    }
+
+    fn sampled_stroke_frame(d: &Document, group: &Layer, st: &StrokeFx) -> Rect {
+        let windows = [Rect::new(680, 0, 740, 60), Rect::new(1_280, 0, 1_340, 60)];
+        assert!(windows[0].intersect(&windows[1]).is_empty(), "sample windows remain disjoint across the distant gap");
+        let mut shape = Rect::EMPTY;
+        for window in windows {
+            let samples = layer_shape(d, group, window);
+            let bounds = effects::stroke_shape_bounds(&samples, window);
+            assert!(!bounds.is_empty(), "each source/shadow window contains group alpha: {window:?}");
+            shape = if shape.is_empty() { bounds } else { shape.union(&bounds) };
+        }
+        effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, Rect::EMPTY)
+    }
+
+    // A plain group's gradient stroke is framed by the canvas (#24131), in the GPU lookup as in the
+    // CPU maps, whether or not the sampled contributors fit on it.
+    let (on_canvas, st) = document(1_400);
+    let group = &on_canvas.layers[1];
+    assert_eq!(stroke_frame(&on_canvas, group, &st), Some(on_canvas.bounds()));
+    assert_ne!(on_canvas.bounds(), sampled_stroke_frame(&on_canvas, group, &st), "the canvas, not the sampled contributors");
+
+    // The same source and child shadow are now split by the canvas edge. The parent shadow
+    // translates their combined shape back into view at x=100..120.
+    let (off_canvas, st) = document(800);
+    let group = &off_canvas.layers[1];
+    let sampled = sampled_stroke_frame(&off_canvas, group, &st);
+    assert!(sampled.x1 > off_canvas.bounds().x1, "the off-canvas raster reaches past the canvas: {sampled:?}");
+    assert_eq!(stroke_frame(&off_canvas, group, &st), Some(off_canvas.bounds()));
+    assert!(close4(px(&off_canvas, 110, 30), [0.0, 0.0, 0.0, 1.0]), "the translated parent shadow remains visible");
+}
+
+/// A plain group's gradient stroke has the same frame in a tile as in the whole canvas: a tile
+/// that sees the source but not its distant shadow keeps the canvas frame (#24131), not a frame laid
+/// out over what that tile samples.
+#[test]
+fn a_plain_groups_gradient_stroke_is_the_same_in_a_tile_as_in_the_whole_render() {
+    let mut d = doc_white(1_000, 100);
+    let mut child = solid_layer("source", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let st = StrokeFx {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        size: 4.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Gradient(Gradient {
+            stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+            style: photocraft_doc::GradientStyle::Linear,
+            ..Gradient::default()
+        }),
+        overprint: false,
+        fill: Default::default(),
+    };
+    let mut group = Layer::group("plain group", vec![child]);
+    group.effects.items = vec![Effect::Stroke(st.clone())];
+    d.layers.push(group);
+    purge_effect_cache();
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let group = &d.layers[1];
+    let frame = |rect: Rect| crate::fx_cache::effect_maps_with(group, rect, &cx, &InfallibleBufferAlloc).unwrap().stroke_frame(&st);
+    // A 256 px tile over the source only, not its shadow at x 100..120.
+    let tile = Rect::new(640, 0, 896, 100);
+    assert_eq!(frame(d.bounds()), Some(d.bounds()), "the whole render lays the gradient over the canvas");
+    assert_eq!(frame(tile), frame(d.bounds()), "the tile uses the same frame");
+    assert_eq!(stroke_frame(&d, group, &st), Some(d.bounds()), "and so does the GPU lookup");
+}
+
+#[test]
+fn group_shadow_includes_a_childs_displaced_shadow() {
+    let mut d = doc_white(800, 120);
+    let mut sq = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut group = Layer::group("styled group", vec![sq]);
+    group.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    d.layers.push(group);
+    assert!(close4(px(&d, 720, 60), [0.0, 0.0, 0.0, 1.0]), "only the group casts this shadow");
+    assert!(close4(px(&d, 500, 60), [1.0; 4]));
+}
+
+#[test]
+fn distant_parent_shadow_samples_a_short_child_shadow_past_the_canvas() {
+    let mut d = doc_white(100, 100);
+    let mut child = solid_layer("child", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    let mut parent = Layer::group("parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(700.0, 0.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 30, 40), [0.0, 0.0, 0.0, 1.0]), "the parent samples the child shadow at x=730, beyond the canvas");
+    assert!(close4(px(&d, 50, 40), [1.0; 4]), "the translated child shadow has a bounded footprint");
+}
+
+#[test]
 fn group_effects_reach_past_children_effects() {
     // A child's outside stroke reaches further than its group's drop shadow: the group's shadow
     // follows the stroke, not the child's pixels alone (#3274).
@@ -1724,6 +1999,45 @@ fn frame_stroke_bounds_hold_its_mitered_corners() {
     }
 }
 
+/// A group whose layer mask reveals everything and holds no pixels lays its effects out over the
+/// document, as Photoshop does; without a mask (or with a hide-all or disabled one) its effects
+/// keep its children's bounds, and a pixel layer keeps its own bounds whatever its mask.
+#[test]
+fn a_reveal_all_group_mask_lays_effects_out_over_the_document() {
+    let canvas = Rect::new(0, 0, 40, 40);
+    let child = solid_layer("sq", Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    let mut grp = Layer::group("g", vec![child.clone()]);
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&grp, canvas), canvas);
+    grp.mask = Some(LayerMask { enabled: false, ..LayerMask::reveal_all() });
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::hide_all());
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    let mut pixels = child;
+    pixels.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&pixels, canvas), Rect::new(10, 10, 30, 30));
+}
+
+#[test]
+fn a_frame_tool_frames_bounds_hold_its_mitered_corners() {
+    // The same flat triangle as a Frame Tool frame (its outline a unit path placed by the transform): the frame's
+    // rectangle grown by the width cut off the miters, so a bounded render (Layer Export As) lost them.
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let canvas = Rect::new(0, 0, 64, 64);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() }),
+    }));
+    let drawn = crate::bounds::content_bounds(&shape_split::frame_stroke(&frame, canvas, SampleType::U8).unwrap());
+    assert!(drawn.x0 < 20 - 2 && drawn.x1 > 44 + 2, "the miters reach past the width: {drawn:?}");
+    for b in [layer_bounds(&frame, canvas), composite_bounds(&frame, canvas).unwrap()] {
+        assert_eq!(b.union(&drawn), b, "{b:?} holds the stroke {drawn:?}");
+    }
+}
+
 #[test]
 fn an_empty_frames_effects_follow_its_stroke() {
     // No children: the frame's drop shadow is shaped by its stroke alone.
@@ -1752,6 +2066,22 @@ fn drop_shadow_uses_global_light_and_knockout() {
         s.knocks_out = false;
     }
     assert!(close4(px(&d, 20, 28), [0.0, 0.0, 0.0, 1.0]));
+}
+
+/// Layer Knocks Out Drop Shadow below 100 % fill: Photoshop keeps the shadow out from under the
+/// whole shape, not in proportion to the see-through fill, so the inside of a 50 % fill layer is
+/// exactly as bright as with no shadow. At 100 % fill the layer covers it anyway.
+#[test]
+fn partial_fill_knocks_the_drop_shadow_out_wholly() {
+    let mut d = fx_doc(vec![Effect::DropShadow(shadow(5.0, 90.0))]);
+    d.layers[1].fill_opacity = 0.5;
+    let mut bare = d.clone();
+    bare.layers[1].effects.items.clear();
+    assert!(close4(px(&bare, 20, 28), [1.0, 0.5, 0.5, 1.0]), "{:?}", px(&bare, 20, 28));
+    assert!(close4(px(&d, 20, 28), px(&bare, 20, 28)), "no shadow under the layer: {:?}", px(&d, 20, 28));
+    assert!(close4(px(&d, 20, 32), [0.0, 0.0, 0.0, 1.0]), "the shadow outside the shape: {:?}", px(&d, 20, 32));
+    d.layers[1].fill_opacity = 1.0;
+    assert!(close4(px(&d, 20, 28), [1.0, 0.0, 0.0, 1.0]), "{:?}", px(&d, 20, 28));
 }
 
 #[test]
@@ -1850,6 +2180,7 @@ fn dissolve_effects_are_speckled_not_faded() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
         overprint: false,
+        fill: Default::default(),
     })]);
     let band: Vec<[f32; 4]> = ring(&d).into_iter().filter(|(dist, _)| (0..4).contains(dist)).map(|(_, p)| p).collect();
     let blue = band.iter().filter(|p| close4(**p, [0.0, 0.0, 1.0, 1.0])).count();
@@ -2524,6 +2855,21 @@ fn the_effect_map_estimate_counts_the_maps_building_takes() {
         l.effects.items = fx;
         d.layers.push(l);
     }
+    // An unfilled shape (an open line) with an outside stroke also builds the vector outline's
+    // distance field and coverage (#9659); a filled one doesn't, and neither does an unfilled one
+    // whose strokes are all inside (nothing reads the outline then).
+    for (fill, name, inside_only) in
+        [(None, "unfilled line", false), (Some(Fill::Solid(Color::rgb(0.3, 0.6, 0.9))), "filled shape", false), (None, "unfilled line, inside strokes", true)]
+    {
+        let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&[(14.0, 110.0), (30.0, 125.0), (44.0, 112.0)])]);
+        let line = photocraft_doc::vector::ShapeStroke { width: 4.0, ..Default::default() };
+        let mut sh = photocraft_doc::vector::ShapeLayer { path, fill, stroke: Some(line), live: None, cache: None, psd_raw: None, ..Default::default() };
+        sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+        let mut l = Layer::new(name, LayerContent::Shape(sh));
+        let position = if inside_only { StrokePosition::Inside } else { StrokePosition::Outside };
+        l.effects.items = vec![stroke(2.0, position), stroke(60.0, position)];
+        d.layers.push(l);
+    }
     let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
     let cx = Ctx::for_doc(&d, &patterns);
     let mut todo = Vec::new();
@@ -2697,6 +3043,7 @@ fn upper_stroke_blends_with_the_backdrop_not_the_lower_stroke() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(Color::rgb(1.0, 1.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     });
     let d = fx_doc(vec![yellow, stroke(8.0, StrokePosition::Outside)]);
     assert!(close4(px(&d, 8, 20), [1.0, 1.0, 0.0, 1.0]), "{:?}", px(&d, 8, 20));
@@ -3552,7 +3899,20 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
+        Fill::Gradient {
+            aspect_ratio: 1.0,
+            stops,
+            angle: 30.0,
+            scale: 1.7,
+            style,
+            reverse: false,
+            opacity_stops,
+            midpoints,
+            offset,
+            dither,
+            align,
+            interpolation: None,
+        }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -3780,6 +4140,7 @@ fn nested_parallel_fx_doc() -> Document {
         position: StrokePosition::Inside,
         paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
         overprint: false,
+        fill: Default::default(),
     })];
     let mut glow = Layer::new("glow", LayerContent::Fill(g(90.0)));
     glow.opacity = 0.5;
@@ -4222,8 +4583,8 @@ fn lab_flatten_keeps_the_stored_values() {
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
     let lab = [0.6, 0.5, 0.5];
     assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![Adjustment::Invert])).is_some_and(|s| s.adjusts()));
-    let hue = Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
-    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![hue])).is_none());
+    let balance = Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [20.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: true };
+    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![balance])).is_none());
     let mut multiply = lab_stack(lab, SampleType::U8, vec![Adjustment::Invert]);
     if let Some(l) = multiply.layers.last_mut() {
         l.blend = photocraft_color::blend::BlendMode::Multiply;
@@ -4746,6 +5107,7 @@ fn semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it() {
             size: 4.0,
             position: pos,
             overprint: false,
+            fill: Default::default(),
             paint: FxPaint::Color(Color::rgb(0.0, 1.0, 0.0)),
         })];
         d.layers.push(l);
@@ -4774,7 +5136,7 @@ fn reused_render_matches_previous_allocating_stack() {
             doc.layers.push(layer);
         }
         let mut previous = Buffer::transparent(rect);
-        in_blend_space(false, depth == SampleType::F32, || {
+        in_blend_space(false, depth == SampleType::F32, depth == SampleType::U8, || {
             for layer in &doc.layers {
                 if let LayerContent::Adjustment(adj) = &layer.content {
                     let mut adjusted = previous.clone();

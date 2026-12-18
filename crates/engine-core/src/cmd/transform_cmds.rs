@@ -1,9 +1,12 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
-use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
+use photocraft_algo::transform::{
+    Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_in_canvas, warp_surface_in_canvas_with, warp_surface_with,
+};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_doc::text::{Orientation, TextShape};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
-use photocraft_geom::{Affine, Rect};
+use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,10 +34,17 @@ fn bad(msg: impl Into<String>) -> EngineError {
 }
 
 /// Layers a transform moves as a whole, even with a selection: groups, and the kinds that keep the
-/// transform instead of pixels (type, shapes, smart objects). Only pixel layers move just the
+/// transform instead of pixels (type, shapes, smart objects), and generative layers, which move
+/// every variation as a smart object moves its source (#17243). Only pixel layers move just the
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)) || layer.generative.is_some()
+}
+
+/// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
+/// depth? Type keeps its transform, which is affine, so Distort and Perspective refuse it (#6069).
+pub fn holds_type(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Text(_)) || layer.children().is_some_and(|children| children.iter().any(holds_type))
 }
 
 /// Does a transform of the layers `ids` take the selection outline along? Only when one of them
@@ -59,9 +69,74 @@ pub fn transform_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// With a selection that limits the transform it is the selection's own bounds, as in Photoshop:
 /// the box and the marching ants are one rectangle, however little of the selection the layer
 /// fills. Empty, like [`transform_bounds`], when the selection holds none of the layer.
+/// A single point type layer frames its text box instead ([`point_type_frame`], #20036).
 pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
+    point_type_frame(doc, layer).unwrap_or_else(|| content_frame(doc, layer))
+}
+
+/// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
+/// frame of each of several layers, and what the frame commands size from (#20036).
+pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
     let b = transform_bounds(doc, layer);
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
+/// the origin's x to the end of the advance width and from the line's top to its bottom, through
+/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
+/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
+/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
+/// warped, rotated or skewed type, and a layer with a frame.
+fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
+        return None;
+    }
+    let r = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
+    (!r.is_empty()).then_some(r)
+}
+
+/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, e, f] = t.transform.m;
+    let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
+    let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
+    let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
+        && t.orientation == photocraft_doc::text::Orientation::Horizontal
+        && t.warp.is_none()
+        && layer.frame.is_none()
+        && (upright || quarter_turn);
+    if !plain || t.text.is_empty() {
+        return None;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    if layout.vertical || layout.lines.len() != 1 {
+        return None;
+    }
+    let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
+    // Two opposite corners fix the box: the matrix keeps its sides on the axes.
+    let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+    let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
+    Some([px.min(qx), py.min(qy), px.max(qx), py.max(qy)])
+}
+
+/// The centre of the text box of a lone point type layer ([`point_type_frame`]), not rounded to
+/// pixels: a turn about it leaves it where it is, so a preset repeated on the layer turns about
+/// the same point each time, which the rounded frame's centre (it moves with the rounding) doesn't.
+pub fn lone_point_type_centre(doc: &Document, ids: &[LayerId]) -> Option<(f64, f64)> {
+    let [id] = ids else { return None };
+    let [x0, y0, x1, y1] = point_type_box(doc, doc.layer(*id)?)?;
+    Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+}
+
+/// The text box ([`point_type_frame`]) when `ids` is a lone point type layer.
+fn lone_point_type_frame(doc: &Document, ids: &[LayerId]) -> Option<Rect> {
+    match ids {
+        [id] => point_type_frame(doc, doc.layer(*id)?),
+        _ => None,
+    }
 }
 
 /// `bounds` (what a selection left of a transform's content), or the selection's own bounds.
@@ -72,8 +147,9 @@ fn framed_by_selection(doc: &Document, bounds: Rect) -> Rect {
     }
 }
 
-/// A group moves all its descendants, so its frame must not clip raster children to the selection.
-pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
+/// Document-space content bounds before selection clipping.
+/// A group includes every descendant without clipping raster children to the selection.
+pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     if let Some(f) = &layer.frame {
         return f.bounds();
     }
@@ -82,6 +158,8 @@ pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
         // A soft shape (Density below 100 % or a Feather) renders past its path, over the whole
         // canvas below 100 %: its frame follows the path and stroke, as in Photoshop (#5846).
         LayerContent::Shape(sh) if sh.has_soft_mask() => photocraft_compose::soft_shape_frame(sh, doc.pixel_format(), doc.bounds()).unwrap_or(Rect::EMPTY),
+        // The pixels it shows: the Eraser leaves its colour in pixels at alpha 0 (#15494).
+        LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),
     };
     if content.is_empty() { layer.mask.as_ref().map_or(Rect::EMPTY, |m| photocraft_compose::bounds::content_bounds(&m.surface)) } else { content }
@@ -90,6 +168,12 @@ pub(crate) fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// Warp a surface whose pixels outside the content read as `default` (masks, selections):
 /// warp the content with alpha, then flatten back onto the default value.
 pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface> {
+    warp_gray_in(s, h, interp, None)
+}
+
+/// [`warp_gray`] whose downscale repeats `canvas`'s edge, when given, instead of fading to the
+/// default, as the pixels it masks do (Convert to Layers, #16932).
+fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect>) -> Result<Surface> {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -108,7 +192,10 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
         px.copy_from_slice(&[*g, 1.0]);
     }
     tmp.try_write_region(src, &lifted)?;
-    let w = warp_surface(&tmp, src, h, interp)?;
+    let w = match canvas {
+        Some(canvas) => warp_surface_in_canvas(&tmp, src, h, interp, canvas)?,
+        None => warp_surface(&tmp, src, h, interp)?,
+    };
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
@@ -370,15 +457,56 @@ fn layers_param(doc: &Document, p: &Value) -> Result<Option<Vec<LayerId>>> {
     Ok(Some(crate::layer_multi_cmds::top_level(doc, &ids)))
 }
 
-/// The box Free Transform opens on the layers `ids` together: their frames ([`transform_frame`])
-/// joined, as Show Transform Controls draws it. Empty when none of them has anything to move.
-pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
-    ids.iter().filter_map(|id| doc.layer(*id)).map(|l| transform_frame(doc, l)).filter(|b| !b.is_empty()).fold(Rect::EMPTY, |a, b| a.union(&b))
+/// A horizontal paragraph contributes its text box, in document coordinates, to Free Transform.
+fn paragraph_frame(layer: &Layer) -> Option<Rect> {
+    if layer.frame.is_some() {
+        return None;
+    }
+    let LayerContent::Text(text) = &layer.content else { return None };
+    let TextShape::Box { x, y, width, height } = text.shape else { return None };
+    if text.orientation != Orientation::Horizontal || width <= 0.0 || height <= 0.0 || text.transform.inverse().is_none() {
+        return None;
+    }
+    let [x0, y0, width, height] = [x, y, width, height].map(f64::from);
+    let (x1, y1) = (x0 + width, y0 + height);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| text.transform.apply(Point::new(x, y)));
+    if corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d] = corners;
+    Some(Rect::new(
+        a.x.min(b.x).min(c.x).min(d.x).floor() as i32,
+        a.y.min(b.y).min(c.y).min(d.y).floor() as i32,
+        a.x.max(b.x).max(c.x).max(d.x).ceil() as i32,
+        a.y.max(b.y).max(c.y).max(d.y).ceil() as i32,
+    ))
 }
 
-/// [`transform_bounds`] of the layers `ids` together.
+/// The box Free Transform opens on the layers `ids` together: their frames ([`transform_frame`])
+/// joined, as Show Transform Controls draws it; a lone point type layer's text box (#20036).
+/// Empty when none of them has anything to move.
+pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| content_frame(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
+}
+
+/// The source bounds of a transform command on the layers `ids` together; a lone point type
+/// layer's text box (#20036).
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
-    ids.iter().filter_map(|id| doc.layer(*id)).map(|l| transform_bounds(doc, l)).filter(|b| !b.is_empty()).fold(Rect::EMPTY, |a, b| a.union(&b))
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_bounds(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
 /// The memory (bytes) a single Free Transform warp's result may take: Preferences › Performance ›
@@ -449,6 +577,10 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
 fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
+    check_layer_budget_with_redraw(doc_sel, l, h, None)
+}
+
+fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -457,12 +589,23 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
     while let Some((l, sel)) = stack.pop() {
         match &l.content {
             LayerContent::Group(g) => stack.extend(g.children.iter().map(|c| (c, None))),
-            LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => {
-                if let Some(c) = &t.cache {
+            LayerContent::Text(t) => {
+                if let Some(c) = &t.cache
+                    && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+                {
                     check_budget(c.content_bounds(), h, &format!("layer \"{}\"", l.name), c.format())?;
+                    // Locally drawn fallback text gets fresh glyphs. Its actual ink and the
+                    // renderer's working allocations can exceed the cached-pixel estimate.
+                    if t.cache_from_file == Some(false)
+                        && let Some((affine, dpi, format)) = redraw
+                        && let Err(ink) =
+                            photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).check_render_limits(t, dpi, format, &affine.mul(&t.transform))
+                    {
+                        return Err(text_redraw_error(&l.name, ink));
+                    }
                 }
             }
-            LayerContent::Text(_) | LayerContent::Shape(_) => {}
+            LayerContent::Shape(_) => {}
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
                     check_budget(c.content_bounds(), h, "smart object", c.format())?;
@@ -473,12 +616,17 @@ fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> R
             }
             _ => {
                 if let Some(surf) = l.surface() {
-                    // With a selection only the lifted pixels are warped (`split_selected`).
-                    let src = match sel {
+                    // With a selection only the lifted pixels are warped (`split_selected`), unless
+                    // the layer moves whole (a generative layer).
+                    let src = match sel.filter(|_| !moves_whole(l)) {
                         Some(sel) => surf.content_bounds().intersect(&sel.content_bounds()),
                         None => surf.content_bounds(),
                     };
                     check_budget(src, h, &format!("layer \"{}\"", l.name), surf.format())?;
+                }
+                // A generative layer's other variations are warped with it.
+                for v in l.generative.iter().flat_map(|g| &g.variations) {
+                    check_budget(v.content_bounds(), h, &format!("layer \"{}\"", l.name), v.format())?;
                 }
             }
         }
@@ -503,6 +651,13 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
     transform_layer_with(doc_sel, group, l, h, affine, interp, &Interrupt::NONE)
 }
 
+/// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
+/// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
+pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
+    check_layer_budget(None, l, h)?;
+    apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
+}
+
 /// [`transform_layer`] with progress and cancellation for the pixel warp (the slow part on a
 /// large layer, #1015).
 fn transform_layer_with(
@@ -525,17 +680,20 @@ struct LayerInterpolation {
     pixels: Interp,
     other: Interp,
     smart_placement: Option<Interp>,
+    /// The canvas whose edge a pixel layer's downscale, and its linked mask's, repeats instead of
+    /// fading (Convert to Layers).
+    canvas: Option<Rect>,
 }
 
 impl LayerInterpolation {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None }
     }
 
     fn free_transform(doc: &Document, requested: Option<Interp>) -> Self {
         let other = requested.unwrap_or_default();
         let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
-        Self { pixels, other, smart_placement: requested }
+        Self { pixels, other, smart_placement: requested, canvas: None }
     }
 }
 
@@ -562,7 +720,7 @@ fn apply_transform(
         return Ok(());
     }
     // With a selection only the selected pixels move, and so only the same region of a linked
-    // mask (#205). Groups, type, shapes and smart objects move whole.
+    // mask (#205). Groups, type, shapes, smart objects and generative layers move whole.
     let mask_sel = doc_sel.filter(|_| !moves_whole(l));
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model (as `transform_layer_geometry` does).
@@ -625,10 +783,18 @@ fn apply_transform(
             }
         }
         _ => {
+            // A generative layer moves whole, every variation warped as its pixels are, so the
+            // variation picked afterwards shows the same transform (#17243).
+            if let Some(g) = l.generative.as_mut() {
+                for v in &mut std::sync::Arc::make_mut(g).variations {
+                    *v = warp_whole(v, h, interp, ctl)?;
+                }
+            }
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
                 let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-                *surf = match doc_sel {
+                // `mask_sel`: the selection, unless the layer moves whole (a generative layer).
+                *surf = match mask_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
                     Some(sel) => {
@@ -638,10 +804,7 @@ fn apply_transform(
                         rest.prune();
                         rest
                     }
-                    None => {
-                        let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
-                    }
+                    None => warp_whole(surf, h, interp, ctl)?,
                 };
             }
         }
@@ -651,7 +814,7 @@ fn apply_transform(
     {
         m.surface = match mask_sel {
             Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
-            None => warp_gray(&m.surface, h, interp.pixels)?,
+            None => warp_gray_in(&m.surface, h, interp.pixels, interp.canvas)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
@@ -663,6 +826,18 @@ fn apply_transform(
         };
     }
     Ok(())
+}
+
+/// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
+fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
+    let format = surf.format();
+    let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+    let src = surf.content_bounds();
+    match interp.canvas {
+        Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
+        None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
+    }
+    .ok_or(EngineError::Cancelled)
 }
 
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
@@ -726,32 +901,55 @@ pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, inte
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {
     let group = group_locks(doc, id);
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget(None, l, h)?;
+    check_layer_budget_with_redraw(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
-        refresh_text(&snapshot, l);
+        refresh_transformed_content(&snapshot, l, !h.is_identity())?;
     }
     crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
     Ok(())
 }
 
+fn text_redraw_error(name: &str, ink: Rect) -> EngineError {
+    EngineError::Other(format!(
+        "too large to transform: the transformed layer \"{name}\" would be {} x {} px, beyond the text rendering limit; the document was not changed",
+        ink.width(),
+        ink.height()
+    ))
+}
+
 pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
+    let _ = refresh_transformed_content(doc, l, false);
+}
+
+pub(crate) fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
     match &mut l.content {
         // Its pixels were transformed with it: only the saved type record follows.
         LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
+        // The layout preflight cannot see all the work done by the colour glyph painter.
+        // Propagate a failed redraw so the enclosing edit discards its working document.
+        LayerContent::Text(t) if check_fallback && t.cache_from_file == Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty() => {
+            crate::type_cmds::refresh_checked(doc, t).map_err(|ink| text_redraw_error(&l.name, ink))?;
+        }
         LayerContent::Text(t) => crate::type_cmds::refresh(doc, t),
         LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(doc, sh),
         LayerContent::Smart(_) => {
             // Unavailable sources keep the warped cache.
             let _ = crate::smart_cmds::refresh_layer(doc, l);
         }
-        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| refresh_text(doc, c)),
+        LayerContent::Group(g) => {
+            for child in &mut g.children {
+                refresh_transformed_content(doc, child, check_fallback)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
 }
 
 /// Normal-blend `top` over `dst` (both straight alpha, same format).
@@ -759,7 +957,6 @@ pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
 /// `Arc<Tile>` directly with `dst`, and opaque/transparent pixels on border tiles copy encoded
 /// bytes without a whole-region `f32` round trip.
 pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
-    use photocraft_color::{SampleType, read_sample};
     use photocraft_geom::TileCoord;
     use photocraft_raster::Tile;
     use rayon::prelude::*;
@@ -776,98 +973,9 @@ pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
         if top_tiles.is_empty() {
             return;
         }
-        let bpp = fmt.bytes_per_pixel();
-        let sb = fmt.sample.bytes();
-        let alpha_off = bpp - sb;
-        let dst_empty_default = dst.default_bytes().iter().all(|&b| b == 0);
         let dst_ref = &*dst;
-        let edits: Vec<(TileCoord, Arc<Tile>)> = top_tiles
-            .into_par_iter()
-            .filter_map(|(tc, top_tile)| {
-                let tb = top_tile.bytes();
-                let all_opaque = match fmt.sample {
-                    SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&u8::MAX)),
-                    SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[u8::MAX, u8::MAX])),
-                    SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) == 1.0),
-                };
-                if all_opaque {
-                    drop(tb);
-                    return Some((tc, top_tile));
-                }
-                let all_transparent = match fmt.sample {
-                    SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&0)),
-                    SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[0, 0])),
-                    SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) <= 0.0),
-                };
-                if all_transparent {
-                    return None;
-                }
-                if dst_ref.tile(tc).is_none() && dst_empty_default {
-                    let clean_zero = match fmt.sample {
-                        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) != Some(&0) || px.iter().all(|&b| b == 0)),
-                        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) != Some(&[0, 0]) || px.iter().all(|&b| b == 0)),
-                        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) > 0.0 || px.iter().all(|&b| b == 0)),
-                    };
-                    if clean_zero {
-                        drop(tb);
-                        return Some((tc, top_tile));
-                    }
-                }
-                let mut out_tile = match dst_ref.tile(tc) {
-                    Some(dt) => (**dt).clone(),
-                    None => dst_ref.try_default_tile().ok()?,
-                };
-                let mut tp = [0.0f32; 8];
-                let mut dp = [0.0f32; 8];
-                for (out_px, top_px) in out_tile.bytes_mut().chunks_exact_mut(bpp).zip(tb.chunks_exact(bpp)) {
-                    match fmt.sample {
-                        SampleType::U8 => {
-                            let ta_b = top_px[alpha_off];
-                            if ta_b == 0 {
-                                continue;
-                            }
-                            if ta_b == u8::MAX {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                        SampleType::U16 => {
-                            if top_px[alpha_off..bpp] == [0, 0] {
-                                continue;
-                            }
-                            if top_px[alpha_off..bpp] == [u8::MAX, u8::MAX] {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                        SampleType::F32 => {
-                            let ta = read_sample(top_px, SampleType::F32, a);
-                            if ta <= 0.0 {
-                                continue;
-                            }
-                            if ta == 1.0 {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                    }
-                    for c in 0..n {
-                        tp[c] = read_sample(top_px, fmt.sample, c);
-                        dp[c] = read_sample(out_px, fmt.sample, c);
-                    }
-                    let (ta, da) = (tp[a], dp[a]);
-                    let oa = ta + da * (1.0 - ta);
-                    if oa > 0.0 {
-                        for c in 0..a {
-                            dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
-                        }
-                    }
-                    dp[a] = oa;
-                    photocraft_raster::encode_pixel(&fmt, &dp[..n], out_px);
-                }
-                Some((tc, Arc::new(out_tile)))
-            })
-            .collect();
+        let edits: Vec<(TileCoord, Arc<Tile>)> =
+            top_tiles.into_par_iter().filter_map(|(tc, tile)| composite_tile(dst_ref, tc, tile, false).ok().flatten()).collect();
         dst.put_tiles(edits);
         return;
     }
@@ -888,6 +996,135 @@ pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
         dp[a] = oa;
     }
     dst.write_region(b, &d);
+}
+
+/// Composite one native-format tile. Checked callers propagate scratch and allocation failures.
+fn composite_tile(
+    dst_ref: &Surface,
+    tc: photocraft_geom::TileCoord,
+    top_tile: std::sync::Arc<photocraft_raster::Tile>,
+    checked: bool,
+) -> Result<Option<(photocraft_geom::TileCoord, std::sync::Arc<photocraft_raster::Tile>)>> {
+    use photocraft_color::{SampleType, read_sample};
+    use std::sync::Arc;
+    let fmt = dst_ref.format();
+    let n = fmt.channels();
+    let a = n - 1;
+    let bpp = fmt.bytes_per_pixel();
+    let alpha_off = bpp - fmt.sample.bytes();
+    let dst_empty_default = dst_ref.default_bytes().iter().all(|&b| b == 0);
+    let tb = if checked { top_tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)? } else { top_tile.bytes() };
+    let all_opaque = match fmt.sample {
+        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&u8::MAX)),
+        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[u8::MAX, u8::MAX])),
+        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) == 1.0),
+    };
+    if all_opaque {
+        drop(tb);
+        return Ok(Some((tc, top_tile)));
+    }
+    let all_transparent = match fmt.sample {
+        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&0)),
+        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[0, 0])),
+        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) <= 0.0),
+    };
+    if all_transparent {
+        return Ok(None);
+    }
+    if dst_ref.tile(tc).is_none() && dst_empty_default {
+        let clean_zero = match fmt.sample {
+            SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) != Some(&0) || px.iter().all(|&b| b == 0)),
+            SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) != Some(&[0, 0]) || px.iter().all(|&b| b == 0)),
+            SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) > 0.0 || px.iter().all(|&b| b == 0)),
+        };
+        if clean_zero {
+            drop(tb);
+            return Ok(Some((tc, top_tile)));
+        }
+    }
+    let mut out_tile = match dst_ref.tile(tc) {
+        Some(dt) => {
+            if checked {
+                dt.try_clone()?
+            } else {
+                (**dt).clone()
+            }
+        }
+        None => dst_ref.try_default_tile()?,
+    };
+    let mut tp = [0.0f32; 8];
+    let mut dp = [0.0f32; 8];
+    for (out_px, top_px) in out_tile.bytes_mut().chunks_exact_mut(bpp).zip(tb.chunks_exact(bpp)) {
+        match fmt.sample {
+            SampleType::U8 => {
+                let ta_b = top_px[alpha_off];
+                if ta_b == 0 {
+                    continue;
+                }
+                if ta_b == u8::MAX {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+            SampleType::U16 => {
+                if top_px[alpha_off..bpp] == [0, 0] {
+                    continue;
+                }
+                if top_px[alpha_off..bpp] == [u8::MAX, u8::MAX] {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+            SampleType::F32 => {
+                let ta = read_sample(top_px, SampleType::F32, a);
+                if ta <= 0.0 {
+                    continue;
+                }
+                if ta == 1.0 {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+        }
+        for c in 0..n {
+            tp[c] = read_sample(top_px, fmt.sample, c);
+            dp[c] = read_sample(out_px, fmt.sample, c);
+        }
+        let (ta, da) = (tp[a], dp[a]);
+        let oa = ta + da * (1.0 - ta);
+        if oa > 0.0 {
+            for c in 0..a {
+                dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
+            }
+        }
+        dp[a] = oa;
+        photocraft_raster::encode_pixel(&fmt, &dp[..n], out_px);
+    }
+    Ok(Some((tc, Arc::new(out_tile))))
+}
+
+/// Checked sparse composite for edits that must reject a failed tile before installation.
+pub(crate) fn composite_over_checked(dst: &mut Surface, top: &Surface, ctl: &photocraft_raster::Interrupt) -> Result<()> {
+    use rayon::prelude::*;
+    let cancelled = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
+    cancelled()?;
+    let fmt = dst.format();
+    if !fmt.alpha || fmt.channels() == 0 || top.format() != fmt || top.default_pixel().last().is_some_and(|&a| a != 0.0) {
+        return Err(EngineError::Other("incompatible warp surfaces".into()));
+    }
+    let dst_ref = &*dst;
+    let mut tiles = crate::allocation::capacity(top.tile_count(), "compositing warped tiles")?;
+    tiles.extend(top.tiles().map(|(&tc, tile)| (tc, tile.clone())));
+    let edits: Result<Vec<_>> = tiles
+        .into_par_iter()
+        .map(|(tc, tile)| {
+            cancelled()?;
+            composite_tile(dst_ref, tc, tile, true)
+        })
+        .collect();
+    cancelled()?;
+    dst.put_tiles(edits?.into_iter().flatten());
+    Ok(())
 }
 
 /// The relative form (`scaleX`, `scaleY` in percent, `rotate` in degrees clockwise, `dx`, `dy`
@@ -1094,9 +1331,10 @@ fn transform_doc(
     // A group moves whole: the selection doesn't limit what is inside it.
     let layer_sel = |l: &Layer| if l.is_group() { None } else { sel.as_ref() };
     // Every layer is priced before any is built, so one that doesn't fit leaves all as they were.
+    let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h)?;
+        check_layer_budget_with_redraw(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {
@@ -1115,7 +1353,7 @@ fn transform_doc(
         let snapshot = doc.clone();
         for &id in ids {
             if let Some(l) = doc.layer_mut(id) {
-                refresh_text(&snapshot, l);
+                refresh_transformed_content(&snapshot, l, true)?;
             }
         }
         crate::smart_cmds::restore_unrendered(doc, taken, |c, sampling| warp_surface(c, c.content_bounds(), h, sampling))?;
@@ -1133,12 +1371,14 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
     }]
 }
+
+mod painted_bounds;
 
 #[cfg(test)]
 mod tests;
@@ -1152,3 +1392,11 @@ mod reconciliation_tests;
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;
+
+#[cfg(test)]
+#[path = "transform_point_type_frame_tests.rs"]
+mod transform_point_type_frame_tests;
+
+#[cfg(test)]
+#[path = "transform_paragraph_type_frame_tests.rs"]
+mod transform_paragraph_type_frame_tests;

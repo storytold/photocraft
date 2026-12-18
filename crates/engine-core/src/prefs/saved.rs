@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    InvalidPref, PREFS_VERSION, Preferences, SECTIONS, SMALL_ADDRESS_SPACE, accepted_effect_cache_mb, migrate_integrations, read_lenient, set_path,
+    InvalidPref, PREFS_VERSION, Preferences, SECTIONS, SMALL_ADDRESS_SPACE, accepted_effect_cache_mb, keyed, migrate_integrations, read_lenient, set_path,
     strip_nulls, theme_ids,
 };
 use crate::Session;
@@ -48,9 +48,14 @@ impl Serialize for SavedPrefs {
     }
 }
 
+/// The key of Preferences › Type › Show Font Names in English in the `type` section, which the migrations to version 3
+/// reset when it holds `true`, which cannot be told from the old default.
+const FONT_NAMES_IN_ENGLISH: &str = "showFontNamesInEnglish";
+
 impl craft::settings::Settings for SavedPrefs {
     const APP_ID: &'static str = "photocraft";
-    const SCHEMA_VERSION: u32 = 2;
+    /// 3: Show Font Names in English stored as chosen (before, a stored `true` cannot be told from the old default).
+    const SCHEMA_VERSION: u32 = 3;
 
     fn migrate(from: u32, doc: &mut craft::settings::DocumentMut) -> Result<(), craft::settings::MigrateError> {
         if from == 1
@@ -65,13 +70,23 @@ impl craft::settings::Settings for SavedPrefs {
                 doc["tools"]["showReferencePoint"] = legacy;
             }
         }
+        // Every key is saved, chosen or not: before version 3 a stored `true` for Show Font Names in English cannot be
+        // told from the old default, so an explicit choice is reset too; it is off now as in the reference application
+        // (#10321).
+        if from == 2
+            && let Some(type_prefs) = doc.get_mut("type").and_then(|v| v.as_table_like_mut())
+            && type_prefs.get(FONT_NAMES_IN_ENGLISH).and_then(|v| v.as_bool()) == Some(true)
+        {
+            type_prefs.remove(FONT_NAMES_IN_ENGLISH);
+        }
         Ok(())
     }
 }
 
 /// Reads a `preferences.json` written by [`SavedPrefsExt::prefs_to_json`] (the file before
 /// `config.toml`), with its migrations: the old shift-key default, the single-theme preference,
-/// the `sr` catalog, the renamed command ids and the transform reference point. Missing keys
+/// the `sr` catalog, the renamed command ids, the transform reference point and a stored `true` for Show Font Names in
+/// English. Missing keys
 /// keep their defaults and unknown keys are ignored. A value of the wrong type (a
 /// hand-edited `"recentFileCount": "ten"`) keeps its default and everything else still loads
 /// (#6611); the returned list names those values. Only text that isn't a JSON object fails as a
@@ -90,6 +105,14 @@ pub fn parse_prefs_json(s: &str) -> std::result::Result<(SavedPrefs, Vec<Invalid
         && tools.get("useShiftKeyForToolSwitch") == Some(&json!(false))
     {
         tools.remove("useShiftKeyForToolSwitch");
+    }
+    // Likewise Show Font Names in English before version 3: a stored `true` cannot be told from the old default, so an
+    // explicit choice is reset too. It is off now (#10321), so a non-English interface lists fonts by their own names.
+    if v.get("version").and_then(Value::as_u64).unwrap_or(0) < 3
+        && let Some(type_prefs) = v.get_mut("type").and_then(Value::as_object_mut)
+        && type_prefs.get(FONT_NAMES_IN_ENGLISH) == Some(&json!(true))
+    {
+        type_prefs.remove(FONT_NAMES_IN_ENGLISH);
     }
     // Saved preferences before appearance modes had one concrete theme. Preserve its appearance
     // instead of silently switching established users to Auto.
@@ -301,6 +324,16 @@ impl SavedPrefsExt for Session {
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
+        prefs.global_light = super::normalize_global_light(prefs.global_light);
+        // Open Recent slots change with the file list. Old bindings must not reserve keys,
+        // even after switching to a saved shortcut set.
+        let active = (&mut prefs.shortcuts, &mut prefs.alternate_shortcuts);
+        let sets = prefs.shortcut_sets.values_mut().map(|set| (&mut set.shortcuts, &mut set.alternate_shortcuts));
+        for (main, alternates) in std::iter::once(active).chain(sets) {
+            main.retain(|id, _| !id.starts_with("file.openRecent."));
+            alternates.retain(|id, _| !id.starts_with("file.openRecent."));
+        }
+        invalid.extend(settle_tool_keys(&mut prefs));
         self.color_mut().settings = color_settings;
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
@@ -323,6 +356,26 @@ impl SavedPrefsExt for Session {
         self.apply_prefs();
         invalid
     }
+}
+
+/// A tool's key read from the settings that is not a letter A-Z goes, and the tool keeps its default; the load
+/// reports it like any value it put back (#14308). Shift with a letter is stored as the letter, as the dialog stores it.
+fn settle_tool_keys(prefs: &mut Preferences) -> Vec<InvalidPref> {
+    let mut invalid = Vec::new();
+    prefs.shortcuts.retain(|id, key| {
+        if !super::shortcuts::is_tool_key(id) {
+            return true;
+        }
+        if !super::shortcuts::tool_key_allowed(key) {
+            invalid.push(InvalidPref { keys: vec!["shortcuts".into(), id.clone()], value: json!(key) });
+            return false;
+        }
+        if let Some(stored) = super::shortcuts::tool_key_stored(key) {
+            *key = stored;
+        }
+        true
+    });
+    invalid
 }
 
 /// Full JSON view used by `prefs.get`: preferences plus `colorSettings`.
@@ -364,7 +417,8 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     }
     let mut next = s.prefs().clone();
     let mut color_changed = false;
-    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar") {
+    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight")
+    {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;
         let current = s.prefs().interface.clone();
@@ -375,12 +429,8 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
                 color_changed |= set_pref(s, "colorSettings", v.clone(), validate_color)?;
                 continue;
             }
-            if v.is_object()
-                && !p.starts_with("shortcuts")
-                && !p.starts_with("alternateShortcuts")
-                && !p.ends_with(".colors")
-                && next.get(&p).is_some_and(|c| c.is_object())
-            {
+            // A map keyed by command id or set name takes its object whole (its keys hold dots).
+            if v.is_object() && keyed(&format!("{p}.")).is_none() && next.get(&p).is_some_and(|c| c.is_object()) {
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
                     if applies(&p2, v2) {

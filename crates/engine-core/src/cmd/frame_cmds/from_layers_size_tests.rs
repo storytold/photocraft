@@ -53,6 +53,27 @@ fn edited_frame_clips_without_scaling_pixels_and_undoes_as_one_edit() {
 }
 
 #[test]
+fn odd_frame_sizes_align_to_pixels_and_report_the_requested_dimensions() {
+    let (mut s, red, _, _) = fixture(8);
+    let before = s.active().unwrap().history.past_len();
+    let result = s.execute("layer.new.frameFromLayers", json!({"layer":red.0,"width":201,"height":39})).unwrap();
+    let frame = frame(&s, &result).frame.as_ref().unwrap();
+    assert_eq!(frame.transform.m, [201.0, 0.0, 0.0, 39.0, -1.0, 71.0]);
+    assert_eq!(result["frame"], json!([-1, 71, 201, 39]));
+    assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+    for y in [71, 109] {
+        assert_pixel(&s, 100, y, [1.0, 0.0, 0.0, 1.0]);
+    }
+    for y in [70, 110] {
+        assert_pixel(&s, 100, y, [1.0; 4]);
+    }
+
+    let bounds = Rect::new(50, 50, 150, 130);
+    let fractional = from_layers_geometry(bounds, &json!({"width":201,"height":39.5})).unwrap();
+    assert_eq!(fractional.transform.m, [201.0, 0.0, 0.0, 39.5, -1.0, 70.25]);
+}
+
+#[test]
 fn defaults_use_named_layer_union_background_and_existing_empty_policy_without_editing() {
     let (mut s, red, blue, empty) = fixture(8);
     let before = s.active().unwrap().history.past_len();
