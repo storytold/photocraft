@@ -168,7 +168,7 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
+fn a_new_pick_uses_native_picker_after_provider_forgets_abandoned_request() {
     use craft::host::Files;
     let (mut app, files, _written) = app();
     app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
@@ -177,10 +177,12 @@ fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
     let first = app.file_dialog.take().unwrap().id;
     files.forget(first);
 
-    // A native picker the app forgot but the service still shows.
+    // The provider still reports the forgotten request, but it has released its active native slot.
     files.pick(PickRequest::open("forgotten"));
+    let retained = files.pending_pick();
+    assert!(retained.is_some(), "the provider retains abandoned request state");
     app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(last_request(&files).fallback, "the new pick goes to the in-app picker instead of queueing behind the hidden one");
+    assert!(!last_request(&files).fallback, "forgotten provider state does not force an in-app picker");
 }
 
 #[test]
