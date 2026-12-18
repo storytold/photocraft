@@ -18,4 +18,6 @@ mod magic_eraser_digit_keys_tests;
 #[cfg(test)]
 mod mixer_digit_keys_tests;
 #[cfg(test)]
+mod toggle_point_paragraph_key_tests;
+#[cfg(test)]
 mod toggle_preview_mode_tests;

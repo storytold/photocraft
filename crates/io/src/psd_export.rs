@@ -41,6 +41,29 @@ use smart::{LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed
 /// A raster layer never writes them, nor adjustment blocks.
 const RASTER_STALE_KEYS: [&[u8; 4]; 8] = [b"SoCo", b"GdFl", b"PtFl", b"SoLd", b"PlLd", b"SoLE", b"TySh", b"vscg"];
 
+/// Photoshop uses this layer record bit to expose saved effects as editable styles (#16908).
+const LAYER_HAS_EFFECTS: u8 = 0x20;
+
+/// Photoshop counts four-byte alignment padding in the layer block's length.
+fn align_layer_block(block: &mut TaggedBlock) {
+    let size = block.data.len();
+    let aligned = size.next_multiple_of(4);
+    if size == aligned {
+        return;
+    }
+    // Metadata readers expect the declared items to fill `shmd`. Count the pad in
+    // the last item's length too, keeping every original byte outside that field.
+    if block.key == *b"shmd"
+        && let Ok(items) = craft_psd::metadata::parse_shmd(&block.data)
+        && let Some(last) = items.last()
+        && let Ok(length) = u32::try_from(last.data.len() + (aligned - size))
+    {
+        let data_start = size - last.data.len();
+        block.data[data_start - 4..data_start].copy_from_slice(&length.to_be_bytes());
+    }
+    block.data.resize(aligned, 0);
+}
+
 /// The largest file written as PSD: past it, the document is saved as PSB (Large Document Format),
 /// as Photoshop does.
 const PSD_MAX_FILE_SIZE: u64 = 2 * 1024 * 1024 * 1024;
@@ -59,9 +82,12 @@ pub struct PsdExportOptions {
     pub size_limit_psb: bool,
     /// Matte the merged image against white where it is translucent, as Photoshop does
     /// (`false` keeps straight colour under the alpha: for containers that store the composite
-    /// with its own alpha, such as a layered TIFF).
+    /// with its own alpha, such as a layered TIFF). Does not apply to a merged image written back
+    /// by `keep_opened_merged`.
     pub merged_matte: bool,
-    /// Compression of the merged image (32-bit float documents are always written raw).
+    /// Compression of the merged image (32-bit float documents are always written raw). Does not
+    /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
+    /// compression (raw only, for 32-bit float).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -83,6 +109,11 @@ pub struct PsdExportOptions {
     /// Write the document's ICC profile (resource 1039). Off leaves it out of the file only: the
     /// document's colours are still read through it (a CMYK document's layers and merged image).
     pub embed_icc: bool,
+    /// Write back the merged image of the PSD/PSB the document was opened from while the document
+    /// still shows what it showed then (#4089). A writer that reads the merged image as raw
+    /// planes of its own (the layered TIFF) turns this off. It takes precedence over
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    pub keep_opened_merged: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -97,6 +128,7 @@ impl Default for PsdExportOptions {
             read_linked_files: true,
             stage_on_scratch_from: None,
             embed_icc: true,
+            keep_opened_merged: true,
         }
     }
 }
@@ -503,22 +535,32 @@ impl Ex<'_> {
                 }
             }
         }
+        // A generated modern style would supersede the legacy block on reopen, losing
+        // effects we cannot decode (such as bevels). Keep the original alone until edited.
+        let multi = extra.iter().any(|b| &b.key == b"lmfx");
+        let legacy = extra.iter().find(|b| &b.key == b"lrFX").and_then(|b| crate::effects_map::parse_lrfx(&b.data));
+        // Groups ignore lrFX on import, even when a copied style happens to match it.
+        let legacy_unchanged =
+            !l.is_group() && fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
         let lfx2 = match effects_unchanged(l) {
+            _ if legacy_unchanged => None,
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
             _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
         };
+        let has_modern_effects = lfx2.is_some() || multi;
+        if has_modern_effects {
+            flags.0 |= LAYER_HAS_EFFECTS;
+        }
         if let Some(d) = lfx2 {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        blocks.extend(extra);
-        // Layer-level blocks keep their pad byte inside the length, as Photoshop writes them:
-        // readers such as psd-tools do not skip a pad after an odd length, so a regenerated
-        // odd-length `lfx2` misaligned every block after it (#200).
-        for b in &mut blocks {
-            if b.data.len() % 2 == 1 && b.padding.is_none() {
-                b.data.push(0);
-            }
+        // A cleared legacy style has no modern block or raw style to signal the edit.
+        let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
+        let drop_legacy = has_modern_effects || fx.psd_raw.is_some() || cleared;
+        blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
+        for block in &mut blocks {
+            align_layer_block(block);
         }
         if !l.blend.has_psd_equivalent() {
             self.warnings.push(format!(
@@ -625,6 +667,22 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        // PSD has no setting for it (#19136): the lines after the first reopen on the path's upper run.
+        // Only horizontal text with something after its first line break (a paragraph or a forced line break) has
+        // lines on the lower half to lose.
+        let breaks = ['\n', '\r', '\u{3}'];
+        if matches!(&t.shape, photocraft_doc::text::TextShape::Path { path, lower_half: true, .. } if path.closed)
+            && t.orientation != photocraft_doc::text::Orientation::Vertical
+            && t.text.split_once(breaks).is_some_and(|(_, rest)| rest.chars().any(|c| !c.is_whitespace() && !breaks.contains(&c)))
+        {
+            self.warnings.push(format!(
+                "layer \"{}\": path text with its lower lines on the lower half is saved as ordinary path text (PSD has no such setting)",
+                l.name
+            ));
+        }
+        if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
+            self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
+        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
@@ -698,10 +756,7 @@ impl Ex<'_> {
             let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
-                // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
-                // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
-                // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = match shift {
+                let written = match shift {
                     // The file measures the phase from the document origin, not from the corner
                     // of the layer's hide-all mask.
                     Some(by) => {
@@ -711,8 +766,7 @@ impl Ex<'_> {
                     }
                     None => blocks::write_fill(f),
                 };
-                data.resize(data.len().next_multiple_of(4), 0);
-                regenerated.push((key, data));
+                regenerated.push(written);
             }
         };
         match &l.content {
@@ -764,6 +818,8 @@ impl Ex<'_> {
             // Photoshop's) reopen the layer as that kind and discard the pixels. A shape stroke
             // (`vstk`) beside a vector mask makes a shape too; without one, Photoshop keeps it on
             // pixel layers, so it stays. A vector mask (`vmsk`/`vsms`, `vogk`) stays.
+            // Left out before its blocks are built (`emit`).
+            LayerContent::Filter(_) => {}
             LayerContent::Raster(_) => {
                 let masked = l.vector_mask.is_some();
                 raw.retain(|(k, _)| !(RASTER_STALE_KEYS.contains(&k) || adjust_map::ADJUSTMENT_KEYS.contains(&k) || k == b"CgEd" || (k == b"vstk" && masked)));
@@ -1280,7 +1336,35 @@ impl Ex<'_> {
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
     /// it reports progress and returns `false` to stop early (a cancelled save, #3389).
     fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) {
+        // The layers clipped to a filter layer that was left out: saved unclipped, or they would
+        // clip to the layer beneath it.
+        let mut released = false;
         for l in layers {
+            // PSD has no filter layer: a filter there belongs to one Smart Object. The layer is
+            // left out and the save says so (#11408, docs/filter-layers.md).
+            if matches!(l.content, LayerContent::Filter(_)) {
+                self.warnings.push(format!("layer \"{}\": filter layers are not saved in PSD; it was left out", l.name));
+                // A filter layer clipped itself leaves the run it sits in as it is: released when
+                // that run's base was an omitted filter layer too.
+                if !l.clipped {
+                    released = true;
+                }
+                if !tick() {
+                    return;
+                }
+                continue;
+            }
+            let unclipped;
+            let l = if released && l.clipped {
+                self.warnings.push(format!("layer \"{}\": it was clipped to a filter layer, which is not saved in PSD; it was saved unclipped", l.name));
+                let mut free = l.clone();
+                free.clipped = false;
+                unclipped = free;
+                &unclipped
+            } else {
+                released = false;
+                l
+            };
             // Export a frame as ordinary editable groups, a vector clip and a separate border.
             // Photoshop's private native-frame metadata is deliberately not fabricated.
             let expanded;
@@ -1344,6 +1428,8 @@ impl Ex<'_> {
                     let r = self.record(l, extra, None);
                     self.records.push(r);
                 }
+                // Left out above.
+                LayerContent::Filter(_) => {}
                 LayerContent::Fill(f) => {
                     let px = self.fill_pixels(l, f);
                     let r = self.record(l, extra, Some(&px));

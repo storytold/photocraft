@@ -100,6 +100,10 @@ pub struct ReplaceSmartObjectParams {
     /// The Smart Object layer: an id or a name (default: the active layer).
     #[serde(default)]
     pub layer: Option<Value>,
+    /// How the new contents are placed against the frame they replace: `contents` (the default),
+    /// `cover`, `contain` or `none`, as in `layer.smartObjects.replaceContents`.
+    #[serde(default)]
+    pub fit: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -688,6 +692,14 @@ impl PhotocraftMcp {
         }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
+            if route.attr.name == "doc_export" {
+                // The handler requires a path, but shares the optional-path save parameters.
+                schema["properties"]["path"] = json!({
+                    "type": "string",
+                    "description": "Export destination beneath the configured automation write root: relative (forward slashes) or absolute within that root. The extension selects the format by default."
+                });
+                schema.insert("required".into(), json!(["path"]));
+            }
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
@@ -903,12 +915,15 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its transform and filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer)."
+        description = "Replace a Smart Object's contents with the file at `path` beneath the read root, keeping its filters (the capability-scoped Replace Contents). `layer` is the Smart Object's id or name (default: the active layer). `fit` places the new contents against the frame they replace: `contents` (default, fills it), `cover`, `contain` or `none` (keeps the transform as it is)."
     )]
     async fn doc_replace_smart_object(&self, Parameters(p): Parameters<ReplaceSmartObjectParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
         if let Some(v) = p.layer {
             opts.insert("layer".into(), v);
+        }
+        if let Some(v) = p.fit {
+            opts.insert("fit".into(), Value::String(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
@@ -1013,7 +1028,7 @@ impl PhotocraftMcp {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Export the document to another format (same as doc_save with an explicit path). \
+    #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode. \
         The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK};
-use craft_psd::resources::ids;
+use craft_psd::resources::{decode_resource_name, ids};
 use craft_psd::tagged::BlockData;
 use craft_psd::{ColorMode as PsdMode, LayerNode, LayerRecord, PsdFile, TaggedBlock};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
@@ -475,6 +475,8 @@ impl Ctx<'_> {
         if let Some(fx) = rec.block(b"lmfx").or(single) {
             let (enabled, items) = crate::effects_map::parse_lfx2(&fx.data).unwrap_or_else(|| (blocks::effects_enabled(&fx.data), Vec::new()));
             l.effects = Effects { enabled, items, psd_raw: single.map(|b| Arc::new(b.data.clone())), reference: None };
+            // A legacy copy would come back on export if the modern style were cleared.
+            l.psd_blocks.retain(|(key, _)| key != b"lrFX");
         } else if let Some(fx) = rec.block(b"lrFX")
             && !rec.section_type().is_folder()
             && let Some((enabled, items)) = crate::effects_map::parse_lrfx(&fx.data)
@@ -704,6 +706,7 @@ impl Ctx<'_> {
         };
         let rendered = matches!(content, LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Smart(_));
         let mut l = Layer::new(name, content);
+        self.warn_unreadable_placed_warp(&l, rec, smart_key);
         l.psd_blocks = blocks;
         l.fill_cache = fill_cache;
         self.apply_common(&mut l, rec, None);
@@ -734,6 +737,21 @@ impl Ctx<'_> {
             if let Some(cache) = l.fill_cache.as_mut().filter(|c| c.fill == read) {
                 cache.fill = f.clone();
             }
+        }
+    }
+
+    /// Warns for a smart object whose placed-layer warp can't be read. The stored pixels are the
+    /// reference application's warped render; only a re-render loses it. The layer id tells
+    /// same-named copies apart.
+    fn warn_unreadable_placed_warp(&mut self, l: &Layer, rec: &LayerRecord, smart_key: Option<&[u8; 4]>) {
+        if matches!(l.content, LayerContent::Smart(_))
+            && let Some(k) = smart_key
+            && rec.block(k).is_some_and(|b| blocks::placed_warp_unreadable(k, &b.data))
+        {
+            self.warn(format!(
+                "layer \"{}\" (id {}): its smart object warp could not be read; the layer keeps its warped pixels, but Replace Contents and other re-renders draw its contents without the warp",
+                l.name, l.id.0
+            ));
         }
     }
 
@@ -1252,6 +1270,91 @@ pub(crate) fn can_recover_layers(file: &PsdFile) -> bool {
     import_format(file).1 && !file.layers().is_empty()
 }
 
+/// The largest encoded merged image kept to be written back (#4089). A larger one is rendered
+/// again on save, as before, rather than held in memory for the whole session.
+const MAX_KEPT_MERGED_BYTES: u64 = 256 << 20;
+
+/// The bytes of the merged image read from the file between two checks for a cancel.
+const KEPT_MERGED_READ_CHUNK: usize = 4 << 20;
+
+/// The opened file's merged image, which a PSD save writes back while the document still shows
+/// what it showed when opened (#4089); the returned function records that state. Only a layered
+/// file with a real merged image (not the white placeholder) keeps one: in any other file the
+/// merged image is the document's own pixels, and writing those gives it back.
+///
+/// The kept copy is not in the import's memory estimate, which admits the file without it: it
+/// takes what the import's allowance has left (`psd_max_pixel_bytes` included), and when that is
+/// too little nothing is kept and a save renders the merged image as before.
+///
+/// Bytes left in the file are read in pieces of [`KEPT_MERGED_READ_CHUNK`], checking `ctl` between
+/// them, so a cancel during a slow read is seen; it fails with [`IoError::Cancelled`].
+pub(crate) fn merged_to_keep(
+    file: &PsdFile,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Option<impl FnOnce(&Document) -> photocraft_doc::PsdMergedImage + use<>>, crate::IoError> {
+    use crate::IoError;
+    let (_, layered, multichannel, _) = import_format(file);
+    let image = &file.image_data;
+    let known = !matches!(image.compression, craft_psd::compression::Compression::Unknown(_));
+    // An unassigned colour mode opens as RGB, which a save never writes the stored image for.
+    let known_mode = doc_mode(file.header.color_mode).is_some();
+    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() != Some(true) || !known {
+        return Ok(None);
+    }
+    let len = image.encoded_len();
+    // Bytes left in the source are read into a buffer that is kept as it is, and bytes in memory
+    // are copied once: either way the extra memory is the encoded length.
+    if len > MAX_KEPT_MERGED_BYTES || crate::psd_gate::consume_attempt_allowance(len).is_err() {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    match &image.stored {
+        // Read in pieces straight into the kept buffer, so a cancel is seen between them on slow
+        // storage and no second buffer is held. A failed read keeps nothing; the save then renders
+        // the merged image as before.
+        Some(stored) => {
+            let Ok(total) = usize::try_from(stored.len) else {
+                return Ok(None);
+            };
+            if data.try_reserve_exact(total).is_err() {
+                return Ok(None);
+            }
+            data.resize(total, 0);
+            let mut at = 0;
+            while at < total {
+                ctl.check().map_err(|_| IoError::Cancelled)?;
+                let end = total.min(at.saturating_add(KEPT_MERGED_READ_CHUNK));
+                let Some(part) = data.get_mut(at..end) else {
+                    return Ok(None);
+                };
+                if stored.source.get().read_at(stored.offset.saturating_add(at as u64), part).is_err() {
+                    return Ok(None);
+                }
+                at = end;
+            }
+        }
+        None => {
+            if data.try_reserve_exact(image.data.len()).is_err() {
+                return Ok(None);
+            }
+            data.extend_from_slice(&image.data);
+        }
+    }
+    let h = &file.header;
+    let (compression, version, channels, depth, mode, has_alpha) =
+        (image.compression.as_u16(), h.version.as_u16(), h.channels, h.depth, h.color_mode.as_u16(), file.merged_has_alpha());
+    Ok(Some(move |doc: &Document| photocraft_doc::PsdMergedImage {
+        compression,
+        data: Arc::new(data),
+        version,
+        channels,
+        depth,
+        mode,
+        has_alpha,
+        shows: Arc::new(photocraft_doc::CompositeState::of(doc)),
+    }))
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
@@ -1310,7 +1413,7 @@ fn read_initial_metadata(
                             symmetry: None,
                         });
                     }
-                    None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+                    None => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
                 }
                 saved_paths += 1;
             }
@@ -1318,11 +1421,11 @@ fn read_initial_metadata(
             crate::vector_map::CLIPPING_PATH => {
                 let name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(&resource.data).unwrap_or_default()).into_owned();
                 doc.clipping_path = Some(photocraft_doc::ClippingPath { name, flatness: crate::vector_map::clipping_flatness(&resource.data) });
-                doc.metadata.psd_resources.push((resource.id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone())));
+                doc.metadata.psd_resources.push((resource.id, decode_resource_name(&resource.name), Arc::new(resource.data.clone())));
             }
             crate::channel_map::ALPHA_IDENTIFIERS if !multichannel => {}
             id if MAPPED_RESOURCES.contains(&id) => {}
-            id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
+            id => doc.metadata.psd_resources.push((id, decode_resource_name(&resource.name), Arc::new(resource.data.clone()))),
         }
     }
     if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {
