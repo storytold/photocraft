@@ -15,9 +15,9 @@
 //! - exactly one layer is selected and it is a type layer, the tool is not Crop, no transform is open and the
 //!   Adjustment Brush's own bar is not showing: the bar is for that layer.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::{Align, Side};
+use craft::behavior::{EditEvent, IconId};
 use craft::font_manager::picker::FontPicker;
 use craft::keymap::CommandRef;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
@@ -166,6 +166,65 @@ fn type_unit(app: &PhotocraftApp) -> (f32, &'static str) {
     }
 }
 
+/// The Size field can only give back one value on Escape. Keep the original point sizes of
+/// a mixed selection, in the character offsets used by type.setStyle.
+fn size_spans(app: &PhotocraftApp) -> Vec<([usize; 2], f32)> {
+    let Some(text) = super::defaults::target_text(app) else { return Vec::new() };
+    if text.runs.len() < 2 {
+        return Vec::new();
+    }
+    let [start, end] = super::defaults::target(app).and_then(|(_, range)| range).unwrap_or([0, usize::MAX]);
+    let mut spans: Vec<([usize; 2], f32)> = Vec::new();
+    let (mut byte, mut at) = (0_usize, 0_usize);
+    for run in text.char_runs() {
+        let next = at + text.text[byte..byte + run.len].chars().count();
+        let (a, b) = (at.max(start), next.min(end));
+        if a < b {
+            if let Some((range, size)) = spans.last_mut()
+                && *size == run.style.size_pt
+            {
+                range[1] = b;
+            } else {
+                spans.push(([a, b], run.style.size_pt));
+            }
+        }
+        byte += run.len;
+        at = next;
+        if at >= end {
+            break;
+        }
+    }
+    spans
+}
+
+/// Keep the sizes only for the active drag. On cancellation the character handler still restores
+/// the tool defaults, but its single starting value must not overwrite a mixed selection.
+fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, event: &mut EditEvent<CharacterChange>) {
+    let Some(id) = event.id() else { return };
+    let key = target.with(id);
+    match event {
+        EditEvent::Begin { .. } => {
+            let spans = size_spans(app);
+            if spans.len() > 1 {
+                app.ctx().data_mut(|data| data.insert_temp(key, spans));
+            }
+        }
+        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => {
+            let saved = app.ctx().data_mut(|data| data.remove_temp::<Vec<([usize; 2], f32)>>(key));
+            if let Some(spans) = saved
+                && let EditEvent::Cancel { before, .. } = event
+                && before.take().is_some()
+            {
+                let coalesce = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or_else(|| crate::history_keys::coalesce("type", event));
+                for (range, size) in spans {
+                    let _ = app.run("type.setStyle", json!({"layer": layer, "range": range, "size": size, "coalesce": coalesce}));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The bar's contents for type layer `layer`: font family, size, colour, three alignments, More text options, ⋯ menu.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, layer: u64) {
     use super::defaults::{apply, shown_scale};
@@ -224,18 +283,22 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let (unit, unit_label) = type_unit(app);
     let document = app.session.active_tracked().map(|st| st.source());
     let session = app.ui.text_edit.as_ref().map(|ed| ed.session.as_str());
+    let size_target = egui::Id::unique("photocraft.task-bar.size").with((document, layer, session));
     let size_field = NumberField::new(label(tl!("Size")), Bind::given(Some(f64::from(size * unit))))
         .range(TYPE_SIZE_MIN_PT * f64::from(unit)..=TYPE_SIZE_MAX_PT * f64::from(unit))
         .unit(unit_label)
-        .edit_target((document, layer, session))
+        .edit_target(size_target)
         .commit_typed(true)
         .show(ui);
-    let changes: Vec<_> = size_field
+    let mut changes: Vec<_> = size_field
         .edit
         .events
         .into_iter()
         .filter_map(|event| event.filter_map(|value| value.map(|v| CharacterChange::Size((v / f64::from(unit)) as f32))))
         .collect();
+    for event in &mut changes {
+        preserve_mixed_sizes(app, layer, size_target, event);
+    }
     super::values::apply_character_events(app, &changes);
     alert = size_field.out_of_range.or(alert);
 
