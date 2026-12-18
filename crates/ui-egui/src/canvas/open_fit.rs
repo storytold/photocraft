@@ -6,6 +6,8 @@
 //! in the frame the fit ran in: a pass egui runs again (the docked toolbar taking another column count for the new
 //! window size) shows the canvas the fit was meant for.
 
+use std::collections::HashMap;
+
 use craft::ui::canvas::ViewRequest;
 use egui::{Context, Event, Id, InputState, Vec2};
 
@@ -27,18 +29,33 @@ struct Fitted {
     rotation: f32,
 }
 
-fn key(canvas: Id) -> Id {
-    canvas.with("open fit")
+/// The open fits still followed, by canvas id: one map, so input anywhere in the window drops them all.
+type Fits = HashMap<Id, Fitted>;
+
+fn key() -> Id {
+    Id::new("photocraft open fits")
+}
+
+fn get(ctx: &Context, canvas: Id) -> Option<Fitted> {
+    ctx.data(|d| d.get_temp::<Fits>(key()).and_then(|fits| fits.get(&canvas).copied()))
+}
+
+/// Every pass, before any canvas: input anywhere in the window (a panel, a menu, a dialog) ends every open fit, also
+/// those of canvases this pass replays without running them.
+pub(crate) fn each_pass(ctx: &Context) {
+    if ctx.input(used) {
+        ctx.data_mut(|d| d.remove::<Fits>(key()));
+    }
 }
 
 /// Before the canvas's pass over a canvas of `size` points: asks `view` to fit again when its window now has another
 /// size or scale than its open fit was made in, or its canvas another size in the frame the fit ran in, and forgets
 /// that fit once the view moved or the user pressed a key, a button or scrolled.
 pub(super) fn before_pass(ctx: &Context, canvas: Id, view: &mut View, size: Vec2, ppp: f32) {
-    let Some(fitted) = ctx.data(|d| d.get_temp::<Fitted>(key(canvas))) else { return };
+    let Some(fitted) = get(ctx, canvas) else { return };
     let kept = view.pending.is_empty() && view.zoom == fitted.zoom && view.center == fitted.center && view.rotation == fitted.rotation;
     if !kept || ctx.input(used) {
-        ctx.data_mut(|d| d.remove::<Fitted>(key(canvas)));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Fits>(key()).remove(&canvas));
     } else if moved(window(ctx), fitted.window) || ppp != fitted.ppp || (fitted.frame == ctx.cumulative_frame_nr() && moved(size, fitted.canvas)) {
         view.pending.push(ViewRequest::Open);
     }
@@ -50,7 +67,7 @@ pub(super) fn after_pass(ctx: &Context, canvas: Id, ran: &[ViewRequest], view: &
     if ran.last() == Some(&ViewRequest::Open) && !ctx.input(used) {
         let fitted =
             Fitted { window: window(ctx), canvas: size, frame: ctx.cumulative_frame_nr(), ppp, zoom: view.zoom, center: view.center, rotation: view.rotation };
-        ctx.data_mut(|d| d.insert_temp(key(canvas), fitted));
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Fits>(key()).insert(canvas, fitted));
     }
 }
 
