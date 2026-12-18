@@ -16,6 +16,8 @@ pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
+mod vibrance_bytes;
+pub use vibrance_bytes::ByteVibrance;
 
 #[cfg(test)]
 use channels::lab_denorm;

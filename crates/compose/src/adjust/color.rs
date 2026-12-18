@@ -417,7 +417,7 @@ fn vibrance_lin_gain(c: [f32; 3], v: f32, gain: f32) -> [f32; 3] {
 
 /// How much positive Vibrance treats a hue (degrees) as skin: 1 on 0–30°, fading to 0 by 45° and
 /// in again from 300°.
-fn vibrance_skin(h: f32) -> f32 {
+pub(super) fn vibrance_skin(h: f32) -> f32 {
     if h <= 30.0 {
         1.0
     } else if h < 45.0 {
@@ -430,7 +430,7 @@ fn vibrance_skin(h: f32) -> f32 {
 }
 
 /// HSV hue in degrees of `c` (its max `mx` and min `mn` given, `mx > mn`).
-fn hsv_hue(c: [f32; 3], mx: f32, mn: f32) -> f32 {
+pub(super) fn hsv_hue(c: [f32; 3], mx: f32, mn: f32) -> f32 {
     let d = mx - mn;
     let h = if mx == c[0] {
         ((c[1] - c[2]) / d).rem_euclid(6.0)
