@@ -154,7 +154,10 @@ fn craft_samples(bytes: &[u8]) -> Vec<u8> {
 
 /// Every layout `jpeg-encoder` writes in one scan, with and without a restart interval at every
 /// line of MCUs (which decodes on all cores), streams to exactly `craft-jpeg`'s samples of the
-/// whole file and to the whole-image import's document, pixels within the decoders' difference.
+/// whole file and to the whole-image import's document. The pixels are also within the decoders'
+/// difference from the whole-image import's, except for subsampled CMYK and YCCK, where `zune-jpeg`
+/// is wrong and no bound holds ([`tolerance`]); those are checked against `craft-jpeg`'s samples,
+/// and 4:2:2 and 4:2:0 also against the picture encoded ([`subsampled_cmyk_matches_the_picture_encoded`]).
 #[test]
 fn streamed_import_matches_the_whole_image_for_every_layout() {
     let mut worst = (0.0f64, 0u8);
@@ -296,7 +299,10 @@ fn progress_is_monotonic() {
 fn only_images_of_the_minimum_decoded_size_stream() {
     let bytes = Jpeg::new(300, 270, ColorType::Rgb).bytes();
     let at = |min: u64| import_jpeg_streamed("t", &bytes, &crate::ImportOptions::default(), &Interrupt::NONE, min).unwrap().is_some();
-    assert!(at(243_000) && !at(243_001));
+    // The boundary is the image's own decoded size (300 × 270 × 3 bytes), not a chosen number:
+    // a minimum up to it streams, one byte past it doesn't.
+    let decoded = 300 * 270 * 3;
+    assert!(at(decoded) && !at(decoded + 1));
     let (small, w) = (import_flat("t", &bytes).unwrap(), whole(&bytes).unwrap());
     assert!(raster(&small) == raster(&w));
 }
@@ -309,6 +315,17 @@ fn the_tiles_are_admitted_against_free_memory_first() {
     let e = import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || Some(1 << 20)).unwrap_err().to_string();
     assert!(e.contains("not enough memory"), "{e}");
     assert!(import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || None).unwrap().is_some(), "unknown free memory is not a refusal");
+}
+
+/// A size the default limits open is admitted by its tiles alone, as the whole-image path admits
+/// it, not refused for the decoder's groups, which a small image never fills.
+#[test]
+fn a_size_the_default_limits_open_is_admitted_by_its_tiles() {
+    let bytes = Jpeg::new(513, 520, ColorType::Rgb).bytes();
+    let opts = crate::ImportOptions::default();
+    let tiles = tile_bytes(513, 520, 4);
+    let room = tiles + crate::memory::RESERVE + (1 << 20);
+    assert!(import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || Some(room)).unwrap().is_some());
 }
 
 /// A frame past the decoder's default pixel cap streams only after free-memory admission: with

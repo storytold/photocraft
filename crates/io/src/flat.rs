@@ -97,20 +97,22 @@ const JPEG_MAX_SIDE: u32 = 65_535;
 /// set is several times the image: [`codecs::JpegInfo::whole_coefficients`]) and 32-bit targets
 /// keep the default limits, and so does every file where free memory isn't known: the decoder
 /// allocates its output infallibly, so a decode the machine can't hold would end the process.
-fn jpeg_limits(bytes: &[u8], opts: &crate::ImportOptions, available: Option<u64>) -> Result<codecs::Limits, IoError> {
+fn jpeg_limits(bytes: &[u8], opts: &crate::ImportOptions, available: impl FnOnce() -> Option<u64>) -> Result<codecs::Limits, IoError> {
     let limits = decode_limits(opts);
     let Some(info) = codecs::jpeg_info(bytes) else { return Ok(limits) };
     let (w, h) = (info.width, info.height);
     if info.whole_coefficients || !cfg!(target_pointer_width = "64") || !needs_memory_check(w, h, info.layout, CSample::U8) {
         return Ok(limits);
     }
-    let Some(available) = available else { return Ok(limits) };
+    let Some(available) = available() else { return Ok(limits) };
     // Linux overcommits: a decode the machine can't hold is allocated, and writing it has the
     // process killed. Checked first: the decoded image and the document built from it, or the
     // decoded image and the coefficients the decode holds beside it (a progressive frame, or a
     // sequential one whose components come in separate scans), whichever is more.
     let decoded = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(info.layout.channels() as u64);
-    let decoding = decoded.saturating_add(info.held_coefficients);
+    // The codec's budget for untrusted input, not the first frame header's alone: it also charges
+    // later progressive headers and a header that can't be followed.
+    let decoding = decoded.saturating_add(codecs::jpeg_worst_case_coefficients(bytes));
     let needed = flattened_import_bytes(w, h, info.layout, CSample::U8, 0, 0).max(decoding);
     crate::memory::check_fits(w, h, needed, Some(available))?;
     Ok(codecs::Limits { max_width: JPEG_MAX_SIDE, max_height: JPEG_MAX_SIDE, max_pixels: u64::from(JPEG_MAX_SIDE).pow(2), ..limits })
@@ -178,7 +180,7 @@ fn import_flat_impl_with_options(
     let (mut r, img) = match streamed {
         Some(r) => (r, None),
         None => {
-            let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available())? } else { decode_limits(opts) };
+            let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available)? } else { decode_limits(opts) };
             let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1387,8 +1389,9 @@ fn import_png_streamed_with(
 /// whole-image path is for it: under `min_bytes` decoded, a file `JpegBands` doesn't take
 /// (progressive, arithmetic-coded or 12-bit, components in several scans, an EXIF orientation that
 /// turns it), or the web build. The byte budget is [`decode_limits`]', applied to the image as the
-/// whole-image decode applies it, and the sides are the format's own (65,535 px) on 64-bit
-/// targets; the tiles and the decoder's buffers are checked against free memory first.
+/// whole-image decode applies it. On 64-bit targets where free memory is known (Linux) the sides
+/// are the format's own (65,535 px); elsewhere the default cap holds. The tiles, and for a size
+/// past the default cap the decoder's buffers too, are checked against free memory first.
 fn import_jpeg_streamed(name: &str, bytes: &[u8], opts: &crate::ImportOptions, ctl: &Interrupt, min_bytes: u64) -> Result<Option<ImportResult>, IoError> {
     import_jpeg_streamed_with(name, bytes, opts, ctl, min_bytes, crate::memory::available)
 }
@@ -1421,7 +1424,10 @@ fn import_jpeg_streamed_with(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let (w, h) = bands.dimensions();
     let shape = Shape { width: w, height: h, layout: bands.layout(), sample: CSample::U8 };
-    let mut stream = RowStream::with_working(shape, bands.working_bytes(), available)?;
+    // A size the default limits open is checked as the whole-image path checks it, by its tiles
+    // alone: the decoder's groups are not counted, so a file that opened before keeps opening.
+    let working = if needs_memory_check(w, h, shape.layout, CSample::U8) { bands.working_bytes() } else { 0 };
+    let mut stream = RowStream::with_working(shape, working, available)?;
     ctl.progress(0.02);
     bands.decode(|y0, group: &Image| -> Result<(), IoError> {
         ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1429,6 +1435,8 @@ fn import_jpeg_streamed_with(
         ctl.progress(0.02 + 0.93 * (y0 + group.height()) as f32 / h.max(1) as f32);
         Ok(())
     })?;
+    // A cancel that arrived while the last group was written is not answered with a document.
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let codecs::JpegBands { icc, meta, warnings, .. } = bands;
     stream.into_document_with(name, icc, &meta, &warnings).map(Some)
 }
@@ -3878,6 +3886,11 @@ mod jpeg_limits_tests {
         b
     }
 
+    /// Free memory known to be `n` bytes, or unknown, as [`jpeg_limits`] asks for it.
+    fn free(n: Option<u64>) -> impl FnOnce() -> Option<u64> {
+        move || n
+    }
+
     /// A JPEG past the default pixel count opens up to the format's own sides, once its decode is
     /// admitted against free memory; the byte budget is unchanged.
     #[cfg(target_pointer_width = "64")]
@@ -3886,25 +3899,24 @@ mod jpeg_limits_tests {
         let opts = crate::ImportOptions::default();
         // A 48,000 × 34,200 RGB frame: 1.64 GP, past the default 2^30.
         let big = jpeg_header(0xC0, 8, 48_000, 34_200, 3);
-        let e = jpeg_limits(&big, &opts, Some(0)).unwrap_err().to_string();
+        let e = jpeg_limits(&big, &opts, free(Some(0))).unwrap_err().to_string();
         assert!(e.contains("not enough memory to open this 48000 × 34200 px image"), "{e}");
-        let limits = jpeg_limits(&big, &opts, Some(u64::MAX)).unwrap();
+        let limits = jpeg_limits(&big, &opts, free(Some(u64::MAX))).unwrap();
         assert!(limits.check(48_000, 34_200, ChannelLayout::Rgb, CSample::U8).is_ok());
         assert!(decode_limits(&opts).check(48_000, 34_200, ChannelLayout::Rgb, CSample::U8).is_err(), "the default cap");
         assert_eq!(limits.max_alloc, decode_limits(&opts).max_alloc, "the byte budget");
         assert!(limits.check(65_535, 1, ChannelLayout::Gray, CSample::U8).is_ok(), "a JPEG's own side");
         assert!(limits.check(65_536, 1, ChannelLayout::Gray, CSample::U8).is_err(), "past a JPEG's own side");
-        assert_eq!(jpeg_limits(&big, &opts, None).unwrap(), decode_limits(&opts), "unknown free memory keeps the default cap");
-        // Admitted with exactly what it needs free, refused a byte short: the RGBA layer's 256 px
-        // tiles, the decoded RGB image, the 16 bands of 32 MiB it converts through, and the
-        // 512 MiB reserve.
-        let need = 48_128 * 34_304 * 4 + 48_000 * 34_200 * 3 + 16 * (32 << 20) + (512 << 20);
-        assert!(jpeg_limits(&big, &opts, Some(need)).is_ok());
-        assert!(jpeg_limits(&big, &opts, Some(need - 1)).is_err());
+        assert_eq!(jpeg_limits(&big, &opts, free(None)).unwrap(), decode_limits(&opts), "unknown free memory keeps the default cap");
+        // It needs at least the RGBA layer's tiles, the decoded RGB image and the reserve free,
+        // and is admitted with that and room to spare for its conversion bands.
+        let floor = tile_bytes(48_000, 34_200, 4) + 48_000 * 34_200 * 3 + crate::memory::RESERVE;
+        assert!(jpeg_limits(&big, &opts, free(Some(floor - 1))).is_err());
+        assert!(jpeg_limits(&big, &opts, free(Some(floor + (4 << 30)))).is_ok());
         // One row past 2^30 px is checked.
-        assert!(jpeg_limits(&jpeg_header(0xC0, 8, 32_768, 32_769, 1), &opts, Some(0)).is_err());
+        assert!(jpeg_limits(&jpeg_header(0xC0, 8, 32_768, 32_769, 1), &opts, free(Some(0))).is_err());
         // The largest frame: 65,535² gray fits the byte budget; RGB doesn't, and stays refused.
-        let max = jpeg_limits(&jpeg_header(0xC0, 8, 65_535, 65_535, 1), &opts, Some(u64::MAX)).unwrap();
+        let max = jpeg_limits(&jpeg_header(0xC0, 8, 65_535, 65_535, 1), &opts, free(Some(u64::MAX))).unwrap();
         assert!(max.check(65_535, 65_535, ChannelLayout::Gray, CSample::U8).is_ok());
         assert!(max.check(65_535, 65_535, ChannelLayout::Rgb, CSample::U8).is_err(), "the byte budget");
     }
@@ -3938,13 +3950,13 @@ mod jpeg_limits_tests {
         // Room for the document but not for the coefficients: the baseline frame with every
         // component in its first scan opens, the other two are refused.
         let room = document + crate::memory::RESERVE;
-        assert!(jpeg_limits(&baseline, &opts, Some(room)).is_ok());
-        assert!(jpeg_limits(&baseline, &opts, Some(room - 1)).is_err());
+        assert!(jpeg_limits(&baseline, &opts, free(Some(room))).is_ok());
+        assert!(jpeg_limits(&baseline, &opts, free(Some(room - 1))).is_err());
         for (what, b) in [("progressive", &progressive), ("split scans", &split)] {
-            let e = jpeg_limits(b, &opts, Some(room)).unwrap_err().to_string();
+            let e = jpeg_limits(b, &opts, free(Some(room))).unwrap_err().to_string();
             assert!(e.contains("not enough memory"), "{what}: {e}");
-            assert!(jpeg_limits(b, &opts, Some(decoding + crate::memory::RESERVE)).is_ok(), "{what}");
-            assert!(jpeg_limits(b, &opts, Some(decoding + crate::memory::RESERVE - 1)).is_err(), "{what}");
+            assert!(jpeg_limits(b, &opts, free(Some(decoding + crate::memory::RESERVE - 1))).is_err(), "{what}: at least the coefficients");
+            assert!(jpeg_limits(b, &opts, free(Some(decoding * 2 + crate::memory::RESERVE))).is_ok(), "{what}");
         }
     }
 
@@ -3954,7 +3966,7 @@ mod jpeg_limits_tests {
     #[test]
     fn other_jpegs_keep_the_default_limits_unchecked() {
         let opts = crate::ImportOptions::default();
-        let default = |b: &[u8]| jpeg_limits(b, &opts, Some(0)).unwrap() == decode_limits(&opts);
+        let default = |b: &[u8]| jpeg_limits(b, &opts, free(Some(0))).unwrap() == decode_limits(&opts);
         assert!(default(&jpeg_header(0xC0, 8, 4000, 3000, 3)));
         assert!(default(&jpeg_header(0xC0, 8, 32_768, 32_768, 3)), "exactly 2^30 px");
         for (marker, precision) in [(0xC1, 12), (0xC9, 8), (0xC3, 8)] {

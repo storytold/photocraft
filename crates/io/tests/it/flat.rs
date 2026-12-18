@@ -1233,7 +1233,8 @@ fn dds_writes_the_alpha_channel_as_the_texture_alpha() {
 /// --ignored --nocapture`. A 33,000 × 33,000 px grey baseline JPEG (1.09 GP) opens, a few lines
 /// of MCUs at a time into the layer: past the default 2^30 px it failed with "1089000000 pixels
 /// exceed max 1073741824". No JPEG past that cap fits an ordinary test run; [`photocraft_io`]'s
-/// `jpeg_stream_tests` and `jpeg_limits_tests` cover the admission.
+/// `jpeg_stream_tests` and `jpeg_limits_tests` cover the admission. Needs Linux: the cap is raised
+/// only where free memory is known, and elsewhere the frame is still refused for its pixel count.
 #[test]
 #[ignore = "needs about 5 GB of RAM; run in release"]
 fn opens_a_jpeg_over_a_gigapixel() {
