@@ -186,7 +186,8 @@ fn mixer_brush_loads_the_original_opacity_at_zero_float_offset() {
     s.execute("brush.mixer.sample", sample.clone()).unwrap();
     let original = s.tools.mixer.spatial.clone().unwrap();
     s.execute("select.float", json!({"copy": true})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some(), "the copy floats at the origin before sampling");
     s.execute("brush.mixer.sample", sample).unwrap();
     assert!(s.tools.mixer.spatial.as_deref() == Some(original.as_slice()), "the Mixer Brush picked up the original opacity");
-    assert!(floating(s.active().unwrap()).is_some(), "sampling kept the copy floating");
+    assert!(floating(s.active().unwrap()).is_none(), "a successful Mixer Brush load drops the copy");
 }
