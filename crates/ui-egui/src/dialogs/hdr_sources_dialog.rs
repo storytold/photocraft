@@ -329,7 +329,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(COMMAND, &json!({"paths": list, "useOpenDocuments": false, "align": align}))
     {
-        crate::notices::error(app, error);
+        crate::notices::error(app, error.to_string());
         return;
     }
     let sources = match photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&app.session, &list, PREVIEW_SIDE) {

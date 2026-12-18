@@ -193,6 +193,30 @@ fn logged(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     take_log(&h.ctx).into_iter().map(|(id, _)| id).collect()
 }
 
+#[test]
+fn preset_browser_menu_actions_are_not_redispatched_and_unknown_commands_still_report() {
+    use craft::ui::patterns::presets::PresetItemCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet, FirePhase, FireSource, Fired};
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    for command in [PresetItemCommands::Delete, PresetItemCommands::DeleteGroup, PresetItemCommands::Rename, PresetItemCommands::RenameGroup] {
+        let id = command.id();
+        let fired = Fired::new(CommandRef::new(id), FireSource::Menu, FirePhase::Press, 0.0);
+        super::run_fired(h.state_mut(), &ctx, &[fired]);
+        assert!(take_log(&ctx).is_empty(), "the preset browser already applied {id}");
+    }
+
+    let delete_group = PresetItemCommands::DeleteGroup.id();
+    let preset_key = Fired::new(CommandRef::new(delete_group), FireSource::Key, FirePhase::Press, 0.0);
+    super::run_fired(h.state_mut(), &ctx, &[preset_key]);
+    assert!(matches!(take_log(&ctx).as_slice(), [(id, Outcome::Disabled(reason))] if id == delete_group && reason.contains("not available")));
+
+    let unknown_menu = Fired::new(CommandRef::new("photocraft.noSuchCommand"), FireSource::Menu, FirePhase::Press, 0.0);
+    super::run_fired(h.state_mut(), &ctx, &[unknown_menu]);
+    assert!(matches!(take_log(&ctx).as_slice(), [(id, Outcome::Disabled(reason))] if id == "photocraft.noSuchCommand" && reason.contains("not available")));
+}
+
 fn names(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
     h.state().session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.name.clone()).collect()
 }
@@ -344,9 +368,9 @@ fn fired_by(ctx: &egui::Context, id: &str, chord: &Chord) -> Option<craft::ui::r
 /// Every displayed shortcut runs its menu item's command, or the menu shows the item disabled and the shortcut
 /// says why: the keymap's command for each chord is fired into [`super::run_fired`] as a key press, with no key
 /// events and no frames between them. The keyboard's way to the keymap is the same for every chord of a kind, and
-/// [`every_kind_of_shortcut_dispatches_from_where_focus_usually_is`] presses one of each. The view, screen-mode,
-/// momentary, Swatches and Workspace rows run in the runtime, the canvas or the shell instead of `run_fired`; that
-/// test presses one of each kind of key for them. Every tool letter picks a tool of that letter.
+/// the scenarios in [`assert_shortcut_dispatch_at_focus`] press one of each. The view, screen-mode,
+/// momentary, Swatches and Workspace rows run in the runtime, the canvas or the shell instead of `run_fired`; those
+/// scenarios press one of each kind of key for them. Every tool letter picks a tool of that letter.
 #[test]
 fn every_displayed_shortcut_runs_its_menu_item() {
     use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -409,60 +433,146 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Press one displayed shortcut of each (route, kind of key, modifiers) from each place focus usually is: each
+/// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
 /// row of the table [`every_displayed_shortcut_runs_its_menu_item`] checks. (Dry run: File › Exit, Open, Help
 /// links… resolve and check enablement without running.)
-#[test]
-fn every_kind_of_shortcut_dispatches_from_where_focus_usually_is() {
+fn assert_shortcut_dispatch_at_focus(place: Place) {
     let mut failures = Vec::new();
-    for place in [Place::Canvas, Place::LayersRow, Place::FocusedWidget, Place::OpacityField] {
-        // One app per place: the presses below include the panel toggles the runtime runs itself, so the next
-        // place could not count on the Layers panel still being there.
-        let mut h = harness();
-        set_dry_run(&h.ctx, true);
-        put_focus(&mut h, place);
-        let typing = WindowHost::of(&h.ctx).typing();
-        let items = crate::menus::menu_rows(h.state());
-        for (id, sc, chord) in representatives(h.state()) {
-            // A press the focused component holds (the Layers rows' stacking and visibility keys)
-            // is the component's and reaches no app command.
-            let held = focus_holds(&h.ctx, chord);
-            press(&mut h, &sc);
-            let log = take_log(&h.ctx);
-            if typing && !chord.has_command() && !chord.is_function_key() {
-                // A focused text field keeps its typing / editing keys: nothing may fire.
-                if !log.is_empty() {
-                    failures.push(format!("{place:?}: {sc} ({id}) fired {log:?} into a focused field"));
-                }
-                continue;
+    // Panel toggles may change the layout, so each focus scenario starts with a fresh app.
+    let mut h = harness();
+    set_dry_run(&h.ctx, true);
+    put_focus(&mut h, place);
+    let typing = WindowHost::of(&h.ctx).typing();
+    let items = crate::menus::menu_rows(h.state());
+    for (id, sc, chord) in representatives(h.state()) {
+        // A press the focused component holds (the Layers rows' stacking and visibility keys)
+        // is the component's and reaches no app command.
+        let held = focus_holds(&h.ctx, chord);
+        press(&mut h, &sc);
+        let log = take_log(&h.ctx);
+        if typing && !chord.has_command() && !chord.is_function_key() {
+            // A focused text field keeps its typing / editing keys: nothing may fire.
+            if !log.is_empty() {
+                failures.push(format!("{place:?}: {sc} ({id}) fired {log:?} into a focused field"));
             }
-            let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
-            match log.as_slice() {
-                [] if held || typing => {}
-                [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
-                [(bound, Outcome::Disabled(why))] if same(&id, bound) && !enabled && !why.is_empty() => {}
-                other => failures.push(format!("{place:?}: {sc} ({id}, menu enabled: {enabled}) -> {other:?}")),
-            }
+            continue;
         }
-        // Tool letters from the tools panel tooltips ("Brush Tool  (B)"): a letter of one tool and a letter its group
-        // shares take different picks (`pick_tool`); the table checks every letter's tool. In a focused text field the
-        // letter is typed and the tool stays.
-        let shared = |t: &Tool| Tool::ALL.iter().filter(|o| o.key() == t.key()).count() > 1;
-        let one = Tool::ALL.into_iter().find(|t| t.key() != '\0' && !shared(t));
-        let many = Tool::ALL.into_iter().find(|t| t.key() != '\0' && shared(t));
-        for t in one.into_iter().chain(many) {
-            let start = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
-            h.state_mut().ui.tool = start;
+        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
+        match log.as_slice() {
+            [] if held || typing => {}
+            [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
+            [(bound, Outcome::Disabled(why))] if same(&id, bound) && !enabled && !why.is_empty() => {}
+            other => failures.push(format!("{place:?}: {sc} ({id}, menu enabled: {enabled}) -> {other:?}")),
+        }
+    }
+    // Tool letters from the tools panel tooltips ("Brush Tool  (B)"): a letter of one tool and a letter its group
+    // shares take different picks (`pick_tool`); the table checks every letter's tool. In a focused text field the
+    // letter is typed and the tool stays.
+    let shared = |t: &Tool| Tool::ALL.iter().filter(|o| o.key() == t.key()).count() > 1;
+    let one = Tool::ALL.into_iter().find(|t| t.key() != '\0' && !shared(t));
+    let many = Tool::ALL.into_iter().find(|t| t.key() != '\0' && shared(t));
+    for t in one.into_iter().chain(many) {
+        let start = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
+        h.state_mut().ui.tool = start;
+        press(&mut h, &t.key().to_string());
+        let want = if typing { start } else { t };
+        if h.state().ui.tool.key() != want.key() {
+            failures.push(format!("{place:?}: tool key {} left {:?}, expected a {} tool", t.key(), h.state().ui.tool, want.key()));
+        }
+    }
+    assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+// Keep the branch's exhaustive focus matrices alongside main's representative-route coverage.
+fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Place) {
+    let mut failures = Vec::new();
+    let mut h = harness();
+    set_dry_run(&h.ctx, true);
+    put_focus(&mut h, place);
+    let typing = WindowHost::of(&h.ctx).typing();
+    let items = crate::menus::menu_rows(h.state());
+    for (id, sc, live) in displayed(h.state()) {
+        if !live {
+            continue;
+        }
+        let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
+        // A press the focused component holds (the Layers rows' stacking and visibility keys)
+        // is the component's and reaches no app command.
+        let held = focus_holds(&h.ctx, chord);
+        press(&mut h, &sc);
+        let log = take_log(&h.ctx);
+        if typing && !chord.has_command() && !chord.is_function_key() {
+            // A focused text field keeps its typing / editing keys: nothing may fire.
+            if !log.is_empty() {
+                failures.push(format!("{place:?}: {sc} ({id}) fired {log:?} into a focused field"));
+            }
+            continue;
+        }
+        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
+        match log.as_slice() {
+            [] if held || typing => {}
+            [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
+            [(bound, Outcome::Disabled(why))] if same(&id, bound) && !enabled && !why.is_empty() => {}
+            other => failures.push(format!("{place:?}: {sc} ({id}, menu enabled: {enabled}) -> {other:?}")),
+        }
+    }
+    // Tool letters from the tools panel tooltips ("Brush Tool  (B)").
+    if !typing {
+        for t in Tool::ALL.into_iter().filter(|t| t.key() != '\0') {
+            h.state_mut().ui.tool = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
             press(&mut h, &t.key().to_string());
-            let want = if typing { start } else { t };
-            if h.state().ui.tool.key() != want.key() {
-                failures.push(format!("{place:?}: tool key {} left {:?}, expected a {} tool", t.key(), h.state().ui.tool, want.key()));
+            if h.state().ui.tool.key() != t.key() {
+                failures.push(format!("{place:?}: tool key {} left {:?}", t.key(), h.state().ui.tool));
             }
         }
     }
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The complete displayed shortcut matrix from one ordinary focus location.
+#[test]
+fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_canvas() {
+    every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(Place::Canvas);
+}
+
+/// The complete displayed shortcut matrix from one ordinary focus location.
+#[test]
+fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_layers_row() {
+    every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(Place::LayersRow);
+}
+
+/// The complete displayed shortcut matrix from one ordinary focus location.
+#[test]
+fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_focused_widget() {
+    every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(Place::FocusedWidget);
+}
+
+/// The complete displayed shortcut matrix from one ordinary focus location.
+#[test]
+fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_opacity_field() {
+    every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(Place::OpacityField);
+}
+
+#[test]
+fn shortcut_kinds_dispatch_over_the_canvas() {
+    assert_shortcut_dispatch_at_focus(Place::Canvas);
+}
+
+#[test]
+fn shortcut_kinds_dispatch_with_a_layers_row_selected() {
+    assert_shortcut_dispatch_at_focus(Place::LayersRow);
+}
+
+#[test]
+fn shortcut_kinds_respect_a_focused_widget() {
+    assert_shortcut_dispatch_at_focus(Place::FocusedWidget);
+}
+
+#[test]
+fn shortcut_kinds_respect_the_opacity_field() {
+    assert_shortcut_dispatch_at_focus(Place::OpacityField);
 }
 
 #[test]
@@ -958,7 +1068,7 @@ fn delete_key_with_several_layers_selected() {
 fn denied_shortcut_assignment_leaves_bindings_unmodified() {
     let mut h = harness();
     add_action(&mut h, "Action", &[]);
-    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err("denied shortcut edit".into())));
+    h.state_mut().services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied shortcut edit".into()))));
     h.state_mut().automation_input = true;
     let prefs = h.state().session.prefs().shortcuts.clone();
     assert!(crate::actions::assign_shortcut(h.state_mut(), "Action", "F2").is_err());
@@ -1020,7 +1130,8 @@ fn action_function_key_checks_automation_authorization() {
     let mut h = harness();
     add_action(&mut h, "restricted", &[("layer.new.layer", json!({"name": "should not exist"}))]);
     crate::actions::assign_shortcut(h.state_mut(), "restricted", "F6").unwrap();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "actions.play" { Err("denied action playback".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(|id, _| if id == "actions.play" { Err(photocraft_engine::EngineError::Other("denied action playback".into())) } else { Ok(()) }));
     h.state_mut().automation_input = true;
     super::dispatch(h.state_mut(), &egui::Context::default(), "actions.play:restricted");
     assert_eq!(h.state().ui.status, "denied action playback");
@@ -1084,7 +1195,8 @@ fn type_size_keys_follow_the_typed_selection() {
     let base = sizes(&h)[0].1;
     press(&mut h, "Cmd+Shift+.");
     assert_eq!(logged(&h), ["type.increaseSize"]);
-    assert_eq!(sizes(&h), [(5, base + 2.0)], "the whole layer grows from the canvas");
+    // The size keys step 1 pt (#17901).
+    assert_eq!(sizes(&h), [(5, base + 1.0)], "the whole layer grows from the canvas");
 
     let ctx = h.ctx.clone();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
@@ -1094,7 +1206,7 @@ fn type_size_keys_follow_the_typed_selection() {
     h.run_steps(2);
     press(&mut h, "Cmd+Shift+,");
     assert_eq!(logged(&h), ["type.decreaseSize"]);
-    assert_eq!(sizes(&h), [(2, base), (3, base + 2.0)], "only the selected \"He\" shrinks");
+    assert_eq!(sizes(&h), [(2, base), (3, base + 1.0)], "only the selected \"He\" shrinks");
 }
 
 fn zoom(h: &Harness<'static, Box<PhotocraftApp>>) -> f32 {
@@ -1332,4 +1444,25 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// A shortcut whose command is greyed, as New Layer… is in Indexed Color, runs nothing and says why on the status bar
+/// (#24231): the runtime reports the press as declined and the app explains it.
+#[test]
+fn a_greyed_shortcut_says_why_it_did_nothing() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    session.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    assert!(!crate::menus::is_enabled(h.state(), "layer.new.layer"));
+    let revision = h.state().session.active().unwrap().revision;
+    take_log(h.state().ctx());
+    h.state_mut().ui.status.clear();
+
+    press(&mut h, "Cmd+Shift+N");
+    let app = h.state();
+    assert!(app.ui.status.contains("New Layer") && app.ui.status.contains("not available"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
 }

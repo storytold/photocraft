@@ -64,8 +64,8 @@ fn gradient_tool_uses_selected_preset_at_every_depth() {
 #[test]
 fn foreground_to_transparent_paints_alpha() {
     let mut s = session(8);
-    s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("paint.gradient", json!({"from": [0, 0], "to": [63, 0]})).unwrap();
     assert!(layer_px(&s, 0, 5)[3] > 0.95);
     assert!(layer_px(&s, 63, 5)[3] < 0.05);

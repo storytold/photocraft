@@ -13,7 +13,9 @@ use photocraft_engine::adjust_params;
 use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
-use super::{AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, swatches};
+use super::{
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
@@ -33,6 +35,11 @@ pub(crate) struct PropertiesAdjust {
     pub tone: Option<ColorBalanceTone>,
     /// The Color Picker a colour well opened, while it is open.
     pub pick: Option<ColorPick>,
+    /// The editor's last proposed value and the preview params it was sent as. While the preview is still those
+    /// params, the editor is given back its own value: read back from the params, a value finer than the layer stores
+    /// (a Levels gamma of 0.89 comes back as 0.8899999856948853) differs from what the editor set, and the editor
+    /// takes that for a change from elsewhere and ends the drag (#21931).
+    proposed: Option<(Value, AdjustValue)>,
 }
 
 /// A colour well's open Color Picker.
@@ -49,7 +56,7 @@ pub(crate) struct ColorPick {
 
 impl PropertiesAdjust {
     fn new(layer: LayerId) -> Self {
-        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None }
+        Self { layer, session: AdjustSession::new(), channel: 0, clipping: None, tone: None, pick: None, proposed: None }
     }
 }
 
@@ -131,6 +138,11 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
+    // Hue/Saturation's defaults name only the master set, and the command keeps a hidden Colorize set it isn't given
+    // (#14747): Reset forgets that one too (`null`), so Colorize afterwards starts as on a new layer.
+    if matches!(adj, Adjustment::HueSaturation { .. }) {
+        params["colorizeValues"] = Value::Null;
+    }
     // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
     // layer has to go back to point curves too, as in `commit`.
     if matches!(adj, Adjustment::Curves { .. }) && params.get("pencil").is_none() {
@@ -146,6 +158,43 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params
 }
 
+/// The keys of `values` that differ from the layer's `committed` settings. A Properties commit sends only
+/// these: the engine merges them over the layer's current adjustment, so a curve the user did not touch (a
+/// file's 17 to 19 points, or fractional coordinates) is never sent back through the command's own limits
+/// and rounding, which would refuse or truncate it.
+fn changed_keys(committed: &Value, values: &Value) -> Value {
+    match (committed.as_object(), values.as_object()) {
+        (Some(old), Some(new)) => {
+            Value::Object(new.iter().filter(|(key, value)| old.get(key.as_str()) != Some(*value)).map(|(key, value)| (key.clone(), value.clone())).collect())
+        }
+        _ => values.clone(),
+    }
+}
+
+/// The `layer.setAdjustment` settings of a Properties commit: only the keys `value` changed against the
+/// layer's `committed` value (see [`changed_keys`]), or None when the change leaves no key to send.
+pub(super) fn commit_params(committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx) -> Option<Value> {
+    let curves = matches!(value, AdjustValue::Curves { .. });
+    let whole = values::to_params(value, vcx, true);
+    let mut params = changed_keys(&values::to_params(committed, vcx, true), &whole);
+    // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+    // points from the pencil turns the layer back to point curves. Asked of the whole value: the changed keys
+    // leave out an unchanged pencil map too.
+    if curves && whole.get("pencil").is_none() {
+        params["pencil"] = json!(false);
+    }
+    // A change below what the params write leaves no key, and a `layer.setAdjustment` without keys resets the layer.
+    if adjust_params::user_keys(&params).is_empty() {
+        return None;
+    }
+    // The edited curve is the layer's own (a file's 17 to 19 points, an eyedropper's anchor at hundredths of a
+    // level) with the points this editor adds held to 16: the command keeps it rather than refusing it.
+    if curves {
+        params[adjust_params::SERIALIZED_CURVES] = json!(true);
+    }
+    Some(params)
+}
+
 /// The Properties-panel editor of an adjustment layer: previews live (`app.live_adjust`) while a
 /// control moves and commits one `layer.setAdjustment` per gesture.
 ///
@@ -157,6 +206,15 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         Adjustment::ColorLookup { .. } => return crate::adjust_ui::color_lookup_editor(app, ui, id, adj),
         Adjustment::Invert => {
             ui.label(egui::RichText::new(tl!("Invert has no settings.")).color(t.text_faint));
+            return;
+        }
+        Adjustment::RawDevelop { .. } => {
+            ui.label(
+                egui::RichText::new(tl!(
+                    "This RAW Develop layer can't be edited in the RAW Develop window yet. Its settings can be changed through automation (layer.setAdjustment)."
+                ))
+                .color(t.text_dim),
+            );
             return;
         }
         Adjustment::Unsupported { psd_key, .. } => {
@@ -203,7 +261,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     }
     follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
-        Some((layer, params)) if *layer == id => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        Some((layer, params)) if *layer == id => match &record.proposed {
+            // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
+            // `layer.replaceAdjustment`) keeps its id and the preview, and the new kind's editor can't show the old value.
+            Some((sent, proposed)) if sent == params && values::kind_name(proposed) == kind => proposed.clone(),
+            _ => values::from_params(kind, params, &vcx).unwrap_or_else(|_| committed.clone()),
+        },
         _ => committed.clone(),
     };
 
@@ -240,14 +303,18 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
 
     for event in out.edit {
         match &event {
-            EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
+            EditEvent::Update { value: proposed, .. } => {
+                let params = values::to_params(proposed, &vcx, true);
+                record.proposed = Some((params.clone(), proposed.clone()));
+                app.live_adjust = Some((id, params));
+            }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named Black & White preset, or an editor's Auto button (the Levels
-                // panel sends it as a `Set` labelled "Auto"), is a separate History action, just
-                // like accepting a colour picker.
-                let preset = kind == "blackWhite" && matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == tl!("Preset"));
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`) is a separate
+                // History action, just like accepting a colour picker. Levels Auto joins the current
+                // adjustment edit so the automatic result and the edit it follows undo together.
+                let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
+                let key = (!(preset || (auto && kind != "levels"))).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
@@ -298,14 +365,10 @@ fn commit(
     vcx: &ValueCx,
     coalesce: Option<String>,
 ) {
-    if value != committed {
+    if value != committed
+        && let Some(mut params) = commit_params(committed, value, vcx)
+    {
         let rev = app.session.active().map(|s| s.revision);
-        let mut params = values::to_params(value, vcx, true);
-        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
-        // points from the pencil turns the layer back to point curves.
-        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
-            params["pencil"] = json!(false);
-        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);

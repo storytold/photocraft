@@ -340,18 +340,22 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             }
         }
     }
-    // Scale per channel so the base exposure's well-exposed pixels map to their linear values.
-    for c in 0..3 {
-        let mut r: Vec<f64> = (0..w * h)
-            .step_by(37)
-            .filter_map(|i| {
-                let v = imgs[base][i][c];
-                ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
-            })
-            .collect();
-        r.sort_by(f64::total_cmp);
-        let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
-        for q in px.iter_mut() {
+    // One gain for all channels, so the base exposure's well-exposed values map to their linear
+    // values on average. A gain per channel would re-balance the colour wherever the camera's
+    // response is not the sRGB curve: each channel's median then sits at a different code value
+    // (a blue sky has dark red, mid green and bright blue values) and greys pick up a cast (#18562).
+    let mut r: Vec<f64> = (0..w * h)
+        .step_by(37)
+        .flat_map(|i| (0..3).map(move |c| (i, c)))
+        .filter_map(|(i, c)| {
+            let v = imgs[base][i][c];
+            ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
+        })
+        .collect();
+    r.sort_by(f64::total_cmp);
+    let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
+    for q in px.iter_mut() {
+        for c in 0..3 {
             q[c] = (q[c] as f64 * k) as f32;
         }
     }
@@ -395,7 +399,7 @@ pub fn tone_map(px: &mut [[f32; 4]], w: usize, h: usize, method: &ToneMethod) {
         }
         ToneMethod::ExposureGamma { exposure, gamma } => {
             let k = 2f32.powf(*exposure);
-            let g = gamma.clamp(0.1, 10.0);
+            let g = gamma.clamp(0.01, 10.0);
             for q in px.iter_mut() {
                 for c in 0..3 {
                     q[c] = linear_to_srgb((q[c] * k).clamp(0.0, 1.0)).powf(1.0 / g);
@@ -633,6 +637,17 @@ mod tests {
     }
 
     #[test]
+    fn exposure_gamma_honours_gammas_below_a_tenth() {
+        // The command advertises Gamma down to 0.01; a lower gamma must not collapse to 0.1.
+        let map = |gamma: f32| {
+            let mut px = vec![[0.5f32, 0.5, 0.5, 1.0]];
+            tone_map(&mut px, 1, 1, &ToneMethod::ExposureGamma { exposure: 0.0, gamma });
+            px[0][0]
+        };
+        assert!(map(0.05) < map(0.1) && map(0.01) < map(0.05), "{} {} {}", map(0.01), map(0.05), map(0.1));
+    }
+
+    #[test]
     fn tone_mapping_methods_produce_display_range() {
         let (w, h) = (96usize, 32usize);
         let sc = scene(w, h);
@@ -658,3 +673,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hdr_ghost_clipped_tests.rs"]
 mod hdr_ghost_clipped_tests;
+
+#[cfg(test)]
+#[path = "hdr_colour_cast_tests.rs"]
+mod hdr_colour_cast_tests;

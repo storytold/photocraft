@@ -49,8 +49,8 @@ fn vertical_type_mask_shows_the_system_sideways_i_beam() {
 }
 
 #[test]
-fn the_horizontal_type_tools_keep_the_upright_i_beam() {
-    for tool in [Tool::Type, Tool::HorizontalTypeMask] {
-        assert_eq!(cursor_of(tool), Some(Cursor::System(CursorIcon::Text)), "{tool:?}");
-    }
+fn the_horizontal_type_tools_keep_an_upright_i_beam() {
+    assert_eq!(cursor_of(Tool::HorizontalTypeMask), Some(Cursor::System(CursorIcon::Text)));
+    // Over empty canvas the Horizontal Type tool's upright I-beam sits in a dotted box (#12060).
+    assert_eq!(cursor_of(Tool::Type), Some(Cursor::Painted(PaintedCursor::strokes(super::pointer::new_text_rings()))));
 }
