@@ -279,6 +279,9 @@ impl PlaceSteps {
                     });
                 }
                 so.anti_alias = false;
+                // The flattened pixels are anti-aliased: without the hard-edged render below
+                // (a linked file gone since it was read) the place fails instead of keeping them.
+                so.cache = None;
             }
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
