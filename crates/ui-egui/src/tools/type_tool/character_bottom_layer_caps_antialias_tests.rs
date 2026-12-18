@@ -71,7 +71,7 @@ fn character_panel_mixed_caps_click_sets_all_and_preserves_small_caps_fold() {
 #[test]
 fn later_normal_run_makes_all_caps_mixed_in_the_character_panel_and_menu() {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use serde_json::json;
 
     let (mut app, ids) = fixture();
