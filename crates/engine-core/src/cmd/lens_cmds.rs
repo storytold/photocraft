@@ -544,7 +544,12 @@ fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
 /// RAW Develop Filter needs an RGB or Grayscale document, on a layer or a mask.
 pub(crate) fn raw_mode(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    match d.doc.mode {
+    raw_mode_of(d.doc.mode)
+}
+
+/// [`raw_mode`] for a document in `mode`: also what a RAW Develop layer's edit needs.
+pub(crate) fn raw_mode_of(mode: ColorMode) -> std::result::Result<(), String> {
+    match mode {
         ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
         m => Err(format!("RAW Develop Filter needs an RGB or Grayscale document (this one is {m:?})")),
     }

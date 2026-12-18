@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
@@ -337,6 +338,12 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 }
                 p[..3].copy_from_slice(&o);
             }
+        }
+        // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
+        // the compositor passes the canvas (`Ctx::apply_adjustment`).
+        Adjustment::RawDevelop { settings } => {
+            let frame = buf.rect;
+            raw_develop::apply(settings, buf, frame, depth, mode);
         }
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}

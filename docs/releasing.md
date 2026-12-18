@@ -121,7 +121,7 @@ are recorded in this procedure.
 
 | Platform | Artifacts | Built on |
 |---|---|---|
-| macOS 11+ (universal: Apple silicon + Intel) | `photocraft-<v>-macos-universal.dmg`, `photocraft-cli-<v>-macos-universal.zip` | `macos-15` |
+| macOS 11+ (Apple silicon, Intel, and universal) | `photocraft-<v>-macos-<arch>.dmg`, `photocraft-cli-<v>-macos-<arch>.zip` | `macos-15` |
 | Windows 10+ x64 | `photocraft-<v>-windows-x64.msi`, `photocraft-<v>-windows-x64-portable.zip`, `photocraft-<v>-windows-x64-symbols.zip` | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `photocraft-<v>-windows-x86.msi`, `photocraft-<v>-windows-x86-portable.zip`, `photocraft-<v>-windows-x86-symbols.zip` | `windows-latest` |
 | Linux x86_64 | `photocraft-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}` | `ubuntu-22.04` (Flatpak: `ubuntu-24.04`) |
@@ -129,6 +129,8 @@ are recorded in this procedure.
 | Linux riscv64 (glibc 2.39+) | `photocraft-<v>-linux-riscv64.tar.gz` | cross-compiled on `ubuntu-24.04` (ports.ubuntu.com riscv64 libs); CLI smoke-tested under QEMU |
 | FreeBSD 15.1+ x86_64 | `photocraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1 VM (shared 15.1-STABLE target) on `ubuntu-latest` |
 | Web | `photocraft-web-<v>.zip` (static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 Every binary reports its version, the commit and the build date: `photocraft --version`,
 `photocraft-cli --version`, and *Help › About PhotoCraft*. CI sets `PHOTOCRAFT_BUILD_SHA` and
@@ -146,8 +148,10 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
 
 ### macOS
 
-`packaging/macos/package.sh` builds `aarch64-apple-darwin` and `x86_64-apple-darwin` with
-`MACOSX_DEPLOYMENT_TARGET=11.0`, joins them with `lipo`, and assembles `PhotoCraft.app`:
+`packaging/macos/package.sh --arch aarch64|x86_64|universal` builds with
+`MACOSX_DEPLOYMENT_TARGET=11.0` and assembles `PhotoCraft.app`. For `aarch64` or `x86_64` it builds
+only that target and uses its binaries as they are; for `universal` (the default) it builds
+`aarch64-apple-darwin` and `x86_64-apple-darwin` and joins them with `lipo`:
 
 - `Info.plist` is generated from `Info.plist.in`. The bundle id is `ai.storyteller.photocraft`.
   The plist sets `LSMinimumSystemVersion` 11.0, `NSHighResolutionCapable`, and document types:
@@ -169,14 +173,15 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   droplet scripts can run without installing the separate CLI download. The scripts prefer
   `PHOTOCRAFT_CLI` when set, then the bundled CLI in `/Applications` or `~/Applications`, then
   `photocraft-cli` on `PATH`. Finder drag-and-drop onto droplets still requires an app wrapper.
-  The universal standalone `photocraft-cli` is signed with the same Developer ID, the hardened
-  runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
+  The standalone `photocraft-cli`, single-architecture or universal, is signed with the same
+  Developer ID, the hardened runtime and a secure timestamp (identifier `ai.storyteller.photocraft-cli`), zipped, and the zip
   is sent to `notarytool`. Only `.app`, `.dmg` and `.pkg` can hold a stapled ticket, not a bare
   Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a downloaded
   (quarantined) copy runs. Offline, that first run can be refused until the Mac is online again.
 - **Verification:** `packaging/macos/verify.sh` checks the artifacts as users download them. It
-  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, both
-  architectures, the hardened runtime flag, a `Developer ID Application` authority from
+  unpacks the CLI zip and requires, for the binary inside, `codesign --verify --strict`, exactly
+  the architectures of its `--arch` (one for `aarch64` or `x86_64`, both for `universal`), the
+  hardened runtime flag, a `Developer ID Application` authority from
   `APPLE_TEAM_ID`, a timestamp, and `spctl --assess --type install` reporting
   `source=Notarized Developer ID` (the same online lookup Gatekeeper does). For the DMG it runs
   `codesign --verify`, `stapler validate` and `spctl --type open`, and checks the app in it, and a

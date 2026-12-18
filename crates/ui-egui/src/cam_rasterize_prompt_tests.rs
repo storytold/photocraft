@@ -177,7 +177,7 @@ fn content_aware_move_on_shape_smart_object_and_fill_layers_keeps_refusal_path()
             Kind::Fill => {
                 app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
             }
-            Kind::Type => continue,
+            Kind::Type | Kind::Generative => continue,
         }
         app.ui.mask_target = false;
         app.sync_mask_targets();

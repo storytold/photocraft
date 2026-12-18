@@ -15,7 +15,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
-use craft::imaging::ui::adjust::{AdjustDialogCx, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
+use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
@@ -227,6 +227,8 @@ pub(crate) struct OpenAdjust {
     pub(crate) setup: Arc<Mutex<EditorSetup>>,
     /// The recorded parameters the value was seeded from, for seeding again when an unresolved target resolves.
     recorded: Value,
+    /// Whether this interactive Color Balance opening saves Preview as a user preference.
+    remember_color_balance_preview: bool,
     /// The captured parameters a Smart Filter edit lays over the recorded ones through the engine's normal form.
     normalized: Option<Value>,
 }
@@ -530,7 +532,8 @@ pub(crate) fn add_point(app: &mut PhotocraftApp, at: [f64; 2], every_channel: bo
 /// the reference application's Photo Filter reopens at Warming Filter (85) and 25 % every time,
 /// but with Preserve Luminosity as last confirmed (measured 2026-11-08, #9879). ⌥ still reopens
 /// at all the last settings ([`open_last`]).
-const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity")];
+const KEEPS_LAST: &[(&str, &str)] = &[("photoFilter", "preserveLuminosity"), ("colorBalance", "preserveLuminosity")];
+const COLOR_BALANCE_PREVIEW: &str = "ui.colorBalancePreview";
 
 /// The saved-tier key of the settings last confirmed in the dialog of `kind`.
 pub fn last_key(kind: &str) -> SaveKey {
@@ -546,6 +549,9 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
 /// which keep their last confirmed value.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
+    if let Some(open) = &mut app.adjust_open {
+        open.remember_color_balance_preview = open.kind == "colorBalance";
+    }
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let last = last_confirmed(app, kind);
     let kept: Map<String, Value> = KEEPS_LAST
@@ -773,22 +779,30 @@ fn shared_editor(
     setup: Arc<Mutex<EditorSetup>>,
 ) -> impl for<'b> Fn(&mut egui::Ui, &mut DialogValue, &mut AdjustDialogCx<'b>) -> Option<AdjustAsk> + Send + 'static {
     move |ui, value, cx| {
-        let setup = setup.lock().ok()?.clone();
+        let setup = {
+            let mut shared = setup.lock().ok()?;
+            let pass = shared.clone();
+            // Supply a reset tone for one pass, then let the editor remember later radio picks.
+            shared.tone = None;
+            pass
+        };
         if setup.stale {
             ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
             return None;
+        }
+        if setup.tone == Some(ColorBalanceTone::Midtones) {
+            announce(ui.ctx(), tl!("Color Balance reset. Midtones selected.").to_string(), Politeness::Polite);
         }
         adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx)
     }
 }
 
-/// Alt+Cancel (Reset): engine defaults for the kind and the dialog's mode; Color Balance keeps the user's Preserve
-/// Luminosity (Photoshop 25.4). The dialog stays open, in its context.
+/// Alt+Cancel (Reset) restores engine defaults for the kind and the dialog's mode.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
     move |_opening, current| {
         let (mode, isolated) = (current.cx.mode, current.cx.isolated.clone());
         let mut reset_context = current.cx.clone();
-        let mut params = if let Some(setup) = &gradient_map {
+        let params = if let Some(setup) = &gradient_map {
             let Ok(setup) = setup.lock() else { return current.clone() };
             let source = gradient_map_default_source(setup.swatches);
             if let Some(base) = reset_context.base.as_object_mut() {
@@ -801,12 +815,6 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
             photocraft_engine::adjust_params::to_params(&defaults)
         };
         let cx = value_cx(mode, isolated, params.clone());
-        if kind == "colorBalance"
-            && let Some(preserve) = values::to_params(&current.value, &cx, true).get("preserveLuminosity").cloned()
-            && let Some(object) = params.as_object_mut()
-        {
-            object.insert("preserveLuminosity".into(), preserve);
-        }
         let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| current.value.clone());
         DialogValue { value, cx: reset_context }
     }
@@ -835,12 +843,31 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         shared_editor(kind.clone(), setup.clone()),
     )
     .context(dynamic, gray)
-    .reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())))
     .json_form(json_form)
     .held_ok();
+    if kind == "colorBalance" {
+        let setup = setup.clone();
+        dialog = dialog.reset_with(move |current, _| {
+            // Reset the shifts on the live value so Preserve Luminosity stays as the user left it.
+            let mut reset = current.clone();
+            if let AdjustValue::ColorBalance { value } = &mut reset.value {
+                value.reset();
+                if let Ok(mut shared) = setup.lock() {
+                    shared.tone = Some(ColorBalanceTone::Midtones);
+                }
+            }
+            reset
+        });
+    } else {
+        dialog = dialog.reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())));
+    }
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     if let Some(canvas) = canvas {
         dialog = dialog.canvas(canvas);
+    }
+    if kind == "colorBalance" && smart.is_none() {
+        let preview = app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true);
+        dialog = dialog.preview(preview);
     }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
@@ -859,6 +886,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         picked: None,
         setup,
         recorded,
+        remember_color_balance_preview: false,
         normalized,
     });
     Ok(id)
@@ -1299,6 +1327,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {
+        if app.adjust_open.as_ref().is_some_and(|open| open.remember_color_balance_preview)
+            && let Some(preview) = hosted(app, id).map(|dialog| dialog.is_previewing())
+            && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
+        {
+            app.session.prefs.edit(|prefs| {
+                prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
+            });
+        }
         answer_asks(app, id);
         follow_target(app, id);
         answer_held(app, ctx, id);
