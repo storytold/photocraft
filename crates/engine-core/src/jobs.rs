@@ -1207,6 +1207,11 @@ pub struct PendingPsdPreflight {
 }
 
 impl Session {
+    /// Whether a background job of `command` is running (a second one must not start beside it).
+    pub(crate) fn job_running(&self, command: &str) -> bool {
+        self.jobs.running.iter().any(|job| job.command == command)
+    }
+
     /// A recording mode change must not reclassify an in-flight stroke from this take.
     pub(crate) fn tool_stroke_job_running(&self) -> bool {
         self.jobs.running.iter().any(|job| job.started_in_take == Some(self.recording.take) && crate::actions_record::tool_stroke(&job.command))
