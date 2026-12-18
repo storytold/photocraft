@@ -102,6 +102,19 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
     }
 }
 
+/// A command's place in the menu bar: its row in the menu catalog, so the Application Menus tree lists each menu's
+/// commands and submenus in menu order. A command the catalog has no row for comes after them.
+fn menu_rank(def: &CommandDef) -> usize {
+    static RANKS: std::sync::LazyLock<std::collections::HashMap<&'static str, usize>> = std::sync::LazyLock::new(|| {
+        let mut ranks = std::collections::HashMap::new();
+        for (at, (_, _, _, id)) in crate::menu_catalog::CATALOG.iter().enumerate() {
+            ranks.entry(*id).or_insert(at);
+        }
+        ranks
+    });
+    RANKS.get(def.command.id.as_str()).copied().unwrap_or(usize::MAX)
+}
+
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
 /// menus, the panel commands, the tools, and the full-window workspaces. Each names the command column
 /// after itself and says where the search field searches (#14315).
@@ -109,7 +122,11 @@ pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
         Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
             .heading(tl!("Application Menu Command"))
-            .search_hint(tl!("Search in Application Menus")),
+            .search_hint(tl!("Search in Application Menus"))
+            // As measured: the menus as a tree that opens closed, and a second key on its own row (#25167).
+            .tree_order(&crate::menus::TOP_MENUS)
+            .tree_rank(menu_rank)
+            .key_rows(),
         Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
             .heading(tl!("Panel Menu Command"))
             .search_hint(tl!("Search in Panel Menus")),
