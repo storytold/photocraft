@@ -1654,14 +1654,15 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     let size = match p.get("size") {
         None | Some(Value::Null) => photocraft_doc::text::CharStyle::default().size_pt,
         Some(v) => match v.as_f64() {
-            Some(pt) if pt.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&pt) => pt as f32,
+            Some(pt) if crate::type_cmds::type_size_in_range(pt) => pt as f32,
             _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
         },
     };
     let as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
     let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
-        let size = if as_shown { size / t.shown_scale() } else { size };
-        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&f64::from(size))) {
+        // A shown size at the field's floor, on a layer scaled up, converts below it: keep the floor (#12053).
+        let size = if as_shown { (size / t.shown_scale()).max(crate::type_cmds::TYPE_SIZE_MIN_PT as f32) } else { size };
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT as f32..=crate::type_cmds::TYPE_SIZE_MAX_PT as f32).contains(&size)) {
             return Err(bad(format!(
                 "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
                 crate::type_cmds::TYPE_SIZE_MIN_PT,
@@ -1863,7 +1864,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resetCharacter",
             "Reset Character",
             &[],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.01..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
         ),

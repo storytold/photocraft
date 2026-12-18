@@ -150,6 +150,8 @@ mod font_picker_stack_tests;
 #[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]
+mod font_similar_view_tests;
+#[cfg(test)]
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;

@@ -167,6 +167,23 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
+    use craft::host::Files;
+    let (mut app, files, _written) = app();
+    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+    assert!(!last_request(&files).fallback, "nothing is pending, so the native picker is used");
+    let first = app.file_dialog.take().unwrap().id;
+    files.forget(first);
+
+    // A native picker the app forgot but the service still shows.
+    files.pick(PickRequest::open("forgotten"));
+    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+    assert!(last_request(&files).fallback, "the new pick goes to the in-app picker instead of queueing behind the hidden one");
+}
+
+#[test]
 fn pdn_save_requests_a_native_copy_without_overwriting_the_source() {
     let (mut app, files, written) = app();
     let st = app.session.active_mut().unwrap();

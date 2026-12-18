@@ -377,11 +377,12 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
-    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
+    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
+    // layer and mirror them about their combined box. A named layer takes the layers linked to it
+    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
+    // alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({"target": "pixels"}));
+        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
 }
 

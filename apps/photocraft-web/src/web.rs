@@ -17,6 +17,8 @@ use wasm_bindgen::JsCast as _;
 use crate::preset_bridge::{ActionRecovery, SaveWarning};
 use crate::web_keys::{FindBindings, active_find_bindings};
 
+mod type_clipboard;
+
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
 
@@ -108,6 +110,9 @@ pub fn start() {
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
                     let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
+                    let clipboard = type_clipboard::Browser::listen();
+                    let pasted = clipboard.pasted.clone();
+                    services.type_clipboard = Some(Box::new(clipboard));
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
@@ -132,9 +137,11 @@ pub fn start() {
                     let unsaved = Arc::new(AtomicBool::new(false));
                     guard_unload(unsaved.clone());
                     Ok(Box::new(WebShell {
+                        pasted,
                         app,
                         inbox,
                         place_inbox,
+                        dropped: Vec::new(),
                         unsaved,
                         served,
                         database,
@@ -428,11 +435,15 @@ async fn fetch_bytes(url: &str, integrity: Option<&str>) -> Result<Vec<u8>, Stri
 /// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously,
 /// so the app's own drop path can't handle them) and feed them through the inboxes.
 struct WebShell {
+    pasted: std::rc::Rc<std::cell::RefCell<crate::paste_queue::PasteQueue>>,
     app: Box<PhotocraftApp>,
     /// Dropped files to open as documents.
     inbox: Inbox,
     /// Dropped files to place on the active document's canvas.
     place_inbox: PlaceInbox,
+    /// The frame's dropped files, taken in `raw_input_hook` before the pass begins, so the framework's window drop
+    /// target never sees them and opens or places them a second time (#24251); `logic` handles them.
+    dropped: Vec<egui::DroppedFileHandle>,
     /// Read by the `beforeunload` listener ([`guard_unload`]).
     unsaved: Arc<AtomicBool>,
     served: Served,
@@ -522,16 +533,23 @@ impl WebShell {
 
 impl eframe::App for WebShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
+        // The shell opens or places the frame's dropped files itself (`logic`). The framework reads them when the pass
+        // begins, so they leave the input before it does. Files dropped on the tab strip stay: only the strip knows the
+        // slot between two tabs they open in, and as the one target that takes them, it opens them once.
+        if !raw_input.dropped_files.is_empty() && !self.app.dropped_on_tab_strip(ctx) {
+            self.dropped.append(&mut raw_input.dropped_files);
+        }
         // The clipboard key mapping (`Event::PasteImage`), legacy pinch, pen-hold and titlebar
         // normalization live in the app hook and must run here too.
         eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        let dropped = std::mem::take(&mut self.dropped);
         if !dropped.is_empty() {
             let names: Vec<String> =
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
