@@ -634,6 +634,10 @@ fn byte_adjustments_match_general_path_across_channel_and_alpha_values() {
         Adjustment::Threshold { level: 0.5 },
         levels,
         curves,
+        Adjustment::Exposure { exposure: -1.5, offset: 0.04, gamma: 1.6 },
+        Adjustment::Exposure { exposure: 0.0, offset: 0.0, gamma: 1.0 },
+        Adjustment::ColorBalance { shadows: [-45.0, 23.0, 0.0], midtones: [10.0, -18.0, 33.0], highlights: [40.0, 20.0, -10.0], preserve_luminosity: true },
+        Adjustment::ColorBalance { shadows: [12.0, -3.0, 19.0], midtones: [-33.0, 23.0, 0.0], highlights: [0.0; 3], preserve_luminosity: false },
         Adjustment::BrightnessContrast { brightness: 23.0, contrast: -18.0, legacy: false },
         Adjustment::BrightnessContrast { brightness: -13.0, contrast: 34.0, legacy: true },
     ] {

@@ -219,7 +219,11 @@ fn byte_channel_table(adj: &Adjustment) -> Option<[[u8; 3]; 256]> {
         Adjustment::Posterize { levels } => {
             return Some(std::array::from_fn(|i| [(adjust::posterize(i as f32 / 255.0, *levels) * 255.0).round() as u8; 3]));
         }
-        Adjustment::Levels { space: ToneSpace::Rgb, .. } | Adjustment::Curves { space: ToneSpace::Rgb, .. } | Adjustment::BrightnessContrast { .. } => {}
+        Adjustment::Levels { space: ToneSpace::Rgb, .. }
+        | Adjustment::Curves { space: ToneSpace::Rgb, .. }
+        | Adjustment::BrightnessContrast { .. }
+        | Adjustment::ColorBalance { .. }
+        | Adjustment::Exposure { .. } => {}
         _ => return None,
     }
     let rect = Rect::new(0, 0, 256, 1);
