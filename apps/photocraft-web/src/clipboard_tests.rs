@@ -122,6 +122,37 @@ fn a_paste_from_a_menu_is_pressed_once_its_image_is_read() {
     assert!(clipboard.take_press());
 }
 
+/// macOS can omit the keyup of a key released while Command is held. Releasing Command clears
+/// the keys still recorded, so a later image-only paste from a menu is pressed on its own.
+#[test]
+fn releasing_meta_clears_keys_left_held_across_cmd_v() {
+    let clipboard = WebClipboard::default();
+    clipboard.key("MetaLeft", true);
+    clipboard.key("KeyV", true);
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert!(!clipboard.take_press(), "Command+V has its own press");
+    // KeyV's keyup never arrives; Command's does.
+    clipboard.key("MetaLeft", false);
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert!(clipboard.take_press(), "a menu paste after Command was released");
+}
+
+/// A text copy replaces the system clipboard's image. The old image is gone, and an image
+/// read that was still under way when the text was copied cannot bring it back.
+#[test]
+fn a_text_copy_clears_the_image_and_ignores_an_older_read() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.text_copied();
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None), "the text copy replaced the image");
+    assert!(!clipboard.take_press(), "the copy cancels a pending menu paste");
+    paste_image(&clipboard, png(4, 4, BLUE));
+    assert_eq!(size(&clipboard), Some((4, 4)), "a later image is pasted again");
+}
+
 #[test]
 fn a_copy_made_here_is_newer_than_the_image_the_clipboard_already_held() {
     let clipboard = WebClipboard::default();
@@ -163,20 +194,20 @@ fn input_waits_for_the_pasted_image_and_keeps_its_order() {
         |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     let mut held = Held::default();
     let mut events = vec![key(true), key(false), click(true)];
-    held.hold_or_release(true, false, 10.0, &mut events);
+    assert!(held.hold_or_release(true, false, 10.0, &mut events));
     assert!(events.is_empty());
     let mut events = vec![click(false)];
-    held.hold_or_release(true, false, 10.1, &mut events);
+    assert!(held.hold_or_release(true, false, 10.1, &mut events));
     assert!(events.is_empty());
     let mut events = vec![egui::Event::Text("a".into())];
-    held.hold_or_release(false, false, 10.2, &mut events);
+    assert!(!held.hold_or_release(false, false, 10.2, &mut events));
     assert_eq!(events, vec![key(true), key(false), click(true), click(false), egui::Event::Text("a".into())]);
     let mut events = vec![click(true)];
-    held.hold_or_release(false, false, 10.3, &mut events);
+    assert!(!held.hold_or_release(false, false, 10.3, &mut events));
     assert_eq!(events, vec![click(true)], "released once");
     // A paste from a menu: its ⌘V goes ahead of what came after it.
     let mut events = vec![click(false)];
-    held.hold_or_release(false, true, 10.4, &mut events);
+    assert!(!held.hold_or_release(false, true, 10.4, &mut events));
     assert_eq!(events, vec![key(true), key(false), click(false)]);
 }
 
@@ -187,18 +218,18 @@ fn input_waits_no_longer_than_the_hold_limit() {
     let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let mut held = Held::default();
     let mut events = vec![key(egui::Key::A)];
-    held.hold_or_release(true, false, 1.0, &mut events);
+    assert!(held.hold_or_release(true, false, 1.0, &mut events));
     assert!(events.is_empty());
     let mut events = vec![key(egui::Key::B)];
-    held.hold_or_release(true, false, 1.0 + HOLD_SECONDS, &mut events);
+    assert!(!held.hold_or_release(true, false, 1.0 + HOLD_SECONDS, &mut events));
     assert_eq!(events, vec![key(egui::Key::A), key(egui::Key::B)], "time is up");
     let mut events = vec![key(egui::Key::C)];
-    held.hold_or_release(true, false, 9.0, &mut events);
+    assert!(!held.hold_or_release(true, false, 9.0, &mut events));
     assert_eq!(events, vec![key(egui::Key::C)], "the same read: input goes on");
     let mut events = vec![];
-    held.hold_or_release(false, false, 9.5, &mut events);
+    assert!(!held.hold_or_release(false, false, 9.5, &mut events));
     let mut events = vec![key(egui::Key::D)];
-    held.hold_or_release(true, false, 10.0, &mut events);
+    assert!(held.hold_or_release(true, false, 10.0, &mut events));
     assert!(events.is_empty(), "a new read waits again");
 }
 
@@ -261,7 +292,7 @@ fn a_copy_after_coming_back_is_newer_again() {
 }
 
 /// The app with the browser shell's clipboard services ([`wire`], as `crate::web` wires them).
-fn app(clipboard: &WebClipboard) -> PhotocraftApp {
+fn app(clipboard: &WebClipboard) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), wire(clipboard, Services::default()));
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.sync_views();

@@ -106,8 +106,11 @@ fn an_actions_copy_step_is_a_copy_too() {
     // A 3×2 image from another app, pasted.
     *os.lock().unwrap() = Some((3, 2, [255u8, 0, 0, 255].repeat(6)));
     app.run("edit.paste", json!({})).unwrap();
-    let steps = vec![("select.rect".into(), json!({"x": 0, "y": 0, "width": 8, "height": 4})), ("edit.copyMerged".into(), json!({}))];
-    app.session.actions.list.push(photocraft_engine::actions_cmds::Action { name: "Copy".into(), steps, ..Default::default() });
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
     app.run("actions.play", json!({"action": "Copy"})).unwrap();
     assert_eq!(*copies.lock().unwrap(), 1);
     *os.lock().unwrap() = None;

@@ -155,6 +155,16 @@ impl WebClipboard {
         s.copied = Some(Copied { under, left: false });
     }
 
+    /// The app wrote text to the system clipboard, which therefore holds no image any more.
+    /// Increments the paste counter so a read that is still in flight cannot show the old image.
+    pub fn text_copied(&self) {
+        let mut s = self.0.borrow_mut();
+        s.pastes += 1;
+        s.show(None);
+        s.copied = None;
+        s.press = false;
+    }
+
     /// The page lost focus or was hidden: another app may copy before it is back, and the keys
     /// held now are let go elsewhere.
     pub fn left(&self) {
@@ -353,9 +363,8 @@ pub fn listen(clipboard: &WebClipboard, ctx: &egui::Context) {
             ctx.request_repaint();
         });
     });
-    if let Some(document) = window.document()
-        && document.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref()).is_ok()
-    {
+    // Capture on the window, so the paste is seen before eframe's own listener can consume it.
+    if window.add_event_listener_with_callback_and_bool("paste", on_paste.as_ref().unchecked_ref(), true).is_ok() {
         on_paste.forget();
     }
     for (name, down) in [("keydown", true), ("keyup", false)] {

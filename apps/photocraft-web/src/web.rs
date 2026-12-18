@@ -110,11 +110,12 @@ pub fn start() {
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
                     let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
-                    let type_clipboard = type_clipboard::Browser::listen();
-                    let pasted = type_clipboard.pasted.clone();
-                    services.type_clipboard = Some(Box::new(type_clipboard));
                     let clipboard = crate::clipboard::WebClipboard::default();
                     crate::clipboard::listen(&clipboard, &cc.egui_ctx);
+                    let text_copied = clipboard.clone();
+                    let type_clipboard = type_clipboard::Browser::listen(move || text_copied.text_copied());
+                    let pasted = type_clipboard.pasted.clone();
+                    services.type_clipboard = Some(Box::new(type_clipboard));
                     let mut services = crate::clipboard::wire(&clipboard, services);
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
@@ -557,9 +558,11 @@ impl eframe::App for WebShell {
         let press = self.clipboard.take_press();
         let now = raw_input.time.unwrap_or_default();
         let held = self.held.hold_or_release(self.clipboard.reading(), press, now, &mut raw_input.events);
-        // While input is held, the paste markers stay pending instead of being counted for a pass
-        // that carries no paste event.
-        if !held {
+        // While input is held no paste is delivered: the markers captured for it stay pending
+        // until the frame that releases them.
+        if held {
+            self.pasted.borrow_mut().pause();
+        } else {
             self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         }
         // The browser build has no TCP control server, so `inject_synthetic` finds an empty
