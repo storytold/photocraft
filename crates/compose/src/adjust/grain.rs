@@ -34,10 +34,20 @@ impl GrainParams {
     pub fn new(amount: f32, size: f32, roughness: f32, seed: u32, canvas: Rect) -> Self {
         let pct = |v: f32| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
         let edge = canvas.width().min(canvas.height()) as f32;
-        // One pixel at Size 0. At full Size, the shorter side adds one cell-width pixel per 256 pixels.
-        let growth = pct(size) * edge / 256.0;
+        // Calibrate cell width against the neighbour correlation at full Size on a
+        // 1200 px short edge. Resolve strength separately so both renderers share it.
+        let scale = pct(size) * edge;
+        let growth = scale / 1664.0;
+        let gain = if scale == 0.0 {
+            // Integer samples bypass smoothing. Match the RMS of 2D value noise:
+            // each axis averages (1 - smoothstep(t))² + smoothstep(t)² to 26/35.
+            26.0 / 35.0
+        } else {
+            // Keep the small-canvas spread, then taper to 40% at scale 1200.
+            1.0 / (1.0 + (scale - 300.0).max(0.0) / 600.0)
+        };
         GrainParams {
-            amount: pct(amount) * 0.75,
+            amount: pct(amount) * 0.75 * gain,
             inv_cell: 1.0 / (1.0 + growth),
             inv_fine_cell: 1.0 / (1.0 + growth / OCTAVE),
             roughness: pct(roughness),

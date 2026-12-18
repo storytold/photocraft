@@ -125,3 +125,29 @@ fn grain_strength_survives_clipping_near_black_and_white() {
         assert!((0.38..0.53).contains(&ratio), "edge spread relative to midtones {ratio}");
     }
 }
+
+#[test]
+fn grain_size_softens_large_cells() {
+    let measure = |width, height, size| {
+        let rect = Rect::from_xywh(0, 0, width, height);
+        let mut buf = crate::Buffer { rect, px: vec![[0.5, 0.5, 0.5, 1.0]; (width * height) as usize] };
+        let grain = Adjustment::Grain { amount: 50.0, size, roughness: 50.0, monochrome: true, seed: Some(3) };
+        crate::adjust::apply(&grain, &mut buf);
+
+        let n = buf.px.len() as f64;
+        let mean = buf.px.iter().map(|p| f64::from(p[0])).sum::<f64>() / n;
+        let centered = |p: &[f32; 4]| f64::from(p[0]) - mean;
+        let variance = buf.px.iter().map(|p| centered(p).powi(2)).sum::<f64>() / n;
+        let pairs = buf.px.chunks_exact(width as usize).flat_map(|row| row.windows(2));
+        let covariance = pairs.map(|pair| centered(&pair[0]) * centered(&pair[1])).sum::<f64>() / (n - f64::from(height));
+        (variance.sqrt() * 255.0, covariance / variance)
+    };
+    let (pixel, _) = measure(400, 300, 0.0);
+    let (default, _) = measure(400, 300, 25.0);
+    let (small, small_corr) = measure(400, 300, 100.0);
+    let (large, large_corr) = measure(1600, 1200, 100.0);
+    assert!((0.9..1.1).contains(&(pixel / default)), "pixel spread {pixel}, default {default}");
+    assert!((0.9..1.1).contains(&(small / default)), "full Size spread {small}, default {default}");
+    assert!((0.35..0.45).contains(&(large / small)), "large canvas spread {large}, small {small}");
+    assert!(large_corr > small_corr && (0.45..0.6).contains(&large_corr), "neighbour correlations {small_corr} to {large_corr}");
+}
