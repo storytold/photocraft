@@ -10,8 +10,8 @@ use super::{
     preset_for_command, swap_mode_texels,
 };
 
-/// Undo and Redo while the commit runs in the background (Free Transform, or Warp).
-const STILL_APPLYING: &str = "Free Transform is still being applied";
+/// What Undo, Redo and Warp on type answer while the commit runs in the background (Free Transform, or Warp).
+pub(super) const STILL_APPLYING: &str = "Free Transform is still being applied";
 
 const STILL_WARPING: &str = "Warp is still being applied";
 

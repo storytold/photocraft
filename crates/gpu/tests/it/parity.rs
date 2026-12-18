@@ -824,6 +824,10 @@ fn special_eight_fill_matches_cpu() {
             check(&mut g, &d, &format!("{mode:?} fill {fill}"));
             d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
             check(&mut g, &d, &format!("{mode:?} fill {fill} opaque"));
+            // Clipped to a pixel layer, Fill stays inside the blend too (#15696).
+            d.layers.last_mut().unwrap().clipped = true;
+            d.layers.insert(1, noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
+            check(&mut g, &d, &format!("{mode:?} fill {fill} clipped"));
         }
     }
 }
@@ -2960,7 +2964,9 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
         // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
-        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (3, true, false)] {
+        for (fill_kind, vector_stroke, masked) in
+            [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (2, true, true), (3, true, false)]
+        {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
             let mut clear = Color::rgb(0.9, 0.3, 0.1);
@@ -3028,21 +3034,31 @@ fn outside_strokes_under_the_edge_of_an_unfilled_line() {
     }
 }
 
-/// The same line across the border of the compositor's chunks: the edge pixels on either side
-/// estimate their coverage from the neighbours across it (#9659).
+/// A line crossing a chunk border (#9659), and lines running along it whose partly covered
+/// pixels need neighbours from the next or previous chunk (#25140).
 #[test]
 fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-    let mut d = fx_doc(1200, 70, SampleType::U8);
-    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
-    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
-    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
-    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
-    let mut l = Layer::new("line", LayerContent::Shape(sh));
-    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
-    d.layers.push(l);
-    fx_check(&mut g, &d, "unfilled line across a chunk border");
+    let mut check_line = |w, h, paths, opacity, what: &str| {
+        let mut d = fx_doc(w, h, SampleType::U8);
+        let path = Path::new(paths);
+        let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+        let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+        sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+        let mut l = Layer::new("line", LayerContent::Shape(sh));
+        l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::WHITE)))];
+        d.layers.push(l);
+        fx_check(&mut g, &d, what);
+    };
+    let crossing = Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)]);
+    check_line(1200, 70, vec![crossing], 1.0, "unfilled line across a chunk border");
+    let vertical = |x| Subpath::polyline(&[(x, 8.0), (x, 62.0)]);
+    check_line(1200, 70, vec![vertical(1026.5)], 1.0, "edge at x=1023");
+    check_line(70, 1200, vec![Subpath::polyline(&[(8.0, 1021.5), (62.0, 1021.5)])], 0.5, "faded edge at y=1024");
+    // Only half a pixel of the last line is on the canvas. The first line leaves opaque
+    // pixels at pool x=176, just past the final chunk's width, which must not count.
+    check_line(1200, 70, vec![vertical(176.5), vertical(1202.5)], 1.0, "partial final chunk");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.

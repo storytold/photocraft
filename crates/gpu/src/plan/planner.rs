@@ -102,10 +102,6 @@ pub const F_OUTLINE: u32 = 131072;
 /// outline's estimated coverage leaves).
 pub const F_VECTOR: u32 = 64;
 
-/// Outside stroke on an unfilled shape: fill beneath its edge pixels, their coverage estimated
-/// (`effects::estimates_edge`).
-pub const F_ESTIMATE_EDGE: u32 = 33_554_432;
-
 /// Merge onto an opaque clipping base, keeping its alpha.
 pub const F_ATOP: u32 = 128;
 
@@ -222,7 +218,7 @@ pub const INIT_VSTROKE: i32 = 4;
 /// A's colour with alpha `opacity` × A's alpha relative to B's.
 pub const INIT_RELATIVE: i32 = 5;
 
-/// Outside-stroke coverage seed: (0, A's alpha).
+/// Outside-stroke coverage seed: (0, A's alpha, estimated edge coverage or 1).
 pub const INIT_COVER: i32 = 6;
 
 /// A with its alpha joined with the effect shape (the map).
@@ -1205,18 +1201,21 @@ impl<'a> Planner<'a> {
         if has_effects(layer) {
             return self.effects_hiding(layer, &[], base, true);
         }
-        let (content, opacity) = if photocraft_compose::split_layer_fill(layer)
+        let (content, opacity, fill) = if photocraft_compose::split_layer_fill(layer)
             && let Some(content) = self.stroked_shape(layer, &[], None)?
         {
-            (content, layer.opacity)
+            // Its content already has Fill merged in.
+            (content, layer.opacity, 1.0)
         } else {
-            (self.content(layer)?, opacity)
+            let (opacity, fill) = adjustment_fill(layer, opacity);
+            (self.content(layer)?, opacity, fill)
         };
         let mut p = Pass::new(Kernel::Atop, 0);
         p.a = Some(base);
         p.b = Some(content);
         p.mode = layer.blend;
-        p.opacity = opacity;
+        // Fill stays inside the special eight's blend, as for a layer that isn't clipped (#15696).
+        (p.opacity, p.fill) = (opacity, fill);
         p.flags = gamma_flag(layer);
         p.extra[3] = photocraft_compose::text_gamma(layer);
         Ok(self.emit(p))
@@ -1769,20 +1768,20 @@ impl<'a> Planner<'a> {
             .filter(|(_, st)| stroke_widths(st).1 > 0.0)
             .collect();
         if !outs.is_empty() {
-            // The layer's alpha rides along the coverage: `effects::outline_share`, the stroke's
-            // share beneath a partly covering layer (fill < 100 %) and under the edge pixels of
-            // a shape's estimated outline. The stroke pass reads it unconditionally, so a shape
-            // layer whose only effect is an outside stroke now pays this one init pass too.
+            // Seed the layer alpha and any edge estimate once for all outside strokes.
+            // The shape map includes neighbours across chunks and the apron of a paged effect.
+            let mut seed = Pass::new(Kernel::FxInit, 0);
+            seed.a = Some(self.retain(l));
+            seed.adjust_kind = INIT_COVER;
+            seed.clip = Some(clip);
+            if estimate_edge {
+                seed.map = Some(map(SHAPE_MAP, 0));
+            }
             let mut acc: Option<Slot> = None;
-            let ll = self.retain(l);
-            let mut cover: Option<Slot> = Some(self.fx_init(clip, ll, None, INIT_COVER, 1.0));
+            let mut cover = Some(self.emit(seed));
             for (n, &(i, st)) in outs.iter().enumerate() {
                 let paint = self.stroke_paint(st, anchor);
-                let flags = F_STROKE_OUT
-                    | if vector_shape { F_VECTOR } else { 0 }
-                    | if estimate_edge { F_ESTIMATE_EDGE } else { 0 }
-                    | if outline { F_OUTLINE } else { 0 }
-                    | if n == 0 { F_FIRST } else { 0 };
+                let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.stroke_frame(work, st);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);
@@ -2058,7 +2057,8 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// Adjustment Fill belongs inside the special blend modes; other modes use it as coverage.
+/// Fill of an adjustment or a clipped layer belongs inside the special blend modes; other modes
+/// use it as coverage.
 fn adjustment_fill(layer: &Layer, opacity: f32) -> (f32, f32) {
     if layer.fill_opacity < 1.0 && photocraft_compose::psblend::fill_is_special(layer.blend) { (layer.opacity, layer.fill_opacity) } else { (opacity, 1.0) }
 }

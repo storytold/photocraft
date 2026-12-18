@@ -39,6 +39,13 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     }
 }
 
+/// The brush `tool` paints with now: the live brush when it is `tool`'s or `tool` has no brush of its
+/// own, else the one `tool` takes over (the one it had when it was last active, or the one it starts
+/// with). Stroke Path paints with it (#16182).
+pub(crate) fn tool_brush(app: &PhotocraftApp, tool: Tool) -> BrushSettings {
+    brush_for_tool(app, tool).map_or_else(|| (*app.session.tools.brush).clone(), |(brush, _)| brush)
+}
+
 /// Prepare the brush for a different painting tool before changing who owns the session brush:
 /// the brush `tool` takes over and the outgoing tool's brush to save (a new Brush seeded with its
 /// pressure defaults).
@@ -110,9 +117,9 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
-            // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
+            // Blur, Sharpen and Remove have their own Pressure for Size control; they do not
+            // inherit the outgoing brush's choice on first use.
+            let pressure_size = !matches!(tool, Tool::Blur | Tool::Sharpen | Tool::Remove) && current.pressure_size;
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -133,6 +140,11 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 shape_dynamics,
                 ..current
             };
+            // The Remove tool's Pressure for size toggle is its only size control: a pen-pressure or stylus size
+            // control carried over from the outgoing brush would still size the dabs while the toggle reads off.
+            if tool == Tool::Remove {
+                crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::OFF);
+            }
             // Color Replacement's size follows pen pressure from first use (#17785).
             if tool == Tool::ColorReplacement {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
@@ -433,9 +445,11 @@ pub fn has_brush_picker(tool: Tool) -> bool {
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
 /// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
-/// Selection Brush's right-click opens nothing (#20339).
+/// Selection Brush's right-click opens nothing (#20339), nor does the Remove tool's: its bar has
+/// no preset picker, and a preset could bring back a pen-pressure size its Pressure for size
+/// toggle would read as off (#12547).
 pub fn right_click_picker(tool: Tool) -> bool {
-    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
+    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && !matches!(tool, Tool::SelectionBrush | Tool::Remove)
 }
 
 #[derive(Clone, Copy)]

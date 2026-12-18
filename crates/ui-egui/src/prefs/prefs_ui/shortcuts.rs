@@ -1410,15 +1410,37 @@ pub(crate) struct MenusLists<'r> {
 /// panel as "Submenu › Item": the ids of submenus are the application menus'.
 pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Row> {
     use craft::ui::menu::PanelRow;
-    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
+    /// The label of the command-less submenu row keyed `part` among `rows` (built in English), at any depth.
+    fn keyed_submenu_label(rows: &[PanelRow], part: &str) -> Option<String> {
+        rows.iter().find_map(|row| match row {
+            PanelRow::Keyed(key, inner) if &**key == part => match &**inner {
+                PanelRow::SubmenuEnabled(label, ..) => Some(label.as_str().to_string()),
+                _ => None,
+            },
+            PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => keyed_submenu_label(rows, part),
+            PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => keyed_submenu_label(std::slice::from_ref(&**inner), part),
+            _ => None,
+        })
+    }
+    fn walk(rows: &[PanelRow], english: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
         for row in rows {
             match row {
                 PanelRow::Submenu(label, rows) => {
                     let name = format!("{prefix}{} › ", label.as_str());
-                    walk(rows, panel, title, &name, ctx, out);
+                    walk(rows, english, panel, title, &name, ctx, out);
+                }
+                // A submenu row with no command is named by its key (the Character panel's greyed submenus). Its label
+                // is the English one, as the Menus tab translates a row's label to show it and searches both.
+                PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => {
+                    let PanelRow::SubmenuEnabled(label, ..) = &**inner else { continue };
+                    let label = keyed_submenu_label(english, part).unwrap_or_else(|| label.as_str().to_string());
+                    let id = MenuCustomization::panel_item_id(panel, part);
+                    if out.iter().all(|listed| listed.command.id != id) {
+                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{label}")));
+                    }
                 }
                 PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
-                    walk(std::slice::from_ref(&**inner), panel, title, prefix, ctx, out);
+                    walk(std::slice::from_ref(&**inner), english, panel, title, prefix, ctx, out);
                 }
                 row => {
                     let Some(command) = crate::panels::panel_docking::panel_row_command(row) else { continue };
@@ -1437,7 +1459,8 @@ pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<R
     let mut out = Vec::new();
     for entry in crate::panels::registry::PANELS {
         let title = (entry.label)();
-        walk(&(entry.rows)(app), entry.id, &title, "", ctx, &mut out);
+        let english = crate::i18n::with_language(crate::i18n::Lang::EN, || (entry.rows)(app));
+        walk(&(entry.rows)(app), &english, entry.id, &title, "", ctx, &mut out);
     }
     out
 }
