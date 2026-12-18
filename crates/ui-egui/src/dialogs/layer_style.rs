@@ -757,6 +757,8 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
         .iter()
         .filter(|draft| draft.kind == EffectKind::OuterGlow)
         .zip(layer.effects.items.iter().filter(|applied| matches!(applied, Effect::OuterGlow(_))))
+        .collect::<Vec<_>>()
+        .into_iter()
         .rev()
         .find_map(|(draft, applied)| {
             if !applied.enabled() {
