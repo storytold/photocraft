@@ -256,7 +256,11 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if tool == Tool::Dodge && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
+    if (tool == Tool::Dodge && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        json!(points)
+    }
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
@@ -273,7 +277,7 @@ pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) ->
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
-    let pts = dab_points(app, tool, points);
+    let pts = if tool == Tool::ArtHistoryBrush { json!(art_history_points(app, points, &o)) } else { dab_points(app, tool, points) };
     // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
     // before the run: the new layer is the active one afterwards.
     let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);
@@ -338,6 +342,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
                 "opacity": app.session.tools.brush.opacity * 100.0,
+                // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
+                "mode": app.session.tools.brush.mode.label(),
                 "pressureOpacity": app.session.tools.brush.pressure_opacity,
                 // The bar's override, or the preset's Size control on Pen Pressure (#18333).
                 "pressureSize": app.session.tools.brush.pressure_size
@@ -413,13 +419,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    p["points"] = if p["eraseToHistory"].as_bool() == Some(true) && p["brush"]["buildUp"].as_bool() == Some(true) {
+    // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
+    p["target"] = crate::canvas::paint_target(app);
+    p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
         json!(app.stylus.stroke_points(points))
     } else {
         pts
     };
-    // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let mask = crate::brush_refusal::mask_target(&p["target"]);
@@ -556,6 +562,128 @@ pub(crate) fn settle_selection_brush_mode(app: &mut PhotocraftApp) {
     }
 }
 
+/// A held Art History Brush press starts a new stroke this often (ms), the canvas's hold repeat.
+const ART_HISTORY_HOLD_MS: f64 = 16.0;
+/// New strokes per hold: about 4 s of them, when the reference application's growth has stopped
+/// (the Area circle is covered).
+const ART_HISTORY_HOLD_MAX: usize = 250;
+/// A press held still for less than this (ms) is a click, which paints at its point alone, as
+/// Shift-click does (#12627); a longer hold starts its new strokes counted from the press.
+const ART_HISTORY_CLICK_MS: f64 = 200.0;
+/// Once the pointer has moved during a press, new strokes start ten times as often, moving or
+/// held, until release (#18332).
+const ART_HISTORY_FAST_MS: f64 = ART_HISTORY_HOLD_MS / 10.0;
+/// New strokes at the fast rate per press: about 4 s of them.
+const ART_HISTORY_FAST_MAX: usize = 2500;
+
+/// The points an Art History Brush press commits. Where the pointer was held still (its repeats,
+/// `canvas::stroke_wants_time`), new strokes keep starting inside the circle of diameter Area
+/// around it, one per `ART_HISTORY_HOLD_MS` held, as in Photoshop (#12625): the engine paints
+/// nothing for a repeated point. Once the pointer has left the press point, they start one per
+/// `ART_HISTORY_FAST_MS` of the press's time from then on, around wherever the pointer is, moving
+/// or still, until release (#18332): how many depends on the time, not on how many moves arrive.
+/// The R2 low-discrepancy sequence, one for the whole press, spreads them evenly over the circle
+/// at any hold length, and the same press replays the same.
+///
+/// The engine refuses a stroke of more than `MAX_DABS` points (its `MAX_POINTS` is the same) or
+/// dabs, one per `spacing_px` of the path, or whose dabs cover more than `MAX_COVERAGE`, so the
+/// holds stop adding before the press would be refused and paint nothing.
+fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state::ToolOptions) -> Vec<[f64; 3]> {
+    use photocraft_algo::art_history::{MAX_COVERAGE, MAX_DABS, Style, halo_radius, spacing_px};
+    const R2: (f64, f64) = (0.754_877_666_246_693, 0.569_840_290_998_053);
+    let dist = |a: &[f64; 3], b: &[f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let near = |a: &[f64; 3], b: &[f64; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() <= 0.25;
+    let r = f64::from(o.art_history_area.max(0.0)) / 2.0;
+    let style = Style::parse(&o.art_history_style).unwrap_or(Style::TightMedium);
+    let Some(spacing) = spacing_px(app.session.tools.brush.size, o.art_history_area, style).map(f64::from).filter(|_| r > 0.0) else {
+        // No circle to spread new strokes over: drop the held repeats, so a long hold is not
+        // refused as too many points.
+        let mut out: Vec<[f64; 3]> = Vec::new();
+        for q in points {
+            if out.last().is_none_or(|p| !near(p, q)) {
+                out.push(*q);
+            }
+        }
+        return out;
+    };
+    // What the drag alone takes: its points but the held repeats, and its dabs.
+    let mut held_points = 0;
+    let mut anchor: Option<&[f64; 3]> = None;
+    for q in points {
+        match anchor {
+            Some(h) if near(q, h) => held_points += 1,
+            _ => anchor = Some(q),
+        }
+    }
+    let mut room = MAX_DABS.saturating_sub(points.len() - held_points);
+    let mut dabs = 1.0 + points.windows(2).map(|w| dist(&w[0], &w[1])).sum::<f64>() / spacing;
+    // Every dab lies within `halo` of the points' box, and the engine adds one pixel around the
+    // dabs' bounds, so a new start that keeps this estimate under `MAX_COVERAGE` cannot get the
+    // press refused.
+    let halo = halo_radius(app.session.tools.brush.size, style).map_or(f64::INFINITY, |h| f64::from(h) + 4.0);
+    let grow = |b: [f64; 4], q: &[f64; 3]| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+    let fits = |b: [f64; 4]| (b[2] - b[0] + 2.0 * halo).ceil() * (b[3] - b[1] + 2.0 * halo).ceil() <= MAX_COVERAGE as f64;
+    let mut bounds = points.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], grow);
+    // The press's burst reaches over the Area circle around it.
+    if let Some(p) = points.first() {
+        bounds = grow(grow(bounds, &[p[0] - r, p[1] - r, 0.0]), &[p[0] + r, p[1] + r, 0.0]);
+    }
+    let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
+    let mut k = 0usize;
+    // The held point, when the hold began, and the strokes it started.
+    let mut hold: Option<([f64; 3], f64, usize)> = None;
+    // When the pointer first left the press point, and the strokes started since at the fast rate.
+    let mut moved_at: Option<f64> = None;
+    let mut fast = 0usize;
+    for (i, q) in points.iter().enumerate() {
+        let t = app.stylus.point_ms(i);
+        if !hold.is_some_and(|(h, _, _)| near(q, &h)) {
+            // The drag moves on from a hold that started new strokes: back to the held point
+            // first, so the path to the next point does not cut across from the last start.
+            // Its way is the reserve the first start added.
+            if let Some((h, _, _)) = hold.filter(|&(_, _, n)| n > 0) {
+                out.push(h);
+            }
+            hold = Some((*q, t, 0));
+            out.push(*q);
+        }
+        // A point at the press point itself, without a position change, keeps the slow rate.
+        if moved_at.is_none() && points.first().is_some_and(|p| !near(q, p)) {
+            moved_at = Some(t);
+        }
+        let Some((h, since, n)) = hold.as_mut() else { continue };
+        let mut new = match moved_at {
+            Some(m) => (((t - m) / ART_HISTORY_FAST_MS) as usize).min(ART_HISTORY_FAST_MAX).saturating_sub(fast),
+            None => {
+                let held = t - *since;
+                let due = if held < ART_HISTORY_CLICK_MS { 0 } else { ((held / ART_HISTORY_HOLD_MS) as usize).min(ART_HISTORY_HOLD_MAX) };
+                due.saturating_sub(*n)
+            }
+        };
+        // One point is kept back for the return to the held point, when the drag moves on.
+        while new > 0 && room > 1 {
+            let kf = (k + 1) as f64;
+            let (a, d) = ((kf * R2.0).fract() * std::f64::consts::TAU, r * (kf * R2.1).fract().sqrt());
+            let p = [h[0] + d * a.cos(), h[1] + d * a.sin(), h[2]];
+            // The first new start also lengthens the way on to the next drag point, by r at most.
+            let cost = (out.last().map_or(0.0, |l| dist(l, &p)) + if *n == 0 { r } else { 0.0 }) / spacing;
+            let grown = grow(bounds, &p);
+            if dabs + cost > MAX_DABS as f64 || (grown != bounds && !fits(grown)) {
+                room = 0;
+                break;
+            }
+            bounds = grown;
+            (dabs, room, k, *n) = (dabs + cost, room - 1, k + 1, *n + 1);
+            if moved_at.is_some() {
+                fast += 1;
+            }
+            new -= 1;
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// `paint.remove` params from the options bar (without the strokes). A Smart Object is never
 /// painted into: its fill always goes to a new layer above it (#12555).
 fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: bool) -> Value {
@@ -638,7 +766,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // The brush it was drawn with goes with it: the tint shows it, the removal uses it, however
     // the brush changes before ↩.
     let b = &app.session.tools.brush;
-    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
+    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0, "pressureSize": b.pressure_size});
     if subtract {
         entry["subtract"] = json!(true);
     }
@@ -646,7 +774,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
     let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
     if adds_only && let Some(trail) = app.remove_trail.as_mut() {
-        let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
+        let brush = photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, &entry);
         trail.feed_stroke_reach(points, || brush);
         app.remove_pending.push(entry);
     } else {
@@ -667,7 +795,7 @@ fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
     let waiting: Vec<_> = app
         .remove_pending
         .iter()
-        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, e), pending_subtracts(e)))
+        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, e), pending_subtracts(e)))
         .collect();
     let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
     trail.restamp_waiting(&waiting);
@@ -964,9 +1092,43 @@ pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
     if let Err(e) = app.run("paint.contentAwareMove", p) {
+        content_aware_move_failed(app, e);
+    }
+}
+
+/// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
+/// refusals are an alert with one OK button. Other engine errors (too large, a zero offset that
+/// reached the command) stay on the status bar.
+pub(crate) fn content_aware_move_failed(app: &mut PhotocraftApp, e: String) {
+    if let Some(message) = content_aware_move_alert(&e) {
+        // `run_command_at_depth` already put the English engine text on the status bar.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        let _ = crate::dialogs::alerts::alert(app, message);
+    } else {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// The four alerts `paint.contentAwareMove` returns word for word (#12181), in the UI language:
+/// `None` for any other message.
+fn content_aware_move_alert(message: &str) -> Option<&'static str> {
+    Some(match message {
+        "Could not use the Content-Aware Move tool because the selected area is empty." => {
+            tl!("Could not use the Content-Aware Move tool because the selected area is empty.")
+        }
+        "Could not use the Content-Aware Move tool because the layer is locked." => {
+            tl!("Could not use the Content-Aware Move tool because the layer is locked.")
+        }
+        "Could not use the Content-Aware Move tool because the target layer is hidden." => {
+            tl!("Could not use the Content-Aware Move tool because the target layer is hidden.")
+        }
+        "Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit)." => {
+            tl!("Could not use the Content-Aware Move tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        _ => return None,
+    })
 }
 
 /// The Content-Aware Move tool's "Don't show again" for [`content_aware_move_no_pixels`].
@@ -1276,3 +1438,11 @@ mod remove_generative_mode_tests;
 #[cfg(test)]
 #[path = "remove_pending_controls_tests.rs"]
 mod remove_pending_controls_tests;
+
+#[cfg(test)]
+#[path = "art_history_hold_tests.rs"]
+mod art_history_hold_tests;
+
+#[cfg(test)]
+#[path = "art_history_move_rate_tests.rs"]
+mod art_history_move_rate_tests;

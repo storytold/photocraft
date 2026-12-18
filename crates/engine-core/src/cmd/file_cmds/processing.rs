@@ -136,14 +136,38 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     if format.trim_start_matches('.').is_empty() || format.contains(['/', '\\']) || format.chars().any(char::is_control) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "format must be a filename extension".into() });
     }
+    // TIFF results are `.tif` files that keep their layers, the composite on white without an
+    // alpha channel (#13898), unless the call says otherwise.
+    let tiff = matches!(format.trim_start_matches('.').to_ascii_lowercase().as_str(), "tif" | "tiff");
+    let format = if tiff { "tif" } else { format };
+    let mut params = p.clone();
+    if tiff {
+        for (key, default) in [("tiffLayers", true), ("tiffTransparency", false)] {
+            // An absent key and a null one both mean "not given" (`tiff_bool_param` reads null as unset).
+            if p.get(key).is_none_or(Value::is_null) {
+                params[key] = json!(default);
+            }
+        }
+    }
+    let p = &params;
     let fit = match (size_param(p, "width"), size_param(p, "height")) {
         (None, None) => None,
         (w, h) => Some(json!({"width": w.unwrap_or(1e9), "height": h.unwrap_or(1e9), "dontEnlarge": true})),
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
+    let folder_inputs = if source == "folder" { Some(image_processor_folder_inputs(p, &output)?) } else { None };
     let flat_format = flattens_for(format);
-    let process = |scratch: &mut Session, _: &str| {
+    let process = |scratch: &mut Session, out: &str| {
+        // TIFF results are `.tif` now, so a `.tif` source in the output folder is a name collision: refuse it,
+        // as the multi-format path does, rather than write the result over the source.
+        if tiff
+            && let Some(inputs) = &folder_inputs
+            && super::paths::is_file(out)
+            && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
+        {
+            return Err(EngineError::Other(format!("output would replace a source file: {out}")));
+        }
         run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
             scratch.execute("image.mode.rgb", json!({}))?;
@@ -153,10 +177,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(false)
     };
-    let r = if source == "folder" {
-        let inputs = image_processor_folder_inputs(p, &output)?;
+    let r = if let Some(inputs) = &folder_inputs {
         let opened = Cell::new(false);
-        let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        let result = process_image_processor_folder(s, inputs, &output, format, save, &opened, &process);
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -259,7 +282,8 @@ fn processor_format(s: &Session, key: &str, extension: &'static str, options: &V
         "psd" => (json!({"maximizeCompatibility": processor_bool(options, "maximizeCompatibility", true)?}), false),
         _ => {
             let compression = if processor_bool(options, "lzw", false)? { "lzw" } else { "none" };
-            (json!({"tiffLayers": true, "tiffCompression": compression}), false)
+            // The composite on white, without an alpha channel, as the reference writes it (#13898).
+            (json!({"tiffLayers": true, "tiffTransparency": false, "tiffCompression": compression}), false)
         }
     };
     let save = SaveOpts::from_params(s, &params, IMAGE_PROCESSOR)?;

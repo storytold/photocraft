@@ -121,6 +121,7 @@ fn banded_fields_match_whole_region_within_reach() {
         FieldKind::BevelInside,
         FieldKind::ChokeInside,
         FieldKind::StrokeOutside,
+        FieldKind::Spread,
         FieldKind::StrokeInside,
         FieldKind::StrokeInsideRaster,
         FieldKind::StrokeOutsideExact,
@@ -247,7 +248,14 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     use photocraft_doc::{FxCommon, FxPaint, StrokeFx, StrokePosition};
     let light = GlobalLight::default();
     let stroke = |size, position| {
-        Effect::Stroke(StrokeFx { common: FxCommon::new(BlendMode::Normal, 1.0), size, position, paint: FxPaint::Color(Color::BLACK), overprint: false })
+        Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size,
+            position,
+            paint: FxPaint::Color(Color::BLACK),
+            overprint: false,
+            fill: Default::default(),
+        })
     };
     // Narrow (< STROKE_CHAMFER_MAX): the chamfer, exactly as before #3646.
     let narrow = program(&stroke(6.0, StrokePosition::Outside), &light, false);
@@ -272,7 +280,7 @@ fn a_stroke_uses_the_chamfer_narrow_and_the_exact_field_wide() {
     let Effect::DropShadow(mut s) = Effect::default_drop_shadow() else { unreachable!() };
     s.spread = 0.5;
     let shadow = program(&Effect::DropShadow(s), &light, false);
-    assert!(shadow.fields.iter().any(|(k, _)| *k == FieldKind::StrokeOutside), "the shadow spread keeps the chamfer: {:?}", shadow.fields);
+    assert!(shadow.fields.iter().any(|(k, _)| *k == FieldKind::Spread), "the shadow spread keeps the chamfer: {:?}", shadow.fields);
 }
 
 /// Cached shapes and group keys reserve tile addresses without keeping pixels (#4530):

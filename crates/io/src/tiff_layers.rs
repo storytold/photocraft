@@ -55,6 +55,12 @@ pub fn drop_alpha_channels_for_copy(doc: &mut Document, path: &str, tiff_layers:
     had_quick_mask || doc.channels.len() != before
 }
 
+/// Whether a TIFF save with layers on writes `doc`'s layers, as [`export_layered`] does, rather
+/// than a flat TIFF.
+pub(crate) fn writes_layers(doc: &Document) -> bool {
+    would_write_layers(doc) && layered_mode(doc)
+}
+
 /// Documents a layered TIFF can hold: the TIFF composite must be in the document's model so
 /// that the layer channels inside the tag match it (Lab TIFFs are not decoded or encoded by
 /// `photocraft-codecs`), and there must be layers to keep (a Multichannel document has none:
@@ -393,6 +399,9 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
         embed_icc: opts.encode.embed_icc,
+        // The merged image's planes are read as raw samples below, and its extra channels are
+        // written from the document's own.
+        keep_opened_merged: false,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter

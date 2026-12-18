@@ -37,7 +37,7 @@ const RES_MAX: f64 = 10_000.0;
 
 /// The dialog's defaults in the command's shape, under the values Save… writes.
 fn defaults() -> Value {
-    json!({"input": "", "units": "inches", "width": 8.0, "height": 10.0, "resolution": 300.0, "mode": "rgb", "depth": 8, "columns": 5, "rows": 6, "placeAcrossFirst": true, "autoSpacing": true, "rotateForBestFit": false, "caption": true, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontSize": 12.0, "flatten": false, "includeSubfolders": true, "groupByFolder": false})
+    json!({"input": "", "units": "cm", "width": 20.32, "height": 25.4, "resolution": 300.0, RES_UNIT: "cm", "mode": "rgb", "depth": 8, "columns": 5, "rows": 6, "placeAcrossFirst": true, "autoSpacing": true, "rotateForBestFit": false, "caption": true, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontSize": 12.0, "flatten": true, "includeSubfolders": true, "groupByFolder": false})
 }
 
 fn text(f: &Map<String, Value>, key: &str, d: &str) -> String {

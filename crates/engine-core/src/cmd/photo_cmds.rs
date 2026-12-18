@@ -13,7 +13,7 @@ use photocraft_algo::panorama::{self, AlignOptions, Alignment, Layout, Placement
 use photocraft_algo::scancrop;
 use photocraft_algo::tone::{HdrCurvePoint, HdrToning};
 use photocraft_algo::transform::{Homography, Interp, warp_surface};
-use photocraft_algo::warp::warp_mesh_surface;
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_surface_checked};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Size};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -540,7 +540,16 @@ pub fn warp_placed(surf: &Surface, rect: Rect, origin: (f64, f64), pl: &Placemen
     if let Some(h) = plane_matrix(&pl, origin) {
         return Ok(warp_surface(surf, rect, &h, interp)?);
     }
-    Ok(warp_mesh_surface(surf, rect, &|x, y| pl.forward(x - origin.0, y - origin.1), interp))
+    warp_mesh_surface_checked(
+        surf,
+        rect,
+        &|x, y| pl.forward(x - origin.0, y - origin.1),
+        Fold::Rows,
+        interp,
+        Outline::Antialiased,
+        &photocraft_raster::Interrupt::NONE,
+    )?
+    .ok_or(EngineError::Cancelled)
 }
 
 /// The projective matrix of a planar, distortion-free placement (surface px → panorama px).
@@ -1829,7 +1838,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Merge to HDR Pro…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8"="16","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500 (whole number)=6,"strength":0.1..4=0.53,"gamma":0.01..9.99 (Exposure and Gamma: 0.01..9)=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8"="16","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500 (whole number)=6,"strength":0.1..4=0.53,"gamma":0.01..9.99 (Exposure and Gamma: 0.01..9)=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit; Local Adaptation's `shadow` is accepted and has no effect yet, #14724)"##,
             enabled: always,
             run: merge_to_hdr,
             journal: true,
