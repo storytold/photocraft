@@ -767,7 +767,6 @@ mod tests {
         assert_eq!(updated[0].info.original_path, None);
         assert_eq!(updated[0].info.update_file, Some(UpdateRecoveryFile::Detached));
         assert_eq!(recover(&updated[0]).unwrap(), *doc);
-        drop(saver);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
