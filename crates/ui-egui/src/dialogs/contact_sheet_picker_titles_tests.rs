@@ -61,9 +61,12 @@ fn load_asks_for_a_picker_titled_load_contact_sheet_settings_filtered_to_xml() {
 #[test]
 fn only_the_title_is_new_and_the_other_pickers_keep_the_system_title() {
     let (mut h, files) = opened();
+    // A recent file, so the open picker has a folder to start in (the folder of the most recent file).
+    *h.state_mut().ui.recent_files = vec!["/photos/session/image.psd".to_owned()];
     let save = click(&mut h, &files, "Save…");
     cancel(&mut h, &files);
     let load = click(&mut h, &files, "Load…");
+    assert_eq!(load.directory.as_deref(), Some(std::path::Path::new("/photos/session")), "Load… starts in the most recent file's folder");
     cancel(&mut h, &files);
 
     // The same pickers untitled: everything else is as before.

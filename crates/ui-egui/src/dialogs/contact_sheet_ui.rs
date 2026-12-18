@@ -473,7 +473,8 @@ pub(crate) fn footer(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId,
     let outcome = match action {
         "load" => {
             let (ctx, asked) = (ctx.clone(), opens(ctx));
-            app.pick_file_bytes_titled(&["xml"], None, Some(tl!("Load Contact Sheet Settings")), None, None, move |app, name, bytes| {
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            app.pick_file_bytes_titled(&["xml"], start, Some(tl!("Load Contact Sheet Settings")), None, None, move |app, name, bytes| {
                 if opens(&ctx) == asked {
                     load(app, &ctx, id, &name, &bytes);
                 }
