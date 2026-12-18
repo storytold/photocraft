@@ -5,7 +5,7 @@ use super::paint::{
     shape_burst_t,
 };
 use super::{
-    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
+    BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
     PreparedPatterns, Rect, StrokePosition, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
@@ -91,7 +91,7 @@ pub(crate) fn build_maps_prepared(
                     Some(band) => {
                         // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
                         let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
-                        let mut maps = bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0;
+                        let mut maps = bevel_maps(&outline, b, light, tex, patterns).0;
                         for m in &mut maps {
                             for (v, s) in m.v.iter_mut().zip(&band.v) {
                                 *v *= s;

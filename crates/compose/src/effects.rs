@@ -39,7 +39,10 @@ mod composite;
 mod distance;
 mod paint;
 
-pub use bevel::{BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, satin_distance};
+pub use bevel::{
+    BEVEL_H_EPS, BevelGeom, BevelPaint, TextureCtx, bevel_chisel_h, bevel_geom, bevel_texture_gain, bevel_texture_measured, bevel_texture_placement,
+    satin_distance,
+};
 #[cfg(test)]
 use bevel::{bevel_maps, satin_map};
 #[cfg(test)]
@@ -420,6 +423,8 @@ impl FxMaps {
     }
 }
 
+#[cfg(test)]
+mod bevel_texture_shading_tests;
 #[cfg(test)]
 mod drop_shadow_anti_alias_tests;
 #[cfg(test)]

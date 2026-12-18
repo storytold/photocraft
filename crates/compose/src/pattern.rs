@@ -762,16 +762,21 @@ impl Placement {
         if link || angle.rem_euclid(360.0) != 0.0 {
             return Self::anchored(anchor, link, phase, scale, angle);
         }
-        let mut place = Self::anchored(anchor, false, (phase.0.round(), phase.1.round()), scale, angle);
-        if place.inv_scale < 1.0 {
+        Self::anchored(anchor, false, (phase.0.round(), phase.1.round()), scale, angle).at_texel_index()
+    }
+
+    /// This placement reading a magnified tile at each pixel's integer index rather than its
+    /// centre (see [`Placement::overlay`]); unchanged at 100 % and below.
+    pub fn at_texel_index(mut self) -> Placement {
+        if self.inv_scale < 1.0 {
             // The sampler reads the pixel centre `x + 0.5` and puts texel centres at `i + 0.5`;
             // reading index `x` at texel `i` instead moves the origin back by
             // (scale - 1) / 2 document pixels. Only the origin moves, so the GPU mirror reads
             // it through `parts` unchanged.
-            let shift = 0.5 * (1.0 / place.inv_scale - 1.0);
-            place.origin = (place.origin.0 - shift, place.origin.1 - shift);
+            let shift = 0.5 * (1.0 / self.inv_scale - 1.0);
+            self.origin = (self.origin.0 - shift, self.origin.1 - shift);
         }
-        place
+        self
     }
 
     /// (origin, inverse rotation (cos, sin), inverse scale), for GPU shaders.
