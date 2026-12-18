@@ -1,6 +1,6 @@
 use craft::print::ui::HostedPrint;
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedSaveForWeb, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Resample, SAVE_PATH_KEY, WebFormat, WebSlices};
 use photocraft_engine::print_cmds::PrintExt;
 
 use super::*;
@@ -26,8 +26,8 @@ pub(super) fn set_option(app: &mut PhotocraftApp, id: DialogId, field: &str, val
     app.framework.dialogs.set_json_field(&ctx, id, field, value).unwrap();
 }
 
-fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut HostedSaveForWeb {
-    app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id).expect("Save for Web is open")
+fn web_dialog(app: &mut PhotocraftApp, id: DialogId) -> &mut super::web::HostedWebDialog {
+    app.framework.dialogs.get_mut_by_id::<super::web::HostedWebDialog>(id).expect("Save for Web is open")
 }
 
 /// Answers the Save… request with `path`, as the save picker does.
@@ -40,7 +40,7 @@ fn answer_path(app: &mut PhotocraftApp, id: DialogId, path: &str) {
 /// a dialog still open takes OK, which needs the path.
 fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     let ctx = app.ctx().clone();
-    if app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some() {
+    if app.framework.dialogs.get_by_id::<super::web::HostedWebDialog>(id).is_some() {
         crate::dialogs::confirm(app, &ctx, id).expect("OK needs the path answered");
     }
     take(app, &ctx);
@@ -597,7 +597,7 @@ fn save_for_web_authorizes_before_opening_a_picker() {
         take(&mut app, &ctx);
         assert_eq!(app.ui.status, "export denied");
         assert!(app.ui.status_error);
-        assert!(app.framework.dialogs.is_open::<HostedSaveForWeb>(), "the dialog stays open for another try");
+        assert!(app.framework.dialogs.is_open::<super::web::HostedWebDialog>(), "the dialog stays open for another try");
     }
 }
 

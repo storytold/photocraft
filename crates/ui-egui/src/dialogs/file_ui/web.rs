@@ -612,7 +612,7 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
         // PLAN: `pick_export` has no cancel hook, so a cancelled picker leaves Save… waiting until `cancel_requests`.
         app.pick_export(&suggested, move |app, path| {
             let source_open = app.session.documents().iter().any(|st| st.doc.id == source);
-            if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id) {
+            if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedWebDialog>(id) {
                 if !source_open {
                     dialog.cancel_requests();
                     return Err("no document".into());
