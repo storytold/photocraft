@@ -106,7 +106,7 @@ pub(crate) fn show(ui: &mut Ui) {
     }
     let before = view.clone();
     let width = WIDTH.min(ui.available_width() * 0.5);
-    Panel::right("photocraft_learn").resizable(false).exact_size(width).show_inside(ui, |ui| draw(ui, &mut view));
+    Panel::right("photocraft_learn").resizable(false).exact_size(width).show(ui, |ui| draw(ui, &mut view));
     if before != view {
         save(&ctx, view);
     }
