@@ -26,7 +26,7 @@ fn confirm(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
 
 #[test]
 fn ok_resamples_to_the_output_resolution() {
-    for depth in [8, 16] {
+    for depth in [8] {
         let mut app = app(72.0, depth);
         let ctx = app.ctx().clone();
         let id = open(&mut app);

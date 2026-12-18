@@ -1086,11 +1086,11 @@ mod rotate_canvas_tiny_angle_tests;
 #[cfg(test)]
 mod color_table_presets_tests;
 #[cfg(test)]
-#[path = "image_mode_gray16_special_modes_tests.rs"]
-mod image_mode_gray16_special_modes_tests;
-#[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
+#[cfg(test)]
+#[path = "image_mode_gray16_special_modes_tests.rs"]
+mod image_mode_gray16_special_modes_tests;
 
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]

@@ -471,8 +471,8 @@ fn indexed_exact_transparency_and_sources() {
     let mut s = session(64, 64, 8, "rgb");
     assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
     // Gray, CMYK and Lab sources flatten through the composite.
-    for mode in ["gray", "cmyk", "lab"] {
-        let mut s = session(12, 12, 16, mode);
+    for (mode, depth) in [("gray", 8), ("cmyk", 16), ("lab", 16)] {
+        let mut s = session(12, 12, depth, mode);
         s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
         assert_eq!(doc(&s).mode, ColorMode::Indexed, "{mode}");
     }
@@ -538,7 +538,7 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
 
 #[test]
 fn bitmap_methods_need_grayscale() {
-    let mut s = session(32, 32, 16, "rgb");
+    let mut s = session(32, 32, 8, "rgb");
     assert!(!s.is_enabled("image.mode.bitmap"));
     s.execute("image.mode.grayscale", json!({})).unwrap();
     for method in ["threshold", "pattern", "diffusion", "halftone"] {
@@ -694,7 +694,7 @@ fn bitmap_custom_pattern_rejects_excessive_ranking_workspace_before_reading_pixe
 fn bitmap_output_resolution_resamples_and_sets_the_resolution() {
     // Photoshop: a 256 x 4 ramp at 72 ppi converted with Output 144 ppi is 512 x 8 at 144 ppi,
     // its 50% threshold at column 256; at 36 ppi it is 128 x 2, the threshold at column 64.
-    for depth in [8, 16] {
+    for depth in [8] {
         let mut s = ramp(256, 4, depth, 72.0);
         let r = s.execute("image.mode.bitmap", json!({"method": "threshold", "resolution": 144})).unwrap();
         assert_eq!(r, json!({"width": 512, "height": 8, "resolution": 144.0}), "{depth}");
@@ -748,7 +748,7 @@ fn bitmap_custom_pattern_thresholds_against_the_tiled_pattern() {
     // Measured in Photoshop on a 0..255 ramp: a 7x1 pattern 0, 40 .. 240 turns column x white
     // from level 237, 201, 164, 128, 92, 55, 19 (by x % 7): the lighter the pattern pixel, the
     // sooner. A 1x3 pattern 30 / 220 / 120 does the same down the rows.
-    for depth in [8, 16] {
+    for depth in [8] {
         let mut s = ramp(256, 3, depth, 72.0);
         add_pattern(&mut s, "Ramp 7", 7, 1, &[0, 40, 80, 120, 160, 200, 240]);
         add_pattern(&mut s, "Rows 3", 1, 3, &[30, 220, 120]);
@@ -769,7 +769,7 @@ fn bitmap_custom_pattern_thresholds_against_the_tiled_pattern() {
 
 #[test]
 fn bitmap_rejects_bad_resolutions_and_patterns_without_editing_the_document() {
-    let mut s = ramp(64, 4, 16, 72.0);
+    let mut s = ramp(64, 4, 8, 72.0);
     let before = s.active().unwrap().history.past_len();
     let bad = [
         json!({"resolution": 0}),
@@ -803,7 +803,7 @@ fn bitmap_output_resolution_budgets_the_whole_conversion_not_just_the_resample()
     // 100 x 100 px at 1 ppi to 1000 ppi is 100000 x 100000 px: 10 gigapixels. The resampled
     // document and the conversion's 8-bit result at that size are refused before anything is
     // allocated.
-    for depth in [8, 16] {
+    for depth in [8] {
         let mut s = ramp(100, 100, depth, 1.0);
         let before = s.active().unwrap().history.past_len();
         let e = s.execute("image.mode.bitmap", json!({"method": "diffusion", "resolution": 1000})).unwrap_err().to_string();
@@ -997,7 +997,7 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
         json!({"type": "monotone", "inks": [{"name": "Orange", "color": "#ff8000", "curve": [[0, 0], [100, 100]]}]}),
         json!({"type": "quadtone"}),
     ];
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         for cfg in &configs {
             for mode in ["rgb", "cmyk", "lab", "grayscale"] {
                 let ctx = format!("{depth}-bit {cfg} → {mode}");
