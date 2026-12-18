@@ -490,8 +490,21 @@ pub(super) fn wrap_turn(t: f32) -> f32 {
 
 /// The colour of hue `h` (0..1) with its smallest channel at `p` and its largest at `q`.
 pub(super) fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
-    let f = |mut t: f32| {
-        t = wrap_turn(t);
+    hue_channels([h + 1.0 / 3.0, h, h - 1.0 / 3.0].map(wrap_turn), p, q)
+}
+
+/// For byte adjustments the hue is already reduced to a turn. Only the red
+/// offset can wrap above one and only the blue offset can wrap below zero.
+#[inline]
+pub(super) fn normalized_hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
+    let red = h + 1.0 / 3.0;
+    let blue = h - 1.0 / 3.0;
+    hue_channels([if red >= 1.0 { red - 1.0 } else { red }, if h == 1.0 { 0.0 } else { h }, if blue < 0.0 { blue + 1.0 } else { blue }], p, q)
+}
+
+#[inline]
+fn hue_channels(turns: [f32; 3], p: f32, q: f32) -> [f32; 3] {
+    turns.map(|t| {
         if t < 1.0 / 6.0 {
             p + (q - p) * 6.0 * t
         } else if t < 0.5 {
@@ -501,6 +514,5 @@ pub(super) fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
         } else {
             p
         }
-    };
-    [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
+    })
 }

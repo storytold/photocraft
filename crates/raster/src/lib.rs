@@ -819,7 +819,7 @@ impl Surface {
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
     }
-    pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Arc<Tile>)> {
+    pub fn tiles(&self) -> impl DoubleEndedIterator<Item = (&TileCoord, &Arc<Tile>)> {
         self.tiles.iter()
     }
     /// The next stored tile in coordinate order, for bounded, resumable surface walks.
@@ -965,6 +965,12 @@ impl Surface {
     /// Missing tiles and the default pixel are untouched. Returns false for the wrong
     /// pixel width. Callers mapping an unbounded surface must preserve its default.
     pub fn map_stored_pixels<const N: usize>(&mut self, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
+        self.map_stored_pixels_with(|| &map)
+    }
+
+    /// As [`Self::map_stored_pixels`], with private scratch state per distinct tile.
+    /// State may cache computations; the result must still depend only on the input pixel.
+    pub fn map_stored_pixels_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(&mut self, init: impl Fn() -> F + Sync) -> bool {
         if N == 0 || self.format.bytes_per_pixel() != N {
             return false;
         }
@@ -984,11 +990,14 @@ impl Surface {
             true
         });
         let visit = |tile: &mut Arc<Tile>| {
+            let mut map = init();
             if let Some(unique) = Arc::get_mut(tile) {
                 let mut bytes = unique.bytes_mut();
                 let (groups, tail) = bytes.as_chunks_mut::<N>().0.as_chunks_mut::<64>();
                 for group in groups {
-                    *group = group.map(&map);
+                    for p in group {
+                        *p = map(*p);
+                    }
                 }
                 for p in tail {
                     *p = map(*p);
@@ -1003,7 +1012,9 @@ impl Surface {
                     let (out, extra) = bytes.as_chunks_mut::<N>();
                     let (dst, rest) = out.as_chunks_mut::<64>();
                     for (out, group) in dst.iter_mut().zip(groups) {
-                        *out = group.map(&map);
+                        for (d, src) in out.as_chunks_mut::<4>().0.iter_mut().zip(group.as_chunks::<4>().0) {
+                            *d = src.map(&mut map);
+                        }
                     }
                     for (out, &src) in rest.iter_mut().zip(tail) {
                         *out = map(src);
@@ -1012,9 +1023,11 @@ impl Surface {
                 } else {
                     bytes.clear();
                     for group in groups {
-                        bytes.extend_from_slice(group.map(&map).as_flattened());
+                        for src in group.as_chunks::<4>().0 {
+                            bytes.extend_from_slice(src.map(&mut map).as_flattened());
+                        }
                     }
-                    bytes.extend(tail.iter().copied().flat_map(&map));
+                    bytes.extend(tail.iter().copied().flat_map(&mut map));
                     bytes.extend_from_slice(trailing_bytes);
                 }
                 drop(source);

@@ -38,6 +38,25 @@ impl ByteHue {
         Some(Self { hue: *hue, saturation: s, lightness: l, colorize: *colorize, ranges, light, extrema })
     }
 
+    /// Keep a small palette per tile. Hue/Saturation preserves alpha, so two
+    /// samples of the same RGB colour can share a result at any nonzero opacity.
+    pub fn mapper(&self) -> impl FnMut([u8; 4]) -> [u8; 4] + '_ {
+        let mut palette = [(u32::MAX, 0u32); 256];
+        move |px| {
+            if px[3] == 0 {
+                return px;
+            }
+            let packed = u32::from_le_bytes(px);
+            let rgb = packed & 0x00ff_ffff;
+            let index = (rgb.wrapping_mul(0x9e37_79b1) >> 24) as usize;
+            let entry = &mut palette[index];
+            if entry.0 != rgb {
+                *entry = (rgb, u32::from_le_bytes(self.pixel(px)) & 0x00ff_ffff);
+            }
+            (entry.1 | (packed & 0xff00_0000)).to_le_bytes()
+        }
+    }
+
     #[inline]
     pub fn pixel(&self, px: [u8; 4]) -> [u8; 4] {
         let [r, g, b, a] = px;
@@ -71,7 +90,7 @@ impl ByteHue {
                     (r - g) / d + 4.0
                 };
                 let h = sector / 6.0 + self.hue / 360.0;
-                color::hue_rgb(color::wrap_turn(h), p, q)
+                color::normalized_hue_rgb(color::wrap_turn(h), p, q)
             }
         };
         let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
@@ -125,7 +144,12 @@ mod tests {
             let fast = ByteHue::prepare(&adj).unwrap();
             let mut buf = Buffer { rect: Rect::new(0, 0, pixels.len() as i32, 1), px: pixels.iter().map(|p| p.map(|c| f32::from(c) / 255.)).collect() };
             adjust::apply_in(&adj, &mut buf, adjust::Transfer::Srgb, None, ColorMode::Rgb);
+            let mut cached = fast.mapper();
             for (&input, general) in pixels.iter().zip(&buf.px) {
+                assert_eq!(cached(input), fast.pixel(input));
+                let mut different_alpha = input;
+                different_alpha[3] = !different_alpha[3];
+                assert_eq!(cached(different_alpha), fast.pixel(different_alpha));
                 assert_eq!(fast.pixel(input), general.map(|x| (x.clamp(0., 1.) * 255. + 0.5) as u8), "{input:?} {adj:?}");
             }
         }

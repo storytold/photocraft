@@ -209,6 +209,10 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
 /// retain the bounded path's tile layout: small gaps inside the old bounds acquire
 /// a shared default tile, while large gaps stay absent. Neither needs a pixel pass.
 fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8; N]) -> [u8; N] + Sync) -> bool {
+    map_transparent_tiles_with(surface, || &map)
+}
+
+fn map_transparent_tiles_with<const N: usize, F: FnMut([u8; N]) -> [u8; N]>(surface: &mut Surface, init: impl Fn() -> F + Sync) -> bool {
     let mut missing = Vec::new();
     if surface.tile_bounds().tile_count() != surface.tile_count() as u64 {
         let r = surface.content_bounds();
@@ -217,7 +221,7 @@ fn map_transparent_tiles<const N: usize>(surface: &mut Surface, map: impl Fn([u8
             missing.extend(r.tiles().filter(|coord| surface.tile(*coord).is_none()));
         }
     }
-    if !surface.map_stored_pixels(map) {
+    if !surface.map_stored_pixels_with(init) {
         return false;
     }
     if !missing.is_empty() {
@@ -248,7 +252,7 @@ fn map_rgba8(surface: &mut Surface, adj: &Adjustment) -> bool {
         }
         Adjustment::HueSaturation { .. } => {
             let Some(hue) = adjust::ByteHue::prepare(adj) else { return false };
-            map_transparent_tiles(surface, |p| hue.pixel(p))
+            map_transparent_tiles_with(surface, || hue.mapper())
         }
         _ => {
             let Some([red, green, blue]) = byte_channel_table(adj) else { return false };
@@ -301,13 +305,21 @@ fn byte_channel_table(adj: &Adjustment) -> Option<[[u8; 256]; 3]> {
 
 fn adjusted_ramp(fmt: photocraft_color::PixelFormat, adj: &Adjustment) -> Vec<u8> {
     let rect = Rect::new(0, 0, 256, 1);
-    let n = fmt.channels();
-    let ramp: Vec<_> = (0..=255u8).flat_map(|v| (0..n).map(move |ch| if fmt.alpha && ch == n - 1 { 255 } else { v })).collect();
-    let mut surface = Surface::from_interleaved(fmt, rect, &ramp);
-    let out = adjusted(&surface, rect, adj, None, fmt.mode);
-    surface.write_region(rect, &out);
-    photocraft_raster::scratch::give(out);
-    surface.to_interleaved(rect)
+    let px = (0..=255u8)
+        .map(|i| {
+            let v = f32::from(i) / 255.0;
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let mut buf = Buffer { rect, px };
+    adjust::apply_in(adj, &mut buf, adjust::Transfer::for_document(fmt.mode, fmt.sample), None, fmt.mode);
+    let mut bytes = vec![0; 256 * fmt.channels()];
+    for (&px, dst) in buf.px.iter().zip(bytes.chunks_exact_mut(fmt.channels())) {
+        let mut channels = [0.0; 8];
+        let n = photocraft_raster::from_rgba_into(&fmt, px, &mut channels);
+        photocraft_raster::encode_pixel(&fmt, &channels[..n], dst);
+    }
+    bytes
 }
 
 #[cfg(test)]

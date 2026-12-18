@@ -18,9 +18,9 @@ pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
 
+pub use byte_hue::ByteHue;
 #[cfg(test)]
 use channels::lab_denorm;
-pub use byte_hue::ByteHue;
 pub use channels::{
     LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
     lab_channel_adjustment, lab_hue_saturation, lab_stored_op, mix_inks, stored_channel_adjustment, stored_channels, threshold_white,
