@@ -153,7 +153,14 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
             Adjustment::Threshold { level: g(100) },
             Adjustment::Posterize { levels: 5 },
             Adjustment::BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false },
-            Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+            Adjustment::HueSaturation {
+                hue: 30.0,
+                saturation: -20.0,
+                lightness: 5.0,
+                colorize: false,
+                ranges: photocraft_doc::adjust::HueRange::defaults(),
+                inactive: None,
+            },
             Adjustment::Exposure { exposure: 0.5, offset: 0.0, gamma: 1.0 },
             Adjustment::Levels {
                 master: LevelsChannel { in_black: g(10), in_white: g(240), gamma: 1.2, out_black: 0.0, out_white: 1.0 },
@@ -319,7 +326,10 @@ pub fn assert_docs_eq(a: &Document, b: &Document) {
     assert_eq!(a.depth, b.depth);
     assert!((a.resolution_dpi - b.resolution_dpi).abs() < 1e-3, "dpi");
     assert_eq!(a.icc_profile, b.icc_profile, "icc");
-    assert_eq!(a.metadata, b.metadata, "metadata");
+    // A document opened from a layered PSD also holds the file's merged image for its next save
+    // (#4089), which a document made here has no file for.
+    let unkept = |d: &Document| Metadata { psd_merged: None, ..d.metadata.clone() };
+    assert_eq!(unkept(a), unkept(b), "metadata");
     assert_eq!(a.guides, b.guides, "guides");
     assert_eq!(a.channels.len(), b.channels.len(), "alpha channels");
     for (x, y) in a.channels.iter().zip(&b.channels) {

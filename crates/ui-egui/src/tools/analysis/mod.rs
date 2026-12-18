@@ -33,6 +33,12 @@ mod tests;
 mod sampler_menu_tests;
 
 #[cfg(test)]
+mod sampler_ctrl_tests;
+
+#[cfg(test)]
+mod sampler_shift_tests;
+
+#[cfg(test)]
 mod data_points_submenu_tests;
 
 #[cfg(test)]
@@ -47,6 +53,10 @@ mod count_readout_tests;
 mod note_show_on_new_tests;
 
 #[cfg(test)]
+#[path = "../notes_panel_layout_tests.rs"]
+mod notes_panel_layout_tests;
+
+#[cfg(test)]
 #[path = "../count_options_bar_tests.rs"]
 mod count_options_bar_tests;
 
@@ -59,8 +69,16 @@ mod count_group_name_tests;
 mod count_size_alert_tests;
 
 #[cfg(test)]
+#[path = "../analysis_ruler_ctrl_move_tests.rs"]
+mod analysis_ruler_ctrl_move_tests;
+
+#[cfg(test)]
 #[path = "../count_pixel_centre_tests.rs"]
 mod count_pixel_centre_tests;
+
+#[cfg(test)]
+#[path = "../note_options_edit_tests.rs"]
+mod note_options_edit_tests;
 
 /// The registry ids of the two panels the menu items toggle.
 pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
@@ -93,15 +111,37 @@ pub struct AnalysisUi {
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
     #[serde(skip)]
     pub focus_note_text: bool,
-    /// Note tool options: author of new notes.
+    /// Note tool options as the bar shows them: the selected note's author while a note is selected, else the tool
+    /// default. New notes take it (#11790).
     pub note_author: String,
-    /// Note tool options: colour of new notes.
+    /// Note tool options as the bar shows them: the selected note's colour, else the tool default (#11790).
     pub note_color: [f32; 3],
+    /// The Note tool's own default author for new notes, which a selected note's never overwrites (#11790).
+    pub note_default_author: String,
+    /// The Note tool's own default colour for new notes, which a selected note's never overwrites (#11790).
+    pub note_default_color: [f32; 3],
+    /// The (document, note) whose author and colour the bar shows. When the active document or the selection has
+    /// moved on, the bar loads the note now selected (#11790).
+    #[serde(skip)]
+    pub note_shown: Option<(u64, usize)>,
+    /// The author and colour the shown note had when the bar last read them, so a change made elsewhere (undo, redo, a
+    /// recorded action) is noticed and shown (#11790).
+    #[serde(skip)]
+    pub note_loaded: Option<(String, [f32; 3])>,
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
     /// The Info panel and canvas hide sampler readouts and marks for this app session.
     #[serde(skip)]
     pub(crate) hide_color_samplers: bool,
+}
+
+impl AnalysisUi {
+    fn restore_note_defaults(&mut self) {
+        self.note_author.clone_from(&self.note_default_author);
+        self.note_color = self.note_default_color;
+        self.note_shown = None;
+        self.note_loaded = None;
+    }
 }
 
 impl Default for AnalysisUi {
@@ -112,6 +152,10 @@ impl Default for AnalysisUi {
             focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
+            note_default_author: String::new(),
+            note_default_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
+            note_shown: None,
+            note_loaded: None,
             use_measurement_scale: false,
             hide_color_samplers: false,
         }
@@ -121,6 +165,7 @@ impl Default for AnalysisUi {
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
 pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
+const RECORD: &str = "image.analysis.recordMeasurements";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
@@ -133,6 +178,19 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        // The Ruler and Count tools record their own data: with none stored there is nothing to record (#16543).
+        // With the Rectangular Marquee active it measures the selection and nothing else: greyed without one (#16542).
+        RECORD => {
+            let doc = &app.session.active()?.doc;
+            let measurement = &doc.measurement;
+            let empty = match app.ui.tool {
+                Tool::Ruler => measurement.ruler.is_none(),
+                Tool::Count => measurement.count_total() == 0,
+                Tool::RectMarquee => doc.selection.is_none(),
+                _ => return None,
+            };
+            empty.then_some(false)
+        }
         DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
         _ if handles(id) => Some(true),
         _ => None,
@@ -205,9 +263,14 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         "image.analysis.recordMeasurements" => {
             // The current tool picks the source, as in Photoshop.
+            if enabled(app, id) == Some(false) {
+                return Some(Err(tl!("There is no selection to measure.").to_string()));
+            }
             let source = match app.ui.tool {
                 Tool::Ruler => "ruler",
                 Tool::Count => "count",
+                // A retained ruler line or Count markers are not what the Marquee measures (#16542).
+                Tool::RectMarquee => "selection",
                 _ => "auto",
             };
             let r = app.run(id, json!({"source": source}));
@@ -295,6 +358,10 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
+    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
+        app.ui.analysis.restore_note_defaults();
+    }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
@@ -305,13 +372,40 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
     Ok(result)
 }
 
+/// The note selected in the Notes panel, if it still exists in the active document.
+pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
+    let n = app.session.active().map_or(0, |d| d.doc.notes.len());
+    app.ui.analysis.note_selected.filter(|&i| i < n)
+}
+
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop
-/// does (#7940); a new note then takes them unless they are changed.
+/// does (#7940); a new note then takes them unless they are changed. The tool's defaults stay
+/// as they were (#11790).
 pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     let Some(note) = app.session.active().and_then(|d| d.doc.notes.get(i)) else { return };
     let (author, color) = (note.author.clone(), note.color.to_rgb());
+    app.ui.analysis.note_loaded = Some((author.clone(), color));
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
+    app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Brings the bar up to date with note `i` when its author or colour changed since the bar read them (undo, redo, a
+/// recorded action). An Author that differs from the one the bar loaded is a draft being typed and stays; an unchanged
+/// one takes the note's author.
+pub(crate) fn refresh_note_options(app: &mut PhotocraftApp, i: usize) {
+    let Some(note) = app.session.active().and_then(|d| d.doc.notes.get(i)) else { return };
+    let committed = (note.author.clone(), note.color.to_rgb());
+    let a = &mut app.ui.analysis;
+    if a.note_loaded.as_ref() == Some(&committed) {
+        return;
+    }
+    let draft = a.note_loaded.as_ref().is_some_and(|(loaded, _)| *loaded != a.note_author);
+    a.note_color = committed.1;
+    if !draft {
+        a.note_author.clone_from(&committed.0);
+    }
+    a.note_loaded = Some(committed);
 }
 
 /// The Color Sampler point under document point `at` on the active document, by the hit test a click uses (the
@@ -332,6 +426,10 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
     }
 }
 
+#[cfg(test)]
+mod record_empty_source_tests;
+#[cfg(test)]
+mod record_marquee_source_tests;
 #[cfg(test)]
 #[path = "record_no_data_points_alert_tests.rs"]
 mod record_no_data_points_alert_tests;
