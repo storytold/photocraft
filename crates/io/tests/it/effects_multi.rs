@@ -139,7 +139,12 @@ fn an_undecodable_legacy_effects_block_survives_an_unchanged_save() {
     d.layers.push(l);
     let back = roundtrip(&d);
     let kept = back.layers[1].psd_blocks.iter().find(|(k, _)| k == b"lrFX").map(|(_, b)| b.to_vec());
-    assert_eq!(kept, Some(garbage), "the block is written back unchanged");
+    // Layer blocks are padded to four bytes inside their length, as Photoshop writes them (#16908).
+    let kept = kept.expect("the block is written back");
+    assert!(
+        kept.starts_with(&garbage) && kept[garbage.len()..].iter().all(|&b| b == 0) && kept.len() < garbage.len() + 4,
+        "the block is written back unchanged: {kept:?}"
+    );
     assert!(back.layers[1].effects.items.is_empty());
 }
 
