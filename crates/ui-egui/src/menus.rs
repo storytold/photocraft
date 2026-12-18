@@ -135,6 +135,11 @@ struct GateProps {
     dialog: bool,
 }
 
+/// A clean document opened from a file, including bytes with just a source name, can still be saved.
+pub(crate) fn untouched_new_document(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| !st.is_dirty() && st.path.is_none() && st.source_filename.is_none())
+}
+
 /// Whether `command` is the framework's Undo or Redo, which a dialog's own history takes.
 fn is_dialog_step(command: &CommandRef) -> bool {
     command.params.is_null() && [EditCommands::Undo, EditCommands::Redo].iter().any(|step| command.id == step.id())

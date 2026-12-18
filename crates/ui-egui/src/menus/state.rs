@@ -351,7 +351,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
         "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
-            app.session.active().is_some() && app.services.export.is_some()
+            app.session.active().is_some() && app.services.export.is_some() && (id != "file.save" || !super::untouched_new_document(app))
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
         i if i.starts_with("window.toggle.") => true,
