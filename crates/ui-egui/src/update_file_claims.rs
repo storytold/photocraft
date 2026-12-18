@@ -915,6 +915,9 @@ mod tests {
         assert_eq!(fs::read(&second_target)?, b"second document");
         assert_eq!(first_claim.identity(), photocraft_io::FileIdentity::of_path(&first_target)?);
         assert_eq!(second_claim.identity(), photocraft_io::FileIdentity::of_path(&second_target)?);
+        // The retained observer must still share ordinary writes to the original file.
+        let mut ordinary_writer = OpenOptions::new().write(true).open(&first_target)?;
+        std::io::Write::write_all(&mut ordinary_writer, b"first document")?;
         assert_ne!(first_claim.path(), second_claim.path());
         Ok(())
     }
