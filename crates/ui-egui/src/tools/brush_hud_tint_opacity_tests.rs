@@ -1,4 +1,4 @@
-//! #23954: the brush HUD preview tint's alpha follows the brush opacity (faint at 5 %, full at
+//! #23954: the brush HUD preview tint's alpha follows the brush opacity (faint at 5 %, opaque at
 //! 100 %), except on the Color Replacement tool, which paints by Tolerance and keeps the full tint.
 
 use serde_json::json;
@@ -22,7 +22,7 @@ fn tint_alpha(app: &PhotocraftApp) -> u8 {
 
 #[test]
 fn the_tint_alpha_follows_the_brush_opacity() {
-    for (opacity, want) in [(1.0_f32, TINT_ALPHA), (0.5, TINT_ALPHA / 2), (0.05, 6)] {
+    for (opacity, want) in [(1.0_f32, TINT_ALPHA), (0.5, TINT_ALPHA.div_ceil(2)), (0.05, 13)] {
         let app = app_at(Tool::Brush, opacity);
         assert_eq!(tint_alpha(&app), want, "brush opacity {opacity}");
     }

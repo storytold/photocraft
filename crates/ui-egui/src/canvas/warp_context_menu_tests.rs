@@ -286,7 +286,7 @@ fn warp_mode_goes_on_with_the_held_warp_and_undo_and_redo_keep_the_hold() {
     pick_scale(&mut h);
     move_box(&mut h, 20.0);
     let ctx = h.ctx.clone();
-    crate::transform_tool::enter_warp(h.state_mut(), &ctx);
+    crate::transform_tool::enter_warp(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
     let resumed = session_warp(&h).expect("Warp mode is back");
     assert!(close(&points(&resumed), &shifted(&before, 20.0)), "Warp mode goes on with the warp where the box took it");
