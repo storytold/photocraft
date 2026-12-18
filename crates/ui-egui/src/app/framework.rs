@@ -100,6 +100,10 @@ pub(crate) fn install(
     spec = spec.pen(pen.source());
     // The icons the interface draws are registered before the runtime reads its first frame.
     crate::icons::register();
+    // A test's pointer obeys the put-backs of a pointer hold as the system's does. Added before the runtime, so its
+    // input hook runs before the runtime's, which rewrites the moves for the hold.
+    #[cfg(test)]
+    crate::testing::emulate_system_pointer(ctx);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             pen.keep_on(ctx);
