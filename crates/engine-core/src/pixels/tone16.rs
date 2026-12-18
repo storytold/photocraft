@@ -7,20 +7,28 @@ use photocraft_compose::adjust;
 use photocraft_doc::{Adjustment, adjust::ToneSpace};
 use photocraft_raster::Surface;
 
-pub(super) fn apply(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: ColorMode) -> bool {
+/// Minimum stored tiles needed to amortize building 65,536-entry 16-bit LUTs.
+/// Single-tile edits stay on the bounded tile path (which still reuses prepared tables).
+const MIN_TABLE_TILES: usize = 2;
+
+pub(super) fn apply(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: ColorMode) -> Result<bool, String> {
     if selection.is_some()
         || mode != ColorMode::Rgb
         || s.format() != PixelFormat::RGBA16
         || !matches!(adj, Adjustment::Levels { space: ToneSpace::Rgb, .. } | Adjustment::Curves { space: ToneSpace::Rgb, .. })
         || s.default_bytes()[6..] != [0, 0]
     {
-        return false;
+        return Ok(false);
     }
-    if s.tile_count() != 0 {
-        let tables = adjust::rgb16_tone_tables(adj);
-        s.map_stored_rgba16(|px| map_pixel(px, &tables));
+    if s.tile_count() == 0 {
+        return Ok(true);
     }
-    true
+    if s.tile_count() < MIN_TABLE_TILES {
+        return Ok(false);
+    }
+    let tables = adjust::rgb16_tone_tables(adj);
+    s.map_stored_rgba16(|px| map_pixel(px, &tables))?;
+    Ok(true)
 }
 
 #[inline]
@@ -94,11 +102,22 @@ mod tests {
         });
         let mut reference = Surface::new(fmt);
         reference.write_region(a.rect(), &expected);
-        assert!(apply(&mut s, &adj, None, ColorMode::Rgb));
+        assert_eq!(apply(&mut s, &adj, None, ColorMode::Rgb), Ok(true));
         assert_eq!(s.tile_count(), count);
         assert!(s.tile(hole).is_none());
         assert!(Arc::ptr_eq(s.tile(a).unwrap(), s.tile(b).unwrap()));
         assert!(s.tile(a) == reference.tile(a));
         assert!(s.tile(clear) == Some(&hidden));
+    }
+
+    #[test]
+    fn single_tile_edits_stay_on_the_bounded_path() {
+        let mut s = Surface::new(PixelFormat::RGBA16);
+        s.write_pixel(3, 5, &[0.3, 0.5, 0.7, 1.0]);
+        let adj = crate::adjust_params::from_params("levels", &json!({"gamma": 1.4}), None, ColorMode::Rgb).unwrap();
+        assert_eq!(apply(&mut s, &adj, None, ColorMode::Rgb), Ok(false));
+        super::super::adjust_surface(&mut s, &adj, None, ColorMode::Rgb).unwrap();
+        let px = s.pixel(3, 5);
+        assert!(px[0] > 0.3 && px[3] == 1.0, "{px:?}");
     }
 }

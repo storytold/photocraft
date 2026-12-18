@@ -123,7 +123,7 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
-    if tone16::apply(s, adj, selection, mode) {
+    if tone16::apply(s, adj, selection, mode)? {
         return Ok(());
     }
     let r = s.content_bounds();

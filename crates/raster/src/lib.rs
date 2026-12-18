@@ -1438,9 +1438,10 @@ impl Surface {
 
     /// Transform stored RGBA16 pixels while retaining untouched sparse areas. The caller must
     /// preserve the surface default. Shared source tiles produce one shared output.
-    pub fn map_stored_rgba16(&mut self, map: impl Fn([u8; 8]) -> [u8; 8] + Sync) {
+    /// Returns `Err` if a stored tile cannot be read from scratch storage.
+    pub fn map_stored_rgba16(&mut self, map: impl Fn([u8; 8]) -> [u8; 8] + Sync) -> Result<(), String> {
         if self.format != PixelFormat::RGBA16 {
-            return;
+            return Ok(());
         }
         self.note_mutation();
         let mut seen = std::collections::HashSet::new();
@@ -1451,8 +1452,8 @@ impl Surface {
                 repeated.entry(id).or_insert_with(std::sync::OnceLock::new);
             }
         }
-        let shared = |tile: &Arc<Tile>| {
-            let Ok(source) = tile.try_bytes() else { return tile.clone() };
+        let shared = |tile: &Arc<Tile>| -> Result<Arc<Tile>, String> {
+            let source = tile.try_bytes()?;
             let mut data = scratch::take_cap(source.len());
             for chunk in source.as_chunks::<8>().0.chunks(64) {
                 let mut block = [0u8; 64 * 8];
@@ -1461,26 +1462,33 @@ impl Surface {
                 }
                 data.extend_from_slice(&block[..chunk.len() * 8]);
             }
-            Arc::new(Tile::from_vec(data))
+            Ok(Arc::new(Tile::from_vec(data)))
         };
-        let visit = |tile: &mut Arc<Tile>| {
+        let visit = |tile: &mut Arc<Tile>| -> Result<(), String> {
             if let Some(slot) = repeated.get(&(Arc::as_ptr(tile) as usize)) {
-                *tile = slot.get_or_init(|| shared(tile)).clone();
+                let mapped = match slot.get_or_init(|| shared(tile)) {
+                    Ok(t) => t.clone(),
+                    Err(e) => return Err(e.clone()),
+                };
+                *tile = mapped;
+                Ok(())
             } else if let Some(unique) = Arc::get_mut(tile) {
                 for px in unique.bytes_mut().as_chunks_mut::<8>().0 {
                     *px = map(*px);
                 }
+                unique.scratch_health()
             } else {
-                *tile = shared(tile);
+                *tile = shared(tile)?;
+                Ok(())
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
-            self.tiles.par_iter_mut().for_each(|(_, tile)| visit(tile));
+            self.tiles.par_iter_mut().try_for_each(|(_, tile)| visit(tile))
         }
         #[cfg(target_arch = "wasm32")]
-        self.tiles.values_mut().for_each(visit);
+        self.tiles.values_mut().try_for_each(visit)
     }
 
     /// A tile filled with the default pixel (what a missing tile reads as), allocated fallibly.
