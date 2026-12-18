@@ -1310,6 +1310,8 @@ mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_group_tile_tests;
+#[cfg(test)]
 mod layers_hidden_eye_box_tests;
 #[cfg(test)]
 mod layers_lock_icon_tests;
