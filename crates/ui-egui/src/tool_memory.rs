@@ -427,12 +427,28 @@ fn restore_brushes(app: &mut PhotocraftApp) {
             continue;
         };
         match photocraft_engine::brush_cmds::restored_settings(&app.session, v) {
-            Some(b) => brushes.push((t, b)),
+            Some(mut b) => {
+                remove_size_control_off(t, &mut b);
+                brushes.push((t, b));
+            }
             None => log::warn!("Preferences: ignoring the remembered brush of `{k}`: it doesn't read back"),
         }
     }
     app.ui.tool_brushes = brushes;
     app.prefs_rt.tool_brushes = Some((owner, app.ui.tool_brushes.clone()));
+    if owner == Tool::Remove && crate::bg_eraser_popup::size_control(&app.session.tools.brush) != crate::bg_eraser_popup::OFF {
+        crate::bg_eraser_popup::set_size_control(&mut app.session.tools.brush, crate::bg_eraser_popup::OFF);
+        app.session.tools.brush_changed();
+    }
+}
+
+/// The Remove tool's Pressure for size toggle is its only size control (#12547): a Remove brush saved by an
+/// older build, when the bar still had the brush preset field, may hold a Pen Pressure or Stylus Wheel size
+/// control that would size the dabs while the toggle reads off. Clear it; the toggle and the rest stay.
+fn remove_size_control_off(tool: Tool, brush: &mut BrushSettings) {
+    if tool == Tool::Remove {
+        crate::bg_eraser_popup::set_size_control(brush, crate::bg_eraser_popup::OFF);
+    }
 }
 
 /// Flush the final tool state on normal exit, even if no further frame ran after a change.

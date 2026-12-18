@@ -198,6 +198,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
             (LayerContent::Group(x), LayerContent::Group(y)) => x.artboard == y.artboard,
             (LayerContent::Fill(x), LayerContent::Fill(y)) => x == y,
             (LayerContent::Adjustment(x), LayerContent::Adjustment(y)) => x == y,
+            (LayerContent::Filter(x), LayerContent::Filter(y)) => x == y,
             (LayerContent::Text(x), LayerContent::Text(y)) => texts_cmp(x, y, &mut |_, _, _| true),
             (LayerContent::Shape(x), LayerContent::Shape(y)) => x == y,
             (LayerContent::Smart(x), LayerContent::Smart(y)) => smarts_cmp(x, y, &mut |_, _, _| true),
@@ -319,7 +320,12 @@ fn patterns_pixels_equal(a: &Document, b: &Document) -> bool {
                 LayerContent::Fill(f) => fill(f),
                 LayerContent::Shape(s) => s.fill.as_ref().is_some_and(fill) || s.stroke.as_ref().is_some_and(|st| fill(&st.paint)),
                 // A smart object draws its cache; its own document holds its own patterns.
-                LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) | LayerContent::Smart(_) => false,
+                LayerContent::Raster(_)
+                | LayerContent::Group(_)
+                | LayerContent::Adjustment(_)
+                | LayerContent::Text(_)
+                | LayerContent::Smart(_)
+                | LayerContent::Filter(_) => false,
             }
     };
     !any_layer(&b.layers, 0, &refers)
@@ -454,7 +460,19 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
 /// A layer whose only change is in the pixels of its surfaces (raster content, mask, type or
 /// smart-object cache, fill cache) damages only the tiles that changed ([`tile_damage`]), so
 /// undoing a brush dab on a full-canvas layer redraws the dab's tiles, not the canvas (#9329).
+///
+/// A document with a filter layer redraws everything for any change of pixels: the filter spreads
+/// a change beneath it as far as it reaches (#11408). A step that changes no pixels stays empty.
 pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
+    let damage = layer_damage(a, b);
+    if damage.is_some_and(|d| !d.is_empty()) && (photocraft_compose::has_filter_layers(a) || photocraft_compose::has_filter_layers(b)) {
+        return None;
+    }
+    damage
+}
+
+/// [`step_damage`] by the layer walk alone.
+fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
     if !doc_pixels_equal(a, b) {
         return None;
     }
@@ -719,6 +737,10 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
     }
     let mut out = hint;
     if !hint.is_empty() {
+        // A filter layer carries a change beneath it as far as its filter reaches: anywhere.
+        if photocraft_compose::has_filter_layers(doc) {
+            return hint.union(&doc.bounds());
+        }
         walk(&doc.layers, 0, hint, &mut out);
     }
     out

@@ -614,6 +614,13 @@ impl DockPanels<String> for Panels<'_> {
     fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
         tab_rows(self.app)
     }
+
+    /// A panel whose menu ends with its closing rows (`PanelEntry::closing_rows_only`) keeps only the dock's Close and
+    /// Close Tab Group; every other panel keeps every row the dock shows.
+    fn show_dock_menu_command(&self, panel: &String, command: DockCommands) -> bool {
+        let closing_only = registry::entry(panel).is_some_and(|entry| entry.closing_rows_only);
+        !closing_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
+    }
 }
 
 /// The panel whose flyout keeps every row uncoloured whatever Edit › Menus says, as measured in the reference
@@ -627,6 +634,16 @@ pub(crate) fn panel_row_command(row: &PanelRow) -> Option<&CommandRef> {
         PanelRow::Command(command) | PanelRow::Labelled(_, command) | PanelRow::Alternated(command, _) | PanelRow::Shortcut(command, _) => Some(command),
         PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => panel_row_command(row),
         _ => None,
+    }
+}
+
+/// What names a panel menu row in Edit › Menus ([`MenuCustomization::panel_item_id`]): its command's key, or, for a
+/// submenu row that has no command, the key it carries; `None` for a separator and a dock row.
+pub(crate) fn panel_row_key(row: &PanelRow) -> Option<String> {
+    match row {
+        PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => Some(part.to_string()),
+        PanelRow::Keyed(_, row) | PanelRow::Tinted(_, row) | PanelRow::Hidden(row) => panel_row_key(row),
+        row => panel_row_command(row).map(CommandRef::key),
     }
 }
 
@@ -650,7 +667,7 @@ fn customize_rows(rows: Vec<PanelRow>, panel: &str, menus: &MenuCustomization, c
                 PanelRow::Submenu(label, rows) => PanelRow::Submenu(label, customize_rows(rows, panel, menus, colors)),
                 row => row,
             };
-            let Some(id) = panel_row_command(&row).map(|command| MenuCustomization::panel_item_id(panel, &command.key())) else { return row };
+            let Some(id) = panel_row_key(&row).map(|key| MenuCustomization::panel_item_id(panel, &key)) else { return row };
             let tint = colors.then(|| menus.colors.get(&id).and_then(|name| crate::menus::menu_tint(name))).flatten();
             let row = match tint {
                 Some(tint) => PanelRow::tinted(tint, row),
