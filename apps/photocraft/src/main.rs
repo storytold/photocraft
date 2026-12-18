@@ -821,7 +821,7 @@ fn main() -> eframe::Result {
             let windows = craft::ui::shell::embed::listed_monitors(cc);
             PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface, windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-            app.open_suite(&cc.egui_ctx);
+            app.open_suite(&cc.egui_ctx, app_dirs::suite_themes_dir(app_dirs::current()).as_deref());
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
             #[cfg(target_os = "macos")]

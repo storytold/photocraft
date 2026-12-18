@@ -61,6 +61,8 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// column runs none of its own code, so none of this lives in them. A Batch preview in place of the documents
 /// ([`crate::jobs_ui::batch_preview`]) holds all of it back.
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
+    super::open_fit::each_pass(ctx);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }

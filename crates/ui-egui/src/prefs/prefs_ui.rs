@@ -33,6 +33,9 @@ pub struct Runtime {
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
     /// starts on it, Cancel and OK alike (#14315).
     pub(crate) shortcuts_area: Option<String>,
+    /// The Apply to All Commands tick of the keyboard shortcuts dialog, shared by Tools and Taskspaces and kept for
+    /// the next opening, Cancel and OK alike (#25170).
+    pub(crate) apply_to_all_commands: bool,
     /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
     pub(crate) menus_tree: shortcuts::MenusTree,
     /// The Menus tab's Menu For choice, kept between openings, Cancel and OK alike (#14447).
@@ -123,11 +126,17 @@ mod shortcut_match_case_tests;
 #[cfg(test)]
 mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
+mod shortcut_menu_tree_tests;
+#[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]
 mod shortcut_summarize_tests;
 #[cfg(test)]
+mod shortcut_taskspaces_tests;
+#[cfg(test)]
 mod shortcut_tool_key_rules_tests;
+#[cfg(test)]
+mod shortcut_tools_order_tests;
 #[cfg(test)]
 mod shortcut_undo_tests;
 #[cfg(test)]

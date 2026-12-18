@@ -155,3 +155,66 @@ fn alt_and_the_barrel_button_dragged_in_the_air_resize_the_brush() {
         assert!(strokes(&h).is_empty(), "{mods:?}: nothing paints");
     }
 }
+
+/// On Windows a pen contact is a touch, and the system reports no mouse button held for it: Alt with the barrel button
+/// pressed (in the air or with the tip down) and dragged over several frames still resizes the brush (#25086). A right
+/// press made of the contact would be let go by the runtime's missed-release check on the first frame without a
+/// button event, before any move arrived.
+#[test]
+fn alt_and_the_barrel_button_dragged_over_frames_resize_the_brush_where_the_system_holds_no_button() {
+    use craft::window::system::{FakeSystem, HeldButtons};
+    /// `events` in one frame, as the platform batches a pen contact's touch event with the pointer event it makes.
+    fn frame(h: &mut Harness<'static, Box<PhotocraftApp>>, events: Vec<egui::Event>) {
+        h.input_mut().events.extend(events);
+        h.step();
+    }
+    for tipless in [true, false] {
+        let system = std::sync::Arc::new(FakeSystem::new());
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        let held = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut h = harness_on(None, Some(system));
+        let read = held.clone();
+        let mut was_held = false;
+        h.state_mut().services.pen_barrel = Some(Box::new(move || {
+            let now = read.get();
+            let pressed = now && !was_held;
+            was_held = now;
+            crate::pen_barrel::BarrelInput { held: now, pressed, clicked: false, tipless: tipless && now }
+        }));
+        let before = h.state().session.tools.brush.size;
+        let c = h.state().last_canvas_rect.center();
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos, force: None };
+        frame(&mut h, vec![egui::Event::ModifiersChanged(Modifiers::ALT), egui::Event::PointerMoved(c)]);
+        held.set(true);
+        frame(
+            &mut h,
+            vec![
+                touch(egui::TouchPhase::Start, c),
+                egui::Event::PointerButton { pos: c, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT },
+            ],
+        );
+        // A frame or two pass before the pen's first move.
+        frame(&mut h, vec![]);
+        frame(&mut h, vec![]);
+        let mut p = c;
+        for _ in 0..8 {
+            p += vec2(10.0, 0.0);
+            frame(&mut h, vec![touch(egui::TouchPhase::Move, p), egui::Event::PointerMoved(p)]);
+        }
+        let during = h.state().session.tools.brush.size;
+        frame(
+            &mut h,
+            vec![
+                touch(egui::TouchPhase::End, p),
+                egui::Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT },
+            ],
+        );
+        held.set(false);
+        frame(&mut h, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        h.run_steps(2);
+        let after = h.state().session.tools.brush.size;
+        assert!(during > before && after > before, "tipless {tipless}: size {before} -> {during} -> {after}");
+        assert!(strokes(&h).is_empty(), "tipless {tipless}: nothing paints");
+        assert!(nothing_opened(&h), "tipless {tipless}: no menu opens");
+    }
+}
