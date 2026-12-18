@@ -67,6 +67,9 @@ const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
+pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
+const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -179,6 +182,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -715,6 +719,81 @@ fn hover_panel_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if let Some(Some(color)) = choice {
         draft.set(HOVER_PANEL, &color);
     }
+}
+
+/// Grid Colors entries in the reference order (#25986); `None` marks the two separators.
+fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
+    use prefs::CheckerColors as C;
+    [
+        Some((C::Custom, tl!("Custom…"))),
+        None,
+        Some((C::Light, tl!("Light"))),
+        Some((C::Medium, tl!("Medium"))),
+        Some((C::Dark, tl!("Dark"))),
+        None,
+        Some((C::Red, tl!("Red"))),
+        Some((C::Orange, tl!("Orange"))),
+        Some((C::Green, tl!("Green"))),
+        Some((C::Blue, tl!("Blue"))),
+        Some((C::Purple, tl!("Purple"))),
+    ]
+    .into_iter()
+    .map(|entry| entry.map_or_else(Entry::separator, |(value, label)| Entry::new(value, label)))
+    .collect()
+}
+
+/// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
+/// separator, and the five colour presets, each with a small checker icon in its two colours.
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
+    let defaults = prefs::TransparencyAndGamut::default();
+    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
+    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+    let entries = grid_color_entries();
+    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+        .id_salt(GRID_COLORS)
+        .picture(move |choice, cx, rect| {
+            let pair = if *choice == prefs::CheckerColors::Custom {
+                custom
+            } else {
+                prefs::TransparencyAndGamut { grid_colors: *choice, ..Default::default() }.colors()
+            };
+            paint_checker_icon(cx, rect, pair);
+        })
+        .show(ui)
+        .events
+        .committed()
+        .copied();
+    if let Some(picked) = picked
+        && picked != current
+    {
+        draft.set(GRID_COLORS, &picked);
+    }
+}
+
+/// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
+fn paint_checker_icon(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: egui::Rect, [light, dark]: [[u8; 3]; 2]) {
+    let inner = cx.plot_frame(rect);
+    if !inner.is_finite() || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    const CELLS: usize = 4;
+    let light = egui::Color32::from_rgb(light[0], light[1], light[2]);
+    let dark = egui::Color32::from_rgb(dark[0], dark[1], dark[2]);
+    let (w, h) = (inner.width() / CELLS as f32, inner.height() / CELLS as f32);
+    let mut shapes = Vec::with_capacity(CELLS * CELLS);
+    for row in 0..CELLS {
+        for col in 0..CELLS {
+            let x0 = inner.left() + col as f32 * w;
+            let y0 = inner.top() + row as f32 * h;
+            let x1 = if col + 1 == CELLS { inner.right() } else { x0 + w };
+            let y1 = if row + 1 == CELLS { inner.bottom() } else { y0 + h };
+            let color = if (row + col).is_multiple_of(2) { light } else { dark };
+            shapes.push(egui::Shape::rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, color));
+        }
+    }
+    cx.data_shapes(shapes);
 }
 
 /// One width end as the reference words it in the alert: "0.5000 Pixels".

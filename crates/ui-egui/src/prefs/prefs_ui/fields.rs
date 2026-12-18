@@ -390,6 +390,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
+    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
@@ -779,3 +781,7 @@ mod tools_page_layout_tests;
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "transparency_grid_colors_menu_tests.rs"]
+mod transparency_grid_colors_menu_tests;
