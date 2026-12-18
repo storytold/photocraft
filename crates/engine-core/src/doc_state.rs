@@ -222,12 +222,15 @@ impl DocState {
         self.history.trim_with(&self.inputs.doc, &snaps)
     }
 
-    /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
-    /// History panel snapshots and open type edit's steps hold; embedded smart object contents
-    /// count too.
+    /// Pixel bytes of the document, the tiles only its history holds (including the states
+    /// evicted but retained for a rollback) and the tiles only its History panel snapshots
+    /// and open type edit's steps hold; embedded smart object contents count too.
     pub fn memory_bytes(&self) -> usize {
         let snaps: Vec<&Document> = self.snapshots.iter().map(|s| &*s.doc).chain(self.type_steps.documents()).collect();
-        self.history.pixel_bytes(&self.inputs.doc).saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
+        self.history
+            .pixel_bytes(&self.inputs.doc)
+            .saturating_add(self.history.extra_bytes(&self.inputs.doc, &snaps))
+            .saturating_add(self.history.retained_bytes(&self.inputs.doc, &snaps))
     }
 
     pub fn new(doc: Document, path: Option<String>) -> Self {

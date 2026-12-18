@@ -807,6 +807,97 @@ fn a_lowered_limit_trims_a_pending_clear_history() {
     assert_eq!((cur.name.as_str(), h.entries()), ("e", vec!["b".to_string(), "c".to_string(), "d".to_string(), "e".to_string()]));
 }
 
+/// Evicting a state (a lowered-limit trim, or `record` itself) merges its visibility
+/// changes into its successor, as `remove` does, so stepping back over the evicted step
+/// still applies them; a rollback restores the successor's prior visibility exactly.
+#[test]
+fn eviction_merges_visibility_into_the_successor() {
+    let vis = |h: &History| {
+        let mut v: Vec<u64> = h.current_visibility().iter().map(|l| l.0).collect();
+        v.sort_unstable();
+        v
+    };
+    let steps = |max: usize| {
+        let mut h = History::new(max);
+        let mut cur = Arc::new(base());
+        for (i, label) in ["A", "B", "C"].into_iter().enumerate() {
+            edit(&mut h, &mut cur, label, |d| d.name = label.to_lowercase());
+            h.add_current_visibility(&[LayerId(i as u64 + 1)]);
+        }
+        (h, cur)
+    };
+    // Trim: Open pinned, A (visibility [1]) evicted into B ([2]).
+    let (mut h, cur) = steps(50);
+    assert!(h.set_brush_source(0));
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 1);
+    assert_eq!(h.entries(), ["Open", "B", "C"]);
+    let cur = h.undo(cur).unwrap().0;
+    assert_eq!(vis(&h), [1, 2], "B spans A's visibility change");
+    h.undo(cur).unwrap();
+    assert_eq!(vis(&h), Vec::<u64>::new(), "Open's own visibility is unchanged");
+    // Rollback of the trim's record restores B's prior visibility, not the merged one.
+    let (mut h, cur) = steps(50);
+    assert!(h.set_brush_source(0));
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 1);
+    let cur = h.rollback().unwrap().0;
+    assert_eq!(h.entries(), ["Open", "A", "B"]);
+    assert_eq!(vis(&h), [2], "B's visibility is its own again after rollback");
+    h.undo(cur).unwrap();
+    assert_eq!(vis(&h), [1], "and A carries its own");
+    // Record eviction: the limit is already 2 when C is recorded, evicting A into B.
+    let (mut h, cur) = steps(1);
+    assert_eq!(h.entries(), ["B", "C"], "Open fell off unpinned, then A");
+    h.undo(cur).unwrap();
+    assert_eq!(vis(&h), [1, 2], "record's eviction merges too");
+    h.rollback();
+    assert_eq!(h.entries(), ["B"], "rollback after undo is not offered");
+}
+
+/// A trim that removes states ends legacy Undo state, as every other list change does;
+/// a no-op trim leaves it held.
+#[test]
+fn a_trim_that_drops_states_ends_legacy_undo() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    cur = h.hold_current(cur).unwrap().0;
+    assert_eq!(h.held_label(), Some("d"));
+    assert_eq!(h.trim(&cur), 0, "nothing over the limit");
+    assert_eq!(h.held_label(), Some("d"), "a no-op trim keeps the held state");
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 1, "the oldest past state goes");
+    assert_eq!(h.held_label(), None, "the held state ends with the list change");
+    assert!(h.restore_held(cur).is_none());
+    assert_eq!(h.past_len(), 2, "restoring cannot push the list back over the limit");
+}
+
+/// States evicted but retained for a rollback still hold their tiles: `retained_bytes`
+/// counts what only they hold, beside the current document, the kept states and extras.
+#[test]
+fn retained_evicted_states_count_toward_memory() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    let tile = 256 * 256 * 4;
+    for i in 0..4 {
+        edit(&mut h, &mut cur, &format!("paint {i}"), |d| {
+            let id = d.layers[0].id;
+            d.layer_mut(id).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[i as f32 / 8.0, 0.0, 0.0, 1.0]);
+        });
+    }
+    assert_eq!(h.retained_bytes(&cur, &[]), 0, "nothing evicted yet");
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 2);
+    assert_eq!(h.retained_bytes(&cur, &[]), 2 * tile, "the two evicted tiles are still held");
+    assert_eq!(h.pixel_bytes(&cur), 3 * tile, "the byte-budget measure still excludes them");
+    // Rolling back puts them back in the list, so nothing is retained outside it.
+    let cur = h.rollback().unwrap().0;
+    assert_eq!(h.retained_bytes(&cur, &[]), 0);
+}
+
 #[test]
 fn byte_budget_drops_oldest_states_but_keeps_one() {
     let mut h = History::new(50);
