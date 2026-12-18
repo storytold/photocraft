@@ -835,3 +835,104 @@ fn reset_transform_with_fractional_preview_does_not_shrink_on_copy_or_replace() 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An imported layer carrying both `SoLd` and `SoLE` retains the non-principal block in
+/// `Layer::psd_blocks`. Reset Transforms must rebase `Sz  ` on `sm.psd_raw` and every `SoLd`/`SoLE`
+/// entry in `psd_blocks` (leaving `PlLd` untouched) so PSD export on the reuse path does not emit
+/// a stale `Sz  ` beside the rebased principal record.
+#[test]
+fn reset_transform_rebases_both_sold_and_sole_blocks_and_exports_consistently() {
+    let png_doc = photocraft_doc::Document::with_background(
+        "art.png",
+        Size::new(20, 10),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(1.0, 0.0, 0.0, 1.0),
+    );
+    let png_bytes = photocraft_io::export(&png_doc, "png", &Default::default()).unwrap().bytes;
+    let lnk2 = photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile {
+        uuid: "dual-placed-uuid".into(),
+        file_name: "art.png".into(),
+        bytes: png_bytes,
+    });
+
+    // `Sz  ` is 10 × 5 at 2× scale → `Trnf` spans [10..30, 20..30] (20 × 10 doc px).
+    // Once reset rebases `Sz  ` to the 20 × 10 source pixels, `Trnf` maps at 1× scale
+    // matching `Affine::translate(10.0, 20.0)` so PSD export takes the reuse path.
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "dual-placed-uuid",
+        placed: "dual-placed-id",
+        transform: Affine { m: [2.0, 0.0, 0.0, 2.0, 10.0, 20.0] },
+        perspective: None,
+        size: (10.0, 5.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let build_with_page = |page: i32| -> Arc<Vec<u8>> {
+        let mut warnings = Vec::new();
+        let base = photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings);
+        let mut parsed = photocraft_io::smart_map::parse_sold(&base).expect("valid SoLd");
+        for (k, v) in &mut parsed.descriptor.items {
+            if k.is("PgNm") {
+                *v = craft_psd::descriptor::Value::Integer(page);
+            } else if k.is("totalPages") {
+                *v = craft_psd::descriptor::Value::Integer(5);
+            }
+        }
+        Arc::new(photocraft_io::smart_map::sold_bytes(Some(&parsed.descriptor), &spec, &mut warnings))
+    };
+    let sold = build_with_page(2);
+    let sole = build_with_page(3);
+    let plld = Arc::new(photocraft_io::smart_map::plld_bytes(&spec, &mut Vec::new()));
+
+    let mut s = session(8);
+    let mut sm = SmartObject::new(SmartSource::Linked { path: "dual-placed-uuid".into() }, Affine::translate(10.0, 20.0), None);
+    // Warp edited without moving the object: Reset Transforms clears the warp while keeping
+    // `Affine::translate(10.0, 20.0)`, so `placed_unchanged` holds on PSD export.
+    sm.warp = Some(Warp::preset(WarpStyle::Arc, 50.0, [0.0, 0.0, 20.0, 10.0]));
+    sm.psd_raw = Some(sold.clone());
+    let mut layer = Layer::new("DualPlaced", LayerContent::Smart(sm));
+    layer.psd_blocks = vec![(*b"PlLd", plld.clone()), (*b"SoLd", sold.clone()), (*b"SoLE", sole.clone())];
+    let id = layer.id;
+    s.edit("dual placed smart object", |doc, active| {
+        doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(lnk2)));
+        doc.layers.push(layer);
+        *active = Some(id);
+        Ok(())
+    })
+    .unwrap();
+
+    placing::reset_transform(&mut s, &json!({ "layer": id.0 })).expect("reset transform");
+    let doc = s.active().unwrap().doc.clone();
+    let layer_after = doc.layer(id).expect("smart layer");
+    let reset_sm = smart_of(&doc, id);
+    assert!(reset_sm.warp.is_none(), "reset clears warp");
+    assert_eq!(reset_sm.transform, Affine::translate(10.0, 20.0), "reset keeps translated 1:1 placement");
+
+    let raw_arc = reset_sm.psd_raw.as_ref().expect("psd_raw retained");
+    let raw_sold = photocraft_io::smart_map::parse_sold(raw_arc).expect("valid rebased psd_raw");
+    assert_eq!(photocraft_io::smart_map::stored_size(&raw_sold.descriptor), Some((20.0, 10.0)));
+    assert_eq!(raw_sold.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(2)));
+
+    let sold_block = layer_after.psd_blocks.iter().find(|(k, _)| k == b"SoLd").map(|(_, d)| d).expect("SoLd in psd_blocks");
+    let sole_block = layer_after.psd_blocks.iter().find(|(k, _)| k == b"SoLE").map(|(_, d)| d).expect("SoLE in psd_blocks");
+    let plld_block = layer_after.psd_blocks.iter().find(|(k, _)| k == b"PlLd").map(|(_, d)| d).expect("PlLd in psd_blocks");
+    assert!(Arc::ptr_eq(raw_arc, sold_block), "psd_raw and principal SoLd block keep sharing their Arc");
+    assert!(Arc::ptr_eq(&plld, plld_block), "PlLd block is untouched");
+
+    let parsed_sole = photocraft_io::smart_map::parse_sold(sole_block).expect("valid rebased SoLE");
+    assert_eq!(photocraft_io::smart_map::stored_size(&parsed_sole.descriptor), Some((20.0, 10.0)), "SoLE in psd_blocks must be rebased");
+    assert_eq!(parsed_sole.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(3)), "SoLE keeps its own metadata");
+
+    // PSD export on the reuse path retains both `SoLd` and `SoLE`; both must carry the rebased `Sz  `.
+    let exported = photocraft_io::export(&doc, "psd", &Default::default()).expect("export PSD");
+    let psd = craft_psd::PsdFile::from_bytes(&exported.bytes).expect("parse exported PSD");
+    let rec = psd.layers().iter().find(|r| r.name() == "DualPlaced").expect("exported DualPlaced layer");
+    let out_sold = photocraft_io::smart_map::parse_sold(&rec.block(b"SoLd").expect("exported SoLd").data).expect("valid exported SoLd");
+    let out_sole = photocraft_io::smart_map::parse_sold(&rec.block(b"SoLE").expect("exported SoLE on reuse path").data).expect("valid exported SoLE");
+    assert_eq!(photocraft_io::smart_map::stored_size(&out_sold.descriptor), Some((20.0, 10.0)), "exported SoLd must carry rebased Sz");
+    assert_eq!(photocraft_io::smart_map::stored_size(&out_sole.descriptor), Some((20.0, 10.0)), "exported SoLE must carry rebased Sz");
+    assert_eq!(out_sold.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(2)));
+    assert_eq!(out_sole.descriptor.get("PgNm"), Some(&craft_psd::descriptor::Value::Integer(3)));
+}

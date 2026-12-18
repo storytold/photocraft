@@ -165,12 +165,31 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
         // Distort placement behind as a nearly affine one: store the exact map. Resetting also
         // establishes source-pixel coordinates (`preview_frame_box` or `source_box`), so rebase
-        // `Sz  ` on any retained PSD placed block without discarding source-selection metadata
-        // (`PgNm`, `Crop`, etc.).
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            set_placement(sm, new);
-            if let Some(rebased) = sm.psd_raw.as_deref().and_then(|raw| photocraft_io::smart_map::rebase_sold_size(raw, (x1 - x0, y1 - y0))) {
-                sm.psd_raw = Some(Arc::new(rebased));
+        // `Sz  ` on every retained PSD placed block (`psd_raw` and `SoLd`/`SoLE` in `psd_blocks`)
+        // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
+        let size = (x1 - x0, y1 - y0);
+        if let Some(layer) = doc.layer_mut(id) {
+            let mut rebased_raw = None;
+            if let LayerContent::Smart(sm) = &mut layer.content {
+                set_placement(sm, new);
+                if let Some(old_raw) = sm.psd_raw.clone()
+                    && let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(&old_raw, size)
+                {
+                    let new_raw = Arc::new(rebased);
+                    sm.psd_raw = Some(new_raw.clone());
+                    rebased_raw = Some((old_raw, new_raw));
+                }
+            }
+            for (key, data) in &mut layer.psd_blocks {
+                if matches!(&*key, b"SoLd" | b"SoLE") {
+                    if let Some((old_raw, new_raw)) = &rebased_raw
+                        && Arc::ptr_eq(data, old_raw)
+                    {
+                        *data = new_raw.clone();
+                    } else if let Some(rebased) = photocraft_io::smart_map::rebase_sold_size(data, size) {
+                        *data = Arc::new(rebased);
+                    }
+                }
             }
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
