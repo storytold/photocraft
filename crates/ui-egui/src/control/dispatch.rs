@@ -468,8 +468,8 @@ impl UiSet {
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
         // without its smart object refuses the whole request (#13157).
         if panels.filter_mask_target == Some(true)
-            && let Some(filter) = &tools.layer_filter
-            && !crate::layer_filter_ui::keeps_active(app, filter)
+            && let Some((filter, off)) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter, *off)
         {
             return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
         }
@@ -495,8 +495,8 @@ impl UiSet {
         self.tools.select_frame_target(app)?;
         // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
         // and refuses the request before any other field changes (#10877).
-        if let Some(filter) = self.tools.layer_filter.take() {
-            crate::layer_filter_ui::apply(app, filter)?;
+        if let Some((filter, off)) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::set(app, filter, off)?;
         }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
@@ -543,7 +543,8 @@ struct ToolSet {
     rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
-    layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
+    /// The filter and whether its switch is off (#18186).
+    layer_filter: Option<(craft::layers::ui::filter::LayerFilter, bool)>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
@@ -581,7 +582,9 @@ impl ToolSet {
             // The active document's filter (#10877): without a document there is none to set.
             layer_filter: match p.get("layerFilter") {
                 Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
-                Some(v) => Some(crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?),
+                Some(v) => {
+                    Some((crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?, crate::layer_filter_ui::switch_patched(app.ui.layer_filter_off, v)?))
+                }
                 None => None,
             },
             pen_mode: pen_mode_param(p)?,

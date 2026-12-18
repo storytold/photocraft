@@ -81,9 +81,11 @@ fn changing_working_gray_keeps_the_existing_preset() {
     let mut s = rgb_source(8, [0.5; 3], Builtin::Srgb);
     let default = define(&mut s, COMMANDS[0]);
     let captured = (*s.tools.brush).clone();
+    // The tool's brush keeps its own Smoothing, so the stored preset is read apart from it.
+    let stored = s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush.clone();
     s.execute("edit.colorSettings", json!({"workingGray": Builtin::GrayGamma22.id()})).unwrap();
     assert_eq!(*s.tools.brush, captured);
-    assert_eq!(s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush, captured);
+    assert_eq!(s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush, stored);
     let gamma_22 = define(&mut s, COMMANDS[0]);
     assert!((default - gamma_22).abs() > 15.0, "the next definition follows the new working Gray");
 }

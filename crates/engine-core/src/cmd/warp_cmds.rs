@@ -9,7 +9,7 @@
 //! what the Free Transform warp UI uses) or the active smart object's stored warp (a history step).
 
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_with, warp_mesh_surface_outline, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, Rect};
 use photocraft_geom::warp::{BezierMesh, Warp, WarpStyle};
 use photocraft_raster::{Interrupt, Surface};
@@ -26,16 +26,16 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group, the
-/// targets the menu greys (#18500). Artboards keep their state, as in the menu rule. Not measured, so as before: a
-/// smart object, type or shape layer among several selected layers, and a linked partner that is hidden or locked.
+/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group or an
+/// artboard, the targets the menu greys (#18500, #25371). Not measured, so as before: a smart object, type or shape
+/// layer among several selected layers, and a linked partner that is hidden or locked.
 fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
     has_layer(s)?;
     let st = s.active().ok_or("no document")?;
     let doc = &st.doc;
-    // A group is refused whatever is selected with it.
-    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+    // A group (an artboard is one) is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(Layer::is_group) {
         return Err("Warp doesn't work on a group".into());
     }
     let targets = crate::transform_cmds::selection_targets(st);
@@ -265,6 +265,23 @@ fn warp_layer(
     frames: Option<&Frames>,
     ctl: &Interrupt,
 ) -> Result<()> {
+    cancelled(ctl)?;
+    let result = warp_layer_inner(doc_sel, group, l, w, rect, (interp, outline), frames, ctl);
+    cancelled(ctl)?;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn warp_layer_inner(
+    doc_sel: Option<&Surface>,
+    group: Locks,
+    l: &mut Layer,
+    w: &Warp,
+    rect: Rect,
+    (interp, outline): (Interp, Outline),
+    frames: Option<&Frames>,
+    ctl: &Interrupt,
+) -> Result<()> {
     let locks = l.locks.union(group);
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
@@ -309,10 +326,10 @@ fn warp_layer(
             sm.warp = src_warp.filter(|w| !w.is_identity());
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {
-                *c = warp_mesh_surface_with(c, rect, &map, Fold::IN_PLACE, interp, ctl).ok_or(EngineError::Cancelled)?;
+                *c = warp_mesh_surface_checked(c, rect, &map, Fold::IN_PLACE, interp, Outline::Antialiased, ctl)?.ok_or(EngineError::Cancelled)?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_mesh_gray_with(&m.surface, &map, Fold::IN_PLACE, interp);
+                m.surface = warp_mesh_gray_checked(&m.surface, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled)?;
             }
         }
         _ => {
@@ -325,25 +342,25 @@ fn warp_layer(
                 *surf = match doc_sel {
                     Some(sel) => {
                         let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
-                        let moved = warp_mesh_surface_outline(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl).ok_or(EngineError::Cancelled)?;
+                        let moved = warp_mesh_surface_checked(&lifted, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
-                        crate::transform_cmds::composite_over(&mut rest, &moved);
+                        crate::transform_cmds::composite_over_checked(&mut rest, &moved, ctl)?;
                         rest.prune();
                         rest
                     }
                     None => {
                         // Content outside the warp box stays where it is.
-                        let warped = warp_mesh_surface_outline(surf, rect, &map, Fold::IN_PLACE, interp, outline, ctl).ok_or(EngineError::Cancelled)?;
+                        let warped = warp_mesh_surface_checked(surf, rect, &map, Fold::IN_PLACE, interp, outline, ctl)?.ok_or(EngineError::Cancelled)?;
                         cancelled(ctl)?;
                         // Tiles are shared, so a surface that has alpha already costs nothing to copy.
-                        let mut rest = if fmt.alpha { surf.clone() } else { surf.convert(photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true)) };
+                        let mut rest = if fmt.alpha { surf.clone() } else { surf.try_convert(photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true))? };
                         crate::pixels::try_clear_surface(&mut rest, rect, None)?;
                         if rest.content_bounds().is_empty() {
                             // The box held all of the layer: the warp is the whole result.
                             warped
                         } else {
                             cancelled(ctl)?;
-                            crate::transform_cmds::composite_over(&mut rest, &warped);
+                            crate::transform_cmds::composite_over_checked(&mut rest, &warped, ctl)?;
                             rest.prune();
                             rest
                         }
@@ -356,12 +373,12 @@ fn warp_layer(
         && m.linked
     {
         // The mask follows the pixels, the part on top of a fold included.
-        let whole = |m: &Surface| Ok(warp_mesh_gray_with(m, &map, Fold::IN_PLACE, interp));
+        let whole = |m: &Surface| warp_mesh_gray_checked(m, &map, Fold::IN_PLACE, interp, ctl)?.ok_or(EngineError::Cancelled);
         m.surface = match mask_sel {
             Some(sel) => crate::transform_cmds::move_gray_selected(
                 &m.surface,
                 sel,
-                &|lifted, src| warp_mesh_surface_with(lifted, src, &map, Fold::IN_PLACE, interp, ctl).ok_or(EngineError::Cancelled),
+                &|lifted, src| warp_mesh_surface_checked(lifted, src, &map, Fold::IN_PLACE, interp, Outline::Antialiased, ctl)?.ok_or(EngineError::Cancelled),
                 &whole,
             )?,
             None => whole(&m.surface)?,
@@ -575,7 +592,8 @@ fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, look: (Interp
         crate::transform_cmds::refresh_text(&snapshot, l);
     }
     if let Some(sel) = doc.selection.as_ref().filter(|_| carries) {
-        doc.selection = Some(warp_mesh_gray_with(sel, &|x, y| w.map(x, y), Fold::IN_PLACE, Interp::Bilinear)).filter(|s| !s.content_bounds().is_empty());
+        doc.selection = Some(warp_mesh_gray_checked(sel, &|x, y| w.map(x, y), Fold::IN_PLACE, Interp::Bilinear, ctl)?.ok_or(EngineError::Cancelled)?)
+            .filter(|s| !s.content_bounds().is_empty());
     }
     Ok(())
 }
@@ -951,6 +969,10 @@ mod warp_pref_hard_edge_tests;
 #[cfg(test)]
 #[path = "warp_custom_grid_tests.rs"]
 mod warp_custom_grid_tests;
+
+#[cfg(test)]
+#[path = "warp_artboard_refused_tests.rs"]
+mod warp_artboard_refused_tests;
 
 #[cfg(test)]
 #[path = "warp_several_targets_refused_tests.rs"]

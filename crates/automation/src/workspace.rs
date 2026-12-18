@@ -774,8 +774,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
-    // Rasterize, Reset Transform, New Smart Object via Copy and the warps take no path and write no
-    // file; their re-renders of a linked source pass the session's gate (#18044).
+    // Rasterize, Reset Transform, Interpolation, New Smart Object via Copy and the warps take no path and
+    // write no file; their re-renders of a linked source pass the session's gate (#18044).
     // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
@@ -787,6 +787,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.updateSvg"
             | "layer.smartObjects.rasterize"
             | "layer.smartObjects.resetTransform"
+            | "layer.smartObjects.setInterpolation"
             | "layer.smartObjects.newSmartObjectViaCopy"
             | "layer.smartObjects.warp"
             | "layer.smartObjects.puppetWarp"
@@ -937,7 +938,6 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
         | "shape.presets.importCsh"
-        | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
@@ -950,15 +950,16 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
-        // GRD treats a null path as a request for data, just like an omitted path.
-        "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
+        // ABR and GRD treat a null path as a request for data, just like an omitted path.
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
         }
         // Toolbar presets: a .tbr read or written by path.
         "edit.toolbar" => params.get("path").is_some() || ["loadPreset", "savePreset"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some()),
-        "plugin.reload" => true,
+        // Installing and removing write or delete files in the user plug-in folder, with `data` too.
+        "plugin.install" | "plugin.remove" | "plugin.reload" => true,
         _ => false,
     }
 }

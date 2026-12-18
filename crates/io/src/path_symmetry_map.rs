@@ -174,12 +174,15 @@ fn entry(named: &NamedPath, base: Option<&Descriptor>) -> Descriptor {
 }
 
 /// The `pths` block for the saved paths the file gets (`paths`, in resource order), over the
-/// opened file's block (`blocks`). `None` leaves the blocks as they are (an opened block is written
-/// back verbatim): the document has no saved paths, or no path is a symmetry path and the opened
-/// file had no block this reader understands. A file without symmetry is written as before.
-pub(crate) fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath]) -> Option<Vec<u8>> {
+/// opened file's block (`blocks`). `None` leaves the blocks as they are. Plain paths need their
+/// Unicode names too, but never replace a block we could not read just to add names.
+fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath], add_plain: bool) -> Option<Vec<u8>> {
+    if paths.is_empty() {
+        return None;
+    }
     let base = kept(blocks);
-    if paths.is_empty() || (base.is_none() && paths.iter().all(|p| p.symmetry.is_none())) {
+    let add_names = add_plain && !blocks.iter().any(|(_, key, _)| *key == PTHS);
+    if !add_names && base.is_none() && paths.iter().all(|p| p.symmetry.is_none()) {
         return None;
     }
     let mut d = base.clone().unwrap_or_else(|| fresh("pathsDataClass"));
@@ -204,9 +207,9 @@ pub(crate) fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath]) -> Option<V
 /// The global blocks to write, `blocks` (the ones kept from the opened file and the generated
 /// ones) with the `pths` block written afresh for `doc`'s saved paths: in the opened block's
 /// place, else at the end; unchanged when [`export`] gives none.
-pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>) -> Vec<PsdGlobalBlock> {
+pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>, add_plain: bool) -> Vec<PsdGlobalBlock> {
     let saved_paths = doc.paths.len().min(crate::vector_map::SAVED_PATHS.count());
-    let Some(data) = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default()) else { return blocks };
+    let Some(data) = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default(), add_plain) else { return blocks };
     let mut fresh = Some(data);
     let mut out = Vec::with_capacity(blocks.len() + 1);
     for (sig, key, data) in blocks {
@@ -221,3 +224,7 @@ pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>) -> Vec<Psd
     }
     out
 }
+
+#[cfg(test)]
+#[path = "psd_paths_block_plain_paths_tests.rs"]
+mod psd_paths_block_plain_paths_tests;

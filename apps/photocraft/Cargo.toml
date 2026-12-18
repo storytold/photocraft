@@ -33,7 +33,7 @@ craft-tablet = { workspace = true }
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch);
 # `craft::platform::trash` for RAW Develop's Done (raws marked for deletion); `ui-app` for
 # `craft::ui::shell::embed::listed_monitors`, the window system that lists the connected monitors (#13599).
-craft = { workspace = true, features = ["ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash"] }
+craft = { workspace = true, features = ["ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash", "platform-clipboard-system"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
 egui = { workspace = true }
@@ -63,7 +63,7 @@ ron = "0.12"
 # Reads packed V5 clipboard images that arboard's BMP decoder rejects (#23493).
 # This is the same clipboard library and version arboard already uses.
 clipboard-win = "=5.4.3"
-craft = { workspace = true, features = ["metafile", "platform-clipboard-system"] }
+craft = { workspace = true, features = ["metafile"] }
 tiny-skia = "0.12"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
