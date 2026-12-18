@@ -24,6 +24,12 @@ impl Plan {
     pub(crate) fn tile(&self, surface: &Surface, out: Rect, extent: Option<Rect>, ctl: &Interrupt) -> Option<Vec<u8>> {
         let r = self.kernel.len() / 2;
         let win = out.inflate(r as i32);
+        // Match the float path's halo (`r + 1`) when deciding whether a disjoint extent
+        // still clamps into the read window (e.g., `apply_tiled` with `radius == 0`).
+        let float_win = out.inflate(r as i32 + 1);
+        if extent.is_some_and(|e| win.intersect(&e).is_empty() && !float_win.intersect(&e).is_empty()) {
+            return None;
+        }
         // Read the same clamped window as Image::read_clamped. A disjoint
         // extent uses the raw window, including its surface default pixel.
         let inner = extent.map_or(win, |e| win.intersect(&e));
