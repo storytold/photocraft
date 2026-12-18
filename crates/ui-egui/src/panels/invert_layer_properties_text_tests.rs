@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{app_harness, layer};
+use super::{app_harness, label_rect, layer};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 /// #25677: a new Invert adjustment keeps its Properties page even when its path has a vector mask.
@@ -20,7 +20,7 @@ fn invert_properties_header_uses_the_locale_translation_and_keeps_the_english_fa
     for (catalog, expected) in [("\tInvert\tInversion\n", "Inversion"), ("", "Invert")] {
         let lang = crate::i18n::fixture_lang("fr", catalog);
         let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 96, "height": 64})).unwrap();
+        session.execute("file.new", json!({"width": 96, "height": 64, "mode": "rgb", "depth": 8})).unwrap();
         session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
         let id = session.active().unwrap().active_layer.unwrap();
         let mut app = crate::PhotocraftApp::new(session, Default::default());
