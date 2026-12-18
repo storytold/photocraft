@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{app_harness, layer};
+use super::{app_harness, label_rect, layer};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 /// #25677: a new Invert adjustment keeps its Properties page even when its path has a vector mask.
@@ -13,6 +13,16 @@ fn a_new_invert_adjustment_shows_its_properties_before_an_explicit_mask_target()
     h.state_mut().ui.vector_mask_target = true;
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "new Invert shows its Adjustment page");
+}
+
+#[test]
+fn invert_properties_header_uses_the_locale_translation_and_keeps_the_english_fallback() {
+    for (catalog, expected) in [("\tInvert\tInversion\n", "Inversion"), ("", "Invert")] {
+        crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || {
+            let h = app_harness("invert", "rgb", 8);
+            assert!(label_rect(&h, expected).is_some(), "the Invert Properties header uses {expected:?}");
+        });
+    }
 }
 
 #[test]
