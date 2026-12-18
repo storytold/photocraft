@@ -125,7 +125,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
+        Some(l) if shown != Body::Document && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
             inspector.header(kind_label(l)).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!("Adjustment"))
         }
         Some(l) if shown != Body::Document => {
