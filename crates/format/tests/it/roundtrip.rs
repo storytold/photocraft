@@ -644,7 +644,9 @@ fn text_pixel_origin_survives_native_save_and_legacy_absence() {
     let mut pixels = photocraft_raster::Surface::new(doc.pixel_format());
     pixels.write_pixel(0, 0, &[0.4, 0.1, 0.6, 1.0]);
     for origin in [Some(true), Some(false), None] {
-        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, ..Default::default() };
+        // With a paragraph run: a layer without any is marked on load (see below).
+        let paragraphs = vec![photocraft_doc::text::ParagraphRun { len: 1, style: ParagraphStyle::default() }];
+        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, paragraphs, ..Default::default() };
         doc.layers.push(Layer::new("Type", LayerContent::Text(t)));
     }
 
@@ -1669,4 +1671,22 @@ fn a_paragraph_without_a_stored_composer_is_marked_on_load() {
     // without a stored composer instead of taking the default.
     let resaved = save_to_bytes(&load_from_bytes(&older).unwrap(), &SaveOptions::default()).unwrap();
     assert_eq!(marks(&load_from_bytes(&resaved).unwrap()), [true], "a resave stored the default composer");
+}
+
+/// Text saved with no paragraph runs (an earlier build) is laid out with the default paragraph
+/// style, so the loaded layer marks the implied paragraph for opening to resolve.
+#[test]
+fn text_without_paragraph_runs_is_marked_on_load() {
+    let mut doc = Document::new("composer", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::new("Type", LayerContent::Text(TextLayer { text: "Hello".into(), ..Default::default() })));
+    let empty = Layer::new("Empty", LayerContent::Text(TextLayer::default()));
+    doc.layers.push(empty);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let loaded = load_from_bytes(&bytes).unwrap();
+    let marks = |i: usize| match &loaded.layers[i].content {
+        LayerContent::Text(t) => t.composer_unstored.clone(),
+        _ => panic!("text layer must roundtrip"),
+    };
+    assert_eq!(marks(0), [true]);
+    assert!(marks(1).is_empty(), "a layer without text has no paragraph to mark");
 }

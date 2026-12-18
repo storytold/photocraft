@@ -509,7 +509,8 @@ pub struct TextLayer {
     /// Per paragraph run: the style was loaded from a native file that stores no
     /// `every_line_composer` for it (saved before the setting existed), so its value is the
     /// default, not what the file's kept PSD data holds. Opening the document replaces it from
-    /// that data and clears this. Never saved.
+    /// that data and clears this. A layer with text and no paragraph runs is marked `[true]`
+    /// for the implied run. Never saved.
     pub composer_unstored: Vec<bool>,
     /// Point or paragraph (box) text.
     pub shape: text::TextShape,

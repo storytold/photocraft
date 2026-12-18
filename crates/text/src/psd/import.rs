@@ -292,11 +292,17 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
 /// `EveryLineComposer`, so a paragraph whose kept data has no such key (in its own properties or
 /// the sheets it inherits from), or a layer with no usable kept data, gets the single-line
 /// composer: its stored line breaks stay as drawn. A paragraph the kept data doesn't cover keeps
-/// the model's value.
+/// the model's value. A marked layer with text and no paragraph runs gets one run over its text,
+/// resolved the same way.
 pub fn resolve_unstored_composers(layer: &mut TextLayer) {
-    let unstored = std::mem::take(&mut layer.composer_unstored);
+    let mut unstored = std::mem::take(&mut layer.composer_unstored);
     if !unstored.contains(&true) {
         return;
+    }
+    if layer.paragraphs.is_empty() && !layer.text.is_empty() {
+        // No paragraph runs stored: the implied run covers the whole text.
+        layer.paragraphs.push(ParagraphRun { len: layer.text.len(), style: Default::default() });
+        unstored = vec![true];
     }
     let kept = layer.psd_raw.as_deref().and_then(|raw| tysh_layer(raw, 72.0));
     for (i, run) in layer.paragraphs.iter_mut().enumerate() {

@@ -545,7 +545,15 @@ impl Loader<'_> {
                 psd_raw: self.opt_blob(psd_raw)?,
                 runs: runs.clone(),
                 paragraphs: paragraphs.runs.clone(),
-                composer_unstored: if paragraphs.composer_unstored.contains(&true) { paragraphs.composer_unstored.clone() } else { Vec::new() },
+                composer_unstored: if paragraphs.composer_unstored.contains(&true) {
+                    paragraphs.composer_unstored.clone()
+                } else if paragraphs.runs.is_empty() && !text.is_empty() {
+                    // No paragraph runs stored: layout pads the text with the default style, which
+                    // an earlier build did not lay out as every-line. Marked so opening resolves it.
+                    vec![true]
+                } else {
+                    Vec::new()
+                },
                 shape: shape.clone(),
                 orientation: *orientation,
                 antialias: *antialias,
