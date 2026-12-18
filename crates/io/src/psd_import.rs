@@ -1252,6 +1252,91 @@ pub(crate) fn can_recover_layers(file: &PsdFile) -> bool {
     import_format(file).1 && !file.layers().is_empty()
 }
 
+/// The largest encoded merged image kept to be written back (#4089). A larger one is rendered
+/// again on save, as before, rather than held in memory for the whole session.
+const MAX_KEPT_MERGED_BYTES: u64 = 256 << 20;
+
+/// The bytes of the merged image read from the file between two checks for a cancel.
+const KEPT_MERGED_READ_CHUNK: usize = 4 << 20;
+
+/// The opened file's merged image, which a PSD save writes back while the document still shows
+/// what it showed when opened (#4089); the returned function records that state. Only a layered
+/// file with a real merged image (not the white placeholder) keeps one: in any other file the
+/// merged image is the document's own pixels, and writing those gives it back.
+///
+/// The kept copy is not in the import's memory estimate, which admits the file without it: it
+/// takes what the import's allowance has left (`psd_max_pixel_bytes` included), and when that is
+/// too little nothing is kept and a save renders the merged image as before.
+///
+/// Bytes left in the file are read in pieces of [`KEPT_MERGED_READ_CHUNK`], checking `ctl` between
+/// them, so a cancel during a slow read is seen; it fails with [`IoError::Cancelled`].
+pub(crate) fn merged_to_keep(
+    file: &PsdFile,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Option<impl FnOnce(&Document) -> photocraft_doc::PsdMergedImage + use<>>, crate::IoError> {
+    use crate::IoError;
+    let (_, layered, multichannel, _) = import_format(file);
+    let image = &file.image_data;
+    let known = !matches!(image.compression, craft_psd::compression::Compression::Unknown(_));
+    // An unassigned colour mode opens as RGB, which a save never writes the stored image for.
+    let known_mode = doc_mode(file.header.color_mode).is_some();
+    if !layered || multichannel || !known_mode || file.layers().is_empty() || file.has_real_merged_data() != Some(true) || !known {
+        return Ok(None);
+    }
+    let len = image.encoded_len();
+    // Bytes left in the source are read into a buffer that is kept as it is, and bytes in memory
+    // are copied once: either way the extra memory is the encoded length.
+    if len > MAX_KEPT_MERGED_BYTES || crate::psd_gate::consume_attempt_allowance(len).is_err() {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    match &image.stored {
+        // Read in pieces straight into the kept buffer, so a cancel is seen between them on slow
+        // storage and no second buffer is held. A failed read keeps nothing; the save then renders
+        // the merged image as before.
+        Some(stored) => {
+            let Ok(total) = usize::try_from(stored.len) else {
+                return Ok(None);
+            };
+            if data.try_reserve_exact(total).is_err() {
+                return Ok(None);
+            }
+            data.resize(total, 0);
+            let mut at = 0;
+            while at < total {
+                ctl.check().map_err(|_| IoError::Cancelled)?;
+                let end = total.min(at.saturating_add(KEPT_MERGED_READ_CHUNK));
+                let Some(part) = data.get_mut(at..end) else {
+                    return Ok(None);
+                };
+                if stored.source.get().read_at(stored.offset.saturating_add(at as u64), part).is_err() {
+                    return Ok(None);
+                }
+                at = end;
+            }
+        }
+        None => {
+            if data.try_reserve_exact(image.data.len()).is_err() {
+                return Ok(None);
+            }
+            data.extend_from_slice(&image.data);
+        }
+    }
+    let h = &file.header;
+    let (compression, version, channels, depth, mode, has_alpha) =
+        (image.compression.as_u16(), h.version.as_u16(), h.channels, h.depth, h.color_mode.as_u16(), file.merged_has_alpha());
+    Ok(Some(move |doc: &Document| photocraft_doc::PsdMergedImage {
+        compression,
+        data: Arc::new(data),
+        version,
+        channels,
+        depth,
+        mode,
+        has_alpha,
+        shows: Arc::new(photocraft_doc::CompositeState::of(doc)),
+    }))
+}
+
 /// Reads the document-level metadata; the second value is the allocation failure that stopped a
 /// pattern from being read, which fails the open.
 fn read_initial_metadata(
