@@ -120,8 +120,8 @@ pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
 }
 
 /// The frame a gradient stroke `st` of `layer` is laid out in (`effects::FxMaps::stroke_frame`),
-/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer.
-/// For the GPU compositor.
+/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer or
+/// has Align with Layer off (it then spans the layer's effects frame). For the GPU compositor.
 pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
     if !matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) || !effects::has_effects(layer) {
         return None;
@@ -166,7 +166,7 @@ pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::
             || effect_maps(&source, doc.bounds(), &cx),
         )
     });
-    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect();
     Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 

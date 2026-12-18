@@ -421,11 +421,21 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
 }
 
 /// The keymap the Keyboard Shortcuts dialog lists. It shows the Type menu's one convert toggle, not the two engine
-/// convert commands behind it (#18338): those stay in the runtime catalog and in [`draft_keymap`], which the `.kys`
-/// imports plan over, so a key saved or imported for either keeps working. The list shows one of them again while a
-/// real key is saved on it (in the preferences or a saved set), so that key can be seen and cleared.
+/// convert commands behind it (#18338). Those stay in the keymap, so the dialog's own `.kys` import still binds a set's
+/// keys for them (#25224): their menu paths move to `import_paths`, which only import matching reads, and
+/// [`listed_in_dialog`] leaves them out of the list. The list shows one of them again while a real key is saved on it
+/// (in the preferences or a saved set), so that key can be seen and cleared.
 pub(crate) fn dialog_keymap(app: &PhotocraftApp) -> Keymap {
     draft_keymap_listing(app, true)
+}
+
+/// The engine convert commands behind the Type menu's one convert toggle (#18338).
+const ENGINE_CONVERTS: [&str; 2] = ["type.convertToParagraphText", "type.convertToPointText"];
+
+/// Whether the dialog lists `def`: an engine convert command [`dialog_keymap`] took the menu path from is there for
+/// import matching only.
+pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
+    !(ENGINE_CONVERTS.contains(&def.command.id.as_str()) && def.paths.is_empty())
 }
 
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
@@ -441,7 +451,9 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
         let saved =
             |id: &str| keyed(keymap_defs::prefs_overrides(prefs), id) || prefs.shortcut_sets.values().any(|set| keyed(keymap_defs::set_overrides(set), id));
-        rows.retain(|row| !matches!(row.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") || saved(row.command.id.as_str()));
+        for row in rows.iter_mut().filter(|row| ENGINE_CONVERTS.contains(&row.command.id.as_str()) && !saved(row.command.id.as_str())) {
+            row.import_paths.append(&mut row.paths);
+        }
     }
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
     // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
@@ -604,6 +616,7 @@ fn options() -> Options {
         // The Shortcuts For dropdown offers PhotoCraft's four categories and nothing else, and opens
         // on the first of them. A category without rows yet stays in it, and the list says so (#14315).
         o.own_areas = true;
+        o.visible = Some(listed_in_dialog);
         o.keep_empty_areas = true;
         o.area_label = Some(tl!("Shortcuts For:").to_string());
         o.conflicts = ConflictMode::Ask;
@@ -1397,15 +1410,37 @@ pub(crate) struct MenusLists<'r> {
 /// panel as "Submenu › Item": the ids of submenus are the application menus'.
 pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Row> {
     use craft::ui::menu::PanelRow;
-    fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
+    /// The label of the command-less submenu row keyed `part` among `rows` (built in English), at any depth.
+    fn keyed_submenu_label(rows: &[PanelRow], part: &str) -> Option<String> {
+        rows.iter().find_map(|row| match row {
+            PanelRow::Keyed(key, inner) if &**key == part => match &**inner {
+                PanelRow::SubmenuEnabled(label, ..) => Some(label.as_str().to_string()),
+                _ => None,
+            },
+            PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => keyed_submenu_label(rows, part),
+            PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => keyed_submenu_label(std::slice::from_ref(&**inner), part),
+            _ => None,
+        })
+    }
+    fn walk(rows: &[PanelRow], english: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
         for row in rows {
             match row {
                 PanelRow::Submenu(label, rows) => {
                     let name = format!("{prefix}{} › ", label.as_str());
-                    walk(rows, panel, title, &name, ctx, out);
+                    walk(rows, english, panel, title, &name, ctx, out);
+                }
+                // A submenu row with no command is named by its key (the Character panel's greyed submenus). Its label
+                // is the English one, as the Menus tab translates a row's label to show it and searches both.
+                PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => {
+                    let PanelRow::SubmenuEnabled(label, ..) = &**inner else { continue };
+                    let label = keyed_submenu_label(english, part).unwrap_or_else(|| label.as_str().to_string());
+                    let id = MenuCustomization::panel_item_id(panel, part);
+                    if out.iter().all(|listed| listed.command.id != id) {
+                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{label}")));
+                    }
                 }
                 PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
-                    walk(std::slice::from_ref(&**inner), panel, title, prefix, ctx, out);
+                    walk(std::slice::from_ref(&**inner), english, panel, title, prefix, ctx, out);
                 }
                 row => {
                     let Some(command) = crate::panels::panel_docking::panel_row_command(row) else { continue };
@@ -1424,7 +1459,8 @@ pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<R
     let mut out = Vec::new();
     for entry in crate::panels::registry::PANELS {
         let title = (entry.label)();
-        walk(&(entry.rows)(app), entry.id, &title, "", ctx, &mut out);
+        let english = crate::i18n::with_language(crate::i18n::Lang::EN, || (entry.rows)(app));
+        walk(&(entry.rows)(app), &english, entry.id, &title, "", ctx, &mut out);
     }
     out
 }

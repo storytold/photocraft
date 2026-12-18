@@ -303,11 +303,12 @@ fn reduction(zoom: f32) -> i32 {
 }
 
 /// Lay out and rasterize `layer` like `TextEngine::render`, but holding the shared engine only
-/// for the layout: the UI thread locks it every frame, and the rasterizing is most of the time.
+/// for the layout: the UI thread locks it every frame, and the rasterizing is most of the time. The font hover
+/// preview renders with it too.
 /// With `reduce` above 1 the ink is drawn at `1 / reduce` of document resolution and each drawn
 /// pixel is enlarged to a `reduce`-pixel square: a provisional render for a zoomed-out view, which
 /// only display paths show. The release applies the box with `type.edit` at full resolution.
-fn render(layer: &TextLayer, dpi: f32, format: PixelFormat, reduce: i32) -> Option<Surface> {
+pub(crate) fn render(layer: &TextLayer, dpi: f32, format: PixelFormat, reduce: i32) -> Option<Surface> {
     let layout = {
         let mut engine = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner);
         engine.layout(layer, dpi)

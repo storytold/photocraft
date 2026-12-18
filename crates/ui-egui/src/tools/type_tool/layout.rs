@@ -3,22 +3,32 @@ use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
 
-/// Layout of a type layer (cached per document revision and shared font generation) and its text → document transform.
+/// Layout of a type layer (cached per document revision and shared font generation, every layer's: the hit test and an open edit's claimed regions
+/// visit all of them each frame, #5400) and its text → document transform.
 pub fn layout(app: &mut PhotocraftApp, id: LayerId) -> Option<(Arc<TextLayout>, Affine, String)> {
     let dragged = crate::type_transform::current_transform(app, id);
     // Borrows the document in place (no clone): the canvas hover hit-tests type every frame.
     let st = app.session.active()?;
     let t = text_layer(&st.doc, id)?;
     let transform = dragged.unwrap_or(t.transform);
-    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0);
-    if let Some((k, l)) = &app.type_layout
+    // A font registered later (served or installed) changes layouts without moving the revision.
+    let key = (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation());
+    if let Some((k, laid)) = &app.type_layout
         && *k == key
+        && let Some(l) = laid.get(&id.0)
     {
         return Some((l.clone(), transform, t.text.clone()));
     }
     let l = Arc::new(photocraft_text::shared().lock().ok()?.layout(t, st.doc.resolution_dpi));
-    app.type_layout = Some((key, l.clone()));
-    Some((l, transform, t.text.clone()))
+    let text = t.text.clone();
+    // Another document, revision or font set: its layouts are stale.
+    if app.type_layout.as_ref().is_none_or(|(k, _)| *k != key) {
+        app.type_layout = Some((key, Default::default()));
+    }
+    if let Some((_, laid)) = &mut app.type_layout {
+        laid.insert(id.0, l.clone());
+    }
+    Some((l, transform, text))
 }
 
 pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
@@ -36,8 +46,8 @@ pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<Layer
 }
 
 /// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
-/// installed font can change a layout the revision does not see): the hover asks every frame, and `layout` keeps a
-/// single entry, so with several type layers each would lay out the others again.
+/// installed font can change a layout the revision does not see): the hover asks every frame, and lays out no layer
+/// while the font scan still runs.
 #[derive(Debug, Default)]
 pub(super) struct HoverLayouts {
     key: Option<(u64, u64, u64)>,
@@ -578,10 +588,18 @@ pub(super) fn drawn_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<(kurbo
 /// A line-space point (along the line, across it) in document space: the line turns to text space, bends along the
 /// path or by the warp when there is one, and the layer's transform places it.
 pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f32, y: f32) -> Point {
+    doc_point_on_line(l, aff, warp, x, y, y)
+}
+
+/// [`doc_point`] for a point of the line whose baseline is at `baseline` (line space), which may differ from `y`: a
+/// caret or a selection reaching up or down into the next line's box stays on its own line's half of the path.
+pub(super) fn doc_point_on_line(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f32, y: f32, baseline: f32) -> Point {
     let (tx, ty) = l.to_text(x, y);
+    // Only horizontal type has a lower half; the baseline is its text-space y.
+    let text_baseline = if l.vertical { ty } else { baseline };
     let (tx, ty) = match warp {
         Some(w) => {
-            let (wx, wy) = w.apply(f64::from(tx), f64::from(ty));
+            let (wx, wy) = w.apply_on_line(f64::from(tx), f64::from(ty), f64::from(text_baseline));
             (wx as f32, wy as f32)
         }
         None => (tx, ty),
@@ -594,13 +612,17 @@ pub(super) fn doc_point(l: &TextLayout, aff: &Affine, warp: Option<&Warp>, x: f3
 pub(super) fn hit_at(app: &mut PhotocraftApp, id: LayerId, x: f64, y: f64) -> (usize, usize) {
     let Some((l, aff, text)) = layout(app, id) else { return (0, 0) };
     let (tx, ty) = to_text(&aff, x, y);
-    let text_end = l.line_bounds().map_or(0.0, |bounds| f64::from(bounds[2]));
     let (tx, ty) = match deform(app, id, &l) {
         Some(warp) => match warp.unapply(f64::from(tx), f64::from(ty)) {
             // Warped type: the glyph drawn at the point is the one whose unbent place the warp takes there (#9701).
             Some((ux, uy)) => (ux as f32, uy as f32),
-            // Type on a path (or a point that is not finite): the point's place along the path is the position in the (single) line.
-            None => warp.path_text_x_near_text(f64::from(tx), f64::from(ty), text_end).map_or((tx, ty), |offset| l.to_text(offset as f32, -1.0)),
+            // Type on a path (or a point that is not finite): the point's place along the path is the position in the
+            // (single) line, or, with a lower half of a closed path (`lowerHalf`), in the line the point is on.
+            None => match warp.path_hit_near_text(f64::from(tx), f64::from(ty), &l) {
+                Some((offset, Some(line))) => return photocraft_text::hit_char_on_line(&l, &text, offset as f32, line),
+                Some((offset, None)) => l.to_text(offset as f32, -1.0),
+                None => (tx, ty),
+            },
         },
         None => (tx, ty),
     };

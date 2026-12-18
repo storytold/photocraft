@@ -597,6 +597,37 @@ fn warped_selection_highlights_a_line_break_and_an_empty_line() {
     }
 }
 
+/// #19136: with `lowerHalf` the break sliver of a lower line is shown or hidden by the lower run's one lap,
+/// not the first line's. Right-aligned type ends every line at x 0; a closed path just longer than the
+/// first line leaves no room after that line's end, while the short second line has room past its end.
+#[test]
+fn a_lower_half_line_break_is_highlighted_by_its_own_run() {
+    let square = |app: &mut PhotocraftApp, side: f64| {
+        let (a, b) = (20.0, 20.0 + side);
+        let path = json!({"subpaths": [{"closed": true, "knots": [[a, a], [b, a], [b, b], [a, b]]}]});
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+    };
+    let mut app = app();
+    // A path far longer than the text, to measure the right-aligned lines.
+    square(&mut app, 1000.0);
+    let id =
+        LayerId(app.run("type.create", json!({"text": "MMMMMM\nAB\nC", "size": 40, "x": 50, "y": 100, "align": "right"})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    let (l, _, _) = layout(&mut app, id).unwrap();
+    let first = &l.lines[0];
+    assert!(first.x1.abs() < 1e-3 && l.lines[1].x1.abs() < 1e-3, "right-aligned lines end at x 0: {:?}", l.lines);
+    let (width, height) = (f64::from(first.x1 - first.x0), f64::from(first.ascent + first.descent));
+    // Room for the first line and a quarter of a break sliver past its end.
+    app.run("type.detachFromPath", json!({})).unwrap();
+    square(&mut app, (width + height / 16.0) / 4.0);
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    app.run("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    let mut host = LayerHost::new(&mut app, id);
+    // The first line's own break is past the path's end; the second line's break is well inside its run.
+    assert_eq!(host.selection_quads(6..7).len(), 0, "the first line's break has no room on the upper run");
+    assert_eq!(host.selection_quads(9..10).len(), 1, "the second line's break shows on the lower run");
+}
+
 /// A pasted CRLF is stored as one line break, so the editor's count and the caret stop at the end of what was
 /// inserted, not one past it per pair.
 #[test]

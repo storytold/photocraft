@@ -59,9 +59,12 @@ pub struct PsdExportOptions {
     pub size_limit_psb: bool,
     /// Matte the merged image against white where it is translucent, as Photoshop does
     /// (`false` keeps straight colour under the alpha: for containers that store the composite
-    /// with its own alpha, such as a layered TIFF).
+    /// with its own alpha, such as a layered TIFF). Does not apply to a merged image written back
+    /// by `keep_opened_merged`.
     pub merged_matte: bool,
-    /// Compression of the merged image (32-bit float documents are always written raw).
+    /// Compression of the merged image (32-bit float documents are always written raw). Does not
+    /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
+    /// compression (raw only, for 32-bit float).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -83,6 +86,11 @@ pub struct PsdExportOptions {
     /// Write the document's ICC profile (resource 1039). Off leaves it out of the file only: the
     /// document's colours are still read through it (a CMYK document's layers and merged image).
     pub embed_icc: bool,
+    /// Write back the merged image of the PSD/PSB the document was opened from while the document
+    /// still shows what it showed then (#4089). A writer that reads the merged image as raw
+    /// planes of its own (the layered TIFF) turns this off. It takes precedence over
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    pub keep_opened_merged: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -97,6 +105,7 @@ impl Default for PsdExportOptions {
             read_linked_files: true,
             stage_on_scratch_from: None,
             embed_icc: true,
+            keep_opened_merged: true,
         }
     }
 }
@@ -203,6 +212,14 @@ fn q255(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// Whether `s`, written in `fmt` (the file's layer format), shows something outside its pixels:
+/// its default pixel in `fmt` is not clear. A surface without alpha shows its default opaque,
+/// black where it is all zero; a layer record has no place for it either way.
+pub(crate) fn shows_default(s: &Surface, fmt: PixelFormat) -> bool {
+    let d = photocraft_raster::convert_pixel(&s.format(), &fmt, &s.default_pixel());
+    if fmt.alpha { d.last().is_some_and(|a| *a != 0.0) } else { d.iter().any(|c| *c != 0.0) }
+}
+
 /// Whether a layer or mask rect is within what a PSD layer may span (the reader's limit, so a
 /// written layer reopens with its pixels).
 fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
@@ -235,6 +252,49 @@ impl Ex<'_> {
     fn empty_channels(&self) -> Vec<ChannelData> {
         // A zero-sized channel is just its compression code: nothing to encode, nothing to fail.
         (-1..self.cc as i16).map(|id| self.encode(id, &[], 0, 0).unwrap_or_else(|_| ChannelData::new(id, Some(Compression::Raw), Vec::new()))).collect()
+    }
+
+    /// A generative layer's pixels with a default pixel that is not clear written out over the
+    /// canvas (#17243): a variation that is one colour everywhere shows it through its default
+    /// pixel, which a layer record has no place for, so the layer would reopen clear there. The
+    /// copy is in the file's layer format over a clear default, so every pixel it shows is
+    /// content (an opaque black default of pixels without alpha too). Pixels so far past the
+    /// canvas that the rect would be wider or taller than a layer may be are left out of it, with
+    /// a warning: the layer's pixels then cover the canvas, and its variations keep the rest. None
+    /// when the default is clear, when the save is cancelled, or (with a warning) when the copy
+    /// doesn't fit in memory.
+    fn default_written(&mut self, s: &Surface, name: &str) -> Option<Surface> {
+        // A cancelled save is not returned (`export_stages_with_renderer` checks again), so nothing is built for it.
+        if !shows_default(s, self.fmt) || self.ctl.cancelled() {
+            return None;
+        }
+        let converted;
+        let shown = if s.format() == self.fmt {
+            s
+        } else {
+            converted = match s.try_convert(self.fmt) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.warnings.push(format!("layer \"{name}\": the colour it shows outside its pixels could not be written ({e})"));
+                    return None;
+                }
+            };
+            self.warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
+            &converted
+        };
+        let mut r = self.canvas.union(&shown.content_bounds());
+        if !within_psd_limit(r) {
+            self.warnings.push(format!("layer \"{name}\": its pixels reach too far past the canvas for one layer, so it was saved as the canvas shows it"));
+            r = self.canvas;
+        }
+        let mut out = Surface::new(self.fmt);
+        match shown.try_to_interleaved(r).and_then(|px| out.try_write_interleaved(r, &px)) {
+            Ok(()) => Some(out),
+            Err(e) => {
+                self.warnings.push(format!("layer \"{name}\": the colour it shows outside its pixels could not be written ({e})"));
+                None
+            }
+        }
     }
 
     /// A layer's pixels as PSD channels: the rect its content spans, one encoded plane per
@@ -574,6 +634,22 @@ impl Ex<'_> {
         if matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }) {
             self.warnings.push(format!("layer \"{}\": area type is saved as paragraph text over its path's bounds (PSD area type is not written yet)", l.name));
         }
+        // PSD has no setting for it (#19136): the lines after the first reopen on the path's upper run.
+        // Only horizontal text with something after its first line break (a paragraph or a forced line break) has
+        // lines on the lower half to lose.
+        let breaks = ['\n', '\r', '\u{3}'];
+        if matches!(&t.shape, photocraft_doc::text::TextShape::Path { path, lower_half: true, .. } if path.closed)
+            && t.orientation != photocraft_doc::text::Orientation::Vertical
+            && t.text.split_once(breaks).is_some_and(|(_, rest)| rest.chars().any(|c| !c.is_whitespace() && !breaks.contains(&c)))
+        {
+            self.warnings.push(format!(
+                "layer \"{}\": path text with its lower lines on the lower half is saved as ordinary path text (PSD has no such setting)",
+                l.name
+            ));
+        }
+        if t.paragraphs.iter().any(|p| p.style.list.is_some()) {
+            self.warnings.push(format!("layer \"{}\": list markers are not saved (PSD lists are not written yet); the paragraphs keep their text", l.name));
+        }
         match self.type_tysh(l, t) {
             Some(d) => match raw.iter_mut().find(|(k, _)| k == b"TySh") {
                 Some(e) => e.1 = d.to_vec(),
@@ -713,6 +789,8 @@ impl Ex<'_> {
             // Photoshop's) reopen the layer as that kind and discard the pixels. A shape stroke
             // (`vstk`) beside a vector mask makes a shape too; without one, Photoshop keeps it on
             // pixel layers, so it stays. A vector mask (`vmsk`/`vsms`, `vogk`) stays.
+            // Left out before its blocks are built (`emit`).
+            LayerContent::Filter(_) => {}
             LayerContent::Raster(_) => {
                 let masked = l.vector_mask.is_some();
                 raw.retain(|(k, _)| !(RASTER_STALE_KEYS.contains(&k) || adjust_map::ADJUSTMENT_KEYS.contains(&k) || k == b"CgEd" || (k == b"vstk" && masked)));
@@ -765,6 +843,20 @@ impl Ex<'_> {
             match serde_json::to_vec(frame) {
                 Ok(data) => raw.push((*b"pcFr", data)),
                 Err(e) => self.warnings.push(format!("frame metadata could not be written: {e}")),
+            }
+        }
+        // A generative layer's prompt and variations: written from the field (#17243), in the
+        // format its pixel channels are written in. A block the import couldn't read (a later
+        // version's) has no field and stays as it was.
+        if let (Some(g), LayerContent::Raster(_)) = (&l.generative, &l.content) {
+            raw.retain(|(k, _)| *k != crate::generative_map::PSD_KEY);
+            match crate::generative_map::write(g, self.fmt, &self.ctl) {
+                Ok(data) => raw.push((crate::generative_map::PSD_KEY, data)),
+                // The save checks its interrupt again before it returns a file.
+                Err(crate::generative_map::WriteError::Cancelled) => {}
+                Err(crate::generative_map::WriteError::Refused(e)) => {
+                    self.warnings.push(format!("layer \"{}\": its generative variations were not saved ({e}); it was saved as the pixels it shows", l.name))
+                }
             }
         }
         crate::comps_map::artboard_block(&self.guides, l, &mut raw);
@@ -1215,7 +1307,35 @@ impl Ex<'_> {
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
     /// it reports progress and returns `false` to stop early (a cancelled save, #3389).
     fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) {
+        // The layers clipped to a filter layer that was left out: saved unclipped, or they would
+        // clip to the layer beneath it.
+        let mut released = false;
         for l in layers {
+            // PSD has no filter layer: a filter there belongs to one Smart Object. The layer is
+            // left out and the save says so (#11408, docs/filter-layers.md).
+            if matches!(l.content, LayerContent::Filter(_)) {
+                self.warnings.push(format!("layer \"{}\": filter layers are not saved in PSD; it was left out", l.name));
+                // A filter layer clipped itself leaves the run it sits in as it is: released when
+                // that run's base was an omitted filter layer too.
+                if !l.clipped {
+                    released = true;
+                }
+                if !tick() {
+                    return;
+                }
+                continue;
+            }
+            let unclipped;
+            let l = if released && l.clipped {
+                self.warnings.push(format!("layer \"{}\": it was clipped to a filter layer, which is not saved in PSD; it was saved unclipped", l.name));
+                let mut free = l.clone();
+                free.clipped = false;
+                unclipped = free;
+                &unclipped
+            } else {
+                released = false;
+                l
+            };
             // Export a frame as ordinary editable groups, a vector clip and a separate border.
             // Photoshop's private native-frame metadata is deliberately not fabricated.
             let expanded;
@@ -1271,13 +1391,16 @@ impl Ex<'_> {
                     self.records.push(r);
                 }
                 LayerContent::Raster(s) => {
-                    let r = self.record(l, extra, Some(s));
+                    let written = if l.generative.is_some() { self.default_written(s, &l.name) } else { None };
+                    let r = self.record(l, extra, Some(written.as_ref().unwrap_or(s)));
                     self.records.push(r);
                 }
                 LayerContent::Adjustment(_) => {
                     let r = self.record(l, extra, None);
                     self.records.push(r);
                 }
+                // Left out above.
+                LayerContent::Filter(_) => {}
                 LayerContent::Fill(f) => {
                     let px = self.fill_pixels(l, f);
                     let r = self.record(l, extra, Some(&px));

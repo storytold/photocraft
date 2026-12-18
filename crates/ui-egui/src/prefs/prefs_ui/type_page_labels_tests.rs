@@ -1,6 +1,6 @@
 //! #17392: Preferences › Type lists the reference application's rows, in its order, inside Type Options, each with
-//! a hover text of its own; PhotoCraft's font menu rows come after them, and a display-only note about the text engine
-//! closes the page.
+//! a hover text of its own; PhotoCraft's font menu rows and its spelling row (#8204) come after them, and a
+//! display-only note about the text engine closes the page.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -20,6 +20,8 @@ const CHECKBOXES: [&str; 7] = [
     "Enable Type layer glyph alternates",
     "Fill new type layers with placeholder text",
 ];
+/// PhotoCraft's own check box (#8204), in its own group after the font menu rows.
+const SPELLING: &str = "Check Spelling as You Type";
 /// The number field that ends Type Options.
 const RECENT_FONTS: &str = "Number of Recent Fonts to Display";
 const AWAY: egui::Pos2 = egui::pos2(5.0, 1195.0);
@@ -79,7 +81,8 @@ fn hover(h: &mut H, center: egui::Pos2) -> Vec<String> {
 #[test]
 fn the_reference_rows_come_first_in_their_order_inside_type_options() {
     let h = page();
-    assert_eq!(checkboxes(&h), CHECKBOXES, "the page's check boxes, with nothing PhotoCraft does not implement yet");
+    let expected: Vec<&str> = CHECKBOXES.iter().copied().chain([SPELLING]).collect();
+    assert_eq!(checkboxes(&h), expected, "the page's check boxes, with nothing PhotoCraft does not implement yet");
     let options = h.get_by_role_and_label(Role::Group, "Type Options");
     let inside: Vec<String> = options.query_all_by_role(Role::CheckBox).map(|node| label(&node)).collect();
     assert_eq!(inside.len(), CHECKBOXES.len(), "every check box is inside Type Options: {inside:?}");
@@ -91,8 +94,11 @@ fn the_reference_rows_come_first_in_their_order_inside_type_options() {
     let font_menu = h.get_by_role_and_label(Role::Group, "Font Menu");
     assert!(font_menu.rect().top() >= options.rect().bottom(), "PhotoCraft's own rows come after the reference rows");
     font_menu.get_by_role_and_label(Role::ComboBox, "Font preview");
+    let spelling = h.get_by_role_and_label(Role::Group, "Spelling");
+    assert!(spelling.rect().top() >= font_menu.rect().bottom(), "the spelling row comes after the font menu rows");
+    spelling.get_by_role_and_label(Role::CheckBox, SPELLING);
     let note = h.get_by_role_and_label(Role::Group, "Text Engine");
-    assert!(note.rect().top() >= font_menu.rect().bottom(), "the text engine note closes the page");
+    assert!(note.rect().top() >= spelling.rect().bottom(), "the text engine note closes the page");
 }
 
 #[test]
