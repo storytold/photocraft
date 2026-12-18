@@ -354,13 +354,25 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
 ///
 /// It visits the selection's own tiles, one at a time, so a stroke costs the tiles the selection
 /// holds, not its bounding box: two small pieces far apart don't make a canvas-sized RGBA buffer.
+/// A selection whose default pixel is selected (an inverted or full one, #24861) also selects
+/// every pixel outside its tiles: the layer's tiles are visited too, and where the layer's own
+/// default is transparent the result's default is unselected.
 fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface) -> photocraft_raster::Surface {
     if !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Text(_)) {
         return sel;
     }
     let Some(surf) = layer.surface() else { return sel };
-    let coords: Vec<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
+    let covers = photocraft_algo::selection::default_selected(&sel);
+    let mut coords: std::collections::BTreeSet<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
     let mut out = sel.clone();
+    if covers {
+        coords.extend(surf.tiles().map(|(tc, _)| *tc));
+        // Outside the layer's tiles and the selection's, the layer reads as its default pixel.
+        if photocraft_raster::to_rgba(&surf.format(), &surf.default_pixel())[3] <= 0.0 {
+            out = photocraft_raster::Surface::new(sel.format());
+        }
+    }
+    let blank = out.solid_tile(&[0.0]);
     for tc in coords {
         let rect = tc.rect();
         let mask: Vec<u8> = SurfaceSampler(surf).rgba(rect).iter().map(|p| if p[3] > 0.0 { 255 } else { 0 }).collect();
@@ -368,7 +380,10 @@ fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface) -> photocraf
         let kept = photocraft_algo::selection::combine_surfaces(&sel, &opaque, rect, f32::min);
         match kept.tile(tc) {
             Some(tile) => out.put_tiles([(tc, std::sync::Arc::clone(tile))]),
-            // `take_tiles` only allocates for a tile that is missing; this one is there.
+            // Nothing kept here, where the default reads as selected: store it unselected.
+            None if photocraft_algo::selection::default_selected(&out) => out.put_tiles([(tc, std::sync::Arc::clone(&blank))]),
+            // `take_tiles` only allocates for a tile that is missing; this one is there or reads
+            // as the unselected default.
             None => drop(out.take_tiles(rect)),
         }
     }
@@ -1490,8 +1505,8 @@ mod quick_mode_refusal_tests;
 mod quick_transparent_tests;
 
 #[cfg(test)]
+mod quick_add_full_tests;
+#[cfg(test)]
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
-#[cfg(test)]
-mod quick_add_full_tests;
