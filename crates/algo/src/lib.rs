@@ -1323,7 +1323,9 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
         }
     };
     if let FilterParams::SurfaceBlur { radius, threshold } = *params {
-        return windows.saturating_add(blur::surface_histogram::Plan::new(radius, threshold).scratch_bytes(tile, channels as u64, threads));
+        let tw = u64::from(area.width()).min(tile);
+        let th = u64::from(area.height()).min(tile);
+        return windows.saturating_add(blur::surface_histogram::Plan::new(radius, threshold).scratch_bytes(tw, th, channels as u64, threads));
     }
     windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
 }

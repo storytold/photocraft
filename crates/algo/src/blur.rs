@@ -773,12 +773,23 @@ fn surface_direct(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32>
             let p = src.px(x, y);
             for (c, &v0) in p.iter().enumerate().take(cc) {
                 let (mut acc, mut wsum) = (0.0, 0.0);
-                for yy in y - r..=y + r {
-                    for xx in x - r..=x + r {
-                        if ctx.alpha && src.get(xx, yy, n - 1) <= 0.0 {
-                            continue;
-                        }
-                        let v = src.get(xx, yy, c);
+                let r64 = i64::from(r);
+                for yy in i64::from(y) - r64..=i64::from(y) + r64 {
+                    for xx in i64::from(x) - r64..=i64::from(x) + r64 {
+                        let v = match (i32::try_from(xx), i32::try_from(yy)) {
+                            (Ok(ix), Ok(iy)) => {
+                                if ctx.alpha && src.get(ix, iy, n - 1) <= 0.0 {
+                                    continue;
+                                }
+                                src.get(ix, iy, c)
+                            }
+                            _ => {
+                                if ctx.alpha {
+                                    continue;
+                                }
+                                0.0
+                            }
+                        };
                         let w = (1.0 - (v - v0).abs() / t).max(0.0);
                         acc += v * w;
                         wsum += w;

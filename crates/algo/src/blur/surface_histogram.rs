@@ -72,12 +72,13 @@ impl Plan {
     }
 
     // Additional to the source and float result tiles already charged by working_bytes.
-    pub(crate) fn scratch_bytes(&self, tile: u64, channels: u64, workers: u64) -> u64 {
+    pub(crate) fn scratch_bytes(&self, width: u64, height: u64, channels: u64, workers: u64) -> u64 {
         let side = self.side();
         if !self.use_histogram() {
             return 0;
         }
-        let width = tile + side - 1;
+        let halo_w = width.saturating_add(side - 1);
+        let halo_h = height.saturating_add(side - 1);
         let counter = if side <= 255 {
             1
         } else if side <= 65535 {
@@ -85,9 +86,17 @@ impl Plan {
         } else {
             4
         };
-        let columns = width * (256 * counter + 2 * 32);
-        let levels = width.saturating_mul(width).saturating_mul(channels).saturating_mul(2);
+        let columns = halo_w.saturating_mul(256 * counter + 2 * 32);
+        let levels = halo_w.saturating_mul(halo_h).saturating_mul(channels).saturating_mul(2);
         (256 * 256 * 8 + 256 * 32u64).saturating_add(workers.saturating_mul(levels.saturating_add(columns)))
+    }
+
+    fn exact_window(&self, out: Rect) -> Option<Rect> {
+        let x0 = out.x0.checked_sub(self.r)?;
+        let y0 = out.y0.checked_sub(self.r)?;
+        let x1 = out.x1.checked_add(self.r)?;
+        let y1 = out.y1.checked_add(self.r)?;
+        Some(Rect::new(x0, y0, x1, y1))
     }
 
     pub(crate) fn filter(&self, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
@@ -108,7 +117,7 @@ impl Plan {
     // follow the ordinary clamped halo and selection mix in the tiled dispatcher.
     pub(crate) fn encoded(&self, src: &Surface, out: Rect, extent: Option<Rect>) -> Option<Vec<u8>> {
         let fmt = src.format();
-        let win = out.inflate(self.r);
+        let win = self.exact_window(out)?;
         if fmt.sample != SampleType::U8 || !self.use_histogram() || extent.is_some_and(|e| !e.contains_rect(&win)) {
             return None;
         }
@@ -132,10 +141,9 @@ impl Plan {
     }
 
     pub(super) fn histogram(&self, src: &Image, out: Rect, ctx: &Ctx) -> Option<Vec<f32>> {
-        let r = self.r;
         let n = src.ch;
         let cc = n - usize::from(ctx.alpha);
-        let win = out.inflate(r);
+        let win = self.exact_window(out)?;
         let inner = win.intersect(&src.rect);
         let stride = win.width() as usize;
         let size = stride * win.height() as usize;

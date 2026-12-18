@@ -651,3 +651,20 @@ fn encoded_surface_blur_matches_float_tiles_with_hidden_colours_and_missing_tile
     }
     assert!(plan.encoded(&surface, bounds, Some(bounds)).is_none());
 }
+
+#[test]
+fn surface_blur_handles_i32_edge_windows_and_clipped_scratch_budget() {
+    let edge = Rect::new(i32::MAX - 2, 0, i32::MAX, 2);
+    let img = Image { rect: edge, ch: 4, data: vec![0.5, 0.25, 0.75, 1.0, 0.2, 0.4, 0.6, 1.0, 0.1, 0.3, 0.5, 1.0, 0.8, 0.6, 0.4, 1.0] };
+    let ctx = Ctx { bounds: edge, mode: ColorMode::Rgb, alpha: true };
+    let plan = surface_histogram::Plan::new(8.0, 25.0);
+    assert!(plan.histogram(&img, edge, &ctx).is_none());
+    let direct = plan.filter(&img, edge, &ctx);
+    assert_eq!(direct.len(), img.data.len());
+    assert!(direct.iter().all(|v| v.is_finite()));
+    let p = crate::FilterParams::SurfaceBlur { radius: 5.0, threshold: 15.0 };
+    let tiny = crate::working_bytes(&p, Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1024, 1024), 4);
+    let full = crate::working_bytes(&p, Rect::new(0, 0, 256, 256), Rect::new(0, 0, 1024, 1024), 4);
+    assert!(tiny < full, "1x1 selection budget ({tiny}) should stay below full tile ({full})");
+    assert!(tiny < 5 * 1024 * 1024, "1x1 selection budget ({tiny}) should stay under 5 MiB");
+}
