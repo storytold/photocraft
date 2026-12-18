@@ -409,17 +409,26 @@ const MAX_OUTLINE_PX: f64 = 2000.0;
 /// Rounding the view's zoom may add to a tip that is exactly at the limit, in screen pixels.
 const LIMIT_SLACK_PX: f64 = 0.01;
 
-/// The diameter the size limit reads, in document pixels: the nominal one under Normal Brush Tip, the outline's own
-/// footprint under Full Size Brush Tip. A soft Full Size ring is narrower than the reference application's, so a soft
-/// Full Size tip switches later than it does there (#25589).
-fn limited_diameter(tip: &BrushTip, full_size: bool) -> f64 {
+/// The diameter the size limit reads, in screen points: the nominal one under Normal Brush Tip, the outline's own
+/// footprint under Full Size Brush Tip. A traced ring is drawn about the pointer, so its footprint is the larger side of
+/// its points under the view (`map`), not twice its farthest point: a contour off the bitmap centre is narrower than
+/// that. The pen's pose is not read (not measured). A soft Full Size ring is narrower than the reference
+/// application's, so a soft Full Size tip switches later than it does there (#25589).
+fn limited_diameter(tip: &BrushTip, full_size: bool, map: impl Fn(Vec2) -> egui::Vec2) -> f32 {
     match &tip.outline {
-        BrushTipOutline::Round { full_radius, .. } if full_size => 2.0 * full_radius,
+        BrushTipOutline::Round { full_radius, .. } if full_size => map(Vec2::new(0.0, 2.0 * full_radius)).length(),
         // Traced rings are in units of the nominal radius.
         BrushTipOutline::Traced { full, .. } if full_size => {
-            tip.diameter * full.rings().iter().flatten().fold(0.0, |far: f64, p| far.max(f64::from(p[0]).hypot(f64::from(p[1]))))
+            let [x, y] = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)].map(|axis| map(axis * (tip.diameter / 2.0)));
+            let (mut lo, mut hi) = (egui::Vec2::splat(f32::INFINITY), egui::Vec2::splat(f32::NEG_INFINITY));
+            for p in full.rings().iter().flatten() {
+                let at = x * p[0] + y * p[1];
+                (lo, hi) = (lo.min(at), hi.max(at));
+            }
+            let size = hi - lo;
+            if size.x.is_finite() && size.y.is_finite() { size.x.max(size.y) } else { 0.0 }
         }
-        _ => tip.diameter,
+        _ => map(Vec2::new(0.0, tip.diameter)).length(),
     }
 }
 
@@ -431,7 +440,7 @@ fn past_outline_limit(tip: &BrushTip, painting: PaintingPref, space: &CanvasSpac
         PaintingPref::FullSizeTip => true,
         PaintingPref::Standard | PaintingPref::Precise => return false,
     };
-    let on_screen = space.view.map_vec(Vec2::new(0.0, limited_diameter(tip, full_size))).length();
+    let on_screen = limited_diameter(tip, full_size, |v| space.view.map_vec(v));
     f64::from(on_screen * space.pixels_per_point) > MAX_OUTLINE_PX + LIMIT_SLACK_PX
 }
 
