@@ -1,4 +1,4 @@
-//! Interior byte tiles only need a decoded row and the horizontal blur.
+//! Byte tiles only need a decoded row and the horizontal blur.
 //! Keep both convolution passes in normalized, premultiplied f32.
 use super::{filter_row, zeros};
 use crate::FilterParams;
@@ -24,52 +24,64 @@ impl Plan {
     pub(crate) fn tile(&self, surface: &Surface, out: Rect, extent: Option<Rect>, ctl: &Interrupt) -> Option<Vec<u8>> {
         let r = self.kernel.len() / 2;
         let win = out.inflate(r as i32);
-        if extent.is_some_and(|e| !e.contains_rect(&win)) {
+        // Read the same clamped window as Image::read_clamped. A disjoint
+        // extent uses the raw window, including its surface default pixel.
+        let inner = extent.map_or(win, |e| win.intersect(&e));
+        let inner = if inner.is_empty() { win } else { inner };
+        if !inner.contains_rect(&out) {
             return None;
         }
-        let input = surface.try_to_interleaved(win).ok()?;
+        let mut input = Vec::new();
+        let pixels = (inner.width() as usize).checked_mul(inner.height() as usize)?;
+        input.try_reserve_exact(pixels).ok()?;
+        input.resize(pixels, [0u8; 4]);
+        surface.read_rgba8_into(inner, &mut input);
         let width = win.width() as usize * 4;
         let stride = out.width() as usize * 4;
+        let left = (inner.x0 - win.x0) as usize;
+        let read = |y: i32| {
+            let y = (y.clamp(inner.y0, inner.y1 - 1) - inner.y0) as usize;
+            &input[y * inner.width() as usize..][..inner.width() as usize]
+        };
         let mut row = zeros(width)?;
         let mut tmp = zeros(stride.checked_mul(win.height() as usize)?)?;
-        for (src, dst) in input.chunks_exact(width).zip(tmp.chunks_exact_mut(stride)) {
+        for (y, dst) in tmp.chunks_exact_mut(stride).enumerate() {
             if ctl.cancelled() {
                 return None;
             }
-            for (px, dst) in src.as_chunks::<4>().0.iter().zip(row.as_chunks_mut::<4>().0) {
+            let src = read(win.y0 + y as i32);
+            let (before, rest) = row.as_chunks_mut::<4>().0.split_at_mut(left);
+            let (middle, after) = rest.split_at_mut(src.len());
+            for (px, dst) in src.iter().zip(&mut *middle) {
                 let [c0, c1, c2, a] = px.map(|v| f32::from(v) / 255.0);
                 *dst = [c0 * a, c1 * a, c2 * a, a];
             }
+            before.fill(middle[0]);
+            after.fill(middle[middle.len() - 1]);
             filter_row(&row, dst, 4, &self.kernel);
         }
         let mut output = Vec::new();
         output.try_reserve_exact(stride.checked_mul(out.height() as usize)?).ok()?;
-        for y in 0..out.height() as usize {
+        output.resize(stride * out.height() as usize, 0u8);
+        for (y, dst) in output.chunks_exact_mut(stride).enumerate() {
             if ctl.cancelled() {
                 return None;
             }
             filter_row(&tmp[y * stride..], &mut row[..stride], stride, &self.kernel);
-            let start = (y + r) * width + 4 * r;
-            for (original, blur) in input[start..start + stride].as_chunks::<4>().0.iter().zip(row.as_chunks::<4>().0) {
-                let mut px = *original;
-                if px[3] != 0 {
-                    let a = blur[3];
-                    for c in 0..3 {
-                        let o = f32::from(px[c]) / 255.0;
-                        let b = if a == 1.0 {
-                            blur[c]
-                        } else if a > 1e-7 {
-                            blur[c] / a
-                        } else {
-                            0.0
-                        };
-                        let d = o - b;
-                        if d.abs() + 1e-6 >= self.threshold {
-                            px[c] = ((o + self.amount * d).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                        }
+            let src = &read(out.y0 + y as i32)[(out.x0 - inner.x0) as usize..];
+            for ((encoded, original), blur) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src).zip(row.as_chunks::<4>().0) {
+                let a = blur[3];
+                let o = original.map(|v| f32::from(v) / 255.0);
+                let px: [u8; 4] = std::array::from_fn(|c| {
+                    let b = if a > 1e-7 { blur[c] / a } else { 0.0 };
+                    let d = o[c] - b;
+                    if c < 3 && original[3] != 0 && d.abs() + 1e-6 >= self.threshold {
+                        ((o[c] + self.amount * d).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+                    } else {
+                        original[c]
                     }
-                }
-                output.extend_from_slice(&px);
+                });
+                *encoded = px;
             }
         }
         Some(output)

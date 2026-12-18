@@ -1591,10 +1591,6 @@ fn apply_tiled_with_impl(
             // The last few percent are the writes after each group.
             ctl.progress(0.98 * n as f32 / total as f32);
         };
-        if let Some(bytes) = usm.as_ref().and_then(|plan| plan.tile(surface, *t, extent, ctl)) {
-            tick();
-            return (*t, TileData::Encoded(bytes));
-        }
         let prepared = match *params {
             #[cfg(not(target_arch = "wasm32"))]
             FilterParams::SmartSharpen { .. } => match &sharpen {
@@ -1616,6 +1612,10 @@ fn apply_tiled_with_impl(
             }
             tick();
             return (*t, finish(data));
+        }
+        if let Some(bytes) = usm.as_ref().and_then(|plan| plan.tile(surface, *t, extent, ctl)) {
+            tick();
+            return (*t, TileData::Encoded(bytes));
         }
         let owned;
         let src = match (&shared, halo) {
