@@ -1388,7 +1388,7 @@ mod tests {
         let error = uncertain.discard().unwrap_err().to_string();
         assert!(error.contains("initial identity could not be read"));
         assert!(error.contains("recovery manifest is not a regular file"));
-        assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
+        assert_eq!(snapshot_digest(&bundle).unwrap().as_ref(), Some(&expected_digest));
         assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
 
         std::fs::rename(&manifest, &held_manifest).unwrap();
@@ -1400,7 +1400,7 @@ mod tests {
         let write_error = writer.flush().unwrap().unwrap_err().to_string();
         assert!(write_error.contains("existing snapshot identity at open"));
         assert!(write_error.contains("recovery manifest is not a regular file"));
-        assert_eq!(snapshot_digest(&bundle).unwrap(), Some(expected_digest));
+        assert_eq!(snapshot_digest(&bundle).unwrap().as_ref(), Some(&expected_digest));
         assert_eq!(std::fs::read(&sidecar).unwrap(), expected_sidecar);
 
         Autosaver::new(&dir, "confirmed-missing").discard().unwrap();
