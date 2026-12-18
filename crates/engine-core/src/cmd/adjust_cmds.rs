@@ -605,6 +605,60 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+/// Image › Adjustments › Posterize's id.
+pub(crate) const POSTERIZE_ID: &str = "image.adjustments.posterize";
+/// The reference application's alert for Posterize in a 32-bit document or on a hidden pixel layer.
+pub const POSTERIZE_UNAVAILABLE: &str = "The command \"Posterize\" is not currently available.";
+/// The reference application's alert for Posterize on an empty pixel layer.
+pub const POSTERIZE_EMPTY: &str = "Could not complete the Posterize command because the active layer is empty.";
+
+/// Posterize's precondition with no params: the Channels panel's target, as
+/// [`posterize_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn posterize_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, POSTERIZE_ID, Value::Null);
+    posterize_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Posterize's precondition for a call with `p` (#25893): [`has_adjustable`]'s, and a 32-bit
+/// document or a hidden pixel layer (the active one or the one `"layer"` names) greys the item, as
+/// in the reference application (a Bitmap document is refused earlier, by `Session::precondition`).
+/// `None` for a layer mask or a filter mask, which keep their own checks. A layer inside a hidden
+/// group and a hidden smart object keep today's behaviour (not measured).
+pub(crate) fn posterize_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::SampleType;
+    let target = crate::channel_cmds::target_of(p);
+    if matches!(target, Target::Mask | Target::FilterMask) {
+        return None;
+    }
+    let d = s.active()?;
+    if d.doc.depth == SampleType::F32 {
+        return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+    }
+    if target == Target::Pixels {
+        let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+        if layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+            return Some(Err(POSTERIZE_UNAVAILABLE.into()));
+        }
+    }
+    Some(has_adjustable(s))
+}
+
+/// Posterize with `p` (its target filled in) stops on an empty pixel layer before it edits
+/// anything (#25893). Its other refusals are the precondition's, which `execute` checks first.
+pub(crate) fn posterize_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+        return Err(EngineError::Other(POSTERIZE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
@@ -1405,3 +1459,6 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+mod posterize_refusals_tests;
