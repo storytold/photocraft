@@ -1932,9 +1932,9 @@ pub(super) fn finish(
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
-    // A recorded Batch step's editor shares the interactive form's memory key but does not remember the Output
-    // Folder, so its OK must leave the folder of the last interactive run as it was.
-    let held_batch_output = (cmd == BATCH_COMMAND && token.is_some()).then(|| saved_batch_output(ctx));
+    // The shared form memory must retain the last successful interactive Batch output until
+    // this run finishes. A recorded step editor must never change it.
+    let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2003,8 +2003,21 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
-        if let Some(before) = held_batch_output {
-            restore_batch_output(ctx, before);
+        if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
+            let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
+            if token.is_some() || pending || !batch_output_completed(reply) {
+                restore_batch_output(ctx, before);
+            }
+            if token.is_none()
+                && pending
+                && let Some(output) = result.fields.get("output").cloned()
+            {
+                if let Some(id) = crate::jobs_ui::pending_job(reply) {
+                    app.jobs.batch_folder_jobs.push((id, output));
+                } else if app.session.opened_batch_question().is_some() {
+                    app.jobs.opened_batch_folder = Some(output);
+                }
+            }
         }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
@@ -2025,8 +2038,16 @@ fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
     saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
 }
 
-/// Puts the remembered Output Folder `before` back over what confirming a recorded Batch editor saved.
-fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
+/// Whether Batch finished rather than stopping partway through or failing to write its log.
+pub(crate) fn batch_output_completed(reply: &Value) -> bool {
+    reply.get("pending").and_then(Value::as_bool) != Some(true)
+        && reply.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && reply.get("stopped").is_none_or(Value::is_null)
+        && reply.get("errorLogError").is_none_or(Value::is_null)
+}
+
+/// Updates just the interactive Output Folder, leaving other form options alone.
+pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
     let Some(mut fields) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };

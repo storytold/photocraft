@@ -553,3 +553,52 @@ fn record_again_of_a_step_without_a_set_sends_none_when_the_owner_is_in_a_set() 
     let id = recorded_editor(&mut h, &nulled);
     assert!(params(&h, id).get("set").is_none(), "{}", params(&h, id));
 }
+
+#[test]
+fn interactive_batch_remembers_folder_only_after_worker_completion() {
+    let (temp, input, _) = source(false);
+    let previous = temp.path().join("last-result");
+    let future = temp.path().join("worker-result");
+    let mut h = harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().background_jobs = false;
+    let id = open(&mut h);
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(previous));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm synchronous Batch");
+    h.run_steps(4);
+    assert!(previous.join("a.png").is_file(), "the baseline wrote its output");
+
+    h.state_mut().background_jobs = true;
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous));
+    set(&mut h, id, "input", json!(input));
+    set(&mut h, id, "output", json!(future));
+    let chosen = params(&h, id);
+    assert_eq!(chosen["input"], json!(input));
+    assert_eq!(chosen["output"], json!(future));
+    assert_eq!(chosen["action"], "Invert");
+    assert!(h.state().background_jobs);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).expect("confirm background Batch");
+    h.run_steps(4);
+    let job = h.state().jobs.last_started.unwrap_or_else(|| {
+        panic!(
+            "no background job; status {:?}, visible dialogs {:?}, future output {}",
+            h.state().ui.status,
+            h.state().framework.dialogs.open_dialogs().into_iter().map(|d| (d.key, d.fields)).collect::<Vec<_>>(),
+            future.join("a.png").is_file()
+        )
+    });
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(previous), "pending Batch must retain the previous successful folder");
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).expect("close probe form");
+    let start = Instant::now();
+    while h.state().session.job(job).is_some() {
+        assert!(start.elapsed() < Duration::from_secs(30), "Batch job did not finish");
+        crate::jobs_ui::tick(h.state_mut(), &ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(future.join("a.png").is_file(), "the worker wrote the output");
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["output"], json!(future), "successful worker updates the folder");
+}
