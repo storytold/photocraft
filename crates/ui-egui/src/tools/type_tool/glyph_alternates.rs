@@ -24,7 +24,7 @@ use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use photocraft_doc::text::{CharStyle, FontFeature};
 use serde_json::{Map, Value, json};
 
-use super::layout::{deform, doc_point, layout};
+use super::layout::{deform, doc_point_on_line, layout};
 use super::{LayerId, PhotocraftApp, text_layer};
 
 /// How long the pointer's selection stays before the flyout shows, in seconds: the reference application shows it
@@ -150,8 +150,9 @@ pub(crate) fn selection_in_one_line(app: &PhotocraftApp) -> bool {
     let cached = app
         .type_layout
         .as_ref()
-        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0))
-        .map(|(_, l)| Arc::clone(l));
+        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()))
+        .and_then(|(_, laid)| laid.get(&id.0))
+        .map(Arc::clone);
     let Some(l) = cached.or_else(|| Some(Arc::new(photocraft_text::shared().lock().ok()?.layout(layer, st.doc.resolution_dpi)))) else { return false };
     let (start, end) = super::byte_range(&layer.text, a, b);
     let mut lines = l.clusters.iter().filter(|c| c.range.start < end && c.range.end > start).map(|c| c.line);
@@ -217,7 +218,7 @@ fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, 
     let line = l.lines.get(cluster.line)?;
     // Type on a path or warped: the point bends with the text, as the caret and selection do.
     let warp = deform(app, id, &l);
-    let p = doc_point(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
+    let p = doc_point_on_line(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent, line.baseline);
     Some(view.to_screen(craft::behavior::kurbo::Point::new(p.x, p.y)))
 }
 

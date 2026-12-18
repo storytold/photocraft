@@ -63,8 +63,12 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 set.id_salt = Some(egui::Id::unique("layers-without-document"));
             },
             |ui| {
-                let _ =
-                    LayersPanel::new(&TREE).settings(&app.ui.layers_settings).filter(Bind::given(app.ui.layer_filter.clone())).footer(disabled_footer).show(ui);
+                let _ = LayersPanel::new(&TREE)
+                    .settings(&app.ui.layers_settings)
+                    .filter(Bind::given(app.ui.layer_filter.clone()))
+                    .filter_switch(Bind::given(!app.ui.layer_filter_off))
+                    .footer(disabled_footer)
+                    .show(ui);
             },
         );
         return;
@@ -77,11 +81,13 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // While the drag shows another document, its rows take no drop.
     let foreign = crate::layer_transfer::source(app, &ctx).is_some_and(|source| source != st.doc.id);
     let settings = &app.ui.layers_settings;
-    // The tree borrows the app for the pass, so the filter is bound through a copy and stored back after it.
+    // The tree borrows the app for the pass, so the filter and its switch (#18186) are bound through copies and stored
+    // back after it.
     let mut filter = app.ui.layer_filter.clone();
     let before = filter.clone();
+    let mut on = !app.ui.layer_filter_off;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    let model = layers_tree::model(app, st, &filter, foreign, picked);
+    let model = layers_tree::model(app, st, crate::layer_filter_ui::listing(&app.ui), foreign, picked);
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
@@ -92,6 +98,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))
+        .filter_switch(Bind::bound(&mut on))
         // An on filter that lists no row says so, as Selected with nothing selected does (#10882).
         .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
@@ -148,10 +155,12 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.find_layers_focus = false;
         app.layers_rename = None;
     }
-    if filter != before {
+    if filter != before || on == app.ui.layer_filter_off {
+        let was = crate::layer_filter_ui::selected::isolating(&app.ui);
         app.ui.layer_filter = filter;
-        // Picking or leaving Selected takes or drops its set (#10882).
-        if let Err(error) = crate::layer_filter_ui::selected::sync(app, &before) {
+        app.ui.layer_filter_off = !on;
+        // Starting or ending Selected, by its type or the switch, takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, was) {
             app.ui.status = error;
             app.ui.status_error = true;
         }
@@ -360,6 +369,7 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::given(app.ui.layer_filter.clone()))
+        .filter_switch(Bind::given(!app.ui.layer_filter_off))
         .filter_enabled(false)
         .footer(disabled_footer)
         .document(st.doc.id)
@@ -415,3 +425,7 @@ mod long_name_row_tests;
 #[cfg(test)]
 #[path = "layers_name_middle_ellipsis_tests.rs"]
 mod name_middle_ellipsis_tests;
+
+#[cfg(test)]
+#[path = "layers_remove_wait_paint_tests.rs"]
+mod remove_wait_paint_tests;

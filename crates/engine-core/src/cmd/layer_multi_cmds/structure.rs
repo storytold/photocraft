@@ -374,6 +374,8 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             ctx.progress(0.0, label);
             let mut solo = (*doc).clone();
             solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
+            let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
+            solo.mark_from_artboard(&doc, kept);
             let fmt = doc.pixel_format();
             if is_background {
                 crate::pixels::composite_layers(&solo, fmt, None)
