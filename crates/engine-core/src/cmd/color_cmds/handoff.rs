@@ -150,6 +150,11 @@ pub(crate) fn export(state: &ColorState) -> Result<ColorStateDto> {
             gamut_threshold: view.gamut_threshold,
         });
     }
+    // These maps have no stable iteration order. Checkpoint integrity compares
+    // the serialized vectors, so export them in document identity order.
+    proofs.sort_unstable_by_key(|proof| proof.document.0);
+    let mut hdr: Vec<_> = state.hdr.iter().map(|(id, value)| (*id, *value)).collect();
+    hdr.sort_unstable_by_key(|(id, _)| id.0);
     let monitor_detection = match &state.monitor_detection {
         MonitorDetection::Unsupported => DetectionDto::Unsupported,
         MonitorDetection::Pending => DetectionDto::Pending,
@@ -160,7 +165,7 @@ pub(crate) fn export(state: &ColorState) -> Result<ColorStateDto> {
     let dto = ColorStateDto {
         settings: state.settings.clone(),
         proofs,
-        hdr: state.hdr.iter().map(|(id, value)| (*id, *value)).collect(),
+        hdr,
         displays: state
             .displays
             .iter()
@@ -288,6 +293,31 @@ pub(crate) fn import(dto: ColorStateDto) -> Result<ColorState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_colour_records_have_stable_handoff_order() {
+        let make_state = |ids: &[u64]| {
+            let mut state = ColorState::default();
+            for &id in ids {
+                state.proof_mut(DocId(id)).setup.name = format!("Proof {id}");
+                state.hdr.insert(DocId(id), HdrPreview { exposure: id as f32, ..Default::default() });
+            }
+            state
+        };
+        let first = make_state(&[7, 2, 5]);
+        let second = make_state(&[5, 7, 2]);
+        let dto = export(&first).unwrap();
+        assert_eq!(dto.proofs.iter().map(|proof| proof.document.0).collect::<Vec<_>>(), [2, 5, 7]);
+        assert_eq!(dto.hdr.iter().map(|(id, _)| id.0).collect::<Vec<_>>(), [2, 5, 7]);
+        let bytes = serde_json::to_vec(&dto).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&export(&second).unwrap()).unwrap());
+        let restored = import(serde_json::from_slice(&bytes).unwrap()).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&export(&restored).unwrap()).unwrap());
+        for id in [DocId(2), DocId(5), DocId(7)] {
+            assert_eq!(restored.proof(id), first.proof(id));
+            assert_eq!(restored.hdr.get(&id), first.hdr.get(&id));
+        }
+    }
 
     #[test]
     fn proof_hdr_and_known_display_survive_native_handoff() {
