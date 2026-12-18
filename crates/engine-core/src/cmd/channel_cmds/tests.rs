@@ -779,7 +779,9 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
     s.tools.background = [replacement, replacement, replacement, 1.0];
 
-    s.execute("edit.clear", json!({})).unwrap();
+    assert!(!s.is_enabled("edit.clear"), "the composite keeps the empty Background's Clear refusal");
+    let error = s.execute("edit.clear", json!({})).unwrap_err().to_string();
+    assert!(error.contains("channel"), "the refusal explains the Multichannel layer restriction: {error}");
 
     let after_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
