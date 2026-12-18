@@ -1857,6 +1857,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod hdr_ghost_exposure_tests;
+#[cfg(test)]
 mod merge_hdr_curve_tests;
 #[cfg(test)]
 mod merge_hdr_defaults_tests;
