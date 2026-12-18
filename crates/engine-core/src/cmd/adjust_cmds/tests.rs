@@ -1512,4 +1512,11 @@ fn equalize_on_a_huge_canvas_is_refused_before_anything_is_read() {
     let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
     assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
     assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
+    // A small selection is charged only for its area, but the channel is still made explicit over
+    // the whole canvas first: that read alone is past the budget here, and is refused before it.
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 64, "height": 64})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"target": {"channel": 0}})).unwrap_err().to_string();
+    assert!(e.contains("Equalize") && e.contains("would need"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "nothing recorded");
 }
