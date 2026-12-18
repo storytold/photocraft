@@ -1065,8 +1065,24 @@ impl History {
             Some(c) => (&mut c.undo, &c.redo, c.brush_source),
             None => (&mut self.undo, &self.redo, self.brush_source),
         };
+        // A lowered state limit applies now, not at the next recorded step: `record` is the
+        // only other place the count is enforced, and applying preferences trims immediately.
+        // The brush source is pinned exactly as there.
+        let mut dropped = 0;
+        while undo.len() > self.max_states {
+            let pinned = self.max_states > 1 && undo.front().is_some_and(|s| Some(s.id) == brush_source);
+            let at = usize::from(pinned);
+            let Some(state) = undo.remove(at) else { break };
+            if let Some(tiles) = &mut self.tiles {
+                tiles.remove(&state.doc);
+            }
+            if let Some(held) = &mut self.last_record {
+                held.evicted.push((at, state));
+            }
+            dropped += 1;
+        }
         if self.max_bytes == 0 || undo.len() <= 1 {
-            return 0;
+            return dropped;
         }
         // An upper bound of what only `pinned` holds (some of it may be in states too): if the
         // states fit beside it, they fit.
@@ -1086,7 +1102,7 @@ impl History {
             tiles
         });
         if tiles.fits(current, self.max_bytes.saturating_sub(pinned_bytes)) {
-            return 0;
+            return dropped;
         }
         let mut seen = HashSet::new();
         let mut total = tile_bytes(current, &mut seen);
@@ -1114,7 +1130,6 @@ impl History {
             keep += 1;
         }
         let mut kept = VecDeque::with_capacity(keep + 1);
-        let mut dropped = 0;
         for (i, state) in std::mem::take(undo).into_iter().enumerate().rev() {
             if Some(i) == source || kept.len() < keep + usize::from(source.is_some_and(|j| j > i)) {
                 kept.push_front(state);

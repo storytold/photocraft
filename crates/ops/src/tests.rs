@@ -675,6 +675,138 @@ fn max_states_bound() {
     assert_eq!(cur.name, "6");
 }
 
+/// Lowering the state limit (the History States preference) drops the excess at the next
+/// trim, which applying preferences runs at once, instead of waiting for another step to
+/// be recorded. The History Brush's source is pinned as it is when a step is recorded.
+#[test]
+fn trim_applies_a_lowered_state_limit() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d", "e"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    assert_eq!(h.past_len(), 5);
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 3, "the excess over the lowered limit goes now");
+    assert_eq!(h.entries(), ["c", "d", "e"], "the newest states stay");
+    // With the oldest state set as the brush source, it is the one pinned.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d", "e"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    assert!(h.set_brush_source(0));
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 3);
+    assert_eq!(h.entries(), ["Open", "d", "e"], "the source and the newest state stay");
+    assert_eq!(h.brush_source(), Some(0));
+}
+
+/// The states a lowered-limit trim drops are held for the last record's rollback, as the
+/// states `record` and the byte budget drop are: taking that step back restores the list
+/// exactly as it was before it, pinned brush source included.
+#[test]
+fn rollback_restores_states_a_lowered_limit_trim_dropped() {
+    for pinned in [false, true] {
+        let mut h = History::new(50);
+        let mut cur = Arc::new(base());
+        for name in ["a", "b", "c", "d", "e"] {
+            edit(&mut h, &mut cur, name, |d| d.name = name.into());
+        }
+        if pinned {
+            assert!(h.set_brush_source(0));
+        }
+        h.max_states = 2;
+        assert_eq!(h.trim(&cur), 3, "pinned {pinned}");
+        assert_eq!(h.entries(), if pinned { ["Open", "d", "e"] } else { ["c", "d", "e"] }, "pinned {pinned}");
+        cur = h.rollback().unwrap().0;
+        assert_eq!(cur.name, "d", "pinned {pinned}: back on the document the last step replaced");
+        assert_eq!(h.entries(), ["Open", "a", "b", "c", "d"], "pinned {pinned}: every dropped state is back where it was");
+        assert!(!h.can_redo(), "pinned {pinned}");
+        assert!(h.rollback().is_none(), "pinned {pinned}: only once");
+        if pinned {
+            assert_eq!(h.brush_source(), Some(0));
+        }
+    }
+}
+
+/// Undo and redo walk only the states a lowered limit kept: the dropped oldest states do
+/// not come back, and stepping forward again returns to the newest state.
+#[test]
+fn undo_and_redo_after_a_lowered_limit_trim() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d", "e"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 3);
+    assert_eq!(h.entries(), ["c", "d", "e"]);
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries(), h.redo_label()), ("d", vec!["c".to_string(), "d".to_string()], Some("e")));
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("e", vec!["c".to_string(), "d".to_string(), "e".to_string()]));
+    cur = h.undo(cur).unwrap().0;
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(cur.name, "c", "the oldest state the limit kept");
+    assert_eq!(h.entries(), ["c"]);
+    assert!(!h.can_undo() && h.undo_label().is_none(), "the dropped states are not undoable");
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["d", "e"], "next redo first");
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("d", vec!["c".to_string(), "d".to_string()]));
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("e", vec!["c".to_string(), "d".to_string(), "e".to_string()]));
+    assert!(!h.can_redo());
+}
+
+/// A lowered limit also trims the states a pending Clear History holds: the list stays
+/// cleared, and undoing the Clear brings back only what the limit kept, the brush source
+/// set before the Clear still pinned among them. A cleared redo state is not a past
+/// state, so it stays, as it does under the byte budget.
+#[test]
+fn a_lowered_limit_trims_a_pending_clear_history() {
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d", "e"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    assert!(h.set_brush_source(1), "a is the source");
+    assert!(h.clear_states());
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 3, "the excess cleared states go now");
+    assert!(h.is_cleared() && h.past_len() == 0, "the list stays cleared");
+    assert_eq!(h.entries(), ["e"]);
+    assert_eq!(h.undo_label(), Some(CLEAR_HISTORY_LABEL));
+    let before = cur.clone();
+    cur = h.undo(cur).unwrap().0;
+    assert!(Arc::ptr_eq(&cur, &before), "undoing Clear History doesn't change the document");
+    assert_eq!(h.entries(), ["a", "d", "e"], "the pinned source and the newest state come back");
+    assert_eq!(h.brush_source(), Some(0));
+    assert!(!h.is_cleared());
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("d", vec!["a".to_string(), "d".to_string()]));
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("e", vec!["a".to_string(), "d".to_string(), "e".to_string()]));
+    // With a redo state held by the Clear, the past states trim and the redo state stays.
+    let mut h = History::new(50);
+    let mut cur = Arc::new(base());
+    for name in ["a", "b", "c", "d", "e"] {
+        edit(&mut h, &mut cur, name, |d| d.name = name.into());
+    }
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(h.entries(), ["Open", "a", "b", "c", "d"]);
+    assert!(h.clear_states());
+    h.max_states = 2;
+    assert_eq!(h.trim(&cur), 2);
+    assert!(h.is_cleared() && h.past_len() == 0, "the list stays cleared");
+    cur = h.undo(cur).unwrap().0;
+    assert_eq!(cur.name, "d", "undoing Clear History doesn't change the document");
+    assert_eq!(h.entries(), ["b", "c", "d"], "only the past states the limit kept come back");
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["e"], "the cleared redo state is back too");
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!((cur.name.as_str(), h.entries()), ("e", vec!["b".to_string(), "c".to_string(), "d".to_string(), "e".to_string()]));
+}
+
 #[test]
 fn byte_budget_drops_oldest_states_but_keeps_one() {
     let mut h = History::new(50);
