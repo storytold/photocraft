@@ -242,6 +242,9 @@ pub struct Session {
     /// more than once). Calling `DocState::set_active_layer` directly bypasses it.
     active_layer_changes: u64,
     pub tools: ToolState,
+    /// Typed, one-shot destination brush for the desktop's deferred tool-preset preflight. This
+    /// keeps loaded tile resources out of JSON command parameters.
+    pub(crate) staged_tool_preset_brush_base: Option<(String, photocraft_paint::BrushSettings)>,
     /// Log of executed commands (for action recording and debugging).
     pub journal: Vec<(String, Value)>,
     /// Text layer changed by the last journal entry, for folding Type tool keystrokes.

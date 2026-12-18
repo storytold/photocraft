@@ -62,6 +62,8 @@ pub struct Clip {
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
+    /// Size decoded when the editor opened, for older links with no recorded dimensions.
+    pub opened_size: photocraft_geom::Size,
     pub child: DocId,
     pub parent: DocId,
     pub layer: LayerId,

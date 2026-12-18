@@ -11,7 +11,8 @@
 //! another event arrives (#673).
 //!
 //! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
-//! pending request into PhotoCraft if the system dialog is out of sight.
+//! pending request into PhotoCraft if the system dialog is out of sight. A later request made while
+//! that system dialog is still up goes straight to PhotoCraft's picker instead of waiting behind it.
 
 use std::path::{Path, PathBuf};
 
@@ -180,8 +181,14 @@ impl PhotocraftApp {
 
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
+    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
+        // A native picker the app no longer waits for may still be on screen, behind the window, and holds the
+        // service's single native slot: a native request would queue behind it and show nothing (#24480).
+        let native_busy = self.framework.files().pending_pick().is_some();
+        if native_busy && self.services.file_panels.is_some() {
+            request.fallback = true;
+        }
         let id = self.framework.files().pick(request.clone());
         Ok(Pending { id, request, recovery: None, then })
     }
