@@ -26,6 +26,7 @@ pub fn builtin_groups() -> Vec<Group<String>> {
 /// write moves the presets' revision, which the menus and the preset views rebuild on, and the Patterns panel syncs
 /// in every pass it shows.
 pub fn sync(s: &mut Session) {
+    super::collisions::make_pattern_names_unique(&mut s.patterns.items);
     let lib = &s.patterns.items;
     let in_lib = |id: &String| lib.iter().any(|p| &p.id == id);
     let groups = &s.presets().pattern_groups;
@@ -168,7 +169,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         "deleteGroup" => {
             // Deleting a folder deletes its patterns, as in Photoshop.
             let g = req_str(p, "group", CMD)?;
-            let i = s.presets().pattern_groups.iter().position(|x| x.name == g).ok_or_else(|| bad(CMD, format!("no group \"{g}\"")))?;
+            let i = s.presets().pattern_groups.iter().position(|x| x.name.eq_ignore_ascii_case(g)).ok_or_else(|| bad(CMD, format!("no group \"{g}\"")))?;
             let gone = s.presets_mut().pattern_groups.remove(i);
             s.patterns.items.retain(|q| !gone.items.contains(&q.id));
             json!({"group": g, "deleted": gone.items.len()})

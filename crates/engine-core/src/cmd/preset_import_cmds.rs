@@ -105,18 +105,19 @@ impl UniqueNames {
         UniqueNames { taken: names.into_iter().map(str::to_string).collect(), next: std::collections::HashMap::new(), exact: true }
     }
 
-    /// A name not in use under the selected comparison mode: `name`, `name 2`, `name 3`… It is in use from then on.
+    /// A name not in use under the selected comparison mode: `name`, `name_1`, `name_2`… It is in use from then on.
     pub(crate) fn unique(&mut self, name: &str) -> String {
         let key = if self.exact { name.to_string() } else { name.to_ascii_lowercase() };
         if self.taken.insert(key.clone()) {
             return name.to_string();
         }
         // Resume numbering per name, so a file of identical names stays linear.
-        let from = self.next.get(&key).copied().unwrap_or(2);
-        let i = (from..).find(|i| !self.taken.contains(&format!("{key} {i}"))).unwrap_or(from);
-        self.taken.insert(format!("{key} {i}"));
+        let from = self.next.get(&key).copied().unwrap_or(if self.exact { 2 } else { 1 });
+        let separator = if self.exact { " " } else { "_" };
+        let i = (from..).find(|i| !self.taken.contains(&format!("{key}{separator}{i}"))).unwrap_or(from);
+        self.taken.insert(format!("{key}{separator}{i}"));
         self.next.insert(key, i + 1);
-        format!("{name} {i}")
+        format!("{name}{separator}{i}")
     }
 }
 
@@ -670,12 +671,13 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Same default as the group insertion below and the documented contract (#10640).
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
-    let mut taken =
-        UniqueNames::new_exact(s.presets().gradients.iter().filter(|g| !replace || g.name != group).flat_map(|g| g.all_items()).map(|i| i.name.as_str()));
+    let mut taken = UniqueNames::new(
+        s.presets().gradients.iter().filter(|g| !replace || !g.name.eq_ignore_ascii_case(&group)).flat_map(|g| g.all_items()).map(|i| i.name.as_str()),
+    );
     let original_names: Vec<String> =
         grads.iter().enumerate().map(|(i, g)| if g.name.trim().is_empty() { format!("Gradient {}", i + 1) } else { g.name.trim().to_string() }).collect();
     let mut reserved = taken.taken.clone();
-    reserved.extend(original_names.iter().cloned());
+    reserved.extend(original_names.iter().map(|name| name.to_ascii_lowercase()));
     let mut items = Vec::new();
     let (mut noise, mut midpoints) = (0, false);
     for (i, g) in grads.iter().enumerate() {
@@ -697,13 +699,14 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
             opacity_stops.into_iter().map(|(location, opacity, _)| (location, opacity)).collect()
         };
         let name = if g.name.trim().is_empty() { format!("Gradient {}", i + 1) } else { g.name.trim().to_string() };
-        let name = if taken.taken.insert(name.clone()) {
+        let key = name.to_ascii_lowercase();
+        let name = if taken.taken.insert(key) {
             name
         } else {
             std::mem::swap(&mut taken.taken, &mut reserved);
             let unique = taken.unique(&name);
             std::mem::swap(&mut taken.taken, &mut reserved);
-            taken.taken.insert(unique.clone());
+            taken.taken.insert(unique.to_ascii_lowercase());
             unique
         };
         let folder = folders.get_mut(i).map(std::mem::take).unwrap_or_default();
@@ -741,10 +744,11 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.presets_mut();
     // As with brushes: a new group beside one of the same name unless `replace` (#10640).
     let group = if replace {
-        st.gradients.retain(|g| g.name != group);
-        group
+        let existing = st.gradients.iter().find(|g| g.name.eq_ignore_ascii_case(&group)).map(|g| g.name.clone());
+        st.gradients.retain(|g| !g.name.eq_ignore_ascii_case(&group));
+        existing.unwrap_or(group)
     } else {
-        free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
+        crate::presets::collisions::unique_group_name(&st.gradients, &group)
     };
     imported.name.clone_from(&group);
     st.gradients.push(imported);
@@ -967,11 +971,11 @@ mod tests {
         // Re-importing over the group replaces it (`replace`, #10640), so it keeps the same names.
         for _ in 0..2 {
             let result = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Duplicates", "replace": true})).unwrap();
-            assert_eq!(result["imported"], json!(["Duplicate", "Duplicate 2"]));
+            assert_eq!(result["imported"], json!(["Duplicate", "Duplicate_1"]));
         }
         s.execute("gradient.presets.select", json!({"preset": "Duplicate"})).unwrap();
         let first = s.presets().gradient.clone();
-        s.execute("gradient.presets.select", json!({"preset": "Duplicate 2"})).unwrap();
+        s.execute("gradient.presets.select", json!({"preset": "Duplicate_1"})).unwrap();
         assert_ne!(first.stops, s.presets().gradient.stops);
         let mut saved = s.presets().to_json(&s);
         let groups = saved["gradients"].as_array_mut().unwrap();
@@ -979,10 +983,10 @@ mod tests {
         group["items"][1]["name"] = json!("Duplicate");
         s.load_presets_json(saved);
         let restored = s.presets().gradients.iter().find(|g| g.name == "Duplicates").unwrap();
-        assert_eq!(restored.items[1].name, "Duplicate 2");
-        assert_eq!(s.presets().gradient.name, "Duplicate 2");
+        assert_eq!(restored.items[1].name, "Duplicate_1");
+        assert_eq!(s.presets().gradient.name, "Duplicate_1");
         let result = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Other", "replace": false})).unwrap();
-        assert_eq!(result["imported"], json!(["Duplicate 3", "Duplicate 4"]));
+        assert_eq!(result["imported"], json!(["Duplicate_2", "Duplicate_3"]));
     }
 
     /// Re-importing without `replace` (the default) adds a sibling group, so its presets must get
@@ -1003,16 +1007,16 @@ mod tests {
         let first = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky"})).unwrap();
         assert_eq!(first["imported"], json!(["Sunset"]));
         let second = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky"})).unwrap();
-        assert_eq!(second["group"], json!("Sky (2)"));
-        assert_eq!(second["imported"], json!(["Sunset 2"]));
+        assert_eq!(second["group"], json!("Sky 1"));
+        assert_eq!(second["imported"], json!(["Sunset_1"]));
         // Explicit `replace` drops the same-named group, so the original name is free again.
         let third = s.execute("gradient.presets.importGrd", json!({"data": data, "group": "Sky", "replace": true})).unwrap();
         assert_eq!(third["group"], json!("Sky"));
-        assert_eq!(third["imported"], json!(["Sunset"]));
+        assert_eq!(third["imported"], json!(["Sunset_1"]));
     }
 
     #[test]
-    fn gradient_import_preserves_original_and_case_distinct_names() {
+    fn gradient_import_resolves_case_insensitive_name_collisions() {
         use craft_psd::grd::{GrdColor, GrdGradient, GrdStop, write};
         let gradients: Vec<_> = ["Foo", "Foo", "Foo 2", "FOO"]
             .into_iter()
@@ -1035,15 +1039,15 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(result["imported"], json!(["Foo", "Foo 3", "Foo 2", "FOO"]));
-        for (name, red) in [("Foo", 0.0), ("Foo 3", 0.25), ("Foo 2", 0.5), ("FOO", 0.75)] {
+        assert_eq!(result["imported"], json!(["Foo", "Foo_1", "Foo 2", "FOO_2"]));
+        for (name, red) in [("Foo", 0.0), ("Foo_1", 0.25), ("Foo 2", 0.5), ("FOO_2", 0.75)] {
             s.execute("gradient.presets.select", json!({"preset": name})).unwrap();
             let current = s.presets().gradient.clone();
             assert_eq!(current.name, name);
             assert_eq!(current.stops[0].1, crate::presets::gradients::StopColor::Rgb([red, 0.0, 0.0]));
         }
         let mut tools = UniqueNames::new(["Foo"]);
-        assert_eq!(tools.unique("FOO"), "FOO 2");
+        assert_eq!(tools.unique("FOO"), "FOO_1");
     }
 
     #[test]
@@ -1258,8 +1262,8 @@ mod tests {
 
     #[test]
     fn unique_names() {
-        let mut taken = UniqueNames::new(["A", "a 2"]);
-        assert_eq!(taken.unique("a"), "a 3");
+        let mut taken = UniqueNames::new(["A", "a_1"]);
+        assert_eq!(taken.unique("a"), "a_2");
         assert_eq!(taken.unique("B"), "B");
     }
 }

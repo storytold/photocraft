@@ -22,6 +22,7 @@
 //! [`PresetState::to_json`] (saved under `"presets"` by [`SavedPrefsExt::prefs_to_json`](crate::prefs::SavedPrefsExt::prefs_to_json)).
 
 pub mod clone_source;
+pub mod collisions;
 pub mod curves;
 pub mod gradients;
 pub mod patterns;
@@ -403,48 +404,38 @@ impl PresetsExt for Session {
             st.gradient = g;
         }
         let saved_current = st.gradient.clone();
-        if let Some(g) = p.gradients {
+        let mut collisions_changed = false;
+        if let Some(mut g) = p.gradients {
+            let selected_position = g
+                .iter()
+                .enumerate()
+                .find_map(|(group_index, group)| group.items.iter().position(|item| item == &saved_current).map(|item_index| (group_index, item_index)));
+            collisions_changed |= collisions::make_group_item_names_unique(&mut g);
+            collisions_changed |= collisions::make_group_names_unique(&mut g);
             st.gradients = g;
-            // Older imports could contain duplicate names, which alias panel selections.
-            // Reserve all original names so a duplicate cannot steal a later preset's name.
-            // Lookup is case-sensitive: Foo and FOO are already independently addressable.
-            let mut reserved: std::collections::HashSet<String> =
-                st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
-            let mut seen = std::collections::HashSet::new();
-            let mut next = std::collections::HashMap::<String, usize>::new();
-            for group in &mut st.gradients {
-                for item in &mut group.items {
-                    if seen.insert(item.name.clone()) {
-                        continue;
-                    }
-                    let suffix = next.entry(item.name.clone()).or_insert(2);
-                    loop {
-                        let candidate = format!("{} {}", item.name, suffix);
-                        *suffix = suffix.saturating_add(1);
-                        if reserved.insert(candidate.clone()) {
-                            if *item == saved_current {
-                                st.gradient.name = candidate.clone();
-                            }
-                            item.name = candidate;
-                            break;
-                        }
-                    }
-                }
+            if let Some(item) = selected_position.and_then(|(g, i)| st.gradients.get(g).and_then(|group| group.items.get(i))) {
+                st.gradient.name = item.name.clone();
             }
         }
         if let Some(g) = p.styles {
             st.styles = g;
+            collisions_changed |= collisions::make_group_item_names_unique(&mut st.styles);
+            collisions_changed |= collisions::make_group_names_unique(&mut st.styles);
         }
         if let Some(g) = p.shapes {
             st.shapes = g;
+            collisions_changed |= collisions::make_group_item_names_unique(&mut st.shapes);
+            collisions_changed |= collisions::make_group_names_unique(&mut st.shapes);
         }
         if let Some(g) = p.pattern_groups {
             st.pattern_groups = g;
+            collisions_changed |= collisions::make_group_names_unique(&mut st.pattern_groups);
         }
         if let Some(id) = p.pattern {
             st.pattern = Some(id);
         }
         tools::restore(st, p.tool_presets, p.tool_presets_sorted, p.tool_preset_sets);
+        collisions_changed |= collisions::make_flat_item_names_unique(&mut st.tool_presets);
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);
         }
@@ -460,6 +451,7 @@ impl PresetsExt for Session {
         if let Some(mut g) = p.swatches {
             // A hand-edited preferences file can't make the library unbounded.
             crate::swatch_cmds::cap_library(&mut g);
+            collisions_changed |= collisions::make_swatches_unique(&mut g);
             st.swatches = g;
         }
         if let Some(c) = p.contours.filter(Value::is_array) {
@@ -482,6 +474,9 @@ impl PresetsExt for Session {
         }
         if st.curves_preset.as_ref().is_some_and(|name| !st.curves_presets.iter().any(|preset| &preset.name == name)) {
             st.curves_preset = None;
+        }
+        if collisions_changed {
+            presets_changed(self);
         }
     }
 }
@@ -564,14 +559,14 @@ impl Loc {
 pub(crate) fn find_loc<T: Named>(groups: &[Group<T>], name: &str, group: Option<&str>) -> Option<Loc> {
     for (gi, g) in groups.iter().enumerate() {
         for (si, sg) in g.subgroups.iter().enumerate() {
-            if group.is_none_or(|n| n == g.name || n == sg.name)
-                && let Some(ii) = sg.items.iter().position(|i| i.name() == name)
+            if group.is_none_or(|n| n.eq_ignore_ascii_case(&g.name) || n.eq_ignore_ascii_case(&sg.name))
+                && let Some(ii) = sg.items.iter().position(|i| i.name().eq_ignore_ascii_case(name))
             {
                 return Some(Loc::Sub(gi, si, ii));
             }
         }
-        if group.is_none_or(|n| n == g.name)
-            && let Some(ii) = g.items.iter().position(|i| i.name() == name)
+        if group.is_none_or(|n| n.eq_ignore_ascii_case(&g.name))
+            && let Some(ii) = g.items.iter().position(|i| i.name().eq_ignore_ascii_case(name))
         {
             return Some(Loc::Top(gi, ii));
         }
@@ -586,14 +581,18 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     };
     let parts: Vec<&str> = path.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
     match parts.as_slice() {
-        [item] if *item == name => groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|i| i.name() == name).map(|ii| Loc::Top(gi, ii))),
-        [parent, subgroup, item] if *item == name => groups.iter().enumerate().filter(|(_, g)| g.name == *parent).find_map(|(gi, g)| {
-            g.subgroups
-                .iter()
-                .enumerate()
-                .filter(|(_, sub)| sub.name == *subgroup)
-                .find_map(|(si, sub)| sub.items.iter().position(|i| i.name() == name).map(|ii| Loc::Sub(gi, si, ii)))
-        }),
+        [item] if item.eq_ignore_ascii_case(name) => {
+            groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|i| i.name().eq_ignore_ascii_case(name)).map(|ii| Loc::Top(gi, ii)))
+        }
+        [parent, subgroup, item] if item.eq_ignore_ascii_case(name) => {
+            groups.iter().enumerate().filter(|(_, g)| g.name.eq_ignore_ascii_case(parent)).find_map(|(gi, g)| {
+                g.subgroups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, sub)| sub.name.eq_ignore_ascii_case(subgroup))
+                    .find_map(|(si, sub)| sub.items.iter().position(|i| i.name().eq_ignore_ascii_case(name)).map(|ii| Loc::Sub(gi, si, ii)))
+            })
+        }
         _ => None,
     }
 }
@@ -613,8 +612,8 @@ pub(crate) fn find_in<'a, I: IntoIterator<Item = &'a str>>(
     groups
         .into_iter()
         .enumerate()
-        .filter(|(_, (g, _))| group.is_none_or(|n| *g == n))
-        .find_map(|(gi, (_, items))| items.into_iter().position(|i| i == name).map(|ii| (gi, ii)))
+        .filter(|(_, (g, _))| group.is_none_or(|n| g.eq_ignore_ascii_case(n)))
+        .find_map(|(gi, (_, items))| items.into_iter().position(|i| i.eq_ignore_ascii_case(name)).map(|ii| (gi, ii)))
 }
 
 /// `base`, or `base {first}`, `base {first + 1}`… the first of them `taken` does not claim.
@@ -635,17 +634,16 @@ pub(crate) fn unique_group(base: &str, taken: impl Fn(&str) -> bool) -> String {
     numbered_name(base, 1, taken)
 }
 
-/// `base`, or `base 2`, `base 3`… so names stay unique across all groups (Photoshop allows
-/// duplicates, but agents address presets by name).
+/// `base`, or `base_1`, `base_2`… so names stay unique across all groups (agents address presets by name).
 pub(crate) fn unique_name<T: Named>(groups: &[Group<T>], base: &str) -> String {
-    unique_name_by(base, |n| find_loc(groups, n, None).is_some())
+    collisions::unique_name(groups, base)
 }
 
 /// Index of `group` (created at the end when missing), or the first group (created as
 /// "Presets" when there is none).
 pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) -> usize {
     match group {
-        Some(n) => groups.iter().position(|g| g.name == n).unwrap_or_else(|| {
+        Some(n) => groups.iter().position(|g| g.name.eq_ignore_ascii_case(n)).unwrap_or_else(|| {
             groups.push(Group::new(n, Vec::new()));
             groups.len() - 1
         }),
@@ -666,7 +664,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "name", cmd)?.to_string();
             let loc = find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
-            if name != to && find_loc(groups, &to, None).is_some() {
+            if !name.eq_ignore_ascii_case(&to) && find_loc(groups, &to, None).is_some() {
                 return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
             }
             loc.item_mut(groups).set_name(to.clone());
@@ -699,9 +697,9 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             let source_position = p.get("position").filter(|value| !value.is_null());
             let loc = if let Some(position) = source_position {
                 let group = req_str(p, "group", cmd)?;
-                let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
+                let gi = groups.iter().position(|g| g.name.eq_ignore_ascii_case(group)).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
                 let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
-                if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
+                if !groups[gi].items.get(ii).is_some_and(|item| item.name().eq_ignore_ascii_case(name)) {
                     return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
                 }
                 Loc::Top(gi, ii)
@@ -720,18 +718,26 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
                 let (gi, si) = groups
                     .iter()
                     .enumerate()
-                    .find_map(|(gi, g)| if g.name == parent_name { g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si)) } else { None })
+                    .find_map(|(gi, g)| {
+                        if g.name.eq_ignore_ascii_case(parent_name) {
+                            g.subgroups.iter().position(|sg| sg.name.eq_ignore_ascii_case(to)).map(|si| (gi, si))
+                        } else {
+                            None
+                        }
+                    })
                     .ok_or_else(|| bad(cmd, format!("no subgroup \"{to}\" in \"{parent_name}\"")))?;
                 Dest::Subgroup(gi, si)
-            } else if let Some(ti) = groups.iter().position(|g| g.name == to) {
+            } else if let Some(ti) = groups.iter().position(|g| g.name.eq_ignore_ascii_case(to)) {
                 Dest::Top(ti)
-            } else if let Some((gi, si)) = groups.iter().enumerate().find_map(|(gi, g)| g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si))) {
+            } else if let Some((gi, si)) =
+                groups.iter().enumerate().find_map(|(gi, g)| g.subgroups.iter().position(|sg| sg.name.eq_ignore_ascii_case(to)).map(|si| (gi, si)))
+            {
                 Dest::Subgroup(gi, si)
             } else {
                 Dest::NewTop
             };
             if cmd == "gradient.presets.edit" && matches!(loc, Loc::Sub(..)) && matches!(dest, Dest::Top(_) | Dest::NewTop) {
-                let collision = groups.iter().any(|group| group.items.iter().any(|item| item.name() == name));
+                let collision = groups.iter().any(|group| group.items.iter().any(|item| item.name().eq_ignore_ascii_case(name)));
                 if collision {
                     return Err(bad(cmd, format!("a top-level gradient named \"{name}\" already exists")));
                 }
@@ -752,8 +758,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         }
         "newGroup" => {
             let base = str_param(p, "name").unwrap_or("Group");
-            let taken = |n: &str| groups.iter().any(|g| g.name == n);
-            let name = if taken(base) { (1..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default() } else { base.to_string() };
+            let name = collisions::unique_group_name(groups, base);
             groups.push(Group::new(&name, Vec::new()));
             Ok(json!({"group": name}))
         }
@@ -762,16 +767,20 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             let to = req_str(p, "name", cmd)?.to_string();
             // With `"parent"`, the group is a subgroup of that top group (#17550 review).
             if let Some(parent_name) = str_param(p, "parent") {
-                let gi = groups.iter().position(|x| x.name == parent_name).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
-                let si = groups[gi].subgroups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
-                if g != to && groups[gi].subgroups.iter().any(|x| x.name == to) {
+                let gi = groups.iter().position(|x| x.name.eq_ignore_ascii_case(parent_name)).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
+                let si = groups[gi]
+                    .subgroups
+                    .iter()
+                    .position(|x| x.name.eq_ignore_ascii_case(g))
+                    .ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
+                if !g.eq_ignore_ascii_case(&to) && groups[gi].subgroups.iter().any(|x| x.name.eq_ignore_ascii_case(&to)) {
                     return Err(bad(cmd, format!("a subgroup named \"{to}\" already exists in \"{parent_name}\"")));
                 }
                 groups[gi].subgroups[si].name = to.clone();
                 return Ok(json!({"group": to}));
             }
-            let i = groups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
-            if g != to && groups.iter().any(|x| x.name == to) {
+            let i = groups.iter().position(|x| x.name.eq_ignore_ascii_case(g)).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
+            if !g.eq_ignore_ascii_case(&to) && groups.iter().any(|x| x.name.eq_ignore_ascii_case(&to)) {
                 return Err(bad(cmd, format!("a group named \"{to}\" already exists")));
             }
             groups[i].name = to.clone();
@@ -780,12 +789,16 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "deleteGroup" => {
             let g = req_str(p, "group", cmd)?;
             if let Some(parent_name) = str_param(p, "parent") {
-                let gi = groups.iter().position(|x| x.name == parent_name).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
-                let si = groups[gi].subgroups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
+                let gi = groups.iter().position(|x| x.name.eq_ignore_ascii_case(parent_name)).ok_or_else(|| bad(cmd, format!("no group \"{parent_name}\"")))?;
+                let si = groups[gi]
+                    .subgroups
+                    .iter()
+                    .position(|x| x.name.eq_ignore_ascii_case(g))
+                    .ok_or_else(|| bad(cmd, format!("no subgroup \"{g}\" in \"{parent_name}\"")))?;
                 let removed = groups[gi].subgroups.remove(si);
                 return Ok(json!({"group": g, "deleted": removed.item_count()}));
             }
-            let i = groups.iter().position(|x| x.name == g).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
+            let i = groups.iter().position(|x| x.name.eq_ignore_ascii_case(g)).ok_or_else(|| bad(cmd, format!("no group \"{g}\"")))?;
             let removed = groups.remove(i);
             Ok(json!({"group": g, "deleted": removed.item_count()}))
         }

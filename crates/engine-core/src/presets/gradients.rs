@@ -1352,12 +1352,9 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
-    let mut b = builtin();
+    let b = builtin();
     if append {
-        for g in &mut b {
-            g.name = unique_group(&s.presets().gradients, &g.name);
-        }
-        s.presets_mut().gradients.extend(b);
+        super::collisions::append_groups_unique(&mut s.presets_mut().gradients, b);
     } else {
         s.presets_mut().gradients = b;
     }
@@ -1366,8 +1363,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn unique_group<T>(groups: &[Group<T>], base: &str) -> String {
-    let taken = |n: &str| groups.iter().any(|g| g.name == n);
-    if !taken(base) { base.to_string() } else { (1..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default() }
+    super::collisions::unique_group_name(groups, base)
 }
 
 pub fn specs() -> Vec<CommandSpec> {

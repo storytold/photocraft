@@ -77,12 +77,14 @@ fn locate_swatch(groups: &[SwatchGroup], name: &str, group: Option<&str>) -> Opt
 
 /// `base`, or `base 2`, `base 3`… so swatch names stay unique across all groups.
 fn unique_swatch_name(groups: &[SwatchGroup], base: &str) -> String {
-    crate::presets::unique_name_by(base, |n| groups.iter().any(|g| g.entries.iter().any(|e| e.name == n)))
+    let names = groups.iter().flat_map(|group| group.entries.iter().map(|entry| entry.name.clone())).collect::<Vec<_>>();
+    crate::presets::collisions::unique_name_from_names(&names, base)
 }
 
 /// `base`, or `base 1`, `base 2`… so group names stay unique.
 fn unique_group(groups: &[SwatchGroup], base: &str) -> String {
-    crate::presets::unique_group(base, |n| groups.iter().any(|g| g.name == n))
+    let names = groups.iter().map(|group| group.name.clone()).collect::<Vec<_>>();
+    crate::presets::collisions::unique_group_name_from_names(&names, base)
 }
 
 /// The swatch a command names: `"swatch"` (name, narrowed by `"group"`) or `"index"`.
@@ -107,18 +109,18 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<(usize, usize)> {
 
 /// Name → position of the first swatch with that name (optionally only in `group`), so commands
 /// taking lists of names stay linear on big libraries.
-fn index_by_name<'a>(groups: &'a [SwatchGroup], group: Option<&str>) -> std::collections::HashMap<&'a str, (usize, usize)> {
+fn index_by_name(groups: &[SwatchGroup], group: Option<&str>) -> std::collections::HashMap<String, (usize, usize)> {
     let mut m = std::collections::HashMap::new();
-    for (gi, g) in groups.iter().enumerate().filter(|(_, g)| group.is_none_or(|n| g.name == n)) {
+    for (gi, g) in groups.iter().enumerate().filter(|(_, g)| group.is_none_or(|n| g.name.eq_ignore_ascii_case(n))) {
         for (ii, sw) in g.entries.iter().enumerate() {
-            m.entry(sw.name.as_str()).or_insert((gi, ii));
+            m.entry(sw.name.to_ascii_lowercase()).or_insert((gi, ii));
         }
     }
     m
 }
 
 fn group_of(s: &Session, name: &str, cmd: &str) -> Result<usize> {
-    s.presets().swatches.iter().position(|g| g.name == name).ok_or_else(|| bad(cmd, format!("no swatch group \"{name}\"")))
+    s.presets().swatches.iter().position(|g| g.name.eq_ignore_ascii_case(name)).ok_or_else(|| bad(cmd, format!("no swatch group \"{name}\"")))
 }
 
 /// A swatch's name and kind, and its colour fields when it holds a colour (gradient, pattern and None swatches
@@ -175,12 +177,12 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         Some(n) => unique_swatch_name(groups, &n),
         // Photoshop's default: "Color Swatch 1", "Color Swatch 2"…
         None => {
-            let taken = |n: &str| groups.iter().any(|g| g.entries.iter().any(|i| i.name == n));
+            let taken = |n: &str| groups.iter().any(|g| g.entries.iter().any(|i| i.name.eq_ignore_ascii_case(n)));
             (1..).map(|i| format!("Color Swatch {i}")).find(|n| !taken(n)).unwrap_or_default()
         }
     };
     let gi = match group {
-        Some(g) => match groups.iter().position(|x| x.name == g) {
+        Some(g) => match groups.iter().position(|x| x.name.eq_ignore_ascii_case(&g)) {
             Some(i) => i,
             None => {
                 if groups.len() >= MAX_GROUPS {
@@ -216,7 +218,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
             let mut v = Vec::with_capacity(a.len().min(MAX_SWATCHES));
             for n in a {
                 let name = n.as_str().ok_or_else(|| bad(CMD, "`swatch` names must be strings"))?;
-                v.push(*ix.get(name).ok_or_else(|| bad(CMD, format!("no swatch \"{name}\" (see swatches.list)")))?);
+                v.push(*ix.get(&name.to_ascii_lowercase()).ok_or_else(|| bad(CMD, format!("no swatch \"{name}\" (see swatches.list)")))?);
             }
             v
         }
@@ -300,7 +302,7 @@ fn new_group(s: &mut Session, p: &Value) -> Result<Value> {
         let ix = index_by_name(&s.presets().swatches, None);
         for n in a {
             let name = n.as_str().ok_or_else(|| bad(CMD, "`swatches` names must be strings"))?;
-            moving.push(*ix.get(name).ok_or_else(|| bad(CMD, format!("no swatch \"{name}\"")))?);
+            moving.push(*ix.get(&name.to_ascii_lowercase()).ok_or_else(|| bad(CMD, format!("no swatch \"{name}\"")))?);
         }
     }
     moving.sort_unstable();
@@ -393,18 +395,13 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(CMD, "`append` must be true or false"))?,
     };
-    let mut b = default_swatches();
+    let b = default_swatches();
     if append {
         if total(&s.presets().swatches) + total(&b) > MAX_SWATCHES || s.presets().swatches.len() + b.len() > MAX_GROUPS {
             return Err(bad(CMD, "the Swatches panel is full"));
         }
-        for g in &mut b {
-            g.name = unique_group(&s.presets().swatches, &g.name);
-            for sw in &mut g.entries {
-                sw.name = unique_swatch_name(&s.presets().swatches, &sw.name);
-            }
-            s.presets_mut().swatches.push(g.clone());
-        }
+        s.presets_mut().swatches.extend(b);
+        crate::presets::collisions::make_swatches_unique(&mut s.presets_mut().swatches);
     } else {
         s.presets_mut().swatches = b;
     }
@@ -535,39 +532,18 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     if total(&base) + total(&groups) > MAX_SWATCHES || base.len() + groups.len() > MAX_GROUPS {
         return Err(bad(CMD, format!("too many swatches: the panel holds at most {MAX_SWATCHES} in {MAX_GROUPS} groups")));
     }
+    let existing_groups = base.len();
     let mut lib = base;
     let count = total(&groups);
-    let mut names = Vec::with_capacity(groups.len());
-    // Names stay unique across the library (agents address swatches by name).
-    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut taken: std::collections::HashSet<String> = lib.iter().flat_map(|g| g.entries.iter().map(|i| i.name.clone())).collect();
-    // Group names are numbered from 1 as in `unique_group` ("Grays 1"), and the numbering
-    // resumes per base name.
-    let mut group_next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut group_taken: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
     for mut g in groups {
         g.name = clip(&g.name);
-        if group_taken.contains(&g.name) {
-            let from = group_next.get(&g.name).copied().unwrap_or(1);
-            let (i, n) = (from..).map(|i| (i, format!("{} {i}", g.name))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
-            group_next.insert(g.name.clone(), i + 1);
-            g.name = n;
-        }
-        group_taken.insert(g.name.clone());
         for sw in &mut g.entries {
             sw.name = clip(&sw.name);
-            if taken.contains(&sw.name) {
-                // Resume numbering per base name, so a file of identical names stays linear.
-                let from = next.get(&sw.name).copied().unwrap_or(2);
-                let (i, n) = (from..).map(|i| (i, format!("{} {i}", sw.name))).find(|(_, n)| !taken.contains(n)).unwrap_or((from, sw.name.clone()));
-                next.insert(sw.name.clone(), i + 1);
-                sw.name = n;
-            }
-            taken.insert(sw.name.clone());
         }
-        names.push(g.name.clone());
         lib.push(g);
     }
+    crate::presets::collisions::make_swatches_unique(&mut lib);
+    let names = lib.iter().skip(existing_groups).map(|group| group.name.clone()).collect::<Vec<_>>();
     s.presets_mut().swatches = lib;
     presets_changed(s);
     Ok(json!({"format": format.extension(), "mode": mode, "groups": names, "count": count, "warnings": warnings}))
@@ -592,14 +568,14 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
             let ix = index_by_name(&groups, None);
             for n in a {
                 let name = n.as_str().ok_or_else(|| bad(CMD, "`swatches` names must be strings"))?;
-                if !ix.contains_key(name) {
+                if !ix.contains_key(&name.to_ascii_lowercase()) {
                     return Err(bad(CMD, format!("no swatch \"{name}\"")));
                 }
-                want.insert(name.to_string());
+                want.insert(name.to_ascii_lowercase());
             }
         }
         for g in &mut groups {
-            g.entries.retain(|sw| want.contains(&sw.name));
+            g.entries.retain(|sw| want.contains(&sw.name.to_ascii_lowercase()));
         }
         groups.retain(|g| !g.entries.is_empty());
     }
