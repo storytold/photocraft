@@ -140,7 +140,12 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             None => freeform.then_some("Freeform Pen"),
         };
         let saved = name == "layer";
-        app.run("path.set", json!({"name": name, "path": p, "historyName": label})).inspect(|_| {
+        // A bare "layer" cannot name the saved path in the command's answer when the layer has no path of its own.
+        let mut params = json!({"name": name, "path": p, "historyName": label});
+        if saved {
+            params["saved"] = json!(true);
+        }
+        app.run("path.set", params).inspect(|_| {
             app.ui.selected_path_saved = saved;
             app.ui.selected_path = Some(name);
         })
@@ -167,6 +172,9 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
             params["op"] = json!(op.unwrap_or("combine"));
         }
         let saved = name == "layer";
+        if saved {
+            params["saved"] = json!(true);
+        }
         app.run("path.set", params).inspect(|_| {
             app.ui.selected_path_saved = saved;
             app.ui.selected_path = Some(name);
