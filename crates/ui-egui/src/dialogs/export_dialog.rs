@@ -854,7 +854,7 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         jpeg_quality: (fmt == "jpg").then_some(jpg_encoder_quality(jpg_step)),
         // #7985 measured the reference application's steps 1-4 at 4:2:0 and steps 5-7 at 4:4:4;
         // since #13722 Quality is those steps, so the split follows the step and not the percent.
-        jpeg_chroma_subsampling: fmt == "jpg" && jpg_step <= 4,
+        jpeg_chroma_subsampling: Some(fmt == "jpg" && jpg_step <= 4),
         // Step 6 is measured: it writes its own tables, which no encoder quality comes close to.
         jpeg_quantisation_tables: (fmt == "jpg" && jpg_step == JPG_QUALITY_DEFAULT).then(step_six_tables),
         webp_lossless: fmt != "webp" || lossless(f),

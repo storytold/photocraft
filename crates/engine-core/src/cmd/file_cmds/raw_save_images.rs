@@ -231,7 +231,9 @@ fn encode(scratch: &Session, options: &SaveImagesOptions, ctx: &JobCtx) -> Resul
     let ext = options.format.extension();
     let at = |quality: u8| -> Result<Vec<u8>> {
         let params = if options.format == SaveFormat::Jpeg { json!({"quality": quality}) } else { json!({}) };
-        let save = super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)?;
+        // RAW Develop's Save Images keeps the 2x2 chroma it has always written; the quality rule
+        // for JPEG files is Save As's.
+        let save = super::SaveOpts { jpeg_chroma_subsampling: Some(true), ..super::SaveOpts::from_params(scratch, &params, RAW_SAVE_IMAGES)? };
         super::encode(doc, ext, save).map(|(bytes, _)| bytes)
     };
     if options.format != SaveFormat::Jpeg || !options.limit_size {

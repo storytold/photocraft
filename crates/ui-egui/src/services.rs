@@ -95,9 +95,12 @@ pub type ImportFn = Box<dyn Fn(&str, &[u8], &photocraft_io::ImportOptions) -> Re
 pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
-    /// JPEG chroma sampling: `true` is 4:2:0, `false` keeps full 4:4:4 colour detail.
-    /// Export As keeps full chroma at Quality steps 5 to 7 so saturated text and graphics stay sharp.
-    pub jpeg_chroma_subsampling: bool,
+    /// JPEG chroma sampling: `Some(true)` is 4:2:0, `Some(false)` keeps full 4:4:4 colour detail.
+    /// Unset (Save, Save As, Save a Copy, `app.save`), it follows the quality as the reference
+    /// application's Save As does: 4:2:0 below quality 7, 4:4:4 from 7 up
+    /// ([`photocraft_engine::file_cmds::jpeg_chroma_subsampled`]). Export As sets it from its own
+    /// Quality steps, keeping full chroma at steps 5 to 7.
+    pub jpeg_chroma_subsampling: Option<bool>,
     /// The JPEG quantisation tables to write in place of the ones [`Self::jpeg_quality`] scales
     /// (None = the quality-scaled tables). Export As names them for its Quality step 6.
     pub jpeg_quantisation_tables: Option<photocraft_codecs::JpegQuantisationTables>,
@@ -163,7 +166,7 @@ impl Default for ExportSettings {
     fn default() -> Self {
         ExportSettings {
             jpeg_quality: None,
-            jpeg_chroma_subsampling: true,
+            jpeg_chroma_subsampling: None,
             jpeg_quantisation_tables: None,
             jpeg_format: photocraft_codecs::JpegFormat::Baseline,
             webp_lossless: true,
@@ -197,7 +200,8 @@ impl ExportSettings {
         if let Some(q) = self.jpeg_quality {
             opts.encode.jpeg_quality = q;
         }
-        opts.encode.jpeg_chroma_subsampling = self.jpeg_chroma_subsampling;
+        opts.encode.jpeg_chroma_subsampling =
+            self.jpeg_chroma_subsampling.unwrap_or_else(|| photocraft_engine::file_cmds::jpeg_chroma_subsampled(opts.encode.jpeg_quality));
         opts.encode.jpeg_quantisation_tables = self.jpeg_quantisation_tables;
         opts.encode.jpeg_format = self.jpeg_format;
         opts.encode.webp_lossless = self.webp_lossless;

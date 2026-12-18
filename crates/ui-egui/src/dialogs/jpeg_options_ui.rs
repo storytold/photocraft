@@ -34,6 +34,13 @@ mod size_readout;
 /// The highest quality on Photoshop's JPEG scale.
 pub const MAX_QUALITY: u8 = 12;
 
+/// Whether OK at step `quality` (0–12) writes the colour subsampled: below 7, as at the step's
+/// encoder quality. An opened JPEG left on its own step keeps its exact quality, which can sit just
+/// under the switch at 59 (55 to 58 are shown as 7), so the dialog goes by the step it shows.
+pub(crate) fn subsampled_at(quality: u8) -> bool {
+    photocraft_engine::file_cmds::jpeg_chroma_subsampled(photocraft_engine::file_cmds::jpeg_quality(f64::from(quality)))
+}
+
 /// A JPEG Options answer, from the prompt or from a command's `quality` and `jpegFormat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JpegChoice {
@@ -318,6 +325,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     if own.is_some() {
         settings.jpeg_quality = own;
     }
+    settings.jpeg_chroma_subsampling = Some(subsampled_at(quality));
     let ParkedSave { doc, path, copy, record, .. } = save;
     app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
@@ -394,5 +402,43 @@ mod tests {
         let (base, prog) = (write(JpegFormat::Baseline), write(JpegFormat::Progressive));
         assert!(sof(&base, 0xC0) && !sof(&base, 0xC2), "baseline");
         assert!(sof(&prog, 0xC2) && !sof(&prog, 0xC0), "progressive");
+    }
+
+    /// The colour of an RGB JPEG is subsampled below quality 7 and kept at full resolution from 7
+    /// up, as the reference application's Save As writes it, whatever the Format Option. A save
+    /// at an exact encoder quality (`app.save`'s `qualityPercent`, a script saving an opened JPEG at
+    /// its own quality) takes the same switch, at 59, what quality 7 maps to.
+    #[test]
+    fn quality_seven_keeps_the_colour_at_full_resolution() {
+        let doc = photocraft_doc::Document::with_background(
+            "x",
+            photocraft_doc::Size::new(16, 16),
+            photocraft_doc::ColorMode::Rgb,
+            photocraft_doc::SampleType::U8,
+            photocraft_doc::Color::WHITE,
+        );
+        // (horizontal, vertical) sampling of the luma and of the first chroma component, read from
+        // the frame header by walking the segments.
+        let sampling = |settings: ExportSettings| {
+            let b = photocraft_io::export(&doc, "a.jpg", &settings.io_options()).unwrap().bytes;
+            let mut i = 2;
+            loop {
+                let (marker, len) = (b[i + 1], usize::from(u16::from_be_bytes([b[i + 2], b[i + 3]])));
+                if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+                    let hv = |c: usize| (b[i + 11 + 3 * c] >> 4, b[i + 11 + 3 * c] & 0x0F);
+                    return (hv(0), hv(1));
+                }
+                i += 2 + len;
+            }
+        };
+        for format in [JpegFormat::Baseline, JpegFormat::Optimized, JpegFormat::Progressive] {
+            for q in 0..=MAX_QUALITY {
+                let (luma, chroma) = sampling(JpegChoice { quality: Some(q), format }.apply(ExportSettings::default()));
+                assert_eq!(luma > chroma, q < 7, "{format:?} quality {q}: luma {luma:?}, chroma {chroma:?}");
+            }
+        }
+        let exact = |q| sampling(ExportSettings { jpeg_quality: Some(q), ..ExportSettings::default() });
+        let ((l58, c58), (l59, c59)) = (exact(58), exact(59));
+        assert!(l58 > c58 && l59 == c59, "58: {l58:?}/{c58:?}, 59: {l59:?}/{c59:?}");
     }
 }

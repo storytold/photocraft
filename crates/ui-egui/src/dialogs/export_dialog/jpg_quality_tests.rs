@@ -207,7 +207,7 @@ fn the_formats_without_a_quality_control_are_untouched() {
         let f = json!({ "format": format, "quality": 43, "scale": 100, "transparency": true, "tgaBits": "24" }).as_object().unwrap().clone();
         let s = settings(&f);
         assert_eq!(s.jpeg_quality, None, "{format} writes no JPEG quality");
-        assert!(!s.jpeg_chroma_subsampling, "{format} leaves the JPEG sampling default alone");
+        assert_eq!(s.jpeg_chroma_subsampling, Some(false), "{format} asks for no JPEG subsampling");
         assert_eq!(s.webp_quality, None, "{format} writes no WebP quality");
     }
     let tga = json!({ "format": "tga", "quality": 43, "tgaBits": "24" }).as_object().unwrap().clone();

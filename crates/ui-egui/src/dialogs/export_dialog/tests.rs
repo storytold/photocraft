@@ -727,8 +727,6 @@ fn jpeg_export_settings_follow_the_quality_scale() {
         assert_eq!(options.encode.jpeg_quality, want_quality, "quality {carried}");
         assert_eq!(options.encode.jpeg_chroma_subsampling, want_sampled, "quality {carried}");
     }
-    // Save As retains the codec's existing sampling default.
-    assert!(ExportSettings::default().io_options().encode.jpeg_chroma_subsampling);
 }
 
 /// #1353: a scale that changes only the height (the width rounds back to the original)

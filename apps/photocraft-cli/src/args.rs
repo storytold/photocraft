@@ -68,7 +68,9 @@ pub(crate) struct ExportArgs {
     /// Output format, overriding the output's extension (png, jpg, tif, webp, …)
     #[arg(long, value_name = "EXT")]
     pub(crate) format: Option<String>,
-    /// JPEG or WebP quality, 1-100. A WebP written with a quality is lossy, without one lossless
+    /// JPEG or WebP quality, 1-100. An RGB JPEG keeps its colour at full resolution (4:4:4) from 59,
+    /// Photoshop quality 7, and subsamples it (4:2:0) below. A WebP written with a quality is lossy,
+    /// without one lossless
     // allow_negative_numbers makes `--quality -1` an out-of-range value rather than an unexpected argument.
     #[arg(long, value_name = "1-100", value_parser = clap::value_parser!(u8).range(1..=100), allow_negative_numbers = true)]
     pub(crate) quality: Option<u8>,
@@ -101,8 +103,8 @@ pub(crate) struct ExportArgs {
     #[arg(long)]
     pub(crate) dds_mipmaps: bool,
     /// A JPEG's scans, as JPEG Options picks them: baseline (the default), optimized (Huffman
-    /// tables fitted to the image; RGB is written 4:2:0 and keeps the standard tables, so only Gray
-    /// and CMYK shrink) or progressive
+    /// tables fitted to the image; an RGB JPEG below quality 59 is written 4:2:0 and keeps the
+    /// standard tables) or progressive
     #[arg(long, value_name = "baseline|optimized|progressive", value_parser = jpeg_format)]
     pub(crate) jpeg_format: Option<JpegFormat>,
     /// Request the flattened document at its canvas size in .pcraft output as

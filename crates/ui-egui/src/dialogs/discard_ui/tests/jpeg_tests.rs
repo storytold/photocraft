@@ -161,6 +161,27 @@ fn resaving_an_opened_jpeg_starts_at_its_own_quality() {
     assert_eq!(writes.borrow().as_slice(), &expected, "playback writes the file's own quality again");
 }
 
+/// JPEG Options writes the colour as the step it shows: subsampled below 7, whole from 7. An opened
+/// JPEG left on its own step keeps its exact quality, which can sit just under the switch at 59
+/// (57 is shown as 7), and is still written with its colour whole, as 7 is.
+#[test]
+fn the_colour_follows_the_step_shown_also_at_an_own_quality() {
+    for (own, step, subsampled) in [(57u8, 7u64, false), (50, 6, true)] {
+        let (mut h, writes) = jpeg_app("unused.jpg");
+        h.state_mut().services.export = Some(Box::new(|_, _, settings| {
+            Ok((serde_json::to_vec(&(settings.jpeg_quality, settings.io_options().encode.jpeg_chroma_subsampling)).unwrap(), Vec::new()))
+        }));
+        std::sync::Arc::make_mut(h.state_mut().session.active_mut().unwrap().doc_mut()).file_encoding.jpeg_quality = Some(own);
+        h.state_mut().save_as(Some("p.jpg".into())).unwrap();
+        h.run_steps(2);
+        assert_eq!(shown(&h).0, step, "{own} is {step} on Photoshop's scale");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let written = serde_json::to_vec(&(Some(own), subsampled)).unwrap();
+        assert_eq!(writes.borrow().as_slice(), &[("p.jpg".to_string(), written)], "own quality {own}");
+    }
+}
+
 /// A `file.saveACopy` step recorded from the engine command keeps its params as given, and the
 /// engine clamps a quality past 12; playing it back writes the copy the same way instead of
 /// failing on the quality.

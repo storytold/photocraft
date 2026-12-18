@@ -521,6 +521,44 @@ async fn headless_doc_save_writes_targa_bits() {
     cleanup(&dir);
 }
 
+/// The (horizontal, vertical) sampling factors of each JPEG component, read from the frame header.
+fn jpeg_sampling_factors(bytes: &[u8]) -> Vec<(u8, u8)> {
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        let marker = bytes[i + 1];
+        let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            let n = usize::from(bytes[i + 9]);
+            return (0..n).map(|c| bytes[i + 11 + 3 * c]).map(|hv| (hv >> 4, hv & 0x0F)).collect();
+        }
+        i += 2 + len;
+    }
+    panic!("no frame header");
+}
+
+/// Headless `doc_save`/`doc_export` write a JPEG as the reference application's Save As does: the
+/// colour is subsampled below Photoshop quality 7 and kept at full resolution from 7 up, which on
+/// this 1..100 scale is 59. Without a quality the encoder's default is past the switch.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_jpeg_saves_keep_the_colour_whole_from_quality_59() {
+    let dir = tmp("jpeg-sampling");
+    let client = connect(headless_in(&dir)).await;
+    call(&client, "doc_new", json!({"width": 32, "height": 16, "background": "white"})).await;
+    for (tool, params, subsampled) in [
+        ("doc_export", json!({"path": "58.jpg", "quality": 58}), true),
+        ("doc_export", json!({"path": "59.jpg", "quality": 59}), false),
+        ("doc_save", json!({"path": "saved-58.jpg", "quality": 58}), true),
+        ("doc_save", json!({"path": "default.jpg"}), false),
+    ] {
+        let r = call(&client, tool, params.clone()).await;
+        assert_ne!(r.is_error, Some(true), "{params}: {}", text(&r));
+        let factors = jpeg_sampling_factors(&std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap());
+        assert_eq!(factors[0] > factors[1], subsampled, "{tool} {params}: {factors:?}");
+    }
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
 /// `ddsCompression` and `ddsMipmaps` reach the app's `app.save` through the bridge; an unknown
 /// compression is refused before anything is sent.
 #[tokio::test(flavor = "multi_thread")]
