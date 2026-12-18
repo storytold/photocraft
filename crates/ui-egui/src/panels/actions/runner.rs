@@ -1278,7 +1278,10 @@ pub(crate) fn script_step_finished(app: &mut PhotocraftApp, token: u64, name: &s
         Err(error) => {
             let step = app.paused_playbacks.paused.get(&token).map_or(0, |p| p.from.saturating_sub(1));
             abandoned(app, token);
-            report_play(app, &json!({"failed": {"step": step, "id": "file.scripts.run", "script": name, "error": error}}));
+            // The status bar is one line: the error's first, as for a script run on its own. Script
+            // Output holds all of it.
+            let first = error.lines().next().unwrap_or_default();
+            report_play(app, &json!({"failed": {"step": step, "id": "file.scripts.run", "script": name, "error": first}}));
         }
     }
 }

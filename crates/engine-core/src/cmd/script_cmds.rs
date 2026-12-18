@@ -12,6 +12,9 @@ use crate::commands::CommandSpec;
 use crate::file_cmds::{extension, file_name, read_file_limited};
 use crate::{EngineError, Result, Session};
 
+/// The command that runs a script.
+pub const RUN: &str = "file.scripts.run";
+
 /// Largest script a run reads.
 pub const MAX_SCRIPT_BYTES: usize = 16 << 20;
 
@@ -84,7 +87,7 @@ pub fn read_script(cmd: &str, path: &str) -> Result<String> {
 /// # Errors
 /// The parameters name no script, or the script can't be read.
 pub fn resolve(p: &Value) -> Result<(String, String)> {
-    let cmd = "file.scripts.run";
+    let cmd = RUN;
     match (p.get("path").and_then(Value::as_str), p.get("source").and_then(Value::as_str)) {
         (Some(path), None) => {
             runnable(cmd, path)?;
@@ -114,7 +117,7 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
-        id: "file.scripts.run",
+        id: RUN,
         label: "Run Script",
         menu: &[],
         shortcut: None,
@@ -155,22 +158,23 @@ mod tests {
         assert!(played.is_err() || played.as_ref().is_ok_and(|v| v.get("failed").is_some()), "{text}");
     }
 
-    /// Save Actions keeps a script step as PhotoCraft's own `.atn` step, so loading the file back
-    /// gives the same step with the script it runs; `"skipUnsupported": true` leaves it out.
+    /// The `.atn` format has no script step: Save Actions refuses an action that holds one and
+    /// names the step, and `"skipUnsupported": true` leaves it out of the file. Either way the
+    /// script step stays PhotoCraft's: the action keeps it, with the script it runs.
     #[test]
     fn an_atn_save_keeps_the_script_step_for_photocraft() {
         let mut s = crate::session();
         let steps = recorded(&mut s, "Run A");
         assert_eq!(steps[0][0], "file.scripts.run");
-        let saved = s.execute("actions.save", json!({})).unwrap();
-        assert_eq!(saved["skipped"], json!([]), "{saved}");
-        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
-        let loaded = crate::cmd::atn_cmds::import(&bytes).unwrap();
-        let step = &loaded.actions[0].steps[0];
-        assert_eq!(step.command, "file.scripts.run");
-        assert_eq!(step.params, json!({"name": "a.js", "source": "1"}));
+        let e = s.execute("actions.save", json!({})).unwrap_err().to_string();
+        assert!(e.contains("Run A") && e.contains("file.scripts.run") && e.contains("skipUnsupported"), "{e}");
         let saved = s.execute("actions.save", json!({"skipUnsupported": true})).unwrap();
         assert_eq!(saved["skipped"][0]["id"], "file.scripts.run", "{saved}");
+        let bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let loaded = crate::cmd::atn_cmds::import(&bytes).unwrap();
+        assert!(loaded.actions.iter().flat_map(|a| &a.steps).all(|step| step.command != "file.scripts.run"), "{:?}", loaded.actions);
+        let kept = s.execute("actions.get", json!({"action": "Run A"})).unwrap()["steps"].clone();
+        assert_eq!(kept, steps, "the action keeps its script step");
     }
 
     /// File › Scripts lists a folder's scripts by name, in name order, leaving out what isn't

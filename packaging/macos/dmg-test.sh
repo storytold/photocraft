@@ -34,6 +34,7 @@ bin="$CARGO_TARGET_DIR/$TRIPLE/release"
 mkdir -p "$bin"
 printf 'int main(void) { return 0; }\n' | cc -arch "$CC_ARCH" -x c -o "$bin/photocraft" -
 cp "$bin/photocraft" "$bin/photocraft-cli"
+cp "$bin/photocraft" "$bin/photocraft-script-host"
 # A licence with Finder info (what makehybrid gave every file): `cp` brings it into the bundle, so
 # the strip before signing is tested too.
 mkdir -p "$CRAFT_FONTS_DIR/fonts/test-sans"

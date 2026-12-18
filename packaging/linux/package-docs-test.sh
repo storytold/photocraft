@@ -189,4 +189,11 @@ for index, arg in enumerate(args[:-1]):
     assert not (native / "share/applications/ai.storyteller.photocraft.desktop").exists()
     assert (native / "bin/photocraft-nightly").is_file()
     print("PASS: Nightly native package desktop launches the isolated nightly executable")
+    # The app starts its script host from next to its own executable, and stable's package owns
+    # /usr/bin/photocraft-script-host: Nightly's must be beside the Nightly app, not there.
+    assert (native / "lib/photocraft-nightly/photocraft-script-host").is_file(), "the script host is beside the Nightly app"
+    assert not (native / "bin/photocraft-script-host").exists(), "the Nightly stage keeps stable's script host path"
+    manifest = (target / "linux-package/nfpm.yaml").read_text()
+    assert "dst: /usr/bin/photocraft-script-host" not in manifest, manifest
+    print("PASS: Nightly native package installs its script host beside the Nightly app")
 PY

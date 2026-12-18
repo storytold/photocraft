@@ -167,9 +167,10 @@ Where an action is played to its end before the answer comes back (`engine.execu
 `actions.play`, the command line, an agent's headless engine), the step fails with its reason
 rather than leaving a script running behind a reply that says the action finished.
 
-Save Actions writes a script step to an `.atn` file as a PhotoCraft step, with the script's
-name and source, so PhotoCraft loads it back as the same step; Photoshop does not run it.
-`"skipUnsupported": true` leaves it out.
+The `.atn` format has no script step. Save Actions refuses an action that holds one and names the
+step; `"skipUnsupported": true` leaves it out. Load Actions doesn't take a script run from an
+`.atn` file as a step that runs it, so a shared actions file can't carry a script that plays where
+it is loaded.
 
 ## Scripts that check the app's name
 

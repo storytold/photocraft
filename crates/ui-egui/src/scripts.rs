@@ -391,6 +391,9 @@ struct Active {
     cancelled_picker: bool,
     /// The action playback paused at this run's step, which goes on when the run ends.
     resume: Option<u64>,
+    /// Stopped with its playback (Stop in the Actions panel): its end is that stop, which the
+    /// status bar has said already, not a script error.
+    stopped_with_playback: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -485,6 +488,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         palettes: std::collections::BTreeMap::new(),
         cancelled_picker: false,
         resume: None,
+        stopped_with_playback: false,
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -700,6 +704,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && let Some(a) = app.scripts.run.as_mut()
     {
         a.resume = None;
+        a.stopped_with_playback = true;
         a.run.cancel();
     }
     // A run waiting at its own dialog sends nothing, but it may still end (its host was killed),
@@ -786,6 +791,12 @@ fn held(app: &PhotocraftApp) -> bool {
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {
     let Some(active) = app.scripts.run.take() else { return };
     close_dialogs(app, ctx, &active);
+    // Stopped with its playback: the status bar says the playback stopped, and that stands.
+    if active.stopped_with_playback {
+        let template = "Stopped script {name}: its action playback was stopped";
+        app.scripts.log_line(&crate::i18n::fmt(tl!(template), &[("name", active.name.as_str())]));
+        return;
+    }
     // A playback's script step: the playback goes on, or ends with the script's error, and says so.
     if let Some(token) = active.resume {
         if let Err(message) = &result {

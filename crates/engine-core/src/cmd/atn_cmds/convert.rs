@@ -83,7 +83,14 @@ fn portable_native(id: &str) -> bool {
 /// [`portable_native`] allows and a recorded script file run through Browse…, which `replayable`
 /// leaves out but the recorder stores as a step.
 fn portable_command(id: &str, params: Option<&Value>) -> bool {
-    portable_native(id) || params.is_some_and(|params| crate::actions_cmds::browse_file_step(id, params).is_some())
+    !runs_a_script(id) && (portable_native(id) || params.is_some_and(|params| crate::actions_cmds::browse_file_step(id, params).is_some()))
+}
+
+/// A step that runs a JavaScript script. The format has no such step, and a library event would
+/// carry the script, text included, into a file that plays it where it is loaded: Save Actions
+/// refuses it and Load Actions does not take it.
+fn runs_a_script(id: &str) -> bool {
+    id == crate::script_cmds::RUN
 }
 
 /// Deepest nesting of a PhotoCraft command event's parameters. The library file adds levels of
@@ -648,6 +655,13 @@ pub fn export(
                         };
                         return Err(format!(
                             "step {} of `{}` ({step_name}) has no Photoshop equivalent; pass \"skipUnsupported\": true to leave it out",
+                            i + 1,
+                            a.name
+                        ));
+                    }
+                    if runs_a_script(id) {
+                        return Err(format!(
+                            "step {} of `{}` (`{id}`) runs a script, which an Actions file can't hold; pass \"skipUnsupported\": true to leave it out",
                             i + 1,
                             a.name
                         ));

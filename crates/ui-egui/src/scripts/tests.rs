@@ -1419,13 +1419,14 @@ fn an_action_plays_its_script_step_before_the_next_step() {
     assert_eq!(layer_names(&app), ["Script", "After"], "the script's commands, then the next step");
 }
 
-/// A script that fails ends the playback there, with its error: the steps after it don't run.
+/// A script that fails ends the playback there, with its error: the steps after it don't run. The
+/// status bar holds the error's first line, Script Output all of it.
 #[test]
 fn a_failing_script_step_ends_the_playback_with_its_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = script_file(&dir, "fails.jsx");
     let log = Log::default();
-    let failing = vec![Act::Emit(ScriptEvent::Finished(Err("Error: nope".into())))];
+    let failing = vec![Act::Emit(ScriptEvent::Finished(Err("Error: nope (fails.jsx:1:1)\n    at <main>".into())))];
     let mut app = app(vec![vec![], failing], &log);
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     app.run("actions.record", json!({"name": "Fails"})).unwrap();
@@ -1438,6 +1439,8 @@ fn a_failing_script_step_ends_the_playback_with_its_error() {
     settle(&mut app);
     assert!(layer_names(&app).is_empty(), "the step after the script didn't run");
     assert!(app.ui.status_error && app.ui.status.contains("nope"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains('\n') && !app.ui.status.contains("at <main>"), "{}", app.ui.status);
+    assert!(app.scripts.output_open && app.scripts.log.iter().any(|l| l.contains("at <main>")), "{:?}", app.scripts.log);
 }
 
 /// A route that plays an action to its end before it answers refuses a script step, which needs
@@ -1460,7 +1463,8 @@ fn a_script_step_is_refused_where_the_playback_cannot_wait_for_it() {
     assert_eq!(log.starts.borrow().len(), 1, "no second run started");
 }
 
-/// The Actions panel's Stop ends a playback that waits at a script step, and the script too.
+/// The Actions panel's Stop ends a playback that waits at a script step, and the script too. The
+/// status says the playback stopped, not that the script failed.
 #[test]
 fn stopping_a_playback_at_its_script_step_stops_the_script() {
     let dir = tempfile::tempdir().unwrap();
@@ -1480,6 +1484,9 @@ fn stopping_a_playback_at_its_script_step_stops_the_script() {
     tick(&mut app, &egui::Context::default());
     assert!(log.cancels.get() >= 1, "the script was stopped");
     assert!(!app.scripts.running());
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.ui.status, "Action playback stopped");
+    assert!(!app.scripts.output_open, "{:?}", app.scripts.log);
 }
 
 /// A new Play ends a playback waiting at a script step, and its script, as Stop does: the script,

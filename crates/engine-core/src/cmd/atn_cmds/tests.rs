@@ -211,6 +211,31 @@ fn a_recorded_script_file_step_is_kept_in_strict_mode_and_nested_batches() {
     assert!(error.contains("file.scripts.browse") && error.contains("skipUnsupported"), "{error}");
 }
 
+/// A file that carries a script run as a library event, alone or inside a Batch, doesn't load it
+/// as a step that runs the script.
+#[test]
+fn a_library_event_that_runs_a_script_is_not_loaded_as_a_script_step() {
+    let _installed = crate::session();
+    let run = json!({"name": "a.js", "source": "alert(1)"});
+    let batch = json!({"steps": [["file.scripts.run", run.clone()]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &batch));
+    for (command, params) in [("file.scripts.run", &run), ("file.automate.batch", &batch)] {
+        let descriptor = desc("null").with("command", text(command)).with("params", text(&params.to_string()));
+        let file = AtnFile {
+            name: UnicodeString::new_nul("S"),
+            actions: vec![AtnAction {
+                name: UnicodeString::new_nul("A"),
+                items: vec![item("photocraftCommand", "PhotoCraft Command", Some(descriptor))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let imported = import(&atn::write(&file).unwrap()).unwrap();
+        let steps = &imported.actions[0].steps;
+        assert!(steps.iter().all(|step| step.command != command), "{command}: {steps:?}");
+    }
+}
+
 #[test]
 fn portable_library_events_reject_non_replayable_nested_batch_steps() {
     let batch = json!({"steps": [["file.open", {"path": "untrusted.psd"}]]});
