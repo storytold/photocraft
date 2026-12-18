@@ -91,6 +91,8 @@ mod saved_pattern_preview_tests;
 mod stroke_fill;
 #[cfg(test)]
 mod stroke_fill_tests;
+#[cfg(test)]
+mod stroke_max_ten_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
