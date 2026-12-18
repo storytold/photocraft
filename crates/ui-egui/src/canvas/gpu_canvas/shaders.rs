@@ -49,9 +49,10 @@ fn matrix_display(c: vec3<f32>) -> vec3<f32> {
 
 struct VOut { @builtin(position) pos: vec4<f32> };
 
+// Corner `i` of the quad's two triangles: (0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1). Picked with selects, not
+// read from an array: GLSL ES on Mali refuses an array with no precision (#23355).
 fn corner(i: u32) -> vec2<f32> {
-    var c = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
-    return c[i];
+    return vec2(select(0.0, 1.0, i == 1u || i >= 4u), select(0.0, 1.0, i == 2u || i == 3u || i >= 5u));
 }
 
 fn px_to_clip(p: vec2<f32>) -> vec4<f32> {
@@ -209,18 +210,17 @@ fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 // The source texels a destination texel `i` of `n` covers along one axis of `m` source texels,
 // [i·m/n, (i+1)·m/n): the first one, and the weight of each of the (at most four) from there.
 // With `n = max(m / 2, 1)` the span is two texels for an even side and up to three for an odd
-// one, so this is the exact area average either way, never a point sample (#17425).
-fn span(i: f32, n: f32, m: f32) -> array<f32, 5> {
+// one, so this is the exact area average either way, never a point sample (#17425). The first texel and the
+// weights come apart, as a number and a vector: GLSL ES on Mali refuses an array with no precision (#23355).
+fn span_first(i: f32, n: f32, m: f32) -> f32 {
+    return floor(i * m / n);
+}
+
+fn span_weights(i: f32, n: f32, m: f32) -> vec4<f32> {
     let a = i * m / n;
     let b = (i + 1.0) * m / n;
-    let first = floor(a);
-    var w: array<f32, 5>;
-    w[0] = first;
-    for (var k = 0; k < 4; k++) {
-        let lo = first + f32(k);
-        w[k + 1] = max(min(b, lo + 1.0) - max(a, lo), 0.0);
-    }
-    return w;
+    let lo = vec4(floor(a)) + vec4(0.0, 1.0, 2.0, 3.0);
+    return max(min(vec4(b), lo + 1.0) - max(vec4(a), lo), vec4(0.0));
 }
 
 // One texel of the next mip level: the area average of the source texels it covers.
@@ -229,21 +229,21 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let m = vec2<f32>(textureDimensions(src, 0));
     let n = max(floor(m / 2.0), vec2(1.0));
     let d = floor(pos.xy);
-    let sx = span(d.x, n.x, m.x);
-    let sy = span(d.y, n.y, m.y);
+    let sx = span_weights(d.x, n.x, m.x);
+    let sy = span_weights(d.y, n.y, m.y);
     let last = vec2<i32>(m) - 1;
-    let origin = vec2(i32(sx[0]), i32(sy[0]));
+    let origin = vec2(i32(span_first(d.x, n.x, m.x)), i32(span_first(d.y, n.y, m.y)));
     // Sum differences from the first texel, so an area of one colour comes back exactly: the
     // weights' rounding can't darken it a step per level (a half-float target may round down).
     let base = textureLoad(src, min(origin, last), 0);
     var diff = vec4(0.0);
     var total = 0.0;
     for (var y = 0; y < 4; y++) {
-        let wy = sy[y + 1];
+        let wy = sy[y];
         if (wy <= 0.0) { continue; }
         let ty = min(origin.y + y, last.y);
         for (var x = 0; x < 4; x++) {
-            let w = sx[x + 1] * wy;
+            let w = sx[x] * wy;
             if (w <= 0.0) { continue; }
             diff += (textureLoad(src, vec2(min(origin.x + x, last.x), ty), 0) - base) * w;
             total += w;

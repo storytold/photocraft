@@ -223,6 +223,8 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
         let mut h = canvas_harness([80, 60], tool);
         let app = h.state_mut();
         app.ui.extras.lock_guides = locked;
+        // ⌘ over another tool takes Auto-Select as set (#9619): off, the ⌘-drag moves the selected layer.
+        app.ui.tool_options.move_auto_select = false;
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint", |doc, _| {

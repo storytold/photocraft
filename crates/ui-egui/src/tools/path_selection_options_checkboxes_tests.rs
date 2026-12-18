@@ -225,6 +225,38 @@ fn the_gear_edits_the_pens_path_options() {
     assert_eq!((o.thickness, o.color), (None, None), "the default thickness and colour");
 }
 
+/// The Thickness field of the open Path Options popover, if it is open.
+fn thickness_field(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<egui::Rect> {
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|name| name.trim_end_matches(':') == "Thickness"))
+        .map(|node| node.rect())
+}
+
+/// A click on the gear opens Path Options, an edit there lands in the `path_options` the overlay
+/// draws with, and a second click closes it.
+#[test]
+fn clicking_the_gear_opens_path_options_and_its_edits_land() {
+    let mut h = harness();
+    assert!(thickness_field(&h).is_none(), "closed at first");
+    bar_node(&h, GEAR).click();
+    h.run_steps(4);
+    assert!(thickness_field(&h).is_some(), "the gear opens Path Options");
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|name| name.trim_end_matches(':') == "Thickness"))
+        .expect("the Thickness field")
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("3".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool_options.path_options.thickness, Some(3.0), "the typed thickness is stored");
+    bar_node(&h, GEAR).click();
+    h.run_steps(4);
+    assert!(thickness_field(&h).is_none(), "a second click closes it");
+}
+
 /// The drag preview shows the shape where the release will put it, on whole pixels.
 #[test]
 fn the_drag_preview_lands_where_the_release_does() {

@@ -219,7 +219,9 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
     }
     move_entries(legacy, dir);
     // Only an emptied folder goes; anything that couldn't move stays for a later launch.
-    let _ = std::fs::remove_dir(legacy);
+    if let Err(e) = std::fs::remove_dir(legacy) {
+        log::debug!("legacy folder {} stays: {e}", legacy.display());
+    }
     dir.to_path_buf()
 }
 
@@ -227,7 +229,15 @@ fn adopt_locked(legacy: &Path, dir: &Path) -> PathBuf {
 /// `to` has either part. Temp files of an interrupted write (`photocraft_format::atomic`) go
 /// along too, for the recovery store's startup sweep there.
 fn move_entries(from: &Path, to: &Path) {
-    let Ok(entries) = std::fs::read_dir(from) else { return };
+    let entries = match std::fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", from.display());
+            }
+            return;
+        }
+    };
     let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect();
     let keys: std::collections::BTreeSet<&str> = names.iter().filter_map(|n| n.strip_suffix(".pcraft").or_else(|| n.strip_suffix(".json"))).collect();
     for key in keys {
@@ -248,7 +258,9 @@ fn move_entries(from: &Path, to: &Path) {
         }
     }
     for name in names.iter().filter(|n| n.ends_with(".pcsave.tmp")) {
-        let _ = move_path(&from.join(name), &to.join(name));
+        if let Err(e) = move_path(&from.join(name), &to.join(name)) {
+            log::warn!("could not move {name} to {}: {e}", to.display());
+        }
     }
 }
 
@@ -375,7 +387,15 @@ fn stage_copy(from: &Path, to: &Path) -> std::io::Result<PathBuf> {
 /// original is still in place or held aside. Called only under the migration lock, which every
 /// staging happens under. Links are never followed.
 fn remove_stale_staging(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("could not list {}: {e}", folder.display());
+            }
+            return;
+        }
+    };
     for entry in entries.flatten() {
         if entry.file_name().to_str().is_none_or(|n| side_of(n, STAGED).is_none()) {
             continue;
