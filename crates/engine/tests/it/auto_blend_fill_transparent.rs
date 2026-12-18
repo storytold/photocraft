@@ -148,3 +148,57 @@ fn the_fill_state_is_named_when_history_is_full() {
     s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
     assert_eq!(labels(&s).last().map(String::as_str), Some("Fill"));
 }
+
+/// #21279: a failed fill step leaves nothing of the command behind: the blend's masks, its
+/// History state and the stamped layer are taken back with it.
+#[test]
+fn a_failed_fill_takes_the_blend_back_too() {
+    // The layers sit in a group with its pixels locked: the stamp of the blend lands there, and the
+    // Content-Aware Fill refuses it.
+    let (mut s, left, right) = pair(20);
+    let group = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layers": [group]})).unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.select", json!({"layers": [left.0, right.0]})).unwrap();
+    let (doc, steps, labels_before) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len(), labels(&s));
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap_err();
+    let st = s.active().unwrap();
+    assert!(*st.doc == *doc, "the document is as it was");
+    assert_eq!(st.history.past_len(), steps, "no History state is left");
+    assert_eq!(labels(&s), labels_before);
+    assert_eq!(st.selected_layers().len(), 2, "both layers stay selected");
+}
+
+/// A request refused before any edit leaves the document's revision alone, so a Fade that was
+/// available stays available.
+#[test]
+fn a_refused_request_with_fill_keeps_the_revision() {
+    let (mut s, _, _) = pair(20);
+    let (revision, labels_before) = (s.active().unwrap().revision, labels(&s));
+    s.execute("edit.autoBlendLayers", json!({"method": "bogus", "contentAwareFill": true})).unwrap_err();
+    assert_eq!(s.active().unwrap().revision, revision, "nothing changed, so nothing is restored");
+    assert_eq!(labels(&s), labels_before);
+}
+
+/// A group lending its one pixel layer (#14206): the stamp is made of the selected entries, so it is
+/// named after the group and sits above it, not inside it next to the layer the group lent.
+#[test]
+fn fill_transparent_areas_stamps_the_group_not_its_layer() {
+    let (mut s, left, right) = pair(0);
+    s.execute("layer.select", json!({"layer": right.0})).unwrap();
+    let r = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = LayerId(r["layer"].as_u64().expect("layer.groupLayers names the new group"));
+    s.execute("layer.select", json!({"layers": [left.0, group.0]})).unwrap();
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
+    let merged = LayerId(r["merged"].as_u64().expect("Fill Transparent Areas adds a merged layer"));
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.index().parent(merged), None, "beside the group, at the top level");
+    assert_eq!(st.doc.layer(group).unwrap().children().map_or(0, <[Layer]>::len), 1, "the group still holds one layer");
+    let name = &st.doc.layer(merged).unwrap().name;
+    assert!(name.starts_with("G (merged)"), "{name}");
+    let root = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).expect("a top-level layer");
+    assert!(root(merged) > root(group), "above the group");
+    // G still holds the one layer it lends, so the same selection can blend again.
+    s.execute("layer.select", json!({"layers": [left.0, group.0]})).unwrap();
+    assert!(s.is_enabled("edit.autoBlendLayers"), "the group still lends its one layer");
+}

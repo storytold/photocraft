@@ -397,7 +397,7 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
         params["layer"] = json!(window.layer.ok_or("no layer was selected when Find and Replace Text opened")?.0);
     }
     if from_control && let Some(authorize) = app.services.automation_command.as_ref() {
-        authorize(COMMAND, &params)?;
+        authorize(COMMAND, &params).map_err(|error| error.to_string())?;
     }
     // An outside edit of the cursor's text ends the window's round.
     let stale = window.cursor.as_ref().is_some_and(|c| layer_text(app, c.layer) != window.cursor_text.as_deref());
