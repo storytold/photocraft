@@ -174,6 +174,7 @@ pub fn save_with_renderer_keeping(
         }
         return Ok(warnings);
     }
+    let opts = &jpeg_sampling_for_quality(opts);
     let Some(renderer) = renderer else {
         let r = photocraft_io::export_with_renderer(doc, &ext, opts, &photocraft_raster::Interrupt::NONE, None)?;
         // Crash-safe: a failed write never destroys the previous file.
@@ -221,9 +222,18 @@ pub fn save_bytes_with_renderer(
         return Ok((bytes, warnings));
     }
     // No ambient authority: a linked path inside the document must not be read and embedded.
-    let opts = ExportOptions { read_linked_files: false, ..opts.clone() };
+    let opts = ExportOptions { read_linked_files: false, ..jpeg_sampling_for_quality(opts) };
     let result = photocraft_io::export_with_renderer(doc, &ext, &opts, &photocraft_raster::Interrupt::NONE, renderer)?;
     Ok((result.bytes, result.warnings))
+}
+
+/// `opts` with the JPEG chroma sampling its quality calls for, as Save As writes it:
+/// subsampled below Photoshop quality 7, full resolution from 7 up
+/// ([`photocraft_engine::file_cmds::jpeg_chroma_subsampled`]). Any sampling set in `opts` is replaced.
+fn jpeg_sampling_for_quality(opts: &ExportOptions) -> ExportOptions {
+    let mut opts = opts.clone();
+    opts.encode.jpeg_chroma_subsampling = photocraft_engine::file_cmds::jpeg_chroma_subsampled(opts.encode.jpeg_quality);
+    opts
 }
 
 /// Flattened document as PNG, scaled to fit `max_side` (0 = full size).

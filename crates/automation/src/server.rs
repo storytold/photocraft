@@ -123,7 +123,8 @@ pub struct ExportLayersParams {
     /// Export only the layers that are visible (default true).
     #[serde(default, rename = "visible_only")]
     pub visible_only: Option<bool>,
-    /// Encoder quality, 0..12, for the formats that take one.
+    /// Encoder quality, 0..12, for the formats that take one. An RGB JPEG keeps its colour at full
+    /// resolution (4:4:4) from 7 up and subsamples it (4:2:0) below.
     #[serde(default)]
     pub quality: Option<f64>,
     /// PSD/PSB: write the real merged image (Photoshop's Maximize Compatibility); false writes
@@ -214,7 +215,9 @@ pub struct SaveParams {
     /// Format override as an extension (pcraft, psd, png, jpg, tif, webp, exr, …).
     #[serde(default)]
     pub format: Option<String>,
-    /// JPEG or WebP quality 1..100. A WebP saved with a quality is lossy; without one it is lossless.
+    /// JPEG or WebP quality 1..100. An RGB JPEG keeps its colour at full resolution (4:4:4) from 59, what
+    /// Photoshop quality 7 maps to, and subsamples it (4:2:0) below. A WebP saved with a quality is
+    /// lossy; without one it is lossless.
     #[serde(default)]
     pub quality: Option<u8>,
     /// TIFF: keep the layers (Photoshop layer data). Off by default: a flat TIFF.

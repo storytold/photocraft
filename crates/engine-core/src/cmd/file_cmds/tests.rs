@@ -2162,6 +2162,112 @@ fn bad_jpeg_formats_are_refused_before_writing() {
     }
 }
 
+/// The (horizontal, vertical) sampling factors in a JPEG's frame header, one per component,
+/// found by walking the segments (a marker byte pair can also occur inside a segment's data).
+fn jpeg_sampling_factors(bytes: &[u8]) -> Vec<(u8, u8)> {
+    let mut i = 2;
+    while i + 4 <= bytes.len() {
+        assert_eq!(bytes[i], 0xFF, "a segment starts at {i}");
+        let marker = bytes[i + 1];
+        let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+        // SOF0..SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            let n = usize::from(bytes[i + 9]);
+            return (0..n).map(|c| bytes[i + 11 + 3 * c]).map(|hv| (hv >> 4, hv & 0x0F)).collect();
+        }
+        i += 2 + len;
+    }
+    panic!("no frame header");
+}
+
+/// Paints the only layer of `s` with 1 px red and blue columns, the image the reference
+/// application was measured with: subsampled colour blends the two into purple.
+fn red_and_blue_columns(s: &mut Session) {
+    s.edit("paint", |doc, _| {
+        let (w, h) = (doc.size.width, doc.size.height);
+        let Some(surf) = doc.layers.last_mut().and_then(Layer::surface_mut) else {
+            return Err(EngineError::Other("the layer has no surface".into()));
+        };
+        let n = surf.channels().min(4);
+        let column = |x: u32| if x % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+        let data: Vec<f32> = (0..h).flat_map(|_| (0..w).flat_map(move |x| column(x).into_iter().take(n))).collect();
+        surf.write_region(Rect::new(0, 0, w as i32, h as i32), &data);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// An RGB JPEG's colour is subsampled (4:2:0) below quality 7 and kept at full resolution (4:4:4)
+/// from 7 up, as the reference application's Save As writes it: 1 px red and blue columns come back
+/// red and blue from quality 7, in every Format Option and depth, and lose the blue at 6. A save
+/// without a quality takes the encoder's default, past the switch.
+#[test]
+fn jpeg_saves_keep_the_colour_whole_from_quality_seven() {
+    let dir = tmp("jpeg-sampling");
+    for depth in [8, 16, 32] {
+        let mut s = session(40, 30, depth);
+        red_and_blue_columns(&mut s);
+        for format in ["baseline", "optimized", "progressive"] {
+            for quality in [json!(6), json!(7), json!(null)] {
+                let subsampled = quality == json!(6);
+                let out = join(&dir, "a.jpg");
+                s.execute("file.saveACopy", json!({"path": out, "quality": quality, "jpegFormat": format})).unwrap();
+                let bytes = std::fs::read(&out).unwrap();
+                let factors = jpeg_sampling_factors(&bytes);
+                assert_eq!(factors[0] > factors[1], subsampled, "{depth}-bit {format} quality {quality}: {factors:?}");
+                assert_eq!(factors[1], factors[2], "{depth}-bit {format} quality {quality}: {factors:?}");
+                let opened = photocraft_io::import("a.jpg", &bytes).unwrap().document;
+                let px = |x| photocraft_compose::render(&opened, Rect::new(x, 15, x + 1, 16)).px[0];
+                let (red, blue) = (px(20), px(21));
+                let kept = red[0] > 0.85 && red[2] < 0.15 && blue[2] > 0.85 && blue[0] < 0.15;
+                assert_eq!(kept, !subsampled, "{depth}-bit {format} quality {quality}: the columns read {red:?} and {blue:?}");
+            }
+        }
+    }
+}
+
+/// Batch, both Image Processor modes and Layers to Files save their JPEGs by the same rule:
+/// quality 6 subsamples the colour and 7 keeps it whole.
+#[test]
+fn batch_image_processor_and_layers_to_files_keep_the_colour_whole_from_quality_seven() {
+    let dir = tmp("jpeg-sampling-batch");
+    let input = join(&dir, "in");
+    std::fs::create_dir_all(&input).unwrap();
+    png(&input, "a.png", 40, 20, "#ff0000");
+    for quality in [6, 7] {
+        let check = |file: &str, what: &str| {
+            let factors = jpeg_sampling_factors(&std::fs::read(file).unwrap());
+            assert_eq!(factors[0] > factors[1], quality < 7, "{what} quality {quality}: {factors:?}");
+        };
+        let out = join(&dir, &format!("batch-{quality}"));
+        let r =
+            crate::session().execute("file.automate.batch", json!({"steps": [], "input": input, "output": out, "format": "jpg", "quality": quality})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        check(&join(&out, "a.jpg"), "Batch");
+
+        let out = join(&dir, &format!("processor-{quality}"));
+        let r = crate::session().execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "format": "jpg", "quality": quality})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        check(r["files"][0].as_str().unwrap(), "Image Processor");
+
+        let out = join(&dir, &format!("per-format-{quality}"));
+        let r = crate::session().execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "jpeg": {"quality": quality}})).unwrap();
+        assert_eq!(r["errors"], json!([]), "{r}");
+        check(r["files"][0].as_str().unwrap(), "Image Processor jpeg section");
+
+        let mut s = session(40, 30, 8);
+        s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+        let layers = join(&dir, &format!("layers-{quality}"));
+        std::fs::create_dir_all(&layers).unwrap();
+        s.execute("file.export.layersToFiles", json!({"dir": layers, "format": "jpg", "quality": quality})).unwrap();
+        let written: Vec<_> = std::fs::read_dir(&layers).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        assert!(!written.is_empty());
+        for p in written {
+            check(&p.to_string_lossy(), "Layers to Files");
+        }
+    }
+}
+
 /// Preferences › File Handling › Image Previews decides whether a PSD gets Photoshop's
 /// thumbnail resource (1036): Always and Ask When Saving write it, Never doesn't.
 #[test]

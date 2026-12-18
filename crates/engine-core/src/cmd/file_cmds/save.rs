@@ -17,8 +17,9 @@ pub struct SaveOpts {
     pub quality: Option<f64>,
     /// JPEG Options › Format Options (`"jpegFormat"`); unset, Baseline ("Standard").
     pub jpeg_format: Option<photocraft_codecs::JpegFormat>,
-    /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
-    /// unset, the codec's default (2x2).
+    /// JPEG chroma subsampling: `Some(true)` halves the colour both ways (4:2:0, 2x2 sampling),
+    /// `Some(false)` keeps it at full resolution (4:4:4); unset, it follows the quality as Save As
+    /// does ([`jpeg_chroma_subsampled`]).
     pub jpeg_chroma_subsampling: Option<bool>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
@@ -224,6 +225,14 @@ pub fn jpeg_quality(q: f64) -> u8 {
     if q.is_finite() { (q.clamp(0.0, 12.0) / 12.0 * 99.0 + 1.0).round() as u8 } else { 100 }
 }
 
+/// Whether a JPEG saved at encoder quality `quality` (1–100) has its colour subsampled, as the
+/// reference application's Save As writes it (measured on #15294): 4:2:0 at Photoshop quality 0–6,
+/// 4:4:4 from 7 up (here from 59, what 7 maps to). Gray has no colour to subsample, and CMYK is
+/// never subsampled.
+pub fn jpeg_chroma_subsampled(quality: u8) -> bool {
+    quality < jpeg_quality(7.0)
+}
+
 /// The DPX bits per sample in `p` (`"dpxBits": 8 | 10 | 12 | 16`; absent or null: the document's
 /// depth). Anything else is a bad parameter of command `cmd`.
 pub fn dpx_bits_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DpxBits>> {
@@ -306,9 +315,7 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
     }
-    if let Some(on) = save.jpeg_chroma_subsampling {
-        opts.encode.jpeg_chroma_subsampling = on;
-    }
+    opts.encode.jpeg_chroma_subsampling = save.jpeg_chroma_subsampling.unwrap_or_else(|| jpeg_chroma_subsampled(opts.encode.jpeg_quality));
     photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 

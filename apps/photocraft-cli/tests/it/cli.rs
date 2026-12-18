@@ -1240,6 +1240,50 @@ fn jpeg_format_chooses_the_scans() {
     }
 }
 
+/// `convert` writes a JPEG as the reference application's Save As does: the colour is subsampled
+/// below Photoshop quality 7 and kept at full resolution from 7 up, which on `--quality`'s 1-100
+/// scale is 59, whatever the Format Option. Without `--quality` the encoder's default is past the
+/// switch.
+#[test]
+fn jpeg_colour_is_kept_whole_from_quality_59() {
+    fn sampling_factors(bytes: &[u8]) -> Vec<(u8, u8)> {
+        let mut i = 2;
+        while i + 4 <= bytes.len() {
+            let marker = bytes[i + 1];
+            let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+            if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+                let n = usize::from(bytes[i + 9]);
+                return (0..n).map(|c| bytes[i + 11 + 3 * c]).map(|hv| (hv >> 4, hv & 0x0F)).collect();
+            }
+            i += 2 + len;
+        }
+        panic!("no frame header");
+    }
+    let d = tmp("jpeg-sampling");
+    let a = d.join("a.png");
+    write_png(&a, 16, 8, 3);
+    for (quality, format, subsampled) in [
+        (Some("58"), None, true),
+        (Some("59"), None, false),
+        (Some("58"), Some("progressive"), true),
+        (Some("59"), Some("optimized"), false),
+        (None, None, false),
+    ] {
+        let out = d.join("a.jpg");
+        let mut convert = bin();
+        convert.arg("convert").arg(&a).arg(&out);
+        if let Some(q) = quality {
+            convert.args(["--quality", q]);
+        }
+        if let Some(f) = format {
+            convert.args(["--jpeg-format", f]);
+        }
+        ok(&mut convert);
+        let factors = sampling_factors(&std::fs::read(&out).unwrap());
+        assert_eq!(factors[0] > factors[1], subsampled, "--quality {quality:?} --jpeg-format {format:?}: {factors:?}");
+    }
+}
+
 /// #9466 and #19192: the metadata modes apply to convert, run and batch. None leaves EXIF
 /// and resolution alone, while scrub removes EXIF even when the codec would generate it.
 #[test]
