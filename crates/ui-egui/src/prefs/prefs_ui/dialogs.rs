@@ -554,6 +554,10 @@ mod notifications_page_tests;
 mod quiet_mode_tests;
 
 #[cfg(test)]
+#[path = "file_handling_tests.rs"]
+mod file_handling_tests;
+
+#[cfg(test)]
 mod language_preview_tests {
     use super::*;
 

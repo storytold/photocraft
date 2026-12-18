@@ -2639,6 +2639,12 @@ impl Session {
     /// linearity, the transform and layer-effect cache budgets and the text engine's
     /// missing-glyph protection.
     pub fn apply_prefs(&mut self) {
+        // Check the final pair after loading an older file or applying a whole prefs.set batch.
+        // Enabling both together must work even when the autosave key comes first.
+        let files = &self.prefs().file_handling;
+        if !files.save_in_background && files.autosave {
+            self.prefs.edit(|p| p.file_handling.autosave = false);
+        }
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
         let scratch = crate::scratch::Settings::of(self.prefs());
         crate::scratch::configure(&scratch);

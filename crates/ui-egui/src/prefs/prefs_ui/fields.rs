@@ -158,6 +158,9 @@ pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 /// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+pub(super) const SAVE_IN_BACKGROUND: &str = "fileHandling.saveInBackground";
+pub(super) const AUTOSAVE: &str = "fileHandling.autosave";
+pub(super) const AUTOSAVE_MINUTES: &str = "fileHandling.autosaveMinutes";
 /// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
 pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
 /// The setting Enable Gestures shows.
@@ -395,6 +398,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    tweak(&mut rules, SAVE_IN_BACKGROUND, |r| r.label("Save in background").custom_rows());
+    tweak(&mut rules, AUTOSAVE, |r| r.label("Autosave").custom_rows());
+    tweak(&mut rules, AUTOSAVE_MINUTES, |r| r.label("Autosave minutes").custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
