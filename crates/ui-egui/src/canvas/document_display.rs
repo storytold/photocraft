@@ -456,7 +456,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
 
     // A new document's fit, made again while the window settles around its canvas (#24491).
     if !measuring {
-        super::open_fit::before_pass(ctx, id, view, ppp);
+        super::open_fit::before_pass(ctx, id, view, rect.size(), ppp);
     }
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
@@ -744,7 +744,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         view.set_from(&next, ppp);
     }
     if !measuring {
-        super::open_fit::after_pass(ctx, id, &queued, view, ppp);
+        super::open_fit::after_pass(ctx, id, &queued, view, rect.size(), ppp);
     }
     Shown { output: canvas_output, response, guides, overlay_context }
 }
