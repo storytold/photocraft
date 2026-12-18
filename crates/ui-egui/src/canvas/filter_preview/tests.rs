@@ -868,3 +868,117 @@ fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
         assert!(corners(&rounded) > corners(&doc), "layers {layers}: the path shape is rounded");
     }
 }
+
+/// A 200 x 100 layer, gray `left` (in levels) on its left half and `right` on the right, active in a
+/// new document: the app and the layer. Legacy Brightness/Contrast pivots at the mean luma of the
+/// halves, (left + right) / 2 without a selection.
+fn legacy_halves(left: f32, right: f32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.session
+        .edit("halves", |doc, active| {
+            let surf = doc.layer_mut(active.expect("a layer")).expect("the layer").surface_mut().expect("pixels");
+            for (x0, x1, v) in [(0, 100, left), (100, 200, right)] {
+                let v = v / 255.0;
+                surf.fill_rect(photocraft_geom::Rect::new(x0, 0, x1, 100), &[v, v, v, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    (app, layer)
+}
+
+fn legacy_bc(brightness: i32, contrast: i32) -> Value {
+    json!({"brightness": brightness, "contrast": contrast, "legacy": true})
+}
+
+/// #14346: the web build previews legacy Brightness/Contrast on the proxy with the pivot measured on
+/// the full-size pixels. That measurement depends on the pixels, layer and selection, not on the
+/// values: it is reused while only Brightness and Contrast change, and taken again after a
+/// selection, pixel, layer or document change.
+#[test]
+fn the_full_size_legacy_pivot_is_reused_until_its_source_changes() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let level = |pivot: Option<f32>| pivot.map(|p| (p * 255.0).round());
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(120.0));
+    // A stand-in for the cached measurement shows whether the next call reused it.
+    let stand_in = Some(7.0 / 255.0);
+    let mark = |app: &mut PhotocraftApp| app.mean_pivot.as_mut().expect("a cached measurement").1 = stand_in;
+    mark(&mut app);
+    for (brightness, contrast) in [(30, -50), (-20, 100), (0, -100)] {
+        assert_eq!(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(brightness, contrast)), stand_in, "{brightness}/{contrast} reuses it");
+    }
+
+    app.run("select.rect", json!({"x": 100, "y": 0, "width": 100, "height": 100})).unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(200.0), "a new selection is measured again");
+
+    mark(&mut app);
+    app.session
+        .edit("darker", |doc, _| {
+            let v = 100.0 / 255.0;
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(100, 0, 200, 100), &[v, v, v, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(100.0), "edited pixels are measured again");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    let empty = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(mean_pivot_at_full_size(&mut app, 0, empty, &legacy_bc(0, 40)), None, "an empty layer has no mean");
+    mark(&mut app);
+    app.session.select_layer(layer).unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 0, layer, &legacy_bc(0, 40))), Some(100.0), "another layer is measured again");
+
+    mark(&mut app);
+    app.run("file.new", json!({"width": 20, "height": 10, "background": "white"})).unwrap();
+    let white = app.session.active().unwrap().active_layer.unwrap();
+    assert_eq!(level(mean_pivot_at_full_size(&mut app, 1, white, &legacy_bc(0, 40))), Some(255.0), "another document is measured again");
+}
+
+/// #14346: legacy Brightness/Contrast previewed on a reduced proxy with the pivot measured at full size
+/// gives OK's levels, brightness meeting negative and positive contrast in the same order.
+#[test]
+fn a_legacy_preview_on_the_proxy_with_the_full_size_pivot_matches_ok() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let command = "image.adjustments.brightnessContrast";
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let doc = app.session.active().unwrap().doc.clone();
+    let k = 4;
+    let preview = |params: &Value| {
+        crate::filter_dialog::preview_document_for_target(
+            &doc,
+            Some(layer),
+            command,
+            params,
+            k,
+            None,
+            photocraft_engine::channel_cmds::ChannelTarget::Composite,
+            &[],
+            &Default::default(),
+            None,
+        )
+        .expect("a preview")
+    };
+    let level = |d: &Document, x: i32, y: i32| (d.layer(layer).unwrap().surface().unwrap().rgba(x, y)[0] * 255.0).round();
+    for (brightness, contrast) in [(0, -100), (30, -50), (-20, 40), (10, 100)] {
+        let params = legacy_bc(brightness, contrast);
+        let pivot = mean_pivot_at_full_size(&mut app, 0, layer, &params);
+        let shown = preview(&with_legacy_pivot(params.clone(), pivot));
+        let mut ok = photocraft_engine::Session::new();
+        ok.add_document((*doc).clone(), None);
+        ok.select_layer(layer).unwrap();
+        ok.execute(command, params).unwrap();
+        for x in [50, 150] {
+            let (shown, applied) = (level(&shown, x / k as i32, 50 / k as i32), level(&ok.active().unwrap().doc, x, 50));
+            assert!((shown - applied).abs() <= 1.0, "{brightness}/{contrast} at x {x}: preview {shown}, OK {applied}");
+        }
+    }
+    // The proxy pivots where it is told, not at its own measurement of the reduced pixels.
+    let told = preview(&with_legacy_pivot(legacy_bc(0, -100), Some(60.0 / 255.0)));
+    for x in [50, 150] {
+        assert_eq!(level(&told, x / k as i32, 50 / k as i32), 60.0);
+    }
+}

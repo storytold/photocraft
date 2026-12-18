@@ -123,21 +123,24 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     adjust_surface_pivoted(s, adj, selection, mode, None)
 }
 
+/// Whether `adj` on `s` in a `mode` document is legacy Brightness/Contrast on an 8-bit RGB layer of
+/// an RGB document, the one case [`legacy_contrast_pivot`] measures a pivot for.
+pub(crate) fn pivots_at_mean_luma(s: &Surface, adj: &Adjustment, mode: photocraft_color::ColorMode) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let fmt = s.format();
+    matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. }) && mode == ColorMode::Rgb && fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8
+}
+
 /// The pivot (0..1) the destructive legacy Brightness/Contrast scales contrast about on `s`
 /// (#14346): the mean luma 0.30 R + 0.59 G + 0.11 B, in whole 8-bit levels, of the pixels the
 /// adjustment changes, each weighted by its alpha times its selection coverage. `None` unless `adj` is
 /// legacy Brightness/Contrast on an 8-bit RGB layer of an RGB document (other modes and depths
 /// keep the fixed pivot) or when no pixel counts.
 pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Option<f32> {
-    use photocraft_color::{ColorMode, SampleType};
-    let fmt = s.format();
-    if !matches!(adj, Adjustment::BrightnessContrast { legacy: true, .. })
-        || mode != ColorMode::Rgb
-        || fmt.mode != ColorMode::Rgb
-        || fmt.sample != SampleType::U8
-    {
+    if !pivots_at_mean_luma(s, adj, mode) {
         return None;
     }
+    let fmt = s.format();
     use rayon::prelude::*;
     let r = s.content_bounds();
     if r.is_empty() {

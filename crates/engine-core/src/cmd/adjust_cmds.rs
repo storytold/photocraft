@@ -578,6 +578,16 @@ pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Cont
 /// The reference application's alert for Brightness/Contrast on an empty pixel layer.
 pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
 
+/// The pivot (0..1) Brightness/Contrast called with `p` scales contrast about, measured on the
+/// active document's full-size pixels as the command measures it, its target filled in from the
+/// Channels panel as `execute` does: `None` where the command keeps the fixed pivot. A live preview
+/// measures it once per source, target and selection and gives it to the command it runs on a
+/// downscaled proxy ([`Session::set_preview_legacy_contrast_pivot`], #14346).
+pub fn legacy_contrast_pivot_at_full_size(s: &Session, p: &Value) -> Option<f32> {
+    let p = crate::channel_cmds::inject_target(s, BRIGHTNESS_CONTRAST_ID, p.clone());
+    super::adjust_params::legacy_contrast_pivot_at_full_size(s, &p)
+}
+
 /// Brightness/Contrast's precondition with no params: the Channels panel's target, as
 /// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].
 pub(crate) fn brightness_contrast_enabled(s: &Session) -> std::result::Result<(), String> {

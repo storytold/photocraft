@@ -114,6 +114,15 @@ fn brightness_is_added_before_contrast_about_the_original_pivot() {
 }
 
 #[test]
+fn brightness_is_added_before_negative_contrast_too() {
+    let mut s = strips();
+    bc(&mut s, 50, -50);
+    for i in [0, 2, 5] {
+        near(strip_level(&s, i), curve_level(STRIPS[i][0], 50, 0.5));
+    }
+}
+
+#[test]
 fn brightness_alone_is_unchanged() {
     let mut s = strips();
     bc(&mut s, 50, 0);
@@ -188,4 +197,28 @@ fn smart_filter_keeps_the_fixed_pivot() {
     // The destructive command uses the mean luma of an equal-area red and black pair.
     bc(&mut s, 0, -100);
     near(level(&s, 2, 2), (luma([255.0, 0.0, 0.0]) / 2.0).round() as i32);
+}
+
+/// A preview's scratch session runs the command on a reduced proxy with the pivot measured on the
+/// full-size document: legacy Brightness/Contrast takes it in place of its own measurement, which
+/// [`crate::adjust_cmds::legacy_contrast_pivot_at_full_size`] gives as the command takes it; the
+/// modern curve ignores it.
+#[test]
+fn a_preview_pivot_stands_in_for_the_measurement() {
+    let mut s = strips();
+    let measured = crate::adjust_cmds::legacy_contrast_pivot_at_full_size(&s, &json!({"legacy": true})).expect("8-bit RGB pixels");
+    assert_eq!((measured * 255.0).round() as i32, strip_pivot().round() as i32);
+    s.set_preview_legacy_contrast_pivot(Some(Some(50.0 / 255.0)));
+    bc(&mut s, 0, -100);
+    near(strip_level(&s, 5), 50);
+
+    let modern = json!({"brightness": 0, "contrast": 60});
+    let mut plain = strips();
+    plain.execute(BC, modern.clone()).unwrap();
+    let mut preset = strips();
+    preset.set_preview_legacy_contrast_pivot(Some(Some(50.0 / 255.0)));
+    preset.execute(BC, modern).unwrap();
+    for i in 0..STRIPS.len() {
+        assert_eq!(strip_level(&preset, i), strip_level(&plain, i), "strip {i}");
+    }
 }

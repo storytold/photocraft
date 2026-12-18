@@ -1128,3 +1128,26 @@ fn legacy_pivoted_negative_contrast_applies_brightness_first() {
         assert_eq!(buf.px[0].map(|channel| (channel * 255.0).round()), [expected, expected, expected, 255.0]);
     }
 }
+
+/// With negative contrast the two legacy curves add brightness at different points (#14346): the
+/// destructive command's mean-pivot curve adds it before contrast, as both curves do for positive
+/// contrast, while the fixed-pivot curve of adjustment layers and smart filters adds it after
+/// contrast, so documents saved with them render as before.
+#[test]
+fn legacy_brightness_meets_negative_contrast_in_each_curves_order() {
+    let (brightness, input, pivot) = (40.0f32, 60.0f32, LEGACY_PIVOT * 255.0);
+    let level = |buf: Buffer| (buf.px[0][0] * 255.0).round();
+    let gray = || Buffer::filled(crate::Rect::new(0, 0, 1, 1), [input / 255.0, input / 255.0, input / 255.0, 1.0]);
+    for contrast in [-60.0f32, -30.0, 30.0, 60.0] {
+        let gain = if contrast >= 0.0 { 1.0 / (1.0 - contrast / 100.0) } else { 1.0 + contrast / 100.0 };
+        let before = ((input + brightness - pivot) * gain + pivot).round();
+        let after = ((input - pivot) * gain + pivot + brightness).round();
+        assert_ne!(before, after, "contrast {contrast} tells the orders apart");
+        let mut pivoted = gray();
+        apply_legacy_brightness_contrast_pivoted(&mut pivoted, brightness, contrast, LEGACY_PIVOT);
+        assert_eq!(level(pivoted), before, "mean-pivot curve, contrast {contrast}");
+        let mut fixed = gray();
+        apply_depth(&Adjustment::BrightnessContrast { brightness, contrast, legacy: true }, &mut fixed, Transfer::Srgb, None);
+        assert_eq!(level(fixed), if contrast < 0.0 { after } else { before }, "fixed-pivot curve, contrast {contrast}");
+    }
+}

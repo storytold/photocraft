@@ -275,6 +275,55 @@ pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerI
     matches!(photocraft_engine::color_channels::target(&app.session, &routed), Ok(None)) && photocraft_engine::channel_cmds::gray_target(&routed).is_none()
 }
 
+/// What the full-size mean-luma pivot of legacy Brightness/Contrast depends on (#14346): the
+/// document and its revision (every pixel, layer and selection edit moves it), the scratch read
+/// generation (a recovered tile read changes pixels without one), the layer, the Channels panel's
+/// target and the params as the command gets them, without the Brightness and Contrast values.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MeanPivotKey {
+    doc: DocId,
+    revision: u64,
+    scratch: u64,
+    layer: LayerId,
+    target: photocraft_engine::channel_cmds::ChannelTarget,
+    colors: Vec<usize>,
+    params: String,
+}
+
+/// The pivot legacy Brightness/Contrast with `params` scales contrast about on `layer` of document
+/// `idx` (the active one), measured on the full-size pixels as OK measures it
+/// (`adjust_cmds::legacy_contrast_pivot_at_full_size`), `None` for the fixed pivot. Measured once per
+/// [`MeanPivotKey`] and reused while only Brightness and Contrast change, so a preview on the
+/// document's proxy pivots where OK will without a full-size pass for every value.
+pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<f32> {
+    if app.session.active_index() != Some(idx) {
+        return None;
+    }
+    let st = app.session.documents().get(idx)?;
+    let mut routed = app.with_mask_target("image.adjustments.brightnessContrast", params.clone());
+    if let Some(o) = routed.as_object_mut() {
+        o.remove("brightness");
+        o.remove("contrast");
+    }
+    let key = MeanPivotKey {
+        doc: st.doc.id,
+        revision: st.revision,
+        scratch: crate::scratch_reads::generation(),
+        layer,
+        target: st.channel_view.target,
+        colors: st.channel_view.selected_colors.clone(),
+        params: routed.to_string(),
+    };
+    if let Some((cached, pivot)) = &app.mean_pivot
+        && *cached == key
+    {
+        return *pivot;
+    }
+    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &routed);
+    app.mean_pivot = Some((key, pivot));
+    pivot
+}
+
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.
 fn cheap(app: &PhotocraftApp, doc: &Document) -> bool {
     match &app.gpu {
