@@ -37,6 +37,6 @@ fn invert_layer_keeps_supported_modes_and_other_adjustments() {
             s.execute(id, json!({})).unwrap_or_else(|e| panic!("{mode:?}/{depth:?}: {e}"));
         }
     }
-    let mut s = session(Rgb, SampleType::F32);
+    let s = session(Rgb, SampleType::F32);
     assert!(s.is_enabled("layer.newAdjustmentLayer.posterize"));
 }
