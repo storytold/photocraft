@@ -824,6 +824,10 @@ fn special_eight_fill_matches_cpu() {
             check(&mut g, &d, &format!("{mode:?} fill {fill}"));
             d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
             check(&mut g, &d, &format!("{mode:?} fill {fill} opaque"));
+            // Clipped to a pixel layer, Fill stays inside the blend too (#15696).
+            d.layers.last_mut().unwrap().clipped = true;
+            d.layers.insert(1, noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
+            check(&mut g, &d, &format!("{mode:?} fill {fill} clipped"));
         }
     }
 }
@@ -4121,7 +4125,7 @@ fn the_focused_view_stays_resident_after_a_full_refresh() {
     comp.set_composite_cache_budget(0);
     comp.set_texture_limit(PAGED_LIMIT);
     let view = Rect::new(520, 300, 760, 500);
-    photocraft_gpu::render_to_vec(&mut comp, &g.device, &g.queue, &d, view).unwrap();
+    comp.render(&g.device, &g.queue, &d, view, |_, _| {}).unwrap();
     // A budget holding just the view's pages: a full refresh evicts as it goes, and draws the
     // view's cells last, so the next edit in the view uploads nothing.
     // The working set of a region is what rendering it makes resident.
@@ -4130,12 +4134,13 @@ fn the_focused_view_stays_resident_after_a_full_refresh() {
     comp.set_resident_budget(comp.resident_bytes());
     assert!(comp.fits_budget(&d, view) && !comp.fits_budget(&d, d.bounds()));
     comp.set_focus(Some(view));
+    let cpu = timed("focused-view CPU reference", || photocraft_compose::render(&d, view));
     for _ in 0..2 {
-        let s = photocraft_gpu::render_to_vec_stats(&mut comp, &g.device, &g.queue, &d, d.bounds()).unwrap().1;
+        // Submit the full refresh. Only the focused view needs a readback for the comparison.
+        let s = comp.render(&g.device, &g.queue, &d, d.bounds(), |_, _| {}).unwrap();
         assert!(s.evicted > 0, "{s:?}");
         let (out, s) = photocraft_gpu::render_to_vec_stats(&mut comp, &g.device, &g.queue, &d, view).unwrap();
         assert_eq!(s.tiles_uploaded, 0, "{s:?}");
-        let cpu = timed("focused-view CPU reference", || photocraft_compose::render(&d, view));
         assert!(worst_diff(&cpu.px, &out).0 <= TOL);
     }
 }

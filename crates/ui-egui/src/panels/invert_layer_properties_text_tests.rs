@@ -13,9 +13,25 @@ fn a_new_invert_adjustment_shows_its_properties_before_an_explicit_mask_target()
     h.state_mut().ui.vector_mask_target = true;
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "new Invert shows its Adjustment page");
+}
 
-    h.state_mut().ui.properties_layer = None;
-    h.state_mut().ui.vector_mask_target = true;
+#[test]
+fn the_mask_tab_shows_the_vector_editor_for_vector_only_invert() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    if h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some() {
+        h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    }
+    h.state_mut().run("layer.vectorMask.revealAll", json!({"layer": id.0})).unwrap();
+    let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+    assert!(layer.mask.is_none() && layer.vector_mask.is_some(), "the fixture has only a vector mask");
+
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.state_mut().ui.vector_mask_target = false;
     h.run_steps(2);
-    assert!(h.query_all_by_label("Density").next().is_some(), "an explicitly targeted vector mask keeps its controls");
+    h.query_all_by_role(egui::accesskit::Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).unwrap().click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "Invert vector-only Mask tab shows vector controls");
+    assert!(h.query_all_by_label("Feather").next().is_some(), "Invert vector-only Mask tab retains feather control");
 }

@@ -39,6 +39,13 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     }
 }
 
+/// The brush `tool` paints with now: the live brush when it is `tool`'s or `tool` has no brush of its
+/// own, else the one `tool` takes over (the one it had when it was last active, or the one it starts
+/// with). Stroke Path paints with it (#16182).
+pub(crate) fn tool_brush(app: &PhotocraftApp, tool: Tool) -> BrushSettings {
+    brush_for_tool(app, tool).map_or_else(|| (*app.session.tools.brush).clone(), |(brush, _)| brush)
+}
+
 /// Prepare the brush for a different painting tool before changing who owns the session brush:
 /// the brush `tool` takes over and the outgoing tool's brush to save (a new Brush seeded with its
 /// pressure defaults).

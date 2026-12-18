@@ -451,7 +451,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.wiaSupport" => {
             let r = app.run("file.import.wiaSupport", params.clone())?;
             if let Some((message, hint)) = wia_no_device_text(&r) {
-                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message).tone(craft::theme::variant::Tone::Bad, hint);
+                // This notice requires an explicit OK; Escape and the title-bar close button do not answer it.
+                let alert = craft::ui::dialog::Alert::new(tl!("WIA Support"), message)
+                    .tone(craft::theme::variant::Tone::Bad, hint)
+                    .close_on_escape(false)
+                    .show_close_button(false);
                 crate::dialogs::alerts::show(app, alert);
             }
             Ok(r)
@@ -1058,7 +1062,9 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
-        "type.convertToPointText" => Some((|| {
+        // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
+        // point text `ask_point_overflow` has nothing to ask.
+        "type.convertToPointText" | "type.togglePointParagraph" => Some((|| {
             if let Some(asked) = ask_point_overflow(app, params) {
                 return asked.map(dialog_reply);
             }

@@ -20,6 +20,8 @@ use crate::PhotocraftApp;
 mod history_merge_tests;
 #[path = "../../panels/invert_layer_properties_text_tests.rs"]
 mod invert_layer_properties_text_tests;
+#[path = "levels_auto_history_tests.rs"]
+mod levels_auto_history_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]

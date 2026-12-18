@@ -251,6 +251,8 @@ fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
     if page == 0 {
         crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
+    } else if layer.mask.is_none() && layer.vector_mask.is_some() {
+        crate::mask_props_ui::vector_properties(app, ui, layer);
     } else {
         crate::mask_props_ui::properties(app, ui, layer);
     }
