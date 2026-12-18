@@ -430,6 +430,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
+/// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
+pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
+
+/// Edit › Transform's title then.
+pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
+
 /// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
@@ -480,6 +486,18 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    if crate::vector_ui::free_transform_points(app) {
+        for row in &mut rows {
+            if row.command.id == "edit.freeTransform" {
+                row.label = FREE_TRANSFORM_POINTS.into();
+            }
+            if row.path.len() > 1 && row.path.first().map(String::as_str) == Some("Edit") && row.path.get(1).map(String::as_str) == Some("Transform") {
+                row.path[1] = TRANSFORM_POINTS.into();
+            }
+        }
+    }
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();

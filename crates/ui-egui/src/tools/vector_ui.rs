@@ -41,7 +41,7 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, outline_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask,
+    free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask,
     task_bar_free_transform_path, work_path_shown,
 };
 #[cfg(test)]

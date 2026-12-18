@@ -8,7 +8,7 @@ use photocraft_engine::{EngineError, Result as EngineResult};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value, json};
 
 /// The reply of a command that opened a dialog: the id in the form `ui.dialog.open` and `ui.inspect` use.
-fn dialog_reply(id: DialogId) -> Value {
+pub(crate) fn dialog_reply(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
 }
 
@@ -1187,6 +1187,12 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902).
+    if params.as_object().is_none_or(|object| object.is_empty())
+        && let Some(r) = crate::transform_tool::points_preset(app, id)
+    {
+        return Some(r);
+    }
     match id {
         // The canvas's view commands (zoom, fits, 100%, 200%, Print Size, the rotate rows): asked of the active
         // document's canvas, which runs them in its next pass as it runs their chords.
