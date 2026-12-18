@@ -104,7 +104,7 @@ fn extension_param(extension: &CanvasExtension) -> Value {
         CanvasExtension::Background => json!("background"),
         CanvasExtension::White => json!("white"),
         CanvasExtension::Black => json!("black"),
-        // The engine's named Gray, not `#808080`: they differ on 32-bit and Indexed documents.
+        // Keep Gray by name so the engine can decode it to linear light on 32-bit documents.
         CanvasExtension::Gray => json!("gray"),
         CanvasExtension::Other(rgb) => json!(hex(*rgb)),
         CanvasExtension::Transparent => json!("transparent"),
