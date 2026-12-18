@@ -512,6 +512,8 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// The artboard chosen when the place was requested.
+    pub(super) artboard: Option<LayerId>,
     /// The PDF page the `page` param picked, once the file is read and known to be a PDF
     /// ([`PlaceInput::apply_page`]).
     pub(super) page: Option<u32>,
@@ -532,9 +534,11 @@ impl PlaceInput {
         }
         let prefs = s.prefs();
         let mut params = p.clone();
+        let artboard = p.get("artboard").filter(|value| !value.is_null());
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
+            _ if artboard.is_some() => None,
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
                 // empty frame, place beside it so the place transform can open: at an explicit
@@ -565,6 +569,14 @@ impl PlaceInput {
                     .and_then(|l| l.frame.as_deref().cloned())
                     .map(|f| (id, f))
                     .ok_or_else(|| EngineError::Other("the destination frame is unavailable".into()))
+            })
+            .transpose()?;
+        let artboard = artboard
+            .filter(|_| frame.is_none())
+            .map(|value| {
+                let id = LayerId(value.as_u64().ok_or_else(|| EngineError::Other("artboard must be an artboard id".into()))?);
+                let available = d.doc.layers.iter().any(|layer| layer.id == id && layer.artboard().is_some());
+                if available { Ok(id) } else { Err(EngineError::Other("the destination artboard is unavailable".into())) }
             })
             .transpose()?;
         let canvas = frame.as_ref().map_or((d.doc.size.width as f64, d.doc.size.height as f64), |(_, f)| {
@@ -602,6 +614,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
+            artboard,
             params,
             file,
             linked,
@@ -691,13 +704,14 @@ pub(crate) struct Prepared {
     pub(super) smart: bool,
     /// The frame the layer fills, if any (it becomes the frame's content instead of a new layer).
     pub(super) frame: Option<LayerId>,
+    pub(super) artboard: Option<LayerId>,
     /// The place was centred on the selection, which it removes in the same step.
     pub(super) deselect: bool,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, artboard, deselect } = p;
     let embedded_frame =
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
@@ -719,7 +733,11 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
                 *active = Some(frame_id);
             }
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
+            let (anchor, slot) = match artboard {
+                Some(board) => (Some(board), crate::layer_place::Place::OnArtboard),
+                None => (*active, place_slot(doc, *active)),
+            };
+            crate::layer_place::insert_new(doc, anchor, layer, slot);
             *active = Some(id);
         }
         if deselect {

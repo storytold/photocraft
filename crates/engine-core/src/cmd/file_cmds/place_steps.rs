@@ -332,6 +332,7 @@ impl PlaceSteps {
             bounds,
             smart,
             frame: input.frame.as_ref().map(|(id, _)| *id),
+            artboard: input.artboard,
             deselect: input.on_selection.is_some(),
         })
     }
