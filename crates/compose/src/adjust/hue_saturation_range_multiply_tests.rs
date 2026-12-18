@@ -180,6 +180,19 @@ fn raising_an_overlapping_range_never_lowers_saturation() {
     }
 }
 
+/// A range that starts changing saturation never lowers another's: with Magentas widened over
+/// a hue Reds +100 covers fully, raising Magentas from 0 to +1 keeps Reds' full factor.
+#[test]
+fn a_second_range_starting_to_saturate_keeps_a_full_ranges_factor() {
+    let mut ranges = HueRange::defaults();
+    ranges[0].saturation = 100.0;
+    ranges[5].bounds = [255.0, 285.0, 315.0, 375.0];
+    let before = table_factor(hue_range_tables(&ranges, false)[1][row(5.0)]);
+    ranges[5].saturation = 1.0;
+    let after = table_factor(hue_range_tables(&ranges, false)[1][row(5.0)]);
+    assert!(after >= before, "{before} then {after}");
+}
+
 /// A range that changes only hue or lightness leaves saturation alone, also where it overlaps
 /// a range that changes saturation.
 #[test]
