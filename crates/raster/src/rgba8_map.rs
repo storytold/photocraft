@@ -7,16 +7,14 @@ use std::sync::Arc;
 impl Surface {
     /// Map complete stored RGBA8 tiles. The caller must ensure that mapping the
     /// default pixel leaves it unchanged, so unstored tiles need no work.
-    pub fn map_stored_rgba8(&mut self, map: impl Fn([u8; 4]) -> [u8; 4] + Sync) -> Result<(), String> {
+    pub fn map_stored_rgba8(&mut self, map: impl Fn(&mut [[u8; 4]]) + Sync) -> Result<(), String> {
         if self.format != PixelFormat::RGBA8 {
             return Err("expected an RGBA8 surface".into());
         }
         self.note_mutation();
         let visit = |tile: &mut Arc<Tile>| {
             if let Some(tile) = Arc::get_mut(tile) {
-                for pixel in tile.bytes_mut().as_chunks_mut::<4>().0 {
-                    *pixel = map(*pixel);
-                }
+                map(tile.bytes_mut().as_chunks_mut::<4>().0);
                 tile.scratch_health()
             } else {
                 let data = {
@@ -24,17 +22,14 @@ impl Surface {
                     let mut dst = scratch::take_cap(src.len());
                     let (blocks, tail) = src.as_chunks::<256>();
                     for block in blocks {
-                        let mapped = block.as_chunks::<4>().0;
-                        let mut chunk = [[0u8; 4]; 64];
-                        for (out, pixel) in chunk.iter_mut().zip(mapped) {
-                            *out = map(*pixel);
-                        }
-                        dst.extend_from_slice(chunk.as_flattened());
+                        let mut chunk = *block;
+                        map(chunk.as_chunks_mut::<4>().0);
+                        dst.extend_from_slice(&chunk);
                     }
                     let (pixels, trailing_bytes) = tail.as_chunks::<4>();
-                    for pixel in pixels {
-                        dst.extend_from_slice(&map(*pixel));
-                    }
+                    let start = dst.len();
+                    dst.extend_from_slice(pixels.as_flattened());
+                    map(dst[start..].as_chunks_mut::<4>().0);
                     dst.extend_from_slice(trailing_bytes);
                     dst
                 };
@@ -63,12 +58,13 @@ mod tests {
         let mut unique = Surface::new(PixelFormat::RGBA8);
         unique.put_tiles([(coord, Arc::new(Tile::from_vec(input.clone())))]);
         let mut shared = unique.clone();
-        let map = |[r, g, b, a]: [u8; 4]| [b, r, g, a];
+        let rotate = |[r, g, b, a]: [u8; 4]| [b, r, g, a];
+        let map = |block: &mut [[u8; 4]]| block.iter_mut().for_each(|p| *p = rotate(*p));
         shared.map_stored_rgba8(map).unwrap();
         unique.map_stored_rgba8(map).unwrap();
         let actual = shared.tile(coord).unwrap().bytes();
         assert_eq!(&*actual, &*unique.tile(coord).unwrap().bytes());
         assert_eq!(&actual[264..], &input[264..]);
-        assert_eq!(&actual[260..264], &map(input[260..264].try_into().unwrap()));
+        assert_eq!(&actual[260..264], &rotate(input[260..264].try_into().unwrap()));
     }
 }

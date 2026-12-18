@@ -2,6 +2,8 @@
 use super::{Transfer, VIBRANCE_BOOST, VIBRANCE_GREY, color, vibrance_modern, vibrance_px};
 use photocraft_color::ColorMode;
 use photocraft_doc::Adjustment;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 use std::sync::LazyLock;
 
 static DECODE: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|i| Transfer::Srgb.decode(i as f32 / 255.0)));
@@ -12,7 +14,8 @@ fn encoded(x: f32) -> u8 {
 
 struct Encoder {
     threshold: [f32; 256],
-    buckets: [(u8, u8); 4096],
+    first_bucket: u32,
+    buckets: Vec<(u8, u8)>,
 }
 
 static ENCODER: LazyLock<Encoder> = LazyLock::new(|| {
@@ -28,19 +31,37 @@ static ENCODER: LazyLock<Encoder> = LazyLock::new(|| {
         }
         f32::from_bits(lo)
     });
-    let buckets = std::array::from_fn(|i| (encoded(i as f32 / 4096.0), encoded((i + 1) as f32 / 4096.0)));
-    Encoder { threshold, buckets }
+    let first_bucket = threshold[1].to_bits() >> 15;
+    let buckets = (first_bucket..=(1.0f32.to_bits() >> 15))
+        .map(|key| {
+            let bits = key << 15;
+            (encoded(f32::from_bits(bits)), encoded(f32::from_bits(bits | 0x7fff)))
+        })
+        .collect();
+    Encoder { threshold, first_bucket, buckets }
 });
 
 impl Encoder {
     fn encode(&self, x: f32) -> u8 {
-        let x = x.clamp(0.0, 1.0);
-        let (mut lo, hi) = self.buckets[((x * 4096.0) as usize).min(4095)];
+        if x.is_nan() || x <= 0.0 {
+            return 0;
+        }
+        let key = x.min(1.0).to_bits() >> 15;
+        if key < self.first_bucket {
+            return 0;
+        }
+        let (mut lo, hi) = self.buckets[(key - self.first_bucket) as usize];
         while lo < hi && x >= self.threshold[usize::from(lo) + 1] {
             lo += 1;
         }
         lo
     }
+}
+
+// For a red maximum, the hue quotient lies in [-1, 1].
+fn red_hue([r, g, b]: [f32; 3], mn: f32) -> f32 {
+    let q = (g - b) / (r - mn);
+    (if q < 0.0 { q + 6.0 } else { q }) * 60.0
 }
 
 struct Pair {
@@ -108,7 +129,13 @@ impl ByteVibrance {
         let (v, s) = (vibrance / 100.0, saturation / 100.0);
         let gain = color::skin_gain(v);
         let gray = std::array::from_fn(|i| (vibrance_px([i as f32 / 255.0; 3], v, s, Transfer::Srgb, 1.0)[0] * 255.0 + 0.5) as u8);
-        let table = |a| PAIRS.iter().map(|pair| pair.transform(v, a)).collect();
+        let table = |a| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let iter = PAIRS.par_iter();
+            #[cfg(target_arch = "wasm32")]
+            let iter = PAIRS.iter();
+            iter.map(|pair| pair.transform(v, a)).collect()
+        };
         Some(Self {
             v,
             s,
@@ -122,7 +149,25 @@ impl ByteVibrance {
         })
     }
 
-    pub fn pixel(&self, pixel: [u8; 4]) -> [u8; 4] {
+    pub fn map_block(&self, pixels: &mut [[u8; 4]]) {
+        match (self.v.partial_cmp(&0.0), self.s != 0.0) {
+            (Some(std::cmp::Ordering::Less), true) => self.map::<-1, true>(pixels),
+            (Some(std::cmp::Ordering::Less), false) => self.map::<-1, false>(pixels),
+            (Some(std::cmp::Ordering::Equal), true) => self.map::<0, true>(pixels),
+            (Some(std::cmp::Ordering::Equal), false) => self.map::<0, false>(pixels),
+            (_, true) => self.map::<1, true>(pixels),
+            (_, false) => self.map::<1, false>(pixels),
+        }
+    }
+
+    fn map<const SIGN: i8, const SAT: bool>(&self, pixels: &mut [[u8; 4]]) {
+        for pixel in pixels {
+            *pixel = self.pixel::<SIGN, SAT>(*pixel);
+        }
+    }
+
+    #[inline]
+    fn pixel<const SIGN: i8, const SAT: bool>(&self, pixel: [u8; 4]) -> [u8; 4] {
         let [r, g, b, alpha] = pixel;
         if alpha == 0 {
             return pixel;
@@ -134,10 +179,10 @@ impl ByteVibrance {
             return [y, y, y, alpha];
         }
         let mut l = [r, g, b].map(|c| self.decode[c as usize]);
-        if self.v != 0.0 {
+        if SIGN != 0 {
             let index = pair_index(mx, mn);
             let min_linear = self.decode[usize::from(mn)];
-            let w = if self.v < 0.0 || r != mx { 0.0 } else { color::vibrance_skin(color::hsv_hue(l, self.decode[usize::from(mx)], min_linear)) };
+            let w = if SIGN < 0 || r != mx { 0.0 } else { color::vibrance_skin(red_hue(l, min_linear)) };
             let cached = if w == 0.0 {
                 self.normal.get(index)
             } else if w == 1.0 {
@@ -148,7 +193,7 @@ impl ByteVibrance {
             let (m2, k) = cached.copied().unwrap_or_else(|| self.pairs[index].transform(self.v, self.v * (1.0 - w) + self.gain * w));
             l = l.map(|x| m2 + (x - min_linear) * k);
         }
-        if self.s != 0.0 {
+        if SAT {
             let gray = VIBRANCE_GREY[0] * l[0] + VIBRANCE_GREY[1] * l[1];
             l = l.map(|x| gray + (1.0 + self.s) * (x - gray));
         }
@@ -162,6 +207,15 @@ mod tests {
     use super::*;
     #[test]
     fn encoder_matches_transfer_at_every_boundary_and_across_domain() {
+        for x in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, 1.0f32.next_up(), 1.0, 1.0f32.next_down()] {
+            assert_eq!(ENCODER.encode(x), encoded(x));
+        }
+        for key in ENCODER.first_bucket..=(1.0f32.to_bits() >> 15) {
+            let x = f32::from_bits(key << 15);
+            for sample in [x.next_down(), x, x.next_up()] {
+                assert_eq!(ENCODER.encode(sample), encoded(sample));
+            }
+        }
         for &t in &ENCODER.threshold {
             for x in [t.next_down(), t, t.next_up()] {
                 assert_eq!(ENCODER.encode(x), encoded(x));
@@ -170,6 +224,22 @@ mod tests {
         for i in 0..=65535 {
             let x = i as f32 / 65535.0;
             assert_eq!(ENCODER.encode(x), encoded(x));
+        }
+    }
+
+    #[test]
+    fn red_hue_matches_general_hue_for_red_maxima() {
+        for r in 1..256 {
+            for g in 0..=r {
+                for b in 0..=r {
+                    if g == r && b == r {
+                        continue;
+                    }
+                    let l = [DECODE[r], DECODE[g], DECODE[b]];
+                    let mn = l[1].min(l[2]);
+                    assert_eq!(red_hue(l, mn).to_bits(), color::hsv_hue(l, l[0], mn).to_bits());
+                }
+            }
         }
     }
 
@@ -184,8 +254,9 @@ mod tests {
                         for [r, g, b] in [[a, b, c], [b, a, c], [b, c, a], [a, c, b], [c, b, a], [c, a, b]] {
                             let expected =
                                 vibrance_px([r, g, b].map(|x| f32::from(x) / 255.), v / 100., s / 100., Transfer::Srgb, 1.).map(|x| (x * 255. + 0.5) as u8);
-                            assert_eq!(fast.pixel([r, g, b, 127]), [expected[0], expected[1], expected[2], 127]);
-                            assert_eq!(fast.pixel([r, g, b, 0]), [r, g, b, 0]);
+                            let mut block = [[r, g, b, 127], [r, g, b, 0]];
+                            fast.map_block(&mut block);
+                            assert_eq!(block, [[expected[0], expected[1], expected[2], 127], [r, g, b, 0]]);
                         }
                     }
                 }
