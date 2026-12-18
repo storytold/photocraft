@@ -904,7 +904,12 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(_) => {}
                 None => {
+                    // #14960: the move phase is this layer's own move history, not part of its
+                    // style: giving the effects away does not move the layer, so the phase stays
+                    // and moving the row back leaves the overlay grid where it was.
+                    let own_phase = src.effects.move_phase;
                     src.effects = Effects::default();
+                    src.effects.move_phase = own_phase;
                     // The legacy block kept beside the modern style would bring the moved style back on export.
                     src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }

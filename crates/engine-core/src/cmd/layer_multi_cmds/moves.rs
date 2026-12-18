@@ -1547,7 +1547,7 @@ mod style_phase_tests {
     /// A session on a 40 x 40 RGB8 document with `stripes15` registered and `layer` above the
     /// Background, and that layer's id.
     fn stripes_session(layer: Layer) -> (Session, LayerId) {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 40, "depth": 8, "mode": "rgb", "background": "transparent"})).expect("a document opens");
         let id = layer.id;
         s.edit("setup", |doc, _| {
@@ -1591,6 +1591,7 @@ mod style_phase_tests {
             position: photocraft_doc::StrokePosition::Outside,
             paint: photocraft_doc::FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0 },
             overprint: false,
+            fill: Default::default(),
         })];
         let id = l.id;
         let d = fixture(l);
@@ -1628,6 +1629,7 @@ mod style_phase_tests {
             position: photocraft_doc::StrokePosition::Outside,
             paint: photocraft_doc::FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0 },
             overprint: false,
+            fill: Default::default(),
         })
     }
 
@@ -1777,7 +1779,7 @@ mod style_phase_tests {
     /// A session on an 80 x 80 RGB8 document with the #14960 pattern registered and `layer` above
     /// the Background, and that layer's id.
     fn pattern_session(layer: Layer) -> (Session, LayerId) {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 80, "height": 80, "depth": 8, "mode": "rgb", "background": "transparent"})).expect("a document opens");
         let id = layer.id;
         s.edit("setup", |doc, _| {
@@ -1814,7 +1816,7 @@ mod style_phase_tests {
     /// A session on a 40 x 40 RGB8 document with two positioned raster layers: `src` carries a
     /// linked Pattern Overlay and has never moved, `dst` has no style. Returns both layer ids.
     fn style_pair() -> (Session, LayerId, LayerId) {
-        let mut s = Session::new();
+        let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 40, "depth": 8, "mode": "rgb", "background": "transparent"})).expect("a document opens");
         let (src, dst) = s
             .edit("setup", |doc, _| {
@@ -1882,5 +1884,20 @@ mod style_phase_tests {
             assert_eq!(l.effects.items.len(), 1, "the style itself arrived");
             assert_eq!(phase(d, dst), Some((2.0, 2.0)), "clipboard {through_clipboard}: the target keeps the phase its own move recorded");
         }
+    }
+
+    /// CodeRabbit (layer_menu_cmds.rs): moving a layer's fx row away (`copy: false`) takes the
+    /// style with it, but the move phase is the layer's own move history, not part of the style:
+    /// neither drag moved the layer, so its phase stays, and moving the row back leaves the
+    /// overlay grid where the phase put it.
+    #[test]
+    fn a_moved_fx_row_keeps_the_source_move_phase() {
+        let (mut s, src, dst) = style_pair();
+        s.execute("layer.translate", json!({"layer": src.0, "dx": 5, "dy": 3})).expect("the source layer moves");
+        assert_eq!(phase(open_doc(&s), src), Some((5.0, 3.0)), "the source records its own phase");
+        s.execute("layer.layerStyle.transferEffects", json!({"from": src.0, "to": dst.0, "copy": false})).expect("the fx row moves away");
+        assert_eq!(phase(open_doc(&s), src), Some((5.0, 3.0)), "moving the effects away does not move the layer");
+        s.execute("layer.layerStyle.transferEffects", json!({"from": dst.0, "to": src.0, "copy": false})).expect("the fx row comes back");
+        assert_eq!(phase(open_doc(&s), src), Some((5.0, 3.0)), "and moving them back does not either");
     }
 }
