@@ -330,7 +330,7 @@ impl PhotoLayers {
             }
         }
         let filter = &self.filter;
-        (self.effects_open(&layer) && (!filter.active() || self.listed(&layer, filter))).then_some(picked)
+        (self.sub_rows_open(&layer, SubRowGroup::Effects) && (!filter.active() || self.listed(&layer, filter))).then_some(picked)
     }
 
     fn smart_filter_count(&self, id: &LayerId) -> usize {
@@ -380,7 +380,7 @@ impl LayerTree for PhotoLayers {
         matches!(self.layer(id).map(|l| &l.content), Some(LayerContent::Group(g)) if g.expanded)
     }
 
-    fn effects_open(&self, id: &LayerId) -> bool {
+    fn sub_rows_open(&self, id: &LayerId, _group: SubRowGroup) -> bool {
         !self.fx_collapsed.contains(id)
     }
 

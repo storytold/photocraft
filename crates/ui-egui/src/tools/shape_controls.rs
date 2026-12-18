@@ -16,7 +16,6 @@ use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, ScaleRule, T
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
 use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
 use craft::draw::ui::transform::{LineLook, RotateZone, TransformBox};
-use craft::ui::canvas::ToolHost;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props, Show};
 use photocraft_doc::vector::{LiveShape, Path};
@@ -26,7 +25,6 @@ use photocraft_vector::shapes;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::CanvasHost;
 use crate::state::Tool;
 
 #[cfg(test)]
@@ -52,12 +50,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     show_widgets(app, ui, rect);
 }
 
-/// Whether the box or the corner widgets hold a press now. The framework's read covers every canvas
-/// control of the active document's canvas; only these two and the Direct Selection controls exist
-/// on a shape.
+/// Whether the box or the corner widgets have a drag running. Their own gestures, not the framework's
+/// `ToolHost::controls_pressing`: that read also counts a press the Move tool's transform controls hold in the
+/// same canvas, which would hide those controls under their own press. A drag left running past the button's
+/// release (the controls went away mid-drag) counts no more.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
-    let Some(idx) = app.session.active_index() else { return false };
-    ToolHost::controls_pressing(app.ctx(), CanvasHost::primary(app, idx).canvas_id())
+    app.shape_controls_gesture && app.ctx().input(|i| i.pointer.any_down())
+}
+
+/// Notes a drag of the box or the corner widgets beginning or ending in this pass's `events`, for [`editing`].
+fn note_gesture<T>(app: &mut PhotocraftApp, events: &craft::behavior::EditEvents<T>) {
+    if events.ended().is_some() {
+        app.shape_controls_gesture = false;
+    } else if events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+        app.shape_controls_gesture = true;
+    }
 }
 
 /// The salt that ends a control's press when the document, an edit under it or the tool changes.
@@ -233,6 +240,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         transform_box = transform_box.line(line);
     }
     let out = transform_box.show_at(ui, rect);
+    note_gesture(app, &out.edit.events);
     // Only this pass's events count: a second pass of the frame sees its own. The box has no session to apply
     // (`apply` and `discard` are ignored), and a key nudge moves nothing here because the box is re-given from
     // the document.
@@ -413,6 +421,7 @@ fn show_widgets(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         return;
     }
     let out = CornerWidgets::new(CORNERS_LABEL, Bind::given(targets.clone())).id_salt((CORNERS_LABEL, salt)).show_at(ui, rect);
+    note_gesture(app, &out.edit.events);
     // Only this pass's events count: a second pass of the frame sees its own, so a commit is run once.
     let key = match out.edit.events.ended() {
         Some(EditEvent::Commit { id, .. }) => Some(format!("corner-radius-{}", id.0)),

@@ -499,7 +499,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |value| AdjustValue::ChannelMixer { value })
         }
         ("threshold", AdjustValue::Threshold { level }) => {
-            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::Neutral));
+            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::default()));
             let mut editor = ThresholdEditor::new("Threshold", Bind::bound(level)).context(context);
             if let Some(data) = &data {
                 editor = editor.histogram(data);

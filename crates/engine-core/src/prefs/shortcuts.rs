@@ -347,7 +347,7 @@ pub fn tool_key_stored(sc: &str) -> Option<String> {
 /// A-Z, alone or with Shift.
 pub fn tool_binding_allowed(binding: &craft::keymap::Binding) -> bool {
     let t = &binding.trigger;
-    t.chord.key.is_letter() && !t.chord.mods.cmd && !t.chord.mods.ctrl && !t.chord.mods.alt && !t.is_hold()
+    t.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt) && !t.is_hold()
 }
 
 /// Takes out of an imported set (a `.kys` file) every key it gives a tool that is not a letter A-Z (#14308), and

@@ -118,7 +118,7 @@ impl HistChannel {
 
     /// The colour the channel draws in; Luminosity and the composite are neutral.
     fn ink(self, mode: ColorMode) -> ChannelColor {
-        self.tone_channel(mode).map_or(ChannelColor::Neutral, |channel| channel.color())
+        self.tone_channel(mode).map_or(ChannelColor::default(), |channel| channel.color())
     }
 }
 

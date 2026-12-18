@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
-use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerSelection, LayerTree, SubRowGroup, SubRows};
+use craft::layers::ui::panel::LayersFooter;
+use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft::ui::contract::{Entry, PlainData, Tracked};
 use craft::ui::runtime::env::with_env;
 
@@ -67,7 +68,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .settings(&app.ui.layers_settings)
                     .filter(Bind::given(app.ui.layer_filter.clone()))
                     .filter_switch(Bind::given(!app.ui.layer_filter_off))
-                    .footer(disabled_footer)
+                    .footer(LayersFooter::Host(Box::new(disabled_footer)))
                     .show(ui);
             },
         );
@@ -123,7 +124,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel = panel.focus_filter_name();
     }
     if let Some(id) = app.layers_rename {
-        panel = panel.start_rename(id);
+        panel = panel.start_rename(LayerRowKey::Layer(id));
     }
     // Waiting Remove strokes hold the tool in their own state: the panel runs in a disabled scope,
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
@@ -322,7 +323,7 @@ impl LayerTree for EmptyLayers {
         match *id {}
     }
 
-    fn effects_open(&self, id: &Self::Id) -> bool {
+    fn sub_rows_open(&self, id: &Self::Id, _group: SubRowGroup) -> bool {
         match *id {}
     }
 
@@ -371,7 +372,7 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
         .filter(Bind::given(app.ui.layer_filter.clone()))
         .filter_switch(Bind::given(!app.ui.layer_filter_off))
         .filter_enabled(false)
-        .footer(disabled_footer)
+        .footer(LayersFooter::Host(Box::new(disabled_footer)))
         .document(st.doc.id)
         .show(ui);
 }

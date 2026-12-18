@@ -16,20 +16,19 @@ const VIA_COPY: &str = "layer.new.layerViaCopy";
 /// The command that is given Layer Via Copy's key.
 const OTHER: &str = "edit.search";
 
-/// Whether each button named `name` can be clicked.
-fn buttons(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> Vec<bool> {
-    h.query_all_by_role(Role::Button)
-        .filter(|node| node.accesskit_node().label().as_deref() == Some(name))
-        .map(|node| !node.accesskit_node().is_disabled())
-        .collect()
+/// The roles a clickable action shows with: a button, or a link (a notice's actions).
+fn clickable(role: Role) -> bool {
+    matches!(role, Role::Button | Role::Link)
 }
 
-/// Clicks the one button named `name`.
+/// Whether each button or notice action named `name` can be clicked.
+fn buttons(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> Vec<bool> {
+    h.query_all_by_label(name).filter(|node| clickable(node.accesskit_node().role())).map(|node| !node.accesskit_node().is_disabled()).collect()
+}
+
+/// Clicks the one button or notice action named `name`.
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
-    let button = h
-        .query_all_by_role(Role::Button)
-        .find(|node| node.accesskit_node().label().as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("a button named {name}"));
+    let button = h.query_all_by_label(name).find(|node| clickable(node.accesskit_node().role())).unwrap_or_else(|| panic!("a button named {name}"));
     button.click();
     h.run_steps(2);
 }
