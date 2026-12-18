@@ -1,4 +1,4 @@
-use photocraft_doc::{Color, Fill, Layer, LayerContent, LayerId, ShapeLayer};
+use photocraft_doc::{Color, Fill, Layer, LayerContent, LayerId, Pattern, ShapeLayer};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::json;
@@ -190,4 +190,59 @@ fn shifted_crop_preserves_cached_coverage_when_aligned_paint_frame_is_unchanged(
     session.execute("image.crop", json!({"x": 4, "y": 5, "width": 36, "height": 60})).unwrap();
 
     assert_eq!(shape_alpha(&session, shape, 4, 9), before, "crop must retain imported edge coverage when aligned paint placement is invariant");
+}
+
+fn patterned_scene(link: bool) -> (Session, LayerId) {
+    let (mut session, shape) = scene(Rect::new(8, 8, 32, 32), 40, 40, false);
+    session
+        .edit("Set a patterned shape", |doc, _| {
+            let mut tile = Surface::new(doc.pixel_format());
+            tile.fill_rect(Rect::new(0, 0, 1, 2), &photocraft_raster::from_rgba(&doc.pixel_format(), [1.0, 0.0, 0.0, 1.0]));
+            tile.fill_rect(Rect::new(1, 0, 2, 2), &photocraft_raster::from_rgba(&doc.pixel_format(), [0.0, 0.0, 1.0, 1.0]));
+            let mut pattern = Pattern::new("crop test", tile, 2, 2);
+            pattern.id = "crop-test".into();
+            doc.patterns.push(pattern);
+            let layer = doc.layer_mut(shape).unwrap();
+            let LayerContent::Shape(shape) = &mut layer.content else { unreachable!() };
+            shape.fill = Some(Fill::Pattern { name: "crop test".into(), id: "crop-test".into(), scale: 1.0, angle: 0.0, link, phase: (0.0, 0.0) });
+            crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+            Ok(())
+        })
+        .unwrap();
+    (session, shape)
+}
+
+#[test]
+fn shifted_pattern_anchors_refresh_to_the_fresh_renderer() {
+    for (link, crop_x) in [(false, 3), (true, 11)] {
+        let (mut session, shape) = patterned_scene(link);
+        let old_cache = match &session.active().unwrap().doc.layer(shape).unwrap().content {
+            LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().clone(),
+            _ => unreachable!(),
+        };
+        session.execute("image.crop", json!({"x": crop_x, "y": 0, "width": 40 - crop_x, "height": 40})).unwrap();
+        let doc = &session.active().unwrap().doc;
+        let LayerContent::Shape(shape_layer) = &doc.layer(shape).unwrap().content else { unreachable!() };
+        let cache = shape_layer.cache.as_ref().unwrap();
+        let fresh = photocraft_compose::shape_paint::render_shape(doc, shape_layer, doc.pixel_format(), doc.bounds());
+        assert_eq!(cache.pixel(4, 12), fresh.pixel(4, 12), "link={link}: crop cache must match fresh paint placement");
+        if link {
+            assert_ne!(cache.pixel(4, 12), old_cache.pixel(4 + crop_x, 12), "linked anchor moved after clipping the shape's left edge");
+        }
+    }
+}
+
+#[test]
+fn right_bottom_pattern_clip_keeps_cache_when_linked_anchor_is_unchanged() {
+    let (mut session, shape) = patterned_scene(true);
+    let before = match &session.active().unwrap().doc.layer(shape).unwrap().content {
+        LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().pixel(12, 12),
+        _ => unreachable!(),
+    };
+    session.execute("image.crop", json!({"x": 0, "y": 0, "width": 30, "height": 30})).unwrap();
+    let after = match &session.active().unwrap().doc.layer(shape).unwrap().content {
+        LayerContent::Shape(shape) => shape.cache.as_ref().unwrap().pixel(12, 12),
+        _ => unreachable!(),
+    };
+    assert_eq!(after, before, "a linked pattern's unchanged top-left anchor keeps cached pixels on bottom/right trim");
 }

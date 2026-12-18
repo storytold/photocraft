@@ -43,16 +43,25 @@ fn shape_frame(bounds: (f64, f64, f64, f64), canvas: Rect) -> Rect {
 /// `(dx, dy)`. Shape bounds must come from the post-crop path, matching the renderer's aligned
 /// path preparation. This decides whether a clipped cache can retain its paint pixels.
 pub fn crop_changes_paint_layout(shape: &ShapeLayer, translated_old_canvas: Rect, new_canvas: Rect, dx: i32, dy: i32) -> bool {
-    let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE);
-    let bounds = path.as_ref().unwrap_or(&shape.path).control_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let moved = dx != 0 || dy != 0;
+    let has_linked_pattern = |fill: &Fill| matches!(fill, Fill::Pattern { link: true, .. });
+    let linked_pattern_moves = || {
+        let path = photocraft_vector::align_edges::aligned_path(shape, photocraft_vector::DEFAULT_TOLERANCE);
+        let bounds = path.as_ref().unwrap_or(&shape.path).control_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0));
+        let old = shape_frame(bounds, translated_old_canvas);
+        let new = shape_frame(bounds, new_canvas);
+        (old.x0, old.y0) != (new.x0, new.y0)
+    };
     let paint_changes = |fill: &Fill| match fill {
         Fill::Gradient { align: false, .. } => translated_old_canvas != new_canvas,
-        Fill::Gradient { dither: true, .. } => dx != 0 || dy != 0,
-        Fill::Pattern { link: true, .. } => shape_frame(bounds, translated_old_canvas) != shape_frame(bounds, new_canvas),
-        Fill::Pattern { link: false, .. } => dx != 0 || dy != 0,
+        Fill::Gradient { dither: true, .. } => moved,
+        Fill::Pattern { link: false, .. } => moved,
         _ => false,
     };
-    shape.fill.as_ref().is_some_and(paint_changes) || shape.stroke.as_ref().is_some_and(|stroke| paint_changes(&stroke.paint))
+    let active_stroke = shape.stroke.as_ref().filter(|stroke| stroke.width > 0.0 && stroke.opacity > 0.0);
+    let fills = shape.fill.iter().chain(active_stroke.map(|stroke| &stroke.paint));
+    let fills: Vec<_> = fills.collect();
+    fills.iter().any(|fill| paint_changes(fill)) || (moved && fills.iter().any(|fill| has_linked_pattern(fill)) && linked_pattern_moves())
 }
 
 /// The paint of a pattern `fill` on a shape whose path has the control bounds `bounds`, sampled
