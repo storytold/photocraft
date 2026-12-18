@@ -139,3 +139,23 @@ fn a_remembered_profile_is_kept_and_a_null_or_empty_one_falls_back_to_the_defaul
     let result = session.execute("file.printOneCopy", json!({"dryRun": true})).unwrap();
     assert_eq!(result["color"]["printerProfile"], DEFAULT_PRINTER_PROFILE);
 }
+
+/// Remembered separations with no profile, then Print One Copy of a non-CMYK document asking for
+/// managed colours by name: that copy prints with the default profile, and it is remembered with
+/// it, so the next Print One Copy (no override) can use the settings again.
+#[test]
+fn an_explicit_managed_override_remembers_the_profile_it_printed_with() {
+    for handling in ["photocraftManages", "photoshopManages"] {
+        let mut session = crate::session();
+        session.execute("file.new", json!({"width": 5, "height": 4, "mode": "cmyk"})).unwrap();
+        session.execute("file.print", json!({"colorHandling": "separations", "printerProfile": null, "dryRun": true})).unwrap();
+        session.execute("file.new", json!({"width": 5, "height": 4, "mode": "rgb"})).unwrap();
+        let first = session.execute("file.printOneCopy", json!({"colorHandling": handling, "dryRun": true})).unwrap();
+        assert_eq!(first["color"]["printerProfile"], DEFAULT_PRINTER_PROFILE, "{handling}");
+        assert_eq!(last_print(&session).unwrap()["colorHandling"], handling, "{handling}: the override is the user's choice");
+        assert_eq!(last_print(&session).unwrap()["printerProfile"], DEFAULT_PRINTER_PROFILE, "{handling}");
+        let again = session.execute("file.printOneCopy", json!({"dryRun": true})).unwrap();
+        assert_eq!(again["color"]["colorHandling"], handling, "{handling}");
+        assert_eq!(again["color"]["printerProfile"], DEFAULT_PRINTER_PROFILE, "{handling}");
+    }
+}

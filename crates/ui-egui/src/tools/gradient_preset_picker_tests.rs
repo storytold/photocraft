@@ -216,6 +216,41 @@ fn enter_on_the_focused_arrow_opens_the_picker() {
     assert!(!shown(&h, "Black, White"), "Escape closed it");
 }
 
+/// A legacy gradient lives in a subgroup (`Legacy Gradients › Spectrums › Warm Spectrum`), so its picker row key is
+/// qualified; picking it must select that subgroup's gradient, not fail the lookup or take a like-named top-level one.
+#[test]
+fn a_picked_legacy_subgroup_gradient_selects_its_own_copy() {
+    let mut h = bar(false);
+    h.state_mut().session.presets_mut().gradients.clear();
+    h.state_mut().run("gradient.presets.appendLegacy", json!({})).unwrap();
+    h.run_steps(3);
+    open(&mut h);
+    let spectrum =
+        h.query_all_by_label_contains("Spectrums").find(|n| n.accesskit_node().label().is_some_and(|l| l == "Spectrums")).expect("the Spectrums subgroup row");
+    spectrum.click();
+    h.run_steps(3);
+    double_click(&mut h, "Warm Spectrum");
+    let current = h.state().session.presets().gradient.clone();
+    assert_eq!(current.name, "Warm Spectrum", "the picked subgroup gradient is the tool's gradient");
+    let expected = h
+        .state()
+        .session
+        .presets()
+        .gradients
+        .iter()
+        .flat_map(|g| g.subgroups.iter())
+        .flat_map(|sg| sg.items.iter())
+        .find(|p| p.name == "Warm Spectrum")
+        .cloned()
+        .unwrap();
+    assert_eq!(current.stops, expected.stops, "the Spectrums copy, not a same-named one elsewhere");
+    assert_eq!(
+        h.state().ui.presets_ui.selected.get("gradients").map(String::as_str),
+        Some("Legacy Gradients\u{1f}Spectrums\u{1f}Warm Spectrum"),
+        "the panel selection is the qualified key"
+    );
+}
+
 /// The gradient fill layer's task bar, which opens this picker for a fill layer.
 #[path = "gradient_task_bar_tests.rs"]
 mod gradient_task_bar_tests;

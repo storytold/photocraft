@@ -67,6 +67,8 @@ mod layers_greyed_fields_focus_tests;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;
 #[cfg(test)]
+mod layers_label_color_circles_tests;
+#[cfg(test)]
 mod layers_mask_view_greyed_tests;
 #[cfg(test)]
 mod layers_opacity_fill_tab_cycle_tests;
@@ -225,6 +227,8 @@ mod properties_transform_session_edit_tests;
 #[cfg(test)]
 mod history_panel_select_tests;
 
+#[cfg(test)]
+mod layers_empty_group_drop_tests;
 #[cfg(test)]
 mod layers_replace_mask_tests;
 #[cfg(test)]

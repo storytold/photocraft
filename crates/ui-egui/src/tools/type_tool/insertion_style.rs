@@ -6,7 +6,7 @@ use super::options_bar::styles_at;
 use super::{LayerId, PhotocraftApp, json, text_layer};
 use crate::state::{StyledTextClipboard, TypeInsertionStyle};
 
-pub(super) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
+pub(in crate::tools) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
     let ed = app.ui.text_edit.as_ref()?;
     let p = app.ui.type_insertion_style.as_ref()?;
     let st = app.session.active()?;
@@ -122,7 +122,12 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     let Some((mut style, _)) = styles_at(app) else { return };
     let Some(st) = app.session.active() else { return };
     let chosen = &kept.style;
-    keep_requested_font(&mut style, chosen);
+    // A font the change itself sets replaces the requested one the caret was holding.
+    if props.get("font").is_some() || props.get("fontStyle").is_some() {
+        kept.show_run_font = false;
+    } else {
+        keep_requested_font(&mut style, chosen);
+    }
     if props.get("size").is_some() {
         kept.size_explicit = false;
     } else if kept.size_explicit {
@@ -165,6 +170,7 @@ pub(super) fn remember_selection(app: &mut PhotocraftApp, selection: TextSelecti
     if range.is_empty() {
         return;
     }
+    app.ui.styled_text_clipboard = None;
     remember_range(app, range.start, range.end);
 }
 
@@ -202,9 +208,10 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
-fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+fn matching_styled_runs(app: &mut PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
     let clip = app.ui.styled_text_clipboard.as_ref()?;
-    if normalised_plain(text) != clip.text {
+    if normalised_plain(text) != clip.text || app.services.type_clipboard.as_mut().is_some_and(|clipboard| !clipboard.owns_paste()) {
+        app.ui.styled_text_clipboard = None;
         return None;
     }
     let mut at = start;

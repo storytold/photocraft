@@ -163,6 +163,37 @@ fn cancel_shows_the_previous_tool_again() {
     assert!(near(foreground(&app), [0.0, 0.0, 1.0]), "the picked blue stays: {:?}", foreground(&app));
 }
 
+/// The toolbar shows the Eyedropper as current while Fill is open, but that is no choice of the user's: the tool their
+/// toolbar slot and group key bring back stays the Ruler, in memory and in the preferences.
+#[test]
+fn the_shown_eyedropper_is_not_remembered_as_the_groups_tool() {
+    let mut app = app();
+    app.ui.remember_group_tool(Tool::Ruler);
+    let id = open(&mut app);
+    assert_eq!(shown(&app), Tool::Eyedropper);
+    let mut ready = false;
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 1800.0)).with_context(app.ctx().clone()).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            if !ready {
+                egui_extras::install_image_loaders(ui.ctx());
+                crate::theme::install_fonts(ui.ctx());
+                crate::theme::apply(ui.ctx(), &crate::theme::AppTheme::pro());
+                ready = true;
+                return;
+            }
+            crate::panels::toolbar(app, ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    let mut app = h.into_state();
+    testing::frame(&mut app);
+    assert!(!app.ui.group_tools.contains(&Tool::Eyedropper), "remembered: {:?}", app.ui.group_tools);
+    assert_eq!(app.ui.group_tools.iter().copied().find(|t| matches!(t, Tool::Ruler | Tool::Eyedropper)), Some(Tool::Ruler));
+    assert!(!app.session.prefs().group_tools.to_string().contains("Eyedropper"), "saved: {}", app.session.prefs().group_tools);
+    cancel(&mut app, id).unwrap();
+}
+
 /// Opening and cancelling Fill leaves a path being drawn with the Pen as it was: the Eyedropper only shows as current
 /// while the dialog is open, and the selected tool is never switched.
 #[test]

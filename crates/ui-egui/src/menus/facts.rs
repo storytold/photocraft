@@ -90,6 +90,10 @@ struct SessionFacts {
     undo_label: Option<&'static str>,
     /// The installed plug-ins' revision: a plug-in's menu item needs it installed.
     plugins: u64,
+    /// The shared font engine once its scan is done, by its generation: Type › OpenType rows read the features of the
+    /// run's face, which are unknown before the scan ends and change when fonts are registered (#18314); and whether a
+    /// row left to the engine waits for a job to release it, so the model is built again once it is free.
+    fonts: (Option<u64>, u64),
 }
 
 /// The preferences the rows show.
@@ -125,8 +129,8 @@ struct UiRuleFacts<'a> {
     /// Symmetry › Transform.
     symmetry: bool,
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
-    /// a brush resize.
-    modal: (usize, bool, Option<&'static str>, bool, bool),
+    /// a brush resize, a running Save All.
+    modal: (usize, bool, Option<&'static str>, bool, bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
@@ -177,6 +181,8 @@ struct ShownFacts<'a> {
     free_transform_path: bool,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
     pixel_aspects: u64,
+    /// The menu shown with every row for this open (#14333).
+    show_all: Option<&'a str>,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -215,6 +221,7 @@ impl<'a> MenuFacts<'a> {
                 workspaces: &app.workspaces,
                 free_transform_path: super::items::free_transform_reads_path(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
+                show_all: app.menu_show_all.full.as_deref(),
             },
         }
     }
@@ -265,6 +272,7 @@ impl<'a> RuleFacts<'a> {
                 actions: (s.actions().list.revision(), s.recording.target, s.recording.playing),
                 undo_label: super::state::undo_menu_label(app),
                 plugins: photocraft_plugins::registry::revision(),
+                fonts: (photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()), crate::view_cmds::opentype_deferral()),
             },
             ui: UiRuleFacts {
                 tool: ui.tool as u64,
@@ -289,6 +297,7 @@ impl<'a> RuleFacts<'a> {
                     crate::distort_ui::modal_workspace(app),
                     crate::prefs_ui::recording(app),
                     app.brush_resize.active(),
+                    app.save_all.is_some(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),

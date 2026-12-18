@@ -215,6 +215,9 @@ mod caf_action_values_tests;
 mod layer_props_tests;
 
 #[cfg(test)]
+mod layer_effects_set_tests;
+
+#[cfg(test)]
 mod layer_list_tests;
 
 #[cfg(test)]
@@ -252,6 +255,9 @@ mod fade_step_tests;
 
 #[cfg(test)]
 mod perspective_crop_step_tests;
+
+#[cfg(test)]
+mod deleted_call_export_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

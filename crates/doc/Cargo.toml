@@ -17,3 +17,6 @@ log = { workspace = true }
 # Plain data (the engine holds documents in a `Tracked`): the marker and its derive, without the UI.
 craft-tracked = { workspace = true }
 craft-ui-macros = { workspace = true }
+# `craft::imaging::raw::RawDevelopSettings`, the settings a RAW Develop adjustment layer holds (#1755); the facade's
+# `ui` stays off, as in photocraft-algo.
+craft = { workspace = true, features = ["imaging"] }
