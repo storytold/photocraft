@@ -775,8 +775,9 @@ fn white_filter_mask_keeps_unfiltered_budget_for_the_next_placed_item() {
 }
 
 /// #25489: decoded smart-filter masks are charged, by the tiles their rect takes, to one limit
-/// per import before they are decoded. With room left for one mask, the first placed item's mask
-/// is read and the next one's is ignored with a warning, and nothing is charged for it.
+/// per import before they are decoded, then settled to the tiles kept. With room left for one
+/// mask, an all-white mask (pruned to nothing) gives its reservation back, the next mask is read,
+/// and the one after it is ignored with a warning and charged nothing.
 #[test]
 fn filter_masks_past_the_per_import_limit_are_ignored() {
     let file = testgen::small(Version::Psd, Compression::Raw);
@@ -790,7 +791,9 @@ fn filter_masks_past_the_per_import_limit_are_ignored() {
     source.fill_rect(bounds, &[0.0, 1.0, 0.0, 1.0]);
     let mut mask = LayerMask::reveal_all();
     mask.surface.fill_rect(Rect::from_xywh(bounds.x0, bounds.y0, 1, 1), &[0.0]);
+    let white = LayerMask::reveal_all();
     let effects = [
+        crate::smart_map::feid_item("white", &source, Some(&white), bounds, fmt).unwrap(),
         crate::smart_map::feid_item("first", &source, Some(&mask), bounds, fmt).unwrap(),
         crate::smart_map::feid_item("second", &source, Some(&mask), bounds, fmt).unwrap(),
     ];
@@ -820,9 +823,13 @@ fn filter_masks_past_the_per_import_limit_are_ignored() {
         total: 0,
     };
     let stack = crate::smart_map::FilterStack::default();
+    let before = cx.filter_mask_bytes;
+    assert!(cx.filter_mask("white", &stack, "blank").is_none(), "an all-white mask is no mask");
+    assert_eq!(cx.filter_mask_bytes, before, "and keeps none of its reservation");
     assert!(cx.filter_mask("first", &stack, "one").is_some(), "the mask that fits is read");
-    assert_eq!(cx.filter_mask_bytes, MAX_FILTER_MASK_BYTES);
+    assert!(cx.filter_mask_bytes <= MAX_FILTER_MASK_BYTES);
+    let after_first = cx.filter_mask_bytes;
     assert!(cx.filter_mask("second", &stack, "two").is_none(), "the mask past the limit is ignored");
-    assert_eq!(cx.filter_mask_bytes, MAX_FILTER_MASK_BYTES, "and charges nothing");
+    assert_eq!(cx.filter_mask_bytes, after_first, "and charges nothing");
     assert!(cx.warnings.iter().any(|w| w.contains("\"two\"") && w.contains("filter mask was ignored")), "{:?}", cx.warnings);
 }
