@@ -1731,6 +1731,8 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
+    // Capture parked tool rows while a built-in still resolves to its pre-update identity.
+    let parked = crate::brush_preset_cmds::parked_tool_preset_indices(s);
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
         .filter(|x| x.name.eq_ignore_ascii_case(&name))
@@ -1739,6 +1741,10 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     pr.brush = brush;
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
+    // Updating a built-in changes its parked identity from factory to user preset without moving its row.
+    for (tool, index) in parked {
+        crate::brush_preset_cmds::refresh_parked_tool_entry(s, &tool, index);
+    }
     s.brush_presets_changed();
     if s.tools.remembered_preset_entry() != previous_entry {
         s.tools.brush_changed();
