@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{app_harness, layer};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// #25677: a new Invert adjustment keeps its Properties page even when its path has a vector mask.
 #[test]
