@@ -456,11 +456,14 @@ fn adjustable_layer(s: &Session, id: Option<photocraft_doc::LayerId>) -> std::re
     }
 }
 
-/// Gradient Map is unavailable in 32-bit documents (#14696).
-pub(crate) fn gradient_map_depth_allowed(s: &Session) -> std::result::Result<(), String> {
+/// Gradient Map is unavailable in 32-bit and Indexed Color documents (#14696).
+pub(crate) fn gradient_map_document_allowed(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.depth == photocraft_color::SampleType::F32 {
         return Err("Gradient Map is not available in 32-bit documents".into());
+    }
+    if d.doc.mode == photocraft_color::ColorMode::Indexed {
+        return Err("Gradient Map is not available in Indexed Color mode".into());
     }
     Ok(())
 }
@@ -561,10 +564,11 @@ pub(crate) const GRADIENT_MAP_ID: &str = "image.adjustments.gradientMap";
 pub(crate) const GRADIENT_MAP_EMPTY: &str = "Could not complete the Gradient Map command because the active layer is empty.";
 
 /// Gradient Map's precondition with no params: the Channels panel's target, as
-/// [`gradient_map_enabled_with`] checks it, else [`has_adjustable`].
+/// [`crate::channel_cmds::mask_target_enabled`] checks it (a layer or filter mask included),
+/// else [`has_adjustable`].
 pub(crate) fn has_gradient_map_target(s: &Session) -> std::result::Result<(), String> {
     let p = crate::channel_cmds::inject_target(s, GRADIENT_MAP_ID, Value::Null);
-    gradient_map_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+    crate::channel_cmds::mask_target_enabled(s, GRADIENT_MAP_ID, &p).unwrap_or_else(|| has_adjustable(s))
 }
 
 /// Gradient Map's precondition for a call with `p`, its target filled in from the Channels panel:
@@ -582,11 +586,8 @@ pub(crate) fn gradient_map_enabled_with(s: &Session, p: &Value) -> Option<std::r
 }
 
 fn gradient_map_pixels_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
-    gradient_map_depth_allowed(s)?;
+    gradient_map_document_allowed(s)?;
     let d = s.active().ok_or("no document open")?;
-    if d.doc.mode == photocraft_color::ColorMode::Indexed {
-        return Err("Gradient Map is not available in Indexed Color mode".into());
-    }
     let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
     if layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !l.visible) {
         return Err("Gradient Map is not available on a hidden layer".into());

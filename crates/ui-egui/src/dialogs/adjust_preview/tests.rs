@@ -191,6 +191,11 @@ fn preview_composite_matches_the_destructive_command() {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
                         let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
+                        // Gradient Map is unavailable in 32-bit documents (#14696): both refuse it.
+                        if kind == "gradientMap" && depth == SampleType::F32 {
+                            assert!(want.is_none() && got.is_err(), "{what}: command and preview must both refuse");
+                            continue;
+                        }
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");
@@ -230,6 +235,11 @@ fn a_clipped_target_previews_like_the_destructive_command() {
                         let what = format!("{kind} {mode:?} {depth:?} selection {selection} {params}");
                         let want = destructive(&doc, target, kind, &params);
                         let got = preview_document(&doc, target, kind, &preview_params(kind, &params));
+                        // Gradient Map is unavailable in 32-bit documents (#14696): both refuse it.
+                        if kind == "gradientMap" && depth == SampleType::F32 {
+                            assert!(want.is_none() && got.is_err(), "{what}: command and preview must both refuse");
+                            continue;
+                        }
                         let gray_colour = mode == ColorMode::Grayscale && GRAY_COLOUR.contains(&kind);
                         let (Some(want), Ok(got)) = (want, got) else {
                             assert!(gray_colour, "{what}: command and preview disagree on validity");

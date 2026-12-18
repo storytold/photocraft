@@ -178,7 +178,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => Some(addressed_layer(s, p).and_then(|l| {
             crate::smart_cmds::filter_mask_paintable(l)?;
             if id == "image.adjustments.gradientMap" {
-                crate::adjust_cmds::gradient_map_depth_allowed(s)?;
+                crate::adjust_cmds::gradient_map_document_allowed(s)?;
             }
             Ok(())
         })),
@@ -187,7 +187,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 return Err("the target layer has no layer mask".into());
             }
             if id == "image.adjustments.gradientMap" {
-                crate::adjust_cmds::gradient_map_depth_allowed(s)?;
+                crate::adjust_cmds::gradient_map_document_allowed(s)?;
             }
             Ok(())
         })),

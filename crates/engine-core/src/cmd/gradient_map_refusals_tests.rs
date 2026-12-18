@@ -374,3 +374,55 @@ fn gradient_map_refuses_a_layer_left_empty_by_its_own_floating_piece_before_it_d
     s.execute("select.float", json!({"dx": 2, "dy": 0})).unwrap();
     s.execute("image.adjustments.gradientMap", gradient_params()).unwrap();
 }
+
+#[test]
+fn a_named_layer_copy_with_a_mask_targeted_is_not_judged_on_the_named_layer() {
+    // Only Gradient Map checks its named layer against the Channels panel target: Copy of a
+    // targeted mask still ignores `"layer"` and copies the active layer's mask.
+    let mut s = new_doc(8, "rgb");
+    let background = s.active().unwrap().doc.layers[0].id.0;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let copied = s.execute("edit.copy", json!({"layer": background})).unwrap();
+    assert_eq!(copied["target"], "mask", "{copied}");
+}
+
+#[test]
+fn gradient_map_on_an_alpha_channel_ignores_a_named_group() {
+    let mut s = new_doc(8, "rgb");
+    let background = s.active().unwrap().doc.layers[0].id.0;
+    s.execute("channel.new", json!({"name": "A"})).unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": background})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let mut params = gradient_params();
+    params["target"] = json!({"channel": 0});
+    params["layer"] = json!(group);
+    s.execute("image.adjustments.gradientMap", params).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the alpha channel is edited");
+}
+
+#[test]
+fn gradient_map_disabled_and_refused_on_a_layer_mask_in_indexed_documents() {
+    let mut s = new_doc(8, "rgb");
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(!s.is_enabled("image.adjustments.gradientMap"), "Indexed layer mask must grey out Gradient Map");
+    let err = s.execute("image.adjustments.gradientMap", gradient_params()).unwrap_err();
+    assert!(err.to_string().contains("Indexed"), "Indexed layer mask error: {err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn the_command_list_greys_gradient_map_on_a_32bit_mask_target() {
+    let mut s = new_doc(32, "rgb");
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    let listed = crate::commands::find("image.adjustments.gradientMap").map(|c| (c.enabled)(&s));
+    assert!(listed.as_ref().is_some_and(|r| r.as_ref().is_err_and(|why| why.contains("32-bit"))), "{listed:?}");
+}

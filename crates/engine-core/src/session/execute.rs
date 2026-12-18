@@ -92,8 +92,10 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
-        // The named layer is checked against the same Channels panel target the run uses.
-        if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
+        // Gradient Map checks its named layer against the same Channels panel target the run
+        // uses (#14696); other commands keep their own params, as before.
+        let layer_params = if id == crate::adjust_cmds::GRADIENT_MAP_ID { &run_params } else { params };
+        if let Err(why) = self.explicit_layer_enabled(spec, layer_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         if let Some(why) = self.job_conflict(id, spec.journal) {
@@ -229,15 +231,17 @@ impl Session {
             && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some()))
     }
 
-    /// The precondition of a command that acts on a `"layer"` param, when `params` name an
-    /// existing layer of the active document: checked on that layer rather than on the active
-    /// one, which stays active (#466). A script, action or agent can then Replace Contents,
-    /// Rasterize or Merge Down a layer without selecting it first. `None` for other commands, or
-    /// without such a layer.
+    /// The precondition of a command whose params document `"layer":id` (it acts on that layer),
+    /// or of Gradient Map on a pixel target, when `params` name an existing layer of the active
+    /// document: checked on that layer rather than on the active one, which stays active (#466).
+    /// A script, action or agent can then Replace Contents, Rasterize or Merge Down a layer
+    /// without selecting it first. `None` for other commands, or without such a layer.
     pub(crate) fn explicit_layer_enabled(&mut self, spec: &commands::CommandSpec, params: &Value) -> Result<Option<std::result::Result<(), String>>> {
-        // Gradient Map edits the layer a `"layer"` param names, though its params doc does not
-        // list one, and its availability depends on that layer's pixels and visibility (#14696).
-        if !spec.params.contains("\"layer\":id") && spec.id != "image.adjustments.gradientMap" {
+        // Gradient Map on a pixel target edits the layer a `"layer"` param names, though its
+        // params doc does not list one, and its availability depends on that layer's pixels and
+        // visibility (#14696). A channel or mask target ignores the param.
+        let gradient_map_pixels = spec.id == crate::adjust_cmds::GRADIENT_MAP_ID && channel_cmds::target_of(params) == channel_cmds::Target::Pixels;
+        if !spec.params.contains("\"layer\":id") && !gradient_map_pixels {
             return Ok(None);
         }
         // An ATN group-end index is a valid no-op only for Select. Let that command validate

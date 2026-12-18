@@ -180,7 +180,8 @@ fn play(s: &mut Session) {
     assert!(report.get("failed").is_none(), "{report}");
 }
 
-/// Execute fractional stops at every depth while preserving unselected samples and Undo.
+/// Execute fractional stops at 8 and 16 bits (Gradient Map is unavailable in 32-bit documents,
+/// #14696) while preserving unselected samples and Undo.
 #[test]
 fn fractional_gradient_changes_pixels_and_preserves_selection_and_undo() {
     let mut descriptor = gradient();
