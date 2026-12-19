@@ -179,7 +179,8 @@ fn every_adjustment_layer_edits_through_engine_commands() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+        // Invert is refused in RGB 32-bit.
+        for (i, kind) in ALL_KINDS.into_iter().filter(|kind| !(*kind == "invert" && mode == "rgb" && depth == 32)).enumerate() {
             if i > 0 {
                 let prev = s.active().unwrap().active_layer.unwrap();
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
@@ -249,7 +250,8 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+        // Invert is refused in RGB 32-bit.
+        for (i, kind) in ALL_KINDS.into_iter().filter(|kind| !(*kind == "invert" && mode == "rgb" && depth == 32)).enumerate() {
             if i > 0 {
                 let previous = s.active().unwrap().active_layer.unwrap();
                 s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
