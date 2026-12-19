@@ -111,6 +111,7 @@ fn a_hidden_pixel_layer_keeps_todays_state() {
 #[test]
 fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them() {
     let mut app = app_with_smart_object();
+    app.run("edit.transform", json!({"matrix": [1, 0, 0, 1, 10, 0]})).unwrap();
     app.run("layer.hideLayers", json!({})).unwrap();
     assert!(!in_menu(&app, "edit.freeTransform"), "the hidden layer is the target");
     let square = json!({"subpaths": [{"closed": true, "knots": [[40.0, 40.0], [120.0, 40.0], [120.0, 120.0], [40.0, 120.0]]}]});
@@ -119,8 +120,15 @@ fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them()
     app.ui.tool = crate::state::Tool::PathSelection;
     assert!(in_menu(&app, "edit.freeTransform"), "Free Transform Path is not blocked");
     assert!(in_menu(&app, "edit.transform.scale"), "the Transform items are not blocked");
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp", "edit.transform.again"] {
+        assert!(!in_menu(&app, id), "{id} still acts on the hidden layer");
+    }
     app.ui.tool = crate::state::Tool::Move;
     app.ui.selected_path = None;
     app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert!(in_menu(&app, "edit.freeTransform"), "Quick Mask is transformed instead of the layer");
+    assert!(in_menu(&app, "edit.transform.again"), "Again repeats on the Quick Mask");
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp"] {
+        assert!(!in_menu(&app, id), "{id} still acts on the hidden layer");
+    }
 }

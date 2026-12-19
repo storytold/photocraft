@@ -262,10 +262,14 @@ fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
     if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
         return false;
     }
-    // A path, a targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched.
-    let target = crate::canvas::paint_target(app);
-    if crate::vector_ui::free_transform_path(app).is_some() || target.is_object() || target == "quickMask" {
-        return false;
+    // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. So does
+    // a path, but Again repeats on the layer then. The two warps always open on the layer.
+    if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
+        let target = crate::canvas::paint_target(app);
+        let path = id != "edit.transform.again" && crate::vector_ui::free_transform_path(app).is_some();
+        if path || target.is_object() || target == "quickMask" {
+            return false;
+        }
     }
     st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Smart(_)))
 }
