@@ -1,6 +1,6 @@
 use super::edit::{
-    EditObjectError, RefitError, TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, edited_object_with_paras, fits, is_stub,
-    names_one_frame, new_object, pad_frames, refit_para_runs, td_edited_object, with_modes,
+    EditObjectError, ParaPlan, ParaRefitSpan, RefitError, TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object_with_paras, fits, is_stub,
+    names_one_frame, new_object, pad_frames, refit_selected_para_runs, td_edited_object, with_modes,
 };
 use super::import::{
     DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
@@ -383,37 +383,26 @@ fn fresh_txt2_para_runs(layer: &TextLayer, dpi: f32, para_sheet_ref: Option<i64>
         .collect()
 }
 
-/// Groups consecutive `(ParagraphStyle, UTF-16 length)` spans that share both their
-/// [`ParagraphStyle`] and the source file run index covering their starting UTF-16 offset in
-/// `file_runs` (whose run lengths live under `len_key`). Uniform merged runs stay merged instead
-/// of exploding into one cloned run per paragraph while distinct file runs keep their own
-/// unmodeled keys.
-fn group_para_spans(spans: Vec<(ParagraphStyle, i64)>, file_runs: &[E], len_key: &str) -> Vec<(ParagraphStyle, i64)> {
+/// Maps each pre-edit paragraph of `old_text` (`\r`-separated) to the index of the run in
+/// `file_runs` (whose lengths live under `len_key`) covering that paragraph's starting UTF-16
+/// offset. When `old_text` is absent, falls back to 1:1 run indices `(0..file_runs.len())`.
+fn old_para_run_indices(old_text: Option<&str>, file_runs: &[E], len_key: &str) -> Vec<Option<usize>> {
     if file_runs.is_empty() {
-        return spans;
+        return Vec::new();
     }
+    let Some(old_text) = old_text else {
+        return (0..file_runs.len()).map(Some).collect();
+    };
     let run_len = |i: usize| file_runs.get(i).and_then(|r| r.get(len_key)).and_then(E::as_i64).unwrap_or(0).max(0);
     let (mut fi, mut left) = (0usize, run_len(0));
-    let mut grouped: Vec<(ParagraphStyle, Option<usize>, i64)> = Vec::new();
-    for (style, len) in spans {
+    let mut srcs = Vec::new();
+    for para in old_text.split_inclusive('\r') {
         while left == 0 && fi + 1 < file_runs.len() {
             fi += 1;
             left = run_len(fi);
         }
-        // Only paragraphs starting inside an existing file run share that run's identity; new
-        // paragraphs appended after `file_runs` is exhausted stay one run per paragraph.
-        let src = (left > 0).then_some(fi);
-        match grouped.last_mut() {
-            Some((last_style, last_src, last_len)) if src.is_some() && *last_src == src && *last_style == style => {
-                if let Some(sum) = last_len.checked_add(len) {
-                    *last_len = sum;
-                } else {
-                    grouped.push((style, src, len));
-                }
-            }
-            _ => grouped.push((style, src, len)),
-        }
-        let mut advance = len.max(0);
+        srcs.push((left > 0).then_some(fi));
+        let mut advance = utf16_len(para);
         while advance > 0 {
             if left == 0 {
                 if fi + 1 < file_runs.len() {
@@ -428,28 +417,71 @@ fn group_para_spans(spans: Vec<(ParagraphStyle, i64)>, file_runs: &[E], len_key:
             left -= take;
         }
     }
-    grouped.into_iter().map(|(style, _, len)| (style, len)).collect()
+    srcs
 }
 
-/// Grouped paragraph UTF-16 lengths for refitting `file_runs` (with lengths under `len_key`) to
-/// `layer`'s paragraph styles. `Ok(None)` when `file_runs` is absent or empty; returns
-/// [`Txt2Error::ParagraphRunsNotRefitted`] if a grouped length overflows `usize`.
-fn grouped_para_lens(file_runs: Option<&[E]>, layer: &TextLayer, len_key: &str) -> Result<Option<Vec<usize>>, Txt2Error> {
+/// Groups consecutive `(ParagraphStyle, UTF-16 length)` spans that share both their
+/// [`ParagraphStyle`] and the pre-edit source file run index covering their paragraph position in
+/// `old_text` (or 1:1 when `old_text` is absent). Uniform merged runs stay merged instead of
+/// exploding into one cloned run per paragraph while distinct file runs keep their own unmodeled
+/// keys even when earlier paragraphs shrink or grow.
+fn group_para_spans_for(
+    old_text: Option<&str>,
+    spans: Vec<(ParagraphStyle, i64)>,
+    file_runs: &[E],
+    len_key: &str,
+) -> Vec<(ParagraphStyle, Option<usize>, i64)> {
+    if file_runs.is_empty() {
+        return spans.into_iter().map(|(style, len)| (style, None, len)).collect();
+    }
+    let old_srcs = old_para_run_indices(old_text, file_runs, len_key);
+    let mut grouped: Vec<(ParagraphStyle, Option<usize>, i64)> = Vec::new();
+    for (i, (style, len)) in spans.into_iter().enumerate() {
+        // Existing paragraphs inherit the file run covering their original paragraph in `old_text`;
+        // newly appended paragraphs (`i >= old_srcs.len()`) stay unmerged (`None` -> `runs.last()`).
+        let src = old_srcs.get(i).copied().flatten();
+        match grouped.last_mut() {
+            Some((last_style, last_src, last_len)) if src.is_some() && *last_src == src && *last_style == style => {
+                if let Some(sum) = last_len.checked_add(len) {
+                    *last_len = sum;
+                } else {
+                    grouped.push((style, src, len));
+                }
+            }
+            _ => grouped.push((style, src, len)),
+        }
+    }
+    grouped
+}
+
+/// Converts grouped paragraph spans into `(source_run_index, utf16_len)` entries for
+/// [`refit_selected_para_runs`], returning [`Txt2Error::ParagraphRunsNotRefitted`] on `usize`
+/// overflow.
+fn para_refit_plan(grouped: &[(ParagraphStyle, Option<usize>, i64)]) -> Result<Vec<ParaRefitSpan>, Txt2Error> {
+    let mut plan = Vec::with_capacity(grouped.len());
+    for &(_, src, n) in grouped {
+        let len = usize::try_from(n).map_err(|_| Txt2Error::ParagraphRunsNotRefitted)?;
+        plan.push((src, len));
+    }
+    Ok(plan)
+}
+
+/// Grouped `(source_run_index, utf16_len)` refit plan for `file_runs` (with lengths under
+/// `len_key`) against `old_text` and `layer`'s paragraph styles. `Ok(None)` when `file_runs` is
+/// absent or empty; returns [`Txt2Error::ParagraphRunsNotRefitted`] if a grouped length overflows
+/// `usize`.
+fn grouped_para_plan(old_text: Option<&str>, file_runs: Option<&[E]>, layer: &TextLayer, len_key: &str) -> Result<Option<Vec<ParaRefitSpan>>, Txt2Error> {
     let Some(runs) = file_runs.filter(|r| !r.is_empty()) else {
         return Ok(None);
     };
-    let grouped = group_para_spans(txt2_paragraph_spans(layer), runs, len_key);
-    let lens: Vec<usize> = grouped.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
-    if lens.len() != grouped.len() {
-        return Err(Txt2Error::ParagraphRunsNotRefitted);
-    }
-    Ok(Some(lens))
+    let grouped = group_para_spans_for(old_text, txt2_paragraph_spans(layer), runs, len_key);
+    Ok(Some(para_refit_plan(&grouped)?))
 }
 
 /// How [`sync_txt2_para_runs`] updates a `Txt2` object's `/5 /0` paragraph runs.
 enum ParaSync {
     /// Repairing a viewless stub that already owned `/5` runs; keep and update those runs in place.
-    StubRuns { runs: Vec<E>, drop_alternates: bool },
+    StubRuns { runs: Vec<E>, old_text: Option<String>, drop_alternates: bool },
     /// Write clean defaults (`fresh_txt2_para_runs`), dropping template `/9` glyph alternates only
     /// when `drop_alternates` is set.
     Fresh { para_sheet_ref: Option<i64>, drop_alternates: bool },
@@ -460,9 +492,16 @@ enum ParaSync {
 }
 
 impl ParaSync {
-    fn choose(model: &E, stub_para: Option<Vec<E>>, is_fresh: bool, td_para_failed: bool, is_edited: bool, para_sheet_ref: Option<i64>) -> Self {
-        if let Some(runs) = stub_para {
-            return Self::StubRuns { runs, drop_alternates: is_fresh };
+    fn choose(
+        model: &E,
+        stub_para: Option<(Vec<E>, Option<String>)>,
+        is_fresh: bool,
+        td_para_failed: bool,
+        is_edited: bool,
+        para_sheet_ref: Option<i64>,
+    ) -> Self {
+        if let Some((runs, old_text)) = stub_para {
+            return Self::StubRuns { runs, old_text, drop_alternates: is_fresh };
         }
         let placeholder_para = td_para_failed && !is_fresh && model.path(&["5", "0"]).and_then(E::as_array).is_none_or(<[E]>::is_empty);
         if is_fresh || placeholder_para {
@@ -478,12 +517,12 @@ impl ParaSync {
 /// Synchronizes a `Txt2` object's `/5 /0` paragraph runs with `layer` according to `mode` (#23731).
 fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, mode: ParaSync) -> Result<(), Txt2Error> {
     match mode {
-        ParaSync::StubRuns { runs, drop_alternates } => {
+        ParaSync::StubRuns { runs, old_text, drop_alternates } => {
             model.set("5", E::Dict(vec![("0".into(), E::Array(runs))]));
             if drop_alternates && let E::Dict(entries) = model {
                 entries.retain(|(k, _)| k != "9");
             }
-            update_txt2_para_runs(model, layer, dpi)?;
+            update_txt2_para_runs(model, layer, dpi, old_text.as_deref())?;
         }
         ParaSync::Fresh { para_sheet_ref, drop_alternates } => {
             model.set("5", E::Dict(vec![("0".into(), E::Array(fresh_txt2_para_runs(layer, dpi, para_sheet_ref)))]));
@@ -491,7 +530,10 @@ fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, mode: ParaSyn
                 entries.retain(|(k, _)| k != "9");
             }
         }
-        ParaSync::Edited => update_txt2_para_runs(model, layer, dpi)?,
+        ParaSync::Edited => {
+            let old_text = model.get("0").and_then(E::as_str).map(str::to_owned);
+            update_txt2_para_runs(model, layer, dpi, old_text.as_deref())?;
+        }
         ParaSync::Keep => {}
     }
     Ok(())
@@ -499,22 +541,25 @@ fn sync_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, mode: ParaSyn
 
 /// Updates the modeled paragraph properties in an edited `Txt2` object's `/5 /0` runs while
 /// keeping that object's own unmodeled keys. Consecutive paragraphs sharing `(ParagraphStyle,
-/// source_file_run_index)` stay merged so uniform merged runs do not exceed the refit budget; if
+/// pre_edit_source_run)` stay merged so uniform merged runs do not exceed the refit budget; if
 /// refitting still fails, returns [`Txt2Error::ParagraphRunsNotRefitted`] rather than overwriting
 /// existing paragraph data with clean defaults.
-fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32) -> Result<(), Txt2Error> {
+fn update_txt2_para_runs(model: &mut E, layer: &TextLayer, dpi: f32, old_text: Option<&str>) -> Result<(), Txt2Error> {
     let spans = txt2_paragraph_spans(layer);
     let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return Ok(()) };
-    let grouped = group_para_spans(spans, runs, "1");
-    if runs.len() != grouped.len() || runs.iter().zip(&grouped).any(|(r, &(_, len))| !matches!(r, E::Dict(_)) || r.get("1").and_then(E::as_i64) != Some(len)) {
-        let lens: Vec<usize> = grouped.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
-        if lens.len() != grouped.len() {
-            return Err(Txt2Error::ParagraphRunsNotRefitted);
-        }
-        *runs = refit_para_runs(runs, &lens, "1", |_| true).map_err(|_| Txt2Error::ParagraphRunsNotRefitted)?;
+    let grouped = group_para_spans_for(old_text, spans, runs, "1");
+    let already_fits = runs.len() == grouped.len()
+        && runs
+            .iter()
+            .enumerate()
+            .zip(&grouped)
+            .all(|((i, r), &(_, src, len))| matches!(r, E::Dict(_)) && src == Some(i) && r.get("1").and_then(E::as_i64) == Some(len));
+    if !already_fits {
+        let plan = para_refit_plan(&grouped)?;
+        *runs = refit_selected_para_runs(runs, &plan, "1", |_| true).map_err(|_| Txt2Error::ParagraphRunsNotRefitted)?;
     }
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    for (run, (p, _)) in runs.iter_mut().zip(grouped) {
+    for (run, (p, _, _)) in runs.iter_mut().zip(grouped) {
         if !matches!(run.get("0"), Some(E::Dict(_))) {
             run.set("0", E::dict());
         }
@@ -575,7 +620,7 @@ fn para_sheet_prop<'a>(sheet: Option<&'a E>, para_sheets: &'a [E], wrap_key: &st
         if let Some(v) = s.get(props_key).and_then(|p| p.get(key)) {
             return Some(v);
         }
-        next = if tried_normal { None } else { parent_idx(s) };
+        next = parent_idx(s);
     }
 }
 
@@ -684,24 +729,24 @@ fn td_restyled_para(entry: &E, layer: &TextLayer, dpi: f32) -> Result<Option<E>,
     if file_runs.is_empty() {
         return Ok(None);
     }
-    let grouped = group_para_spans(txt2_paragraph_spans(layer), file_runs, "Length");
+    let old_text = entry.path(&["Model", "Text"]).and_then(E::as_str);
+    let grouped = group_para_spans_for(old_text, txt2_paragraph_spans(layer), file_runs, "Length");
     let td_editable =
         |run: &E| run.path(&["RunData", "ParagraphSheet"]).is_some_and(|s| matches!(s, E::Dict(_)) && matches!(s.get("Features"), None | Some(E::Dict(_))));
-    let mut out = if file_runs.len() == grouped.len() && file_runs.iter().zip(&grouped).all(|(r, &(_, len))| r.get("Length").and_then(E::as_i64) == Some(len)) {
+    let already_fits = file_runs.len() == grouped.len()
+        && file_runs.iter().enumerate().zip(&grouped).all(|((i, r), &(_, src, len))| src == Some(i) && r.get("Length").and_then(E::as_i64) == Some(len));
+    let mut out = if already_fits {
         file_runs.to_vec()
     } else {
-        let lens: Vec<usize> = grouped.iter().filter_map(|&(_, n)| usize::try_from(n).ok()).collect();
-        if lens.len() != grouped.len() {
-            return Err(Txt2Error::ParagraphRunsNotRefitted);
-        }
-        match refit_para_runs(file_runs, &lens, "Length", td_editable) {
+        let plan = para_refit_plan(&grouped)?;
+        match refit_selected_para_runs(file_runs, &plan, "Length", td_editable) {
             Ok(refitted) => refitted,
             Err(RefitError::BudgetExceeded) => return Err(Txt2Error::ParagraphRunsNotRefitted),
             Err(RefitError::Malformed) => return Ok(None),
         }
     };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    for (run, (p, _)) in out.iter_mut().zip(grouped) {
+    for (run, (p, _, _)) in out.iter_mut().zip(grouped) {
         let Some(sheet) = run.get_mut("RunData").and_then(|d| d.get_mut("ParagraphSheet")).filter(|s| matches!(s, E::Dict(_))) else {
             return Ok(None);
         };
@@ -1154,8 +1199,13 @@ fn td_refit_entry(
     let fixed = if stale {
         match entries.get(at) {
             Some(entry) => {
-                let para_lens = grouped_para_lens(entry.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array), layer, "Length")?;
-                td_edited_object(entry, text, para_lens.as_deref())
+                let old_text = entry.path(&["Model", "Text"]).and_then(E::as_str);
+                let para_plan = grouped_para_plan(old_text, entry.path(&["Model", "ParagraphRun", "RunArray"]).and_then(E::as_array), layer, "Length")?;
+                match td_edited_object(entry, text, para_plan.as_deref()) {
+                    Ok(edited) => Some(edited),
+                    Err(EditObjectError::BudgetExceeded) => return Err(Txt2Error::ParagraphRunsNotRefitted),
+                    Err(EditObjectError::Malformed) => None,
+                }
             }
             None => None,
         }
@@ -1269,14 +1319,63 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 
 /// Refits an existing non-stub `Txt2` slot to `text` and `layer`'s grouped paragraph runs,
 /// returning `Ok(None)` when there is no slot or the object is malformed, and
-/// [`Txt2Error::ParagraphRunsNotRefitted`] when refitting `/5` exceeds the copy budget.
+/// [`Txt2Error::ParagraphRunsNotRefitted`] when refitting any run array exceeds the copy budget.
 fn refit_existing_slot(slot: Option<&E>, layer: &TextLayer, text: &str) -> Result<Option<E>, Txt2Error> {
     let Some(o) = slot else { return Ok(None) };
-    let para_lens = grouped_para_lens(o.path(&["0", "5", "0"]).and_then(E::as_array), layer, "1")?;
-    match edited_object_with_paras(o, text, para_lens.as_deref()) {
+    let old_text = o.path(&["0", "0"]).and_then(E::as_str);
+    let para_plan = grouped_para_plan(old_text, o.path(&["0", "5", "0"]).and_then(E::as_array), layer, "1")?;
+    let plan = para_plan.as_deref().map_or(ParaPlan::PerParagraph, ParaPlan::Selected);
+    match edited_object_with_paras(o, text, plan) {
         Ok(edited) => Ok(Some(edited)),
-        Err(EditObjectError::ParaRunsBudgetExceeded) => Err(Txt2Error::ParagraphRunsNotRefitted),
+        Err(EditObjectError::BudgetExceeded) => Err(Txt2Error::ParagraphRunsNotRefitted),
         Err(EditObjectError::Malformed) => Ok(None),
+    }
+}
+
+/// Data retained from a viewless slot (`is_stub(o) && !all_stubs`) while repairing its missing
+/// `/1` view from a framed sibling.
+struct RepairedStub<'a> {
+    /// Non-empty `/0 /5 /0` paragraph runs the viewless slot already owned.
+    para_runs: Option<Vec<E>>,
+    /// The viewless slot's pre-edit `/0 /0` text, for mapping edited paragraphs to original runs.
+    old_text: Option<String>,
+    /// The viewless slot's `/0 /6` style-runs dict when its text and non-bare character style runs
+    /// already match the layer (so paragraph-only repair keeps custom keys like `/99`).
+    kept_style: Option<&'a E>,
+    /// First `/0 /6 /0` run of the viewless slot when it carries a `/53` paint dict (preferred as
+    /// `txt2_style_runs` base when rebuilding character styles).
+    style_base: Option<&'a E>,
+}
+
+impl<'a> RepairedStub<'a> {
+    fn from_slot(slot: Option<&'a E>, all_stubs: bool, layer: &TextLayer, text: &str, fonts: &[E], dpi: f32) -> Self {
+        let Some(o) = slot.filter(|o| is_stub(o) && !all_stubs) else {
+            return Self { para_runs: None, old_text: None, kept_style: None, style_base: None };
+        };
+        let para_runs = o.path(&["0", "5", "0"]).and_then(E::as_array).filter(|r| !r.is_empty()).map(<[E]>::to_vec);
+        let old_text = o.path(&["0", "0"]).and_then(E::as_str).map(str::to_owned);
+        let style_runs = o.path(&["0", "6", "0"]).and_then(E::as_array).filter(|r| !r.is_empty());
+        let has_own_style = style_runs.is_some_and(|runs| {
+            runs.iter().all(|r| matches!(r.path(&["0", "0", "6"]), Some(E::Dict(_))))
+                && runs.iter().any(|r| matches!(r.path(&["0", "0", "6"]), Some(E::Dict(items)) if items.iter().any(|(k, _)| k != "0" && k != "11")))
+        });
+        let covers_text = style_runs.is_some_and(|runs| {
+            runs.iter().try_fold(0i64, |acc, r| acc.checked_add(r.get("1").and_then(E::as_i64).filter(|&n| n >= 0)?)) == Some(utf16_len(text))
+        });
+        let kept_style =
+            (has_own_style && covers_text && old_text.as_deref() == Some(text) && o.get("0").is_some_and(|m| txt2_style_matches(layer, m, fonts, dpi)))
+                .then(|| o.path(&["0", "6"]))
+                .flatten();
+        let style_base = style_runs.and_then(<[E]>::first).filter(|r| r.path(&["0", "0", "6", "53"]).is_some());
+        Self { para_runs, old_text, kept_style, style_base }
+    }
+
+    fn take_para(&mut self) -> Option<(Vec<E>, Option<String>)> {
+        self.para_runs.take().map(|runs| (runs, self.old_text.take()))
+    }
+
+    fn file_base(&self, object: &E, model: &E) -> Option<E> {
+        (!is_stub(object)).then(|| self.style_base.cloned().or_else(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned())).flatten()
     }
 }
 
@@ -1310,7 +1409,9 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // a pass over all of them for every type layer.
     let all_stubs = prev_objects.iter().all(is_stub);
     // A template is copied once per new layer, so a large one is skipped (the stub is written).
-    let template = prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object(o, "\r").is_some());
+    // Skip `/5` during eligibility checking because fresh/repaired objects replace `/5` immediately.
+    let template =
+        prev_objects.iter().rev().find(|o| names_one_frame(o) && fits(o, &mut { TEMPLATE_NODES }) && edited_object_with_paras(o, "\r", ParaPlan::Skip).is_ok());
     let td_para_sheets: &[E] =
         prev.as_ref().and_then(|p| p.path(&["DocumentResources", "ParagraphSheetSet", "Resources"])).and_then(E::as_array).unwrap_or(&[]);
     let para_sheets: &[E] = prev.as_ref().and_then(|p| p.path(&["0", "6", "0"])).and_then(E::as_array).unwrap_or(&[]);
@@ -1352,14 +1453,9 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         }
         // A stub an earlier save wrote beside Photoshop's objects counts as no object at all, so
         // its missing view is repaired from a framed sibling (below); capture any `/5` paragraph
-        // runs the viewless object already owned so frame repair updates them in place instead of
-        // replacing them with clean defaults.
-        let stub_para = prev_objects
-            .get(at)
-            .filter(|o| is_stub(o) && !all_stubs)
-            .and_then(|o| o.path(&["0", "5", "0"]).and_then(E::as_array))
-            .filter(|runs| !runs.is_empty())
-            .map(<[E]>::to_vec);
+        // runs and matching non-bare `/6` character runs the viewless object already owned so frame
+        // repair updates them in place instead of replacing them from the sibling.
+        let mut repaired_stub = RepairedStub::from_slot(prev_objects.get(at), all_stubs, layer, &text, &fonts, dpi);
         let slot = prev_objects.get(at).filter(|o| !is_stub(o) || all_stubs);
         let text_matches = slot.and_then(|o| o.path(&["0", "0"])).and_then(E::as_str) == Some(text.as_str());
         let style_matches = text_matches && slot.and_then(|o| o.get("0")).is_some_and(|m| txt2_style_matches(layer, m, &fonts, dpi));
@@ -1415,8 +1511,9 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
                 Some(object)
             })
             .flatten();
-        let reuse = kept.is_some() || para_only.is_some() || edited.is_some();
-        let keep_style_runs = kept.is_some() || para_only.is_some();
+        let stub_style_kept = repaired_stub.kept_style.is_some();
+        let reuse = kept.is_some() || para_only.is_some() || edited.is_some() || stub_style_kept;
+        let keep_style_runs = kept.is_some() || para_only.is_some() || stub_style_kept;
         let is_edited = edited.is_some() || para_only.is_some();
         let is_fresh = fresh.is_some();
         let mut object = kept.or(para_only).cloned().or(edited).or(fresh).unwrap_or_else(E::dict);
@@ -1426,11 +1523,14 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             items.retain(|(k, _)| k != "21");
         }
         let mut model = object.get("0").cloned().filter(|m| matches!(m, E::Dict(_))).unwrap_or_else(E::dict);
+        if let Some(stub_6) = repaired_stub.kept_style {
+            model.set("6", stub_6.clone());
+        }
         // When an uneditable legacy `ParagraphRun` could not take a paragraph edit and the
         // selected slot has no `/5` paragraph data (new or existing numbered stub), populate `/5`
         // without rebuilding `/6`, while keeping ordinary bare stubs free of native `/5`
         // scaffolding (#10308).
-        let para_sync = ParaSync::choose(&model, stub_para, is_fresh, td_para_failed, is_edited, para_sheet_ref);
+        let para_sync = ParaSync::choose(&model, repaired_stub.take_para(), is_fresh, td_para_failed, is_edited, para_sheet_ref);
         sync_txt2_para_runs(&mut model, layer, dpi, para_sync)?;
         // A new or edited object takes the layer's own style: Photoshop reads the character style
         // from these runs, so the template's (or the old text's) would show, and come back on
@@ -1439,7 +1539,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let styled = if keep_style_runs {
             None
         } else {
-            let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
+            let file_base = repaired_stub.file_base(&object, &model);
             match file_base.or_else(|| native.then(minimal_txt2_style_run)) {
                 Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty)?,
                 None => None,
