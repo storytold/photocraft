@@ -230,12 +230,16 @@ fn conversion_preview_preserves_live_scratch_and_cache_settings() {
         prefs.performance.effect_cache_mb = 128;
         prefs.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: scratch.path().to_string_lossy().into_owned(), enabled: true }];
     });
+    // The configured memory ceiling, not the tile budget: the residency worker moves that with the
+    // process's live memory between samples.
     let live = || {
         let spill = photocraft_raster::spill::stats();
-        (spill.dir, spill.budget_bytes, photocraft_compose::effect_cache_budget(), photocraft_raster::memory::configuration_generation())
+        let ceiling = photocraft_raster::memory::stats().1.process_ceiling_bytes;
+        (spill.dir, ceiling, photocraft_compose::effect_cache_budget(), photocraft_raster::memory::configuration_generation())
     };
     let before = live();
     assert_eq!(before.0.as_deref(), Some(scratch.path()));
+    assert_eq!(before.1, 2048 * 1024 * 1024);
     assert_eq!(before.2, 128 * 1024 * 1024);
     let original = app.session.active().unwrap().doc.clone();
     let params = json!({"profile": "adobe-rgb-compat", "intent": "saturation"});

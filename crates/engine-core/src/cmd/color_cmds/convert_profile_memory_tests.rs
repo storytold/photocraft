@@ -54,7 +54,8 @@ fn scripted_and_action_conversions_remember_the_effective_options_and_keep_other
     s.edit_prefs(|prefs| {
         prefs.dialogs.insert(CONVERT_PROFILE_MEMORY.into(), json!({"rasterizePlaced": true, "profile": "display-p3", "destinations": {"Lab": "working-gray"}}));
     });
-    document(&mut s, "rgb", 16);
+    document(&mut s, "rgb", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
     s.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "sgray", "intent": "saturation", "bpc": false, "dither": true, "flatten": true})).unwrap();
     for (key, expected) in [("intent", json!("saturation")), ("bpc", json!(false)), ("dither", json!(true)), ("flatten", json!(true))] {
         assert_eq!(memory(&s)[key], expected, "script remembers {key}");
@@ -63,12 +64,39 @@ fn scripted_and_action_conversions_remember_the_effective_options_and_keep_other
     assert_eq!(memory(&s)["profile"], "display-p3", "the legacy fallback is retained");
     assert_eq!(memory(&s)["destinations"]["Lab"], "working-gray");
     document(&mut s, "rgb", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
     let params = json!({"profile": "adobe-rgb-compat", "intent": "absolute", "bpc": true, "dither": false, "flatten": false});
     s.actions_mut().list.push(Action::new("Convert", vec![ActionStep::new(CONVERT_PROFILE_MEMORY, params)])).unwrap();
     assert_eq!(s.execute("actions.play", json!({"action": "Convert"})).unwrap()["ran"], 1);
     for (key, expected) in [("intent", json!("absolute")), ("bpc", json!(true)), ("dither", json!(false)), ("flatten", json!(false))] {
         assert_eq!(memory(&s)[key], expected, "action remembers {key}");
     }
+}
+
+#[test]
+fn options_that_do_not_apply_to_the_source_keep_the_remembered_choice() {
+    let mut s = crate::session();
+    document(&mut s, "rgb", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "display-p3", "dither": false, "flatten": true})).unwrap();
+    // 16-bit, one layer: the dialog greys Dither and Flatten, and sends false for Flatten.
+    document(&mut s, "rgb", 16);
+    s.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "adobe-rgb-compat", "intent": "saturation", "dither": true, "flatten": false})).unwrap();
+    assert_eq!(memory(&s)["intent"], "saturation", "applicable options are still remembered");
+    assert_eq!(memory(&s)["dither"], false, "16-bit cannot dither");
+    assert_eq!(memory(&s)["flatten"], true, "one flat layer cannot flatten");
+    // Indexed cannot dither either; a fresh memory gets no value for an option that did not apply.
+    let mut s = crate::session();
+    document(&mut s, "indexedColor", 8);
+    s.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "adobe-rgb-compat", "dither": true})).unwrap();
+    assert_eq!(memory(&s).get("dither"), None);
+    assert_eq!(memory(&s).get("flatten"), None);
+    // Sources outside the measured greying keep both options.
+    let mut s = crate::session();
+    document(&mut s, "grayscale", 16);
+    s.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "adobe-rgb-compat", "dither": true, "flatten": true})).unwrap();
+    assert_eq!(memory(&s)["dither"], true);
+    assert_eq!(memory(&s)["flatten"], true);
 }
 
 #[test]

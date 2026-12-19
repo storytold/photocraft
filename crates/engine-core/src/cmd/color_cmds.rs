@@ -1801,6 +1801,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
     let source_mode = doc.mode;
+    let applicable = profile_options_applicable(doc);
     let dst = s.color().resolve(spec, Some(doc), None)?;
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
@@ -1875,7 +1876,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         }
     })?;
-    remember_profile_conversion(s, source_mode, dst.color_space, intent, bpc, dither, flatten);
+    let (dither_applies, flatten_applies) = applicable;
+    remember_profile_conversion(s, source_mode, dst.color_space, intent, bpc, dither_applies.then_some(dither), flatten_applies.then_some(flatten));
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
     Ok(json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true }))
 }
@@ -1883,7 +1885,29 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
 /// Engine-owned dialog memory: scripts and actions update it only after a conversion commits.
 pub const CONVERT_PROFILE_MEMORY: &str = "edit.convertToProfile";
 
-fn remember_profile_conversion(s: &mut Session, source: ColorMode, destination: ColorSpace, intent: Intent, bpc: bool, dither: bool, flatten: bool) {
+/// Whether Dither and Flatten apply to `doc`, as the dialog enables them: on the RGB, CMYK, Lab and
+/// Indexed sources Dither needs 8 bits and not Indexed, and Flatten a document that is not one flat
+/// layer. Other sources keep both enabled.
+fn profile_options_applicable(doc: &Document) -> (bool, bool) {
+    if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed) {
+        return (true, true);
+    }
+    let dither = doc.depth == SampleType::U8 && doc.mode != ColorMode::Indexed;
+    let flat = doc.layers.len() == 1 && doc.layers.first().is_some_and(|layer| layer.children().is_none());
+    (dither, !flat)
+}
+
+/// `None` for an option that did not apply to the source: it keeps the remembered value, so a
+/// greyed (or ignored) option never replaces the user's earlier choice.
+fn remember_profile_conversion(
+    s: &mut Session,
+    source: ColorMode,
+    destination: ColorSpace,
+    intent: Intent,
+    bpc: bool,
+    dither: Option<bool>,
+    flatten: Option<bool>,
+) {
     let profile = match destination {
         ColorSpace::Rgb => "working-rgb",
         ColorSpace::Cmyk => "working-cmyk",
@@ -1894,8 +1918,12 @@ fn remember_profile_conversion(s: &mut Session, source: ColorMode, destination: 
     s.prefs.edit(|prefs| {
         let mut memory = prefs.dialogs.get(CONVERT_PROFILE_MEMORY).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
         // These are global last-conversion options. Leave other form preferences (and legacy fields) alone.
-        for (key, value) in [("intent", json!(intent.id())), ("bpc", json!(bpc)), ("dither", json!(dither)), ("flatten", json!(flatten))] {
-            memory[key] = value;
+        for (key, value) in
+            [("intent", Some(json!(intent.id()))), ("bpc", Some(json!(bpc))), ("dither", dither.map(Value::from)), ("flatten", flatten.map(Value::from))]
+        {
+            if let Some(value) = value {
+                memory[key] = value;
+            }
         }
         if matches!(source, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed) {
             if !memory.get("destinations").is_some_and(Value::is_object) {
