@@ -19,6 +19,9 @@
 
 pub mod area;
 mod bitmap_glyphs;
+mod case;
+#[cfg(test)]
+mod case_tests;
 pub mod cjk;
 mod color_glyphs;
 pub mod craft_fonts;
