@@ -1029,9 +1029,9 @@ mod scratch_tests {
         use photocraft_doc::{ColorMode, Document, SampleType};
         let ctx = egui::Context::default();
         let doc = Document::new("Print", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
-        let first = super::picture(&ctx, &doc, 3, false).id;
-        assert_eq!(super::picture(&ctx, &doc, 3, false).id, first, "the same revision keeps its picture");
+        let first = super::picture(&ctx, &doc, 3, false, false).id;
+        assert_eq!(super::picture(&ctx, &doc, 3, false, false).id, first, "the same revision keeps its picture");
         crate::scratch_reads::tests::simulate_read_error_transition();
-        assert_ne!(super::picture(&ctx, &doc, 3, false).id, first, "the picture draws again after the transition");
+        assert_ne!(super::picture(&ctx, &doc, 3, false, false).id, first, "the picture draws again after the transition");
     }
 }

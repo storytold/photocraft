@@ -88,7 +88,7 @@ fn file_print_takes_negative_and_without_it_prints_as_before() {
     assert_eq!(default, off, "Negative off prints as without the parameter");
     assert_ne!(on.0, off.0, "Negative changes the page");
     assert!(on.1.iter().zip(&off.1).all(|(a, b)| a + b == 255), "a red area prints cyan");
-    assert!(on.1.chunks_exact(3).all(|px| px[0] < px[1] && px[0] < px[2]), "a red area prints cyan: {:?}", &on.1[..3]);
+    assert!(on.1.as_chunks::<3>().0.iter().all(|px| px[0] < px[1] && px[0] < px[2]), "a red area prints cyan: {:?}", &on.1[..3]);
 }
 
 #[test]
