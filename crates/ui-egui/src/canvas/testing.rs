@@ -20,6 +20,10 @@ use crate::stylus::PenSample;
 /// Frames a queued input may take before the driver gives up: a click with a count of 2 is five steps.
 const MAX_FRAMES: usize = 64;
 
+/// Frames the queued input may take while it rests (a `ui.pointer` `wait`, up to ten seconds at the frames' sixty a
+/// second), on top of [`MAX_FRAMES`]: the window host hands a rest out frame by frame, on the frames' clock.
+const REST_FRAMES: usize = 10 * 60;
+
 /// One pointer event of a tool test, in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ToolEvent {
@@ -70,8 +74,14 @@ pub(crate) fn tool_event_response(app: &mut PhotocraftApp, ev: ToolEvent, mods: 
             move_to(app, [x, y], mods);
         }
         ToolEvent::Up { x, y } => {
+            let pen = app.stylus.feed.get().is_some();
             release(app, [x, y], mods);
             app.stylus.feed.set(None);
+            if pen {
+                let response = app.canvas_tools.last_response.take().unwrap_or_default();
+                lift_pen(app, [x, y]);
+                return response;
+            }
         }
     }
     app.canvas_tools.last_response.take().unwrap_or_default()
@@ -87,6 +97,14 @@ fn pen(app: &PhotocraftApp, pressure: f32) {
     feed.set((pressure != 1.0).then(|| PenSample { pressure, ..PenSample::default() }));
 }
 
+/// Retires the pen readings of a finished gesture: an injected pass only reads the tablet's queue and leaves it for
+/// the next physical pointer pass, so without one the next stroke, a mouse's too, would pair with them. One physical
+/// move where the pen left, as the tablet's next report would bring.
+fn lift_pen(app: &mut PhotocraftApp, at: [f64; 2]) {
+    let pos = to_screen(app, at);
+    raw_frame(app, vec![egui::Event::PointerMoved(pos)]);
+}
+
 /// The context the canvas pass runs in: the app's own, which its code outside the pass reads too.
 pub(crate) fn ctx(app: &PhotocraftApp) -> egui::Context {
     app.ctx().clone()
@@ -96,6 +114,15 @@ pub(crate) fn ctx(app: &PhotocraftApp) -> egui::Context {
 /// ⌘⌥⌃ gestures need (off macOS the host reports Ctrl as ⌘ and never sets both).
 pub(crate) fn on_a_mac(app: &PhotocraftApp) {
     craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Mac);
+}
+
+/// Makes the window the app shows not a Mac's, whatever the host: on a Mac host the shell otherwise runs as a Mac, whose
+/// menus are native (the in-window bar draws no titles) and whose key table differs. CI runs on Linux; for a test that
+/// needs the in-window menu bar or the non-Mac keys. It does nothing off macOS, so those hosts run what they ran before.
+pub(crate) fn not_a_mac(ctx: &egui::Context) {
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
+    }
 }
 
 /// `mods` as the window host takes them: the macOS reading of egui's modifiers (⌘ is `mac_cmd`, or `command` on a
@@ -109,6 +136,11 @@ fn held(mods: Modifiers) -> Mods {
 /// commands the last pass fired, and the window's Escape before the canvas or a dialog can take it), then draws the
 /// document area and the hosted dialogs.
 fn run_frame(app: &mut PhotocraftApp) {
+    raw_frame(app, Vec::new());
+}
+
+/// Runs an ordinary app frame with one batch of OS events, without serializing them through injected input.
+pub(crate) fn raw_frame(app: &mut PhotocraftApp, events: Vec<egui::Event>) {
     // The app's frame reconciles the views with the open documents before anything draws.
     app.sync_views();
     let ctx = ctx(app);
@@ -117,7 +149,8 @@ fn run_frame(app: &mut PhotocraftApp) {
     app.framework_before_input(&ctx);
     // The platform completes an IME reset the framework asked for in the pass before; without it the engine drops
     // every composition event after an interrupted composition.
-    let os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    let mut os_input = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS))).unwrap_or_default();
+    os_input.extend(events);
     frames.frame_without_input(os_input, |ui| {
         crate::shortcut_dispatch::record_view_commands(app);
         crate::shortcuts::handle(app, &ui.ctx().clone());
@@ -143,13 +176,13 @@ pub(crate) fn hold_ime_reset_answer(app: &PhotocraftApp) {
 /// Runs frames until the window host has delivered everything queued.
 fn settle(app: &mut PhotocraftApp) {
     let host = WindowHost::of(&ctx(app));
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..MAX_FRAMES + REST_FRAMES {
         run_frame(app);
         if host.injected_idle() {
             return;
         }
     }
-    panic!("the injected input was not taken in {MAX_FRAMES} frames");
+    panic!("the injected input was not taken in {} frames", MAX_FRAMES + REST_FRAMES);
 }
 
 /// The active document's main canvas view as its last pass showed it, rect included.
@@ -209,6 +242,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
@@ -270,8 +309,40 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 /// before the dock (a pending crop left by a tool switch, the tablet settings, landed redraws), then the area. Every
 /// harness that shows the area without the window shows it through this.
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    super::document_area::each_pass(app, ui.ctx());
-    super::document_area(app, ui);
+    // The canvas-only host captures the same pre-measure clipboard state as the app's ui_frame.
+    crate::type_tool::insertion_style::with_plain_paste_availability(app, |app| {
+        super::document_area::each_pass(app, ui.ctx());
+        super::document_area(app, ui);
+        crate::layer_transfer::finish(app, ui.ctx());
+    });
+}
+
+/// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
+/// the zoom stop below its fit): for a test whose geometry was measured on a fitted view.
+pub(crate) fn open_fitted(app: &mut PhotocraftApp) {
+    app.sync_views();
+    for view in &mut app.ui.views {
+        if view.pending == [craft::ui::canvas::ViewRequest::Open] {
+            view.clear_pending();
+            view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
+        }
+    }
+}
+
+/// The window loses focus in the next pass, as the platform reports it: a press still down is cancelled as a lost
+/// pointer.
+pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(egui::Event::WindowFocused(false)));
+    run_frame(app);
+}
+
+/// The pointer moves through the document points `points` within the next pass, as moves that pile up during a slow
+/// frame reach the app; the window host's injected moves come on a pass each.
+pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
+    shown(app);
+    let moves: Vec<egui::Event> = points.iter().map(|at| egui::Event::PointerMoved(to_screen(app, *at))).collect();
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).extend(moves));
+    run_frame(app);
 }
 
 /// One pass with no input: what a tool change cancels, a document switch drops.

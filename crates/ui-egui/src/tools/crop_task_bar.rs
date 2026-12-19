@@ -14,9 +14,11 @@
 //! is ticked and no dialog is open.
 
 use craft::behavior::IconId;
+use craft::behavior::geometry::CropBox;
+use craft::behavior::kurbo::Point;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas_controls::TaskBar;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Label;
 
 use crate::PhotocraftApp;
@@ -36,16 +38,16 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 }
 
 /// Shows the bar under the active document's crop frame, inside `area` (the canvas body's rect).
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     // The canvas run that shows the bar reports where; a replay of that run shows it there still.
     app.ui.task_bar_shown = None;
     // A crop applied or discarded while the bar is hidden still ends that frame's context.
     track_crop_frame(app);
     if !wanted(app) {
-        return;
+        return false;
     }
-    let Some(frame) = app.canvas_tools.crop.tool.frame() else { return };
-    let corners = frame.corners();
+    let Some(frame) = app.canvas_tools.crop.tool.frame() else { return false };
+    let corners = shown_corners(app, ui, frame);
     enter_context(app);
     // The body borrows `app`, so the place lives in a local while the bar is shown.
     let mut place = app.ui.panels.task_bar;
@@ -53,7 +55,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
         // Generative Expand (#41) goes here, before the preset list.
         crop_ui::bar::preset_list(app, ui);
         let armed = app.canvas_tools.crop.tool.straighten_armed();
-        let straighten = ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).icon(IconId::new("ruler")).icon_only().show(ui);
+        let straighten =
+            ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).enabled(!crop_ui::upright(app)).icon(IconId::new("ruler")).icon_only().show(ui);
         if straighten.events.committed().is_some() {
             crop_ui::toggle_straighten(app);
         }
@@ -70,10 +73,24 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.panels.task_bar = place;
     if output.output.hide {
         app.ui.panels.context_task_bar = false;
-        return;
+        return true;
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    true
+}
+
+/// The frame's corners where this pass shows them (#20809). A default-mode drag moves the view with the frame, and the
+/// canvas takes that view only in the next pass; the frame already shows through it. The bar maps its anchor through
+/// this pass's view, so the corners go through the moved view and back, and the bar stays with the frame instead of
+/// jumping by the drag step for a pass.
+fn shown_corners(app: &PhotocraftApp, ui: &egui::Ui, frame: CropBox) -> [Point; 4] {
+    let corners = frame.corners();
+    let Some(mut moved) = app.canvas_tools.crop.tool.pending_view() else { return corners };
+    let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return corners };
+    // The drag's view comes from the press: it shows in this pass's canvas rect, as the canvas settles it.
+    moved.rect = space.view.rect;
+    corners.map(|corner| space.view.to_doc(moved.to_screen(corner)))
 }
 
 fn label(text: &str) -> Label {
@@ -100,3 +117,7 @@ fn enter_context(app: &mut PhotocraftApp) {
 #[cfg(test)]
 #[path = "../task_bar_drag_context_tests.rs"]
 mod task_bar_drag_context_tests;
+
+#[cfg(test)]
+#[path = "crop_task_bar_drag_tests.rs"]
+mod crop_task_bar_drag_tests;

@@ -42,7 +42,8 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     let (mut s, a, b) = session();
     select(&mut s, a);
     let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
-    // A group made from layers starts closed: the new layer goes above it.
+    // Closed, the group keeps the new layer out, so it goes above it.
+    set_expanded(&mut s, g, false);
     let above = id(s.execute("layer.new.layer", json!({})).unwrap());
     assert_eq!(top(&s)[1..], [g, above, b]);
     assert_eq!(children(&s, g), vec![a]);
@@ -258,4 +259,83 @@ fn a_clipped_layer_placed_above_an_artboard_stays_clipped() {
     let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
     assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == board).map(|i| i + 1));
     assert!(d.layer(l).unwrap().clipped);
+}
+
+/// Boards `A` at (0,0)-(40,40) and `B` above it at (50,0)-(90,40) on a 100×60 document, as a
+/// plain document with a red-filled layer on `A`; returns it with the ids of `A`, `B` and that layer.
+fn two_boards() -> (Document, LayerId, LayerId, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 60})).unwrap();
+    let a = id(s.execute("layer.new.artboard", json!({"rect": [0, 0, 40, 40]})).unwrap());
+    let b = id(s.execute("layer.new.artboard", json!({"rect": [50, 0, 40, 40]})).unwrap());
+    let mut d = doc(&s).clone();
+    let layer = Layer::raster("on A", d.pixel_format());
+    let on_a = insert_new(&mut d, Some(a), layer, Place::Auto);
+    (d, a, b, on_a)
+}
+
+fn red_at(d: &Document, x0: i32, y0: i32) -> Layer {
+    let mut l = Layer::raster("red", d.pixel_format());
+    l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(x0, y0, x0 + 6, y0 + 6), &[1.0, 0.0, 0.0, 1.0]);
+    l
+}
+
+/// A later layer of a run (Paste, copied layers, video frames) that is centred off every board
+/// stays on the top level above the board, where it shows, even when the first one joined a
+/// higher board: the first layer's board does not clip it away.
+#[test]
+fn a_later_layer_centred_off_every_board_does_not_follow_the_first_into_a_higher_board() {
+    let (mut d, a, b, on_a) = two_boards();
+    let first = red_at(&d, 67, 17);
+    let first = insert_new(&mut d, Some(on_a), first, Place::AutoEditable);
+    assert_eq!(d.artboard_of(first), Some(b), "the first layer is centred on B");
+    let second = red_at(&d, 70, 47);
+    let second = insert_new(&mut d, Some(first), second, Place::AboveNew);
+    assert_eq!(d.artboard_of(second), None, "not inside B, which would clip it");
+    let root: Vec<LayerId> = d.layers.iter().map(|l| l.id).collect();
+    let at = |x: LayerId| root.iter().position(|y| *y == x).unwrap();
+    assert!(at(second) > at(b) && at(b) > at(a), "above B");
+    assert!(!d.layer(second).unwrap().clipped);
+}
+
+/// A later layer centred on the same board as the first stays with it.
+#[test]
+fn a_later_layer_centred_on_the_first_ones_board_joins_it() {
+    let (mut d, _a, b, on_a) = two_boards();
+    let first = red_at(&d, 67, 17);
+    let first = insert_new(&mut d, Some(on_a), first, Place::AutoEditable);
+    let second = red_at(&d, 60, 5);
+    let second = insert_new(&mut d, Some(first), second, Place::AboveNew);
+    assert_eq!(d.artboard_of(second), Some(b));
+}
+
+/// A higher board that refuses auto-nesting (Prevent Auto-Nesting) takes no content: the layer
+/// goes directly above it, as a Move drop leaves it.
+#[test]
+fn content_does_not_join_a_higher_board_that_prevents_auto_nesting() {
+    let (mut d, _a, b, on_a) = two_boards();
+    d.layer_mut(b).unwrap().locks.artboard = true;
+    let l = red_at(&d, 67, 17);
+    let l = insert_new(&mut d, Some(on_a), l, Place::AutoEditable);
+    assert_eq!(d.artboard_of(l), None);
+    let root: Vec<LayerId> = d.layers.iter().map(|x| x.id).collect();
+    assert_eq!(root.iter().position(|x| *x == l), root.iter().position(|x| *x == b).map(|i| i + 1));
+}
+
+/// A clipped later layer of a run stays directly above its base, clipped, even when its own
+/// pixels are centred off the board the base is on: split from the base it would lose its mask.
+#[test]
+fn a_clipped_later_layer_stays_above_its_base_inside_the_board() {
+    let (mut d, a, _b, on_a) = two_boards();
+    let base = red_at(&d, 10, 10);
+    let base = insert_new(&mut d, Some(on_a), base, Place::AutoEditable);
+    assert_eq!(d.artboard_of(base), Some(a));
+    let mut clip = red_at(&d, 70, 47);
+    clip.clipped = true;
+    let clip = insert_new(&mut d, Some(base), clip, Place::AboveNew);
+    assert_eq!(d.artboard_of(clip), Some(a), "with its base");
+    assert!(d.layer(clip).unwrap().clipped);
+    let kids: Vec<LayerId> = d.layer(a).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let at = |x: LayerId| kids.iter().position(|y| *y == x).unwrap();
+    assert_eq!(at(clip), at(base) + 1);
 }

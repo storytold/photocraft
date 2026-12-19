@@ -221,8 +221,13 @@ impl TranslateSteps {
         let builder = ShiftBuilder::new(&src, dx, dy, content);
         let tiles: Vec<(TileCoord, Arc<Tile>)> =
             if whole_tiles { Vec::new() } else { ShiftBuilder::sources(&src, content).map(|(c, t)| (*c, Arc::clone(t))).collect() };
-        let out =
-            Surface { generation: super::unassigned_generation(), format: src.format, default_pixel: src.default_pixel.clone(), tiles: Default::default() };
+        let out = Surface {
+            generation: super::unassigned_generation(),
+            known_solid_selection: None,
+            format: src.format,
+            default_pixel: src.default_pixel.clone(),
+            tiles: Default::default(),
+        };
         Self {
             sources: tiles.len(),
             scan: tiles.into_iter(),
@@ -277,6 +282,7 @@ impl TranslateSteps {
                     &mut self.out,
                     Surface {
                         generation: super::unassigned_generation(),
+                        known_solid_selection: None,
                         format: self.src.format,
                         default_pixel: self.src.default_pixel.clone(),
                         tiles: Default::default(),

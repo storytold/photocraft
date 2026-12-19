@@ -12,13 +12,16 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod raw_develop;
+pub mod temperature_tint;
 mod tone;
+pub mod vibrance_modern;
 
 #[cfg(test)]
 use channels::lab_denorm;
 pub use channels::{
     LAB_NEUTRAL, LabOp, apply_cmy, cmy_adjustment, cmyk_channel_adjustment, cmyk_mixer, ink_brightness_contrast_lut, ink_luma, ink_through,
-    lab_channel_adjustment, lab_stored_op, mix_inks, stored_channel_adjustment, stored_channels, threshold_white,
+    lab_channel_adjustment, lab_hue_saturation, lab_stored_op, mix_inks, stored_channel_adjustment, stored_channels, threshold_white,
 };
 use channels::{apply_lab, gray_from_srgb_lightness, legacy_brightness_contrast, legacy_brightness_contrast_hdr};
 use color::gradient;
@@ -90,6 +93,18 @@ impl Transfer {
     }
 }
 
+/// Where Exposure's encode in RGB documents turns from the 2.2 power into a straight line, and
+/// that line's slope, which meets the power at the turn. Fitted on Photoshop's 8-bit Exposure
+/// ramps (#14635), not derived: a pure power is up to 2 levels off in the darkest results.
+const EXPOSURE_TOE: f32 = 2.44e-4;
+const EXPOSURE_TOE_SLOPE: f32 = 93.4;
+
+/// Linear light → an RGB document's tone, for Exposure only: `x ^ (1/2.2)` with a linear toe
+/// below [`EXPOSURE_TOE`]. compose.wgsl's `exposure_encode` does the same.
+fn exposure_encode(v: f32) -> f32 {
+    if v < EXPOSURE_TOE { v.max(0.0) * EXPOSURE_TOE_SLOPE } else { v.powf(1.0 / 2.2) }
+}
+
 /// Applies an adjustment assuming an sRGB document.
 pub fn apply(adj: &Adjustment, buf: &mut Buffer) {
     apply_with(adj, buf, Transfer::Srgb);
@@ -141,8 +156,13 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
-            let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
+            // The toe would darken inputs 1..4 of an identity Exposure, which Photoshop leaves as they are.
+            if !hdr && m == 1.0 && *offset == 0.0 && g == 1.0 {
+                return;
+            }
+            let transfer = transfer.for_exposure();
+            let toe = transfer == Transfer::Gamma(2.2);
             map_rgb(buf, |c| {
                 c.map(|v| {
                     if hdr {
@@ -153,7 +173,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     }
                     let lin = (transfer.decode(v) * m + offset).max(0.0);
                     let lin = if g == 1.0 { lin } else { lin.powf(1.0 / g) };
-                    transfer.encode(lin).clamp(0.0, 1.0)
+                    if toe { exposure_encode(lin) } else { transfer.encode(lin) }.clamp(0.0, 1.0)
                 })
             })
         }
@@ -178,7 +198,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             let luts = tone_luts_depth(adj, depth);
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
             let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
@@ -196,10 +216,20 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 range_lightness(out, dl)
             })
         }
-        Adjustment::Vibrance { vibrance, saturation } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if vibrance_modern::applies(*vibrance, *saturation, *use_legacy, depth, mode)
+                && let Some(table) = vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): Temperature, Tint and the one slider in a measured table.
+            map_rgb(buf, |c| temperature_tint::sample(&table, c));
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             let (v, s) = (*vibrance / 100.0, *saturation / 100.0);
             let hi = if depth == Some(SampleType::F32) { f32::INFINITY } else { 1.0 };
-            map_rgb(buf, |c| vibrance_px(c, v, s, transfer, hi))
+            // Temperature and Tint (#18836) first, on the encoded samples; at 0 (and where they
+            // weren't measured) they leave the colour alone, so such a Vibrance renders as before.
+            let tt = if temperature_tint::applies(*temperature, *tint, depth, mode) { temperature_tint::rows(*temperature, *tint) } else { None };
+            map_rgb(buf, |c| vibrance_px(tt.as_ref().map_or(c, |t| temperature_tint::sample(t, c)), v, s, transfer, hi))
         }
         Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => {
             // A CMYK mixer outside a CMYK document: on the screen colour's separation.
@@ -309,6 +339,12 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                 p[..3].copy_from_slice(&o);
             }
         }
+        // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
+        // the compositor passes the canvas (`Ctx::apply_adjustment`).
+        Adjustment::RawDevelop { settings } => {
+            let frame = buf.rect;
+            raw_develop::apply(settings, buf, frame, depth, mode);
+        }
         // Not evaluated: identity (still round-trips through PSD).
         Adjustment::ColorLookup { .. } | Adjustment::Unsupported { .. } => {}
     }
@@ -397,6 +433,31 @@ mod lookup_tests {
             let g = grey as f32 / 255.0;
             let got = selective_color([g; 3], false, &adj)[0] * 255.0;
             assert!((got - want as f32).abs() <= 1.5, "range {range} cyan {cyan} grey {grey}: {got} vs {want}");
+        }
+    }
+
+    /// Photoshop 22.4.3, measured (#13448): amounts other than ±50 %, an ink combined with Black,
+    /// and relative changes beyond 100 %. Absolute changes are clamped to the ink's room, Black
+    /// compounds with the ink (a + k + a·k), and relative changes are clamped per range.
+    #[test]
+    fn selective_color_matches_photoshop_away_from_half() {
+        // (relative, range index, [cyan, magenta, yellow, black] %, input, Photoshop's output)
+        let measured = [
+            (false, 7, [100.0f32, 0.0, 0.0, 0.0], [128u8, 143, 16], [64u8, 143, 16]),
+            (false, 7, [-100.0, 0.0, 0.0, 0.0], [128, 0, 0], [191, 0, 0]),
+            (false, 7, [25.0, 0.0, 0.0, 0.0], [64, 128, 64], [16, 128, 64]),
+            (false, 7, [50.0, 0.0, 0.0, 50.0], [128, 143, 16], [64, 79, 8]),
+            (false, 0, [100.0, 0.0, 0.0, 0.0], [128, 0, 0], [64, 0, 0]),
+            (true, 7, [100.0, 0.0, 0.0, 0.0], [80, 112, 0], [45, 112, 0]),
+            (true, 0, [0.0, -100.0, 0.0, -100.0], [128, 0, 0], [192, 128, 128]),
+        ];
+        for (relative, range, inks, input, want) in measured {
+            let mut adj = [[0.0f32; 4]; 9];
+            adj[range] = inks;
+            let got = selective_color(input.map(|v| v as f32 / 255.0), relative, &adj).map(|v| v * 255.0);
+            for i in 0..3 {
+                assert!((got[i] - want[i] as f32).abs() <= 1.5, "relative {relative} range {range} {inks:?} on {input:?}: {got:?} vs {want:?}");
+            }
         }
     }
 

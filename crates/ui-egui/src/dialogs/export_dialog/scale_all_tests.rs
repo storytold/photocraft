@@ -20,6 +20,7 @@ fn rows(list: &[(ScaleSize, &str)]) -> Vec<ScaleRow> {
 fn opened() -> (Box<PhotocraftApp>, DialogId, Writes, Arc<ScriptedFiles>) {
     let writes = Writes::default();
     let captured = writes.clone();
+    let captured_new = writes.clone();
     let files = Arc::new(ScriptedFiles::held());
     let services = crate::Services {
         files: Some(files.clone()),
@@ -28,6 +29,10 @@ fn opened() -> (Box<PhotocraftApp>, DialogId, Writes, Arc<ScriptedFiles>) {
         })),
         write: Some(Box::new(move |path, bytes| {
             captured.borrow_mut().push((path.to_string(), bytes.to_vec()));
+            Ok(())
+        })),
+        write_new: Some(Box::new(move |path, bytes| {
+            captured_new.borrow_mut().push((path.to_string(), bytes.to_vec()));
             Ok(())
         })),
         ..Default::default()
@@ -104,6 +109,27 @@ fn a_file_already_in_the_folder_stops_the_batch_before_any_write() {
     assert!(writes.borrow().is_empty(), "not even the first row (harbor.png) was written");
     assert!(app.ui.status.contains("already exists"), "{}", app.ui.status);
     assert_eq!(std::fs::read(dir.path().join("harbor@0.5x.png")).unwrap(), b"keep me");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_created_during_encoding_is_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _, ordinary_writes, _) = opened();
+    let destination = dir.path().join("harbor.png");
+    assert!(!destination.exists());
+    app.services.export = Some(Box::new(|_, path, _| {
+        std::fs::write(path, b"other output").map_err(|error| error.to_string())?;
+        Ok((vec![1, 2, 3], Vec::new()))
+    }));
+    app.services.write_new =
+        Some(Box::new(|path, bytes| photocraft_format::write_noreplace(std::path::Path::new(path), bytes).map_err(|error| format!("{path}: {error}"))));
+    let scales = rows(&[(ScaleSize::X1, ""), (ScaleSize::X0_5, "@0.5x")]);
+    let error = export_sizes(&mut app, &Map::new(), &scales, &dir.path().to_string_lossy()).unwrap_err();
+    assert!(error.contains("harbor.png"), "{error}");
+    assert_eq!(std::fs::read(destination).unwrap(), b"other output");
+    assert!(ordinary_writes.borrow().is_empty());
+    assert!(!dir.path().join("harbor@0.5x.png").exists());
 }
 
 /// A final sigma and a sigma are one file on Windows (#15039 review).
