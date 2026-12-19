@@ -163,6 +163,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         ("description", FieldValue::Bool(false)),
         ("labels", FieldValue::Bool(false)),
         ("emulsionDown", FieldValue::Bool(false)),
+        ("negative", FieldValue::Bool(false)),
         ("bleed", FieldValue::Number(0.0)),
         ("output", FieldValue::Text(String::new())),
     ] {
@@ -462,7 +463,11 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
             ],
         )
         .folded(false),
-        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
+        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down")), mark("negative", tl!("Negative"))]).folded(false).button(
+            BLEED_ACTION,
+            tl!("Bleed..."),
+            true,
+        ),
         PrintSection::new(
             tl!("Save as PDF"),
             vec![Param::new("output", tl!("Save as PDF"), ParamKind::text("")).hint(tl!("(print to the printer)")).browse(PathKind::SaveFile)],
@@ -601,10 +606,10 @@ fn fields_set_position(f: &mut DialogFields, left: f64, top: f64) {
 }
 
 /// The document's flattened picture at the preview size, mirrored for Emulsion Down (the sheet
-/// draws the picture unmirrored in the box). The texture lives in the context's memory under the
-/// document's id and revision, and the scratch read-error generation (`crate::scratch_reads`).
-fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool) -> egui::load::SizedTexture {
-    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, crate::scratch_reads::generation()));
+/// draws the picture unmirrored in the box) and inverted for Negative. The texture lives in the context's memory under
+/// the document's id and revision, and the scratch read-error generation (`crate::scratch_reads`).
+fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool, invert: bool) -> egui::load::SizedTexture {
+    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, invert, crate::scratch_reads::generation()));
     let tex: Option<std::sync::Arc<egui::TextureHandle>> = ctx.data(|d| d.get_temp(key));
     let tex = tex.unwrap_or_else(|| {
         let th = photocraft_compose::thumbnail(doc, 400);
@@ -617,6 +622,14 @@ fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, m
                     mirrored.extend_from_slice(px);
                 }
                 row.copy_from_slice(&mirrored);
+            }
+        }
+        if invert {
+            // Colour only: the alpha channel stays.
+            for px in pixels.as_chunks_mut::<4>().0 {
+                for c in &mut px[..3] {
+                    *c = 255 - *c;
+                }
             }
         }
         let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels);
@@ -652,7 +665,9 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
     marks.registration = l.marks.registration;
     marks.description = fields.bool("description").unwrap_or(false);
     marks.labels = fields.bool("labels").unwrap_or(false);
-    Some(PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down), readout.into()).marks(marks))
+    let sheet = PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down, l.negative), readout.into()).marks(marks);
+    // Negative prints the whole sheet inverted: white paper prints black.
+    Some(if l.negative { sheet.paper_color(egui::Color32::BLACK) } else { sheet })
 }
 
 /// Serves the open Print dialog and files its answer; called once per frame by `file_ui::take`.
