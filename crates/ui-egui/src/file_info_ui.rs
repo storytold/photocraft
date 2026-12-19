@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+mod templates;
+
 pub(crate) const COMMAND: &str = "file.fileInfo";
 const LAST_CATEGORY: SaveKey = SaveKey::new("photocraft.fileInfo.category");
 const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
@@ -414,9 +416,13 @@ struct RawData {
 
 /// The Raw Data text for the Basic draft `fields`: the packet OK would write on the document
 /// packet `xmp`, built again only after the draft changed.
-fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields) -> Option<Ref<'a, RawData>> {
+fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, fields: &DialogFields, template: Option<&str>) -> Option<Ref<'a, RawData>> {
     if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields) {
-        let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &command_params(fields));
+        let mut params = command_params(fields);
+        if let Some(template) = template {
+            params["packet"] = json!(template);
+        }
+        let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &params);
         let text = raw_data_text(&packet);
         let pieces = raw_pieces(&text);
         *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces });
@@ -515,10 +521,12 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let selected = saved_value::<String>(app.ctx(), &LAST_CATEGORY);
     let category = CATEGORIES.iter().find(|category| category.key == selected).map_or("basic", |category| category.key);
     let fields = initial_fields(&info);
+    let templates = templates::State::new(app);
     let xmp = app.session.documents().iter().find(|state| state.doc.id == document).and_then(|state| state.doc.metadata.xmp.clone());
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
+        templates,
         title,
         opening: fields.clone(),
         fields,
@@ -537,6 +545,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 
 struct FileInfoDialog {
     document: DocId,
+    templates: templates::State,
     title: Label,
     fields: DialogFields,
     opening: DialogFields,
@@ -557,6 +566,7 @@ struct FileInfoDialog {
 #[derive(Clone)]
 struct Answer {
     fields: DialogFields,
+    packet: Option<Arc<str>>,
     programmatic: bool,
 }
 
@@ -564,7 +574,11 @@ impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
             self.control_refusal = None;
-            self.held.file(Answer { fields: self.fields.clone(), programmatic });
+            self.held.file(Answer {
+                fields: self.fields.clone(),
+                packet: self.templates.changed.then(|| self.templates.packet.clone()).flatten(),
+                programmatic,
+            });
         }
     }
 }
@@ -602,6 +616,8 @@ impl StackDialog for FileInfoDialog {
         let mut reset_scroll = self.reset_scroll;
         let waiting = self.held.is_waiting();
         let error = self.held.refusal().map(|(error, _)| error.clone());
+        let template_error = self.templates.error.clone();
+        let template_packet = self.templates.changed.then(|| self.templates.packet.clone()).flatten();
         let rows = basic_rows();
         let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut self.fields))
             .opening(self.opening.clone())
@@ -610,10 +626,10 @@ impl StackDialog for FileInfoDialog {
             .accept_stays_open(true)
             .ok_enabled(!waiting)
             .footer_extra(|ui| {
-                // These future File Info subdialogs are outside #13828; don't invent their behaviour.
+                // Preferences remains a separate File Info item.
                 Row::new().show(ui, |ui, _| {
                     Button::new(tl!("Preferences")).enabled(false).show(ui);
-                    Button::new(tl!("Template Folder")).enabled(false).show(ui);
+                    self.templates.show(ui, !waiting);
                 });
             })
             .shaped(|dialog| {
@@ -651,7 +667,7 @@ impl StackDialog for FileInfoDialog {
                     Divider::vertical().show(ui);
                     if selected == "rawData" {
                         // The text view takes the page's room and follows the dialog's size (#21953).
-                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields) {
+                        if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), fields, template_packet.as_deref()) {
                             Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
                                 for (at, piece) in raw.pieces.iter().enumerate() {
                                     let lines = piece.lines().count().max(1) as f32;
@@ -685,6 +701,9 @@ impl StackDialog for FileInfoDialog {
                         });
                     }
                 });
+                if let Some(error) = template_error.as_ref() {
+                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+                }
                 if let Some(error) = &error {
                     Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
                 }
@@ -712,7 +731,8 @@ impl StackDialog for FileInfoDialog {
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
         fields.insert("history".into(), json!(self.history));
-        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields).map_or_else(String::new, |raw| raw.text.clone());
+        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.fields, self.templates.packet.as_deref().filter(|_| self.templates.changed))
+            .map_or_else(String::new, |raw| raw.text.clone());
         fields.insert("rawData".into(), json!(raw));
         fields.insert("document".into(), json!(self.document.0));
         Some(Value::Object(fields))
@@ -756,6 +776,7 @@ fn same_packet(a: Option<&Arc<str>>, b: Option<&Arc<str>>) -> bool {
 /// The held OK applies through the normal command path before the host closes the dialog.
 /// A refused command keeps the draft and captured document; a successful one runs only once.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    templates::take(app);
     let closed = app
         .framework
         .dialogs
@@ -782,7 +803,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| dialog.held.take().map(|answer| (id, serial, document, answer)))
     });
     if let Some((id, serial, document, answer)) = pending {
-        let params = command_params(&answer.fields);
+        let mut params = command_params(&answer.fields);
+        if let Some(packet) = &answer.packet {
+            params["packet"] = json!(packet.as_ref());
+        }
         let result = app
             .with_document(document, |app| {
                 // Programmatic OK judges this app-owned dialog while it is held. Injected input
