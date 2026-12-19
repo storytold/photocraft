@@ -66,6 +66,8 @@ pub(crate) fn set_open(ctx: &Context, open: bool) {
         view.open = open;
         go_main(&mut view);
         save(ctx, view);
+    } else if open {
+        ctx.request_repaint();
     }
 }
 
