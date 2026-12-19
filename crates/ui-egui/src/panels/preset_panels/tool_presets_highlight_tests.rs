@@ -53,6 +53,25 @@ fn tool_commands_and_control_clear_selection_even_with_the_panel_closed() {
 }
 
 #[test]
+fn picking_a_different_tip_clears_the_shared_highlight_but_option_edits_keep_it() {
+    let mut app = app(true);
+    pick(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"opacity": 0.4}})).unwrap();
+    assert!(app.run("tools.setBrush", json!({"preset": "missing tip"})).is_err());
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+
+    // The Brush Settings grid names the tip before committing its fields.
+    app.run("brush.presets.setCurrent", json!({"name": "Chalk"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+
+    // The options-bar tool picker shares its selection with the panel.
+    tool_presets::pick(&mut app, BRUSH);
+    assert_eq!(visible_tool_preset(&app).as_deref(), Some(BRUSH));
+    app.run("tools.setBrush", json!({"preset": "Soft Round"})).unwrap();
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
+#[test]
 fn toolbar_and_shortcuts_clear_the_highlight() {
     for only in [false, true] {
         let mut app = app(only);

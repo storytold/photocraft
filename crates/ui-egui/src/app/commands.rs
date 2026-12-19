@@ -228,11 +228,33 @@ impl PhotocraftApp {
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
         crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        // The tip grid names the brush separately from its settings. The picker sends both
+        // together. A brush option edit alone keeps the shared Tool Presets highlight.
+        let previous_tip = (matches!(id, "brush.presets.setCurrent" | "tools.setBrush")
+            && self.ui.presets_ui.selected.contains_key("toolPresets")
+            && crate::paint_mouse::has_brush_picker(self.ui.tool))
+        .then(|| {
+            let tools = &self.session.tools;
+            (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
+        });
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if r.is_ok()
+            && let Some((tip, name, occurrence)) = previous_tip
+        {
+            let tools = &self.session.tools;
+            let picked_another = tools
+                .current_preset
+                .as_ref()
+                .is_some_and(|picked| occurrence != tools.current_preset_occurrence || !name.as_ref().is_some_and(|old| old.eq_ignore_ascii_case(picked)));
+            if picked_another || tools.brush.tip.revision() != tip {
+                self.ui.presets_ui.selected.remove("toolPresets");
+                craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
+            }
+        }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
         }
