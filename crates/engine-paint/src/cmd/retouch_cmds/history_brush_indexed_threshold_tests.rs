@@ -8,7 +8,7 @@
 //! - RGB, Grayscale, CMYK and Lab documents paint as today.
 
 use photocraft_color::{Color, ColorMode, SampleType};
-use photocraft_doc::{ColorTable, Document, Size};
+use photocraft_doc::{ColorTable, Document, Layer, Size};
 use serde_json::json;
 
 use crate::Session;
@@ -200,8 +200,12 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
     let mut s = crate::session();
     let mut doc = Document::with_background("idx", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, c_rgb(GREY));
     doc.color_table = Some(ColorTable { colors: vec![GREY, GREEN, RED, [0, 0, 0]], transparent: Some(3) });
+    // New Layer is refused in Indexed Color, so the document comes with its layer "Top".
+    let top = Layer::raster("Top", doc.pixel_format());
+    let top_id = top.id;
+    doc.layers.push(top);
     s.add_document(doc, None);
-    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(top_id), "Top is the active layer");
     s.execute("select.all", json!({})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#339933"})).unwrap();
     // The Fill state: the later direct write below lands in the Deselect state.
@@ -218,10 +222,48 @@ fn indexed_threshold_keeps_locked_partial_alpha() {
                 surf.write_pixel(x, y, &px);
             }
         }
+        // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+        doc.layer_mut(id).unwrap().locks.transparency = true;
     }
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
     s.execute("paint.historyBrush", json!({"points": [[40, 40]], "size": 20, "hardness": 100, "opacity": 100, "state": green_state})).unwrap();
     let px = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(40, 40);
     assert!(px[0] < 0.5 && px[1] > 0.5, "the click painted the green source, got {px:?}");
     assert!((px[3] - 0.25).abs() < 0.01, "locked partial alpha kept, got {px:?}");
+}
+
+/// A colour mode's name and the fixture that opens a document in it.
+type NamedSession = (&'static str, fn() -> Session);
+
+/// Every pixel of layer 0 of `doc`, as `snapshot_pixels` reads the session.
+fn doc_pixels(doc: &Document) -> Vec<[u8; 3]> {
+    let surf = doc.layers[0].surface().unwrap();
+    (0..80)
+        .flat_map(|y| (0..80).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let p = surf.rgba(x, y);
+            [0, 1, 2].map(|c| (p[c].clamp(0.0, 1.0) * 255.0).round() as u8)
+        })
+        .collect()
+}
+
+#[test]
+fn threshold_live_preview_shows_what_is_committed() {
+    // #20096: the live preview of a Threshold stroke (a click, or a Flow 100 % drag) paints the
+    // same hard, all-or-nothing pixels the command commits.
+    use crate::retouch_cmds::LiveRetouch;
+    let strokes = [
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 70, "snapshot": 0}),
+        json!({"points": [[30, 40], [50, 44]], "size": 20, "hardness": 0, "opacity": 40, "snapshot": 0}),
+        json!({"points": [[40, 40]], "size": 20, "hardness": 0, "opacity": 100, "flow": 10, "snapshot": 0}),
+    ];
+    let sessions: [NamedSession; 2] = [("Indexed", indexed_session), ("Bitmap", || bitmap_session("#ffffff"))];
+    for (name, session) in sessions {
+        for p in &strokes {
+            let mut s = session();
+            let live = LiveRetouch::begin(&s, "paint.historyBrush", p).unwrap();
+            let preview = doc_pixels(&live.doc);
+            s.execute("paint.historyBrush", p.clone()).unwrap();
+            assert_eq!(preview, snapshot_pixels(&s), "{name} preview matches the commit for {p}");
+        }
+    }
 }

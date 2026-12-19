@@ -31,14 +31,14 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`clipToPrevious` must be true or false".into()))?,
     };
-    let label = format!("New {} Layer", adj.label());
-    let default_name = adj.label().to_string();
+    let label = format!("New {} Layer", adj.layer_label());
+    let default_name = adj.layer_label().to_string();
     let id = s.edit(&label, |doc, active| {
         let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
         l.opacity = opacity;
         l.blend = mode;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
+        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Adjustment);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);
         Ok(id)
@@ -112,9 +112,13 @@ pub(super) fn adjust_mode(s: &Session, p: &Value) -> ColorMode {
     if crate::channel_cmds::gray_target(p).is_some() { ColorMode::Grayscale } else { doc_mode(s) }
 }
 
-/// Commands generated from a table share one `run` fn; the kind is recovered from the id.
+/// Commands generated from a table share one `run` fn; the kind is recovered from the id (for a
+/// new filter layer, its filter's id without `filter.`).
 pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
-    let kind = id.strip_prefix("layer.newAdjustmentLayer.").or_else(|| id.strip_prefix("image.adjustments."));
+    let kind = id
+        .strip_prefix("layer.newAdjustmentLayer.")
+        .or_else(|| id.strip_prefix("image.adjustments."))
+        .or_else(|| id.strip_prefix(crate::filter_layer::NEW_PREFIX));
     match (kind, params) {
         (Some(k), Value::Object(mut m)) => {
             m.insert("__kind".into(), Value::String(k.into()));
@@ -142,7 +146,12 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",
         _ => "invert",
     }
 }
+
+#[cfg(test)]
+#[path = "new_adjustment_layer_closed_group_tests.rs"]
+mod closed_group_tests;

@@ -83,6 +83,32 @@ pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_ton
     }
 }
 
+/// The per-channel curve of a Dodge (`burn = false`) or Burn stroke that ⌥ swapped from the other tool,
+/// with Protect Tones off, for one value `v` (0..1) at exposure `e` (0..1). The reference tones such a
+/// stroke much more strongly than the tool's own click (#12676); these curves are our own fits to its
+/// 8-bit RGB results, each within 1 level of the measured greys and colour channels:
+///
+/// - Dodge Shadows: `v + e/2·(1 − v)` (measured at 50 % and 100 %);
+/// - Dodge Midtones: `v + 0.298·v^0.4·(1 − v)^1.09` (50 %);
+/// - Dodge Highlights: `v / (1 − e/2)`, clipped at white (50 %);
+/// - Burn Midtones: `v − e·v·(1 − v)` (50 %);
+/// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black (50 %).
+///
+/// `None` for the ranges and exposures that weren't measured, which keep [`tone_curve`].
+pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Option<f32> {
+    let at = |m: f32| (e - m).abs() < 1e-4;
+    let v = v.clamp(0.0, 1.0);
+    let out = match (range, burn) {
+        (ToneRange::Shadows, false) if at(0.5) || at(1.0) => v + e / 2.0 * (1.0 - v),
+        (ToneRange::Midtones, false) if at(0.5) => v + 0.298 * v.powf(0.4) * (1.0 - v).powf(1.09),
+        (ToneRange::Highlights, false) if at(0.5) => v / (1.0 - e / 2.0),
+        (ToneRange::Midtones, true) if at(0.5) => v - e * v * (1.0 - v),
+        (ToneRange::Shadows, true) if at(0.5) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
+        _ => return None,
+    };
+    Some(out.clamp(0.0, 1.0))
+}
+
 /// The default Midtones Dodge (`burn = false`) or Burn of one grey value `v` (0..1) in a Grayscale
 /// document or on a layer mask, at Exposure 50 % with Protect Tones on: `v + 0.094·v^0.2·(1 − v)`
 /// for Dodge and `v − 0.236·v·(1 − v)^1.15` for Burn. Both are fitted to the reference's 8-bit
@@ -457,6 +483,90 @@ pub fn local_blur3x3(
                     if c != a {
                         *v = if av > 1e-6 { *v / av } else { data[i + c] };
                     }
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(stride).enumerate().for_each(row);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        out.chunks_mut(stride).enumerate().for_each(row);
+    }
+    out
+}
+
+/// One Sharpen tool dab with Protect Detail off (#12939), at full strength: each pixel of the
+/// window `[x0, x1) × [y0, y1)` moves away from the mean of its 8 neighbours by half the
+/// difference, `v + ½ × (v − mean8)`, which is the 3x3 kernel `[-1 -1 -1; -1 24 -1; -1 -1 -1] / 16`.
+/// The buffer layout, `bounds` and the edge rule are those of [`local_blur3x3`]. With an alpha
+/// channel (`alpha = Some(index)`) the colour mean is taken premultiplied, so transparent
+/// neighbours don't pull the colour, and a pixel whose neighbours are all transparent keeps its
+/// colour; alpha follows the same rule (#12940). Neither colour nor alpha is clamped: the caller
+/// mixes by strength first and clamps after, so an opaque pixel next to a transparent one stays as
+/// it is and a partial strength keeps the full step's reach. Returns the window's sharpened
+/// pixels, the window as it is when `bounds` is empty, or nothing when the window doesn't lie
+/// inside the buffer.
+///
+/// It costs 9 multiply-adds per channel per pixel, like [`local_blur3x3`].
+#[allow(clippy::too_many_arguments)]
+pub fn local_sharpen3x3(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    bounds: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    let (x0, y0, x1, y1) = win;
+    let (ow, oh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if ow == 0 || oh == 0 || ch == 0 || x1 > w || y1 > h || data.len() < w * h * ch {
+        return Vec::new();
+    }
+    let stride = ow * ch;
+    let (bx0, by0, bx1, by1) = (bounds.0, bounds.1, bounds.2.min(w), bounds.3.min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        let mut out = Vec::with_capacity(stride * oh);
+        for y in y0..y1 {
+            out.extend_from_slice(&data[(y * w + x0) * ch..(y * w + x1) * ch]);
+        }
+        return out;
+    }
+    let mut out = vec![0.0f32; stride * oh];
+    let row = |(oy, dst): (usize, &mut [f32])| {
+        let y = y0 + oy;
+        for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
+            let x = x0 + ox;
+            // `px` sums the 8 neighbours first (colour premultiplied by their alpha).
+            for dy in 0..3 {
+                let sy = (y + dy).saturating_sub(1).clamp(by0, by1 - 1);
+                for dx in 0..3 {
+                    if (dx, dy) == (1, 1) {
+                        continue;
+                    }
+                    let sx = (x + dx).saturating_sub(1).clamp(bx0, bx1 - 1);
+                    let i = (sy * w + sx) * ch;
+                    let src = &data[i..i + ch];
+                    let k = alpha.map_or(1.0, |a| src[a]);
+                    for (c, (d, s)) in px.iter_mut().zip(src).enumerate() {
+                        *d += if Some(c) == alpha { *s } else { k * s };
+                    }
+                }
+            }
+            let i = (y * w + x) * ch;
+            let own = &data[i..i + ch];
+            let weight = alpha.map_or(8.0, |a| px[a]);
+            for (c, (v, &o)) in px.iter_mut().zip(own).enumerate() {
+                if Some(c) == alpha {
+                    *v = o + 0.5 * (o - *v / 8.0);
+                } else if weight > 1e-6 {
+                    *v = o + 0.5 * (o - *v / weight);
+                } else {
+                    *v = o;
                 }
             }
         }

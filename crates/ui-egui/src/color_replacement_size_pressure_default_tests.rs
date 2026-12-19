@@ -80,11 +80,68 @@ fn a_pen_stroke_is_the_tip_size_times_the_pressure() {
 }
 
 #[test]
-fn the_brush_tool_keeps_a_full_size_stroke_at_low_pressure() {
+fn an_explicitly_uncontrolled_brush_keeps_a_full_size_stroke_at_low_pressure() {
     let mut app = app(Tool::Brush);
-    assert_ne!(size_control(&app.session.tools.brush), PEN_PRESSURE, "the Brush tool's size is not on Pen Pressure");
+    // Keep an uncontrolled baseline for this Color Replacement test (#17626 changes Brush's preset).
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"size": {"control": "off"}}}})).unwrap();
+    assert_ne!(size_control(&app.session.tools.brush), PEN_PRESSURE, "the baseline Brush size control is Off");
     assert!(!app.session.tools.brush.pressure_size);
     stroke(&mut app, 0.25);
     let light = rows_changed(&app);
-    assert!(light >= width_at(Tool::Brush, 1.0) - 2, "the Brush tool ignores pressure by default: {light} rows at 0.25");
+    assert!(light >= width_at(Tool::Brush, 1.0) - 2, "the uncontrolled Brush ignores pressure: {light} rows at 0.25");
+}
+
+#[test]
+fn first_color_replacement_stroke_ignores_retained_shape_jitter() {
+    fn first_stroke(size_jitter: f32, angle_jitter: f32) -> Vec<usize> {
+        let mut app = app(Tool::Brush);
+        app.run(
+            "tools.setBrush",
+            json!({"brush": {
+                "hardness": 1.0,
+                "roundness": 0.5,
+                "shapeDynamics": {
+                    "enabled": false,
+                    "size": {"jitter": size_jitter},
+                    "angle": {"jitter": angle_jitter},
+                }
+            }}),
+        )
+        .unwrap();
+        crate::tool_memory::select(&mut app, Tool::ColorReplacement);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        assert_eq!(size_control(&app.session.tools.brush), PEN_PRESSURE);
+        stroke(&mut app, 1.0);
+
+        let state = app.session.active().unwrap();
+        let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+        (30..=170).map(|x| (0..100).filter(|&y| surface.rgba(x, y)[1] > 0.02).count()).collect()
+    }
+
+    let plain = first_stroke(0.0, 0.0);
+    assert!(plain.iter().any(|&rows| rows > 0), "the stroke replaces color");
+    assert_eq!(first_stroke(1.0, 0.0), plain, "disabled Size Jitter must not change the stroke");
+    assert_eq!(first_stroke(0.0, 1.0), plain, "disabled Angle Jitter must not change the stroke");
+}
+
+#[test]
+fn color_replacement_keeps_enabled_and_remembered_shape_dynamics() {
+    let mut app = app(Tool::Brush);
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": true, "size": {"jitter": 0.5}, "angle": {"jitter": 0.75}}}})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::ColorReplacement);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    let dynamics = &app.session.tools.brush.shape_dynamics;
+    assert_eq!(dynamics.size.jitter, 0.5);
+    assert_eq!(dynamics.angle.jitter, 0.75);
+    assert_eq!(size_control(&app.session.tools.brush), PEN_PRESSURE);
+
+    app.run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false, "size": {"jitter": 0.25}}}})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::Brush);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    assert_eq!(app.session.tools.brush.shape_dynamics.size.jitter, 0.5);
+    crate::tool_memory::select(&mut app, Tool::ColorReplacement);
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    let dynamics = &app.session.tools.brush.shape_dynamics;
+    assert!(!dynamics.enabled);
+    assert_eq!(dynamics.size.jitter, 0.25);
 }

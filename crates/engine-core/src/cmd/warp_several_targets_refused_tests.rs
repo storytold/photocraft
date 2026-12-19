@@ -1,6 +1,6 @@
 //! #18500: `edit.transform.warp` refuses, with no History step, the targets the menu greys: more than one layer, a
-//! layer that linked layers move with, and a group. One layer still warps. Not measured, so as before: a linked
-//! partner that is hidden or locked, and a smart object, type or shape layer among several selected layers.
+//! layer that linked layers move with, and a group. One layer still warps. Smart object, type and shape layers among
+//! several selected layers, and hidden or locked linked partners, are in `warp_mixed_targets_refused_tests.rs`.
 
 use super::*;
 
@@ -156,43 +156,6 @@ fn one_layer_keeps_warping() {
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let smart = s.active().unwrap().active_layer.unwrap();
     assert_warps(&mut s, arc(), smart, "a smart object");
-}
-
-/// Not measured, so the layer warps alone as before.
-#[test]
-fn a_hidden_or_locked_linked_partner_keeps_todays_behaviour() {
-    for hidden in [true, false] {
-        let (mut s, [a, b, _]) = three_layers();
-        link(&mut s, &[a, b]);
-        s.edit("partner", |doc, _| {
-            let partner = doc.layer_mut(b).unwrap();
-            if hidden {
-                partner.visible = false;
-            } else {
-                partner.locks = Locks { position: true, ..Locks::default() };
-            }
-            Ok(())
-        })
-        .unwrap();
-        select(&mut s, &[a]);
-        assert_warps(&mut s, arc(), a, if hidden { "a hidden linked partner" } else { "a locked linked partner" });
-    }
-}
-
-/// Not measured, so the active layer warps as before.
-#[test]
-fn a_shape_layer_or_a_smart_object_among_the_selected_layers_keeps_todays_behaviour() {
-    let (mut s, [a, _, _]) = three_layers();
-    let shape = LayerId(s.execute("shape.create", json!({"rect": [130, 100, 40, 30], "fill": "#00ff00"})).unwrap()["layer"].as_u64().unwrap());
-    select(&mut s, &[shape, a]);
-    assert_warps(&mut s, arc(), a, "a shape layer and a pixel layer");
-
-    let (mut s, [a, b, _]) = three_layers();
-    select(&mut s, &[b]);
-    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let smart = s.active().unwrap().active_layer.unwrap();
-    select(&mut s, &[smart, a]);
-    assert_warps(&mut s, arc(), a, "a smart object and a pixel layer");
 }
 
 /// A call that names a layer is checked on that layer, so one outside the selection counts alone.

@@ -128,8 +128,9 @@ mod quick_drop_transparent_tests {
         let mut s = issue_document();
         marquee(&mut s, [50, 50, 350, 300]);
         let before = s.active().unwrap().history.past_len();
-        // Off the canvas: no region, so the transparent frame stays and no step is added.
-        let out = s.execute("select.quick", json!({"points": [[-500.0, -500.0]], "size": 30, "mode": "add"})).unwrap();
+        // Off the canvas: no region, so the transparent frame stays and no step is added. Subtract, because a New or
+        // Add click on the pasteboard now deselects as one step, as the reference application does (#12931).
+        let out = s.execute("select.quick", json!({"points": [[-500.0, -500.0]], "size": 30, "mode": "subtract"})).unwrap();
         assert_eq!(out["changed"], json!(false));
         assert!(at(&s, 60, 60) >= 0.999);
         assert_eq!(s.active().unwrap().history.past_len(), before);
@@ -409,12 +410,12 @@ mod quick_enhance_edge_tests {
     }
 
     /// Feathering and Shift Edge, the other options that run the same refinement, keep their measured
-    /// soft results. Guard test: passes before and after this change.
+    /// soft results. Feather is re-measured to the widened edge; Shift Edge is unchanged.
     #[test]
     fn select_and_mask_feathering_and_shift_edge_are_unchanged() {
         let cases: [(_, [i32; 4], usize, usize); 3] = [
-            (json!({"radius": 4, "smartRadius": true, "smooth": 15, "contrast": 25, "feather": 2}), [99, 99, 301, 251], 29304, 1396),
-            (json!({"feather": 3, "smooth": 20, "contrast": 40}), [99, 99, 301, 251], 29292, 1408),
+            (json!({"radius": 4, "smartRadius": true, "smooth": 15, "contrast": 25, "feather": 2}), [98, 98, 302, 252], 28612, 2784),
+            (json!({"feather": 3, "smooth": 20, "contrast": 40}), [98, 98, 302, 252], 28568, 2824),
             (json!({"shiftEdge": -30, "smooth": 20}), [99, 99, 301, 251], 29304, 1388),
         ];
         for (params, want_bounds, full, partial) in cases {

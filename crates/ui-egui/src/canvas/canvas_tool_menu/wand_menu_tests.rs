@@ -94,7 +94,7 @@ fn the_mode_rows_set_the_options_bar_mode() {
         open_wand(&mut app);
         assert!(entry_enabled(&app, app.ui.canvas_tool_menu.as_ref().unwrap(), command), "{command} is enabled");
         pick(&mut app, command);
-        assert_eq!(app.ui.selection_mode, mode, "{command}");
+        assert_eq!(app.ui.tool_options.selection_mode(crate::state::Tool::MagicWand), mode, "{command}");
         let st = app.session.active().unwrap();
         assert!(st.doc.selection.is_some(), "{command}: the selection is kept");
     }
@@ -185,7 +185,7 @@ fn the_other_selection_tools_keep_their_menus() {
             app.ui.tool = tool;
             assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
             let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
-            assert_eq!(rows(menu), selection_rows(selected), "{tool:?} (selection: {selected})");
+            assert_eq!(rows(menu), selection_rows(tool, selected), "{tool:?} (selection: {selected})");
         }
     }
 }

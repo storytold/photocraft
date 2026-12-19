@@ -19,6 +19,42 @@ fn layer_count(s: &Session) -> usize {
     s.active().unwrap().doc.layers.len()
 }
 
+#[test]
+fn gradient_set_rejects_the_stop_color_gesture() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let result = s.execute(SET, json!({"to": [40, 4], "gesture": "changeStopColor"}));
+    assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == SET), "{result:?}");
+    assert_eq!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(SET, json!({"to": [40, 4], "gesture": "moveEndpoint"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn gradient_stop_rejects_the_six_set_gestures() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    let original = active_fill(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    for gesture in ["moveEndpoint", "moveGradient", "newColorStop", "moveColorStop", "deleteColorStop", "changeColorSpread"] {
+        let result = s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": gesture}));
+        assert!(matches!(&result, Err(EngineError::BadParams { cmd, .. }) if cmd == STOP), "{gesture}: {result:?}");
+        assert_eq!(active_fill(&s), original, "{gesture} changed the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{gesture} added a History step");
+    }
+
+    s.execute(STOP, json!({"action": "color", "index": 0, "color": "#ff0000", "gesture": "changeStopColor"})).unwrap();
+    assert_ne!(active_fill(&s), original);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
 const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 
 #[test]
@@ -136,6 +172,81 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(active_fill(&s), original, "undo restores the fill after {command}");
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn pixel_locked_gradient_preset_selection_refuses_before_tool_or_history_changes() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        let result = s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]}));
+        assert!(matches!(&result, Err(EngineError::Other(message)) if message.contains("locked")), "depth {depth}: {result:?}");
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: rejected preset changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: rejected preset added history");
+        assert_eq!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: rejected preset changed the tool gradient");
+    }
+}
+
+#[test]
+fn unlocked_gradient_preset_selection_records_one_history_state_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        let before_fill = active_fill(&s);
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_ne!(active_fill(&s), before_fill, "depth {depth}: preset did not change the fill");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history + 1, "depth {depth}: selection must record one state");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: tool gradient did not change");
+    }
+}
+
+#[test]
+fn locked_gradient_preset_tool_only_selection_does_not_edit_the_layer() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"applyToLayer": false, "stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: tool-only pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: tool-only pick added history");
+        assert_ne!(
+            s.execute("gradient.presets.list", json!({})).unwrap()["current"],
+            before_tool,
+            "depth {depth}: tool-only pick did not change the tool gradient"
+        );
+    }
+}
+
+#[test]
+fn lock_all_gradient_preset_selection_is_tool_only_in_both_branches() {
+    for depth in [8, 32] {
+        let mut s = session(depth, "white");
+        s.execute(CREATE, json!({"from": [0, 0], "to": [16, 0]})).unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let before_doc = s.active().unwrap().doc.clone();
+        let before_history = s.active().unwrap().history.past_len();
+        let before_tool = s.execute("gradient.presets.list", json!({})).unwrap()["current"].clone();
+
+        s.execute("gradient.presets.select", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})).unwrap();
+
+        assert_eq!(s.active().unwrap().doc, before_doc, "depth {depth}: Lock All pick changed the document");
+        assert_eq!(s.active().unwrap().history.past_len(), before_history, "depth {depth}: Lock All pick added history");
+        assert_ne!(s.execute("gradient.presets.list", json!({})).unwrap()["current"], before_tool, "depth {depth}: Lock All pick did not stay tool-only");
     }
 }
 
@@ -281,6 +392,9 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            // Where create put the handles: an Angle drag's points snap to their pixel centres (#13061).
+            let made = s.execute(GET, json!({})).unwrap();
+            let (from, to) = (pt(&made, "from"), pt(&made, "to"));
             // End dragged almost onto the start: below 1 % on this larger canvas.
             let g = s.execute(SET, json!({"to": short})).unwrap();
             assert!((g["scale"].as_f64().unwrap() - 1.0).abs() < 1e-3, "{style}: {g}");
@@ -292,6 +406,7 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 480, "height": 320})).unwrap();
             s.execute(CREATE, json!({"from": from, "to": to, "style": style})).unwrap();
+            let to = pt(&s.execute(GET, json!({})).unwrap(), "to");
             let g = s.execute(SET, json!({"from": short_start})).unwrap();
             assert!(close(pt(&g, "to"), to), "{style}: end moved: {g}");
         }
@@ -478,4 +593,62 @@ fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
     let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
     assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
     assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
+}
+
+/// Shape Burst belongs to strokes: a fill that carries it (a PSD can) is reported as Linear, a
+/// style `gradient.fill.set` takes back unchanged.
+#[test]
+fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
+    let mut s = session(8, "white");
+    s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
+    let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
+    let burst = Fill::Gradient {
+        aspect_ratio: 1.0,
+        stops,
+        angle,
+        scale,
+        style: GradientStyle::ShapeBurst,
+        reverse,
+        opacity_stops,
+        midpoints,
+        offset,
+        dither,
+        align,
+        interpolation,
+    };
+    set_active_fill(&mut s, burst);
+    let g = s.execute(GET, json!({})).unwrap();
+    assert_eq!(g["style"], "linear", "{g}");
+    let style = g["style"].clone();
+    s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
+}
+
+#[test]
+fn new_gradient_fill_layer_defaults_to_foreground_to_transparent() {
+    // #8708: Photoshop's Layer > New Fill Layer > Gradient... starts from Foreground to
+    // Transparent: the foreground at both ends, its opacity 100% to 0%. A `to` colour keeps a
+    // two-colour gradient.
+    let mut s = session(8, "transparent");
+    s.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    s.tools.background = [1.0, 1.0, 1.0, 1.0];
+    s.execute("layer.newFillLayer.gradient", json!({})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert_eq!(opacity_stops.first().map(|o| o.1), Some(1.0));
+    assert_eq!(opacity_stops.last().map(|o| o.1), Some(0.0));
+    s.execute("layer.newFillLayer.gradient", json!({"to": "#ff0000"})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_ne!(stops[0].1, stops[1].1);
+    assert!(opacity_stops.is_empty());
+}
+
+#[test]
+fn new_gradient_fill_layer_treats_null_extras_as_absent() {
+    // A recorded or generated call may spell "not set" as null; `stops: null` must not turn the
+    // default Foreground to Transparent into an error.
+    let mut s = session(8, "transparent");
+    s.execute("layer.newFillLayer.gradient", json!({"stops": null, "transparency": null, "midpoints": null})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert!(!opacity_stops.is_empty(), "it still fades out");
 }

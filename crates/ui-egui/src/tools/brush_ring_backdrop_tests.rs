@@ -100,11 +100,76 @@ fn uniform_areas_cut_at_rec601_luma_102() {
     for (new, size, painting) in [(json!({}), 40.0, "normalTip"), (json!({}), 20.0, "fullSizeTip"), (json!({"depth": 16}), 80.0, "normalTip")] {
         let mut h = harness(new.clone(), size);
         h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": painting})).unwrap();
-        for (color, want) in rows {
+        for (i, (color, want)) in rows.into_iter().enumerate() {
             fill(&mut h, None, color);
-            assert_eq!(tone(&mut h, 200.0, 150.0), want, "{color} with {new}, a {size} px tip, {painting}");
+            // Alternate pixels within the uniform color so each case has a fresh backdrop key.
+            let x = if i % 2 == 0 { 207.5 } else { 200.5 };
+            hover(&mut h, x, 150.5, Modifiers::NONE);
+            settle(&mut h);
+            assert_eq!(shown(&h), want, "{color} with {new}, a {size} px tip, {painting}");
         }
     }
+}
+
+#[test]
+fn linear_document_ring_uses_display_encoded_brightness() {
+    let mut h = harness(json!({"depth": 32}), 40.0);
+    fill(&mut h, None, "#333333");
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light);
+    h.state_mut().run("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "linear 0.2 is displayed above the ring threshold");
+}
+
+#[test]
+fn monitor_conversion_updates_the_ring_without_moving_the_pointer() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#606060");
+    h.state_mut().run("edit.assignProfile", json!({"profile": "prophoto-compat"})).unwrap();
+    h.state_mut().run("edit.colorSettings", json!({"monitorProfile": "prophoto-compat"})).unwrap();
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "matching profiles leave the low stored luma");
+    let revision = h.state().session.active().unwrap().revision;
+
+    h.state_mut().run("edit.colorSettings", json!({"monitorProfile": "srgb"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(h.state().session.active().unwrap().revision, revision);
+    assert_eq!(shown(&h), RingTone::Dark, "the same pixel is brighter after the monitor conversion");
+}
+
+#[test]
+fn solo_channel_and_layer_mask_change_the_stationary_ring() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#ff0000");
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Light, "the red composite is dark");
+
+    h.state_mut().run("channel.target", json!({"channel": "red"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Dark, "solo red is white in the grayscale channel view");
+
+    h.state_mut().run("channel.target", json!({"channel": "composite"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Light, "the ring returns to the red composite at the same pixel");
+
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+    h.state_mut().run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    h.run_steps(2);
+    settle(&mut h);
+    assert_eq!(shown(&h), RingTone::Dark, "the reveal-all mask is white over the red composite");
+}
+
+#[test]
+fn quick_mask_ring_counts_the_translucent_tint_once() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#000000");
+    h.state_mut().run("channel.options", json!({"channel": "quickMask", "color": "#ffffff", "opacity": 50, "indicates": "masked"})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 150, "height": 300})).unwrap();
+    h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+
+    assert_eq!(tone(&mut h, 75.0, 150.0), RingTone::Light, "the selected area still shows black");
+    assert_eq!(tone(&mut h, 300.0, 150.0), RingTone::Dark, "the unselected area shows white tint at half opacity");
 }
 
 /// An area is read, not the hotspot pixel: a 10 px light square under a 40 px ring on black keeps it white, a 60 px one

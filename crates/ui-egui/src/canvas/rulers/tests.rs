@@ -121,6 +121,69 @@ fn info_panel_shows_guide_drag_position_outside_canvas() {
     }
 }
 
+/// #22443: the preview must be visible across the artwork and dark pasteboard while the button is held.
+#[test]
+fn a_guide_drag_preview_is_visible_on_the_artwork_and_pasteboard() {
+    use craft::theme::{Rgba, contrast_ratio};
+
+    for (vertical, from_ruler) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut h = canvas_harness([200, 150], Tool::Move);
+        let orientation = if vertical { "vertical" } else { "horizontal" };
+        if !from_ruler {
+            h.state_mut().run("view.newGuide", json!({"orientation": orientation, "position": 40})).unwrap();
+        }
+        h.run_steps(3);
+
+        let point = |h: &AppHarness, coordinate| {
+            if vertical { canvas_at(h, coordinate, 100.0) } else { canvas_at(h, 100.0, coordinate) }
+        };
+        let from = if from_ruler { ruler_at(&h, !vertical, 100.0, 100.0) } else { point(&h, 40.0) };
+        let first = point(&h, 60.0);
+        let last = point(&h, 90.0);
+        let before = guides(h.state());
+        let area = testing::view(h.state()).unwrap().rect;
+        let (across, along) = if vertical { (0, 1) } else { (1, 0) };
+
+        let toward = steps(from, first);
+        drag(&mut h, from, &toward[..3], Modifiers::NONE, false);
+        let mut painted = Vec::new();
+        for at in [first, last] {
+            h.event_modifiers(egui::Event::PointerMoved(at), Modifiers::NONE);
+            h.run_steps(1);
+            let lines: Vec<_> = super::super::tests::flattened_paint_shapes(h.output())
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::LineSegment { points: [a, b], stroke } if (a[across] - b[across]).abs() <= 1.0 && (b[along] - a[along]).abs() > 100.0 => {
+                        Some((a[across], (b[along] - a[along]).abs(), Rgba::from(stroke.color)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let colors: Vec<_> = lines
+                .iter()
+                .filter_map(|&(axis, span, color)| ((axis - at[across]).abs() <= 1.0 && span > area.size()[along] * 0.8).then_some(color))
+                .collect();
+            painted.push((at, colors, lines));
+            assert_eq!(guides(h.state()), before, "dragging leaves the document guide positions alone");
+        }
+
+        h.event(egui::Event::PointerButton { pos: last, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        let after = guides(h.state());
+        assert_eq!(if vertical { after.0 } else { after.1 }, vec![90.0], "release commits the shown position");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(guides(h.state()), before, "one undo reverses the drag");
+        for (at, colors, lines) in painted {
+            for background in [Rgba::rgb(40, 40, 40), Rgba::WHITE] {
+                assert!(
+                    colors.iter().any(|&color| contrast_ratio(color, background) >= 3.0),
+                    "{orientation}, from ruler {from_ruler}, at {at:?}: preview {colors:?} must contrast with {background:?}; parallel lines: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
 /// View › Rulers is remembered: the next launch, and every document created or opened in it,
 /// shows the rulers as last set, on or off (#2918).
 #[test]
@@ -137,6 +200,8 @@ fn rulers_open_as_last_set_after_a_restart() {
     };
     for on in [true, false] {
         let mut app = launch(&files);
+        app.session.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
+        app.sync_views();
         let app_ctx = app.ctx().clone();
         assert_eq!(crate::menus::invoke(&mut app, &app_ctx, "view.rulers", json!({})).unwrap(), json!(on));
         crate::prefs_ui::save_preferences(&mut app).unwrap();
@@ -221,6 +286,8 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
         let mut h = canvas_harness([80, 60], tool);
         let app = h.state_mut();
         app.ui.extras.lock_guides = locked;
+        // ⌘ over another tool takes Auto-Select as set (#9619): off, the ⌘-drag moves the selected layer.
+        app.ui.tool_options.move_auto_select = false;
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint", |doc, _| {
@@ -256,4 +323,35 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
             assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Drag Guide"), "{tool:?}");
         }
     }
+}
+
+/// A unit picked in the rulers' menu is the one they measure in: the menu opened again has it checked, since it checks
+/// the unit the top ruler counts in (#22160). The canvas was never given the Units & Rulers unit, so the rulers kept
+/// counting pixels whatever was picked; only the preference changed.
+#[test]
+fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = canvas_harness([300, 200], Tool::Move);
+    let at = ruler_at(&h, true, 150.0, 20.0);
+    let open_menu = |h: &mut AppHarness| {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    };
+    let checked = |h: &AppHarness| -> Vec<String> {
+        h.query_all_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| ["Pixels", "Inches", "Centimeters", "Millimeters", "Points", "Picas", "Percent"].contains(&l.as_str()))
+            .collect()
+    };
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Pixels"], "a new document's rulers count pixels");
+    h.get_by_label("Inches").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().units_and_rulers.rulers, photocraft_engine::prefs::Unit::Inches, "the pick is the preference");
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Inches"], "the rulers count inches");
 }
