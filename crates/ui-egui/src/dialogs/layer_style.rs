@@ -76,9 +76,9 @@ mod outer_glow_last_values_tests;
 mod panel_live_tests;
 mod pattern_field;
 #[cfg(test)]
-mod pattern_overlay_gear_tests;
-#[cfg(test)]
 mod pattern_overlay_drag_tests;
+#[cfg(test)]
+mod pattern_overlay_gear_tests;
 #[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
