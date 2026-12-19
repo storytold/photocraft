@@ -1684,7 +1684,7 @@ mod tests {
     async fn a_wait_dropped_before_its_job_starts_cancels_the_job() {
         let mcp = PhotocraftMcp::headless();
         mcp.headless_op(|h| {
-            h.command_run("file.new", json!({"width": 6000, "height": 6000}))?;
+            h.command_run("file.new", json!({"width": 4096, "height": 4096}))?;
             h.command_run("filter.noise.addNoise", json!({"amount": 50}))
         })
         .await
@@ -1693,15 +1693,22 @@ mod tests {
         let before = mcp.headless_op(|h| h.inspect(None)).await.unwrap().unwrap();
         let Backend::Headless(session) = &*mcp.backend else { panic!("headless") };
         let (session, (locked, is_locked)) = (session.clone(), std::sync::mpsc::channel());
+        let (release, released) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _held = session.lock().unwrap();
             locked.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            released.recv().unwrap();
         });
         is_locked.recv().unwrap();
         let mut waiter = Waiter::new(None);
-        let waited = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 1000}), &mut waiter, (0, 1));
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), waited).await.is_err(), "the start waits for the lock");
+        // Poll the start once to queue its blocking task, then drop the future while the lock
+        // is still held. The blur uses an admissible radius, as in the wire tests (#14716).
+        tokio::select! {
+            biased;
+            _ = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 4}), &mut waiter, (0, 1)) => panic!("the start waits for the lock"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
         holder.join().unwrap();
         let t = std::time::Instant::now();
         loop {
