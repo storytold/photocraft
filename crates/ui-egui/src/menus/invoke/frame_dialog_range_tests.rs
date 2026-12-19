@@ -17,6 +17,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// A 600 x 400 px, 72 ppi document with an 80 x 60 shape layer at (200, 60), and the dialog open.
 fn dialog() -> (H, craft::ui::dialog::DialogId, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
     let layer = app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap()["layer"].as_u64().unwrap();
     let reply = super::frame_convert_dialog(&mut app, CMD).unwrap();
