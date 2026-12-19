@@ -303,6 +303,9 @@ impl Default for NotificationsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
+/// nothing is saved for it.
+pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 /// The one Tooltips switch, on the Notifications page (#17388).
@@ -656,6 +659,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     general_page(&mut rules);
+    tweak(&mut rules, OPTIMIZE_CACHE, |r| r.label("Optimize Cache Levels and Tile Size for:").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control.
@@ -1005,6 +1009,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "srgb" => "sRGB IEC61966-2.1".into(),
         "glossy" => "Glossy Paper".into(),
         "matte" => "Matte Paper".into(),
+        // Performance › Cache Tile Size, as the reference application lists it (#25958).
+        "128K" | "132K" | "1024K" | "1028K" => v.into(),
         v => spelled(v),
     }
 }
@@ -1038,6 +1044,8 @@ pub(super) fn read_at_launch(path: &str) -> bool {
         "interface.systemTitleBar" => cfg!(all(not(target_arch = "wasm32"), not(target_os = "macos"))),
         // The WinTab context is opened once, when the window starts.
         "tools.tabletInput" => cfg!(target_os = "windows"),
+        // The GPU canvas sizes its tiles once, when it starts.
+        "performance.cacheTileSize" => true,
         _ => false,
     }
 }
@@ -1081,3 +1089,7 @@ mod raw_workflow_presets_tests;
 #[cfg(test)]
 #[path = "transparency_grid_colors_menu_tests.rs"]
 mod transparency_grid_colors_menu_tests;
+
+#[cfg(test)]
+#[path = "performance_cache_presets_tests.rs"]
+mod performance_cache_presets_tests;
