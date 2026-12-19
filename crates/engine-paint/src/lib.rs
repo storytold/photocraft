@@ -49,6 +49,8 @@ mod clear_soft_selection_tests;
 #[cfg(test)]
 mod eraser_gray_background_tests;
 #[cfg(test)]
+mod eraser_selected_areas_channel_tests;
+#[cfg(test)]
 mod fill_quick_mask_refusals_tests;
 #[cfg(test)]
 mod fill_script_brick_tests;
