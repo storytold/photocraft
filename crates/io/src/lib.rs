@@ -962,7 +962,24 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_file_for_open_verified_with(name, path, expected, opts, ctl, identity_out, &mut |_| Ok(()))
+}
+
+/// [`import_file_for_open_verified`] that hands `on_bytes` the file's bytes, read from the
+/// verified handle, just before they are decoded (not for a PSD/PSB or a streamed EXR, which are
+/// never read whole). An `Err` from it stops the import with that error. The interactive open
+/// uses it to show a raw's first-paint stages while the full develop runs.
+#[cfg(any(unix, windows))]
+pub fn import_file_for_open_verified_with(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+    on_bytes: &mut dyn FnMut(&[u8]) -> Result<(), IoError>,
+) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, None, opts, ctl, (identity_out, on_bytes))
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -979,8 +996,11 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, (&mut None, &mut |_| Ok(())))
 }
+
+#[cfg(any(unix, windows))]
+type OpenCallbacks<'a> = (&'a mut Option<FileIdentity>, &'a mut dyn FnMut(&[u8]) -> Result<(), IoError>);
 
 #[cfg(any(unix, windows))]
 fn import_verified_file(
@@ -990,7 +1010,7 @@ fn import_verified_file(
     content_digest: Option<&mut Option<String>>,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
-    identity_out: &mut Option<FileIdentity>,
+    (identity_out, on_bytes): OpenCallbacks<'_>,
 ) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -1043,6 +1063,7 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+                on_bytes(&bytes)?;
                 import_for_open_with(name, &bytes, opts, ctl)
             }
         }

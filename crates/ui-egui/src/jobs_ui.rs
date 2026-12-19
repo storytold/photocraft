@@ -32,6 +32,7 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::shell::OpeningCard;
 use craft::ui::style::TypeRole;
 use photocraft_doc::DocId;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::jobs::{BatchQuestion, CancelRefused, JobCtx, JobEvent, JobId, JobInfo, JobOutcome, OPEN_JOB, OpenSource, Started};
 use serde_json::{Value, json};
 
@@ -193,6 +194,8 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
+    /// The preview document each opening raw shows meanwhile (see [`show_previews`]).
+    pub(crate) previews: Vec<(JobId, DocId)>,
     /// Source bytes of a pathless raw background open, kept until its job ends (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
@@ -660,6 +663,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
+    show_previews(app);
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
@@ -844,24 +848,31 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         // Every end of the job frees its kept bytes, even when the tab is already gone (a cancelled
         // open prompt clears the tabs).
         let kept = app.jobs.open_bytes.remove(&e.id);
+        let preview = app.jobs.previews.iter().position(|(j, _)| *j == e.id).map(|p| app.jobs.previews.remove(p).1);
         let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else {
+            close_preview(app, preview);
             return;
         };
         let tab = app.jobs.opens.remove(i);
         let source = tab.path.as_deref().or(tab.error_source.as_deref()).unwrap_or(&tab.name);
         match e.outcome {
             JobOutcome::Done(v) => {
+                if let Some(old) = preview {
+                    replace_preview(app, old, &v);
+                }
                 if let Err(err) = finish_open_tab_with(app, &tab, &v, kept) {
                     app.open_failed_in_batch(source, &err, tab.order);
                 }
             }
             JobOutcome::Failed(err) => {
+                close_preview(app, preview);
                 // A template's worker name is Untitled-N, while its alert names the read source.
                 let reason =
                     if tab.name != crate::file_open::display_name(source) { err.strip_prefix(&format!("{}: ", tab.name)).unwrap_or(&err) } else { &err };
                 app.open_failed_in_batch(source, reason, tab.order);
             }
             JobOutcome::Cancelled => {
+                close_preview(app, preview);
                 app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &tab.name)]);
                 app.ui.status_error = false;
             }
@@ -950,6 +961,89 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // (#12555). A cancelled or failed removal carries no such result and stays quiet.
     if smart_object_edits {
         crate::retouch_ui::notice_edits_layer(app);
+    }
+}
+
+/// The previews (the camera's JPEG, the half-size develop) the raw opens in the background have
+/// made so far, as documents in the opening tab's place: the first becomes a tab that the open job
+/// locks (no edits; closing it cancels the open), later ones take its place. The full document
+/// replaces the last when the job lands ([`replace_preview`]).
+fn show_previews(app: &mut PhotocraftApp) {
+    for job in app.jobs.opens.iter().map(|o| o.job).collect::<Vec<_>>() {
+        // Only the newest: an older one that was not drawn yet is stale.
+        let Some(r) = app.session.take_published::<photocraft_io::ImportResult>(job).pop() else { continue };
+        let before = app.session.active_index();
+        let watching = app.jobs.focus == Some(job);
+        let (index, _) = app.session.open_document(r.document, None);
+        let Some(new) = app.session.documents().get(index).map(|st| st.doc.id) else { continue };
+        match app.jobs.previews.iter().position(|(j, _)| *j == job) {
+            Some(p) => {
+                let old = app.jobs.previews[p].1;
+                app.jobs.previews[p].1 = new;
+                // Opening the new preview made it active: give the focus back first, so the swap
+                // moves it only if the old preview had it.
+                if let Some(b) = before {
+                    app.session.set_active(b);
+                }
+                swap_in_place(app, Some(job), old, new);
+            }
+            None => {
+                app.jobs.previews.push((job, new));
+                app.session.set_job_lock(job, Some(new));
+                if watching {
+                    app.jobs.focus = None;
+                } else if let Some(b) = before {
+                    app.session.set_active(b);
+                }
+            }
+        }
+        app.sync_views();
+    }
+}
+
+/// Puts document `new` (already open) at the tab position of `old`, keeps `old`'s view (zoom,
+/// scroll) and closes `old`. The opening `job`, if any, locks `new` afterwards.
+fn swap_in_place(app: &mut PhotocraftApp, job: Option<JobId>, old: DocId, new: DocId) {
+    let pos = |app: &PhotocraftApp, id: DocId| app.session.documents().iter().position(|st| st.doc.id == id);
+    // The lock must not follow `old` into its close (that would cancel the open) nor refuse the move.
+    if let Some(j) = job {
+        app.session.set_job_lock(j, None);
+    }
+    if let (Some(o), Some(n)) = (pos(app, old), pos(app, new)) {
+        let was_active = app.session.active_index() == Some(o);
+        let _ = app.session.execute("document.move", json!({"document": n, "to": o}));
+        for id in app.view_docs.iter_mut().filter(|id| **id == old) {
+            *id = new;
+        }
+        if let Some(i) = pos(app, old) {
+            app.session.close(i);
+        }
+        if let (true, Some(i)) = (was_active, pos(app, new)) {
+            app.session.set_active(i);
+        }
+    }
+    if let Some(j) = job {
+        app.session.set_job_lock(j, Some(new));
+    }
+}
+
+/// The open job landed with `v`: the full document takes the preview's tab.
+fn replace_preview(app: &mut PhotocraftApp, old: DocId, v: &Value) {
+    let full = v.get("docId").and_then(Value::as_u64).map(DocId);
+    match full.filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id)) {
+        Some(full) if !crate::open_prompt::waiting(app) => {
+            swap_in_place(app, None, old, full);
+            app.sync_views();
+        }
+        _ => close_preview(app, Some(old)),
+    }
+}
+
+/// Closes an opening raw's preview document, if it has one and it is still open.
+fn close_preview(app: &mut PhotocraftApp, preview: Option<DocId>) {
+    if let Some(i) = preview.and_then(|id| app.session.documents().iter().position(|st| st.doc.id == id)) {
+        app.session.close(i);
+        app.sync_views();
     }
 }
 
@@ -1417,7 +1511,12 @@ pub fn open_card(app: &mut PhotocraftApp, ui: &mut egui::Ui, job: JobId) {
 
 /// Open tabs for the tab strips: (job, title, progress); `None` shows an indeterminate tab until the job reports.
 pub fn open_tabs(app: &PhotocraftApp) -> Vec<(JobId, String, Option<f32>)> {
-    app.jobs.opens.iter().map(|o| (o.job, o.name.clone(), app.session.job(o.job).and_then(|j| shown_fraction(&j)))).collect()
+    app.jobs
+        .opens
+        .iter()
+        .filter(|o| !app.jobs.previews.iter().any(|(j, _)| *j == o.job))
+        .map(|o| (o.job, o.name.clone(), app.session.job(o.job).and_then(|j| shown_fraction(&j))))
+        .collect()
 }
 
 /// Jobs for `ui.inspect`.
@@ -1439,6 +1538,10 @@ pub fn bytes(b: &[u8]) -> OpenSource {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "progressive_open_tests.rs"]
+mod progressive_open_tests;
 
 /// Placements keep the canvas accessible when progress and Cancel are visible in the status bar.
 /// So does a copy of layers into another document: the reference application copies them at once
