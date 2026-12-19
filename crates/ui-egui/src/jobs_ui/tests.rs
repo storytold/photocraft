@@ -1361,7 +1361,7 @@ fn background_open_warns_about_missing_fonts() {
     assert!(app.ui.notices.last().is_some_and(|n| n.title.contains("poster.psd") && n.lines == want), "{:?}", app.ui.notices);
 }
 
-/// Verifies that jobs UI does not cancel active background jobs upon Escape keypress while splash is active.
+/// Verifies that jobs UI does not cancel active background jobs upon Escape keypress while splash is rendered.
 #[test]
 fn splash_active_blocks_escape_job_cancellation() {
     let mut h = app_harness();
@@ -1371,7 +1371,7 @@ fn splash_active_blocks_escape_job_cancellation() {
 
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = Some(now);
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1381,16 +1381,42 @@ fn splash_active_blocks_escape_job_cancellation() {
         i.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
     });
 
-    // Run tick; jobs_ui should NOT cancel the job while splash is active
+    // Run tick; jobs_ui should NOT cancel the job while splash is rendered
     super::tick(h.state_mut(), &ctx);
-    assert!(h.state().session.job(job).is_some(), "job must not be cancelled while splash is active");
+    assert!(h.state().session.job(job).is_some(), "job must not be cancelled while splash is rendered");
 
     // Clean up
     gate.store(true, Ordering::Relaxed);
     let _ = h.state_mut().session.cancel_job(job);
 }
 
-/// Verifies that jobs UI allows cancelling active jobs via Escape when injected input is pending even if splash exists.
+/// Verifies that Escape still cancels an eligible background job during the splash appear delay before any overlay is shown.
+#[test]
+fn splash_appear_delay_allows_escape_job_cancellation() {
+    let mut h = app_harness();
+    let gate = Arc::new(AtomicBool::new(false));
+    let job = slow_job(h.state_mut(), &gate);
+    assert!(h.state().session.job(job).is_some());
+
+    let ctx = h.ctx.clone();
+    let now = ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now);
+    assert!(!splash.should_render(now));
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+
+    ctx.input_mut(|i| {
+        i.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
+    });
+
+    super::tick(h.state_mut(), &ctx);
+    assert!(h.state().session.job(job).is_none(), "job must be cancelled by Escape during splash appear delay");
+
+    gate.store(true, Ordering::Relaxed);
+}
+
+/// Verifies that jobs UI allows cancelling active jobs via Escape when injected input is pending even if splash is rendered.
 #[test]
 fn splash_injected_input_allows_escape_job_cancellation() {
     let mut h = app_harness();
@@ -1401,7 +1427,7 @@ fn splash_injected_input_allows_escape_job_cancellation() {
     let ctx = h.ctx.clone();
     let now = ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = Some(now);
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1415,7 +1441,7 @@ fn splash_injected_input_allows_escape_job_cancellation() {
         i.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
     });
 
-    // Run tick; jobs_ui SHOULD cancel the job because injected input is pending (splash_active is false)
+    // Run tick; jobs_ui SHOULD cancel the job because injected input is pending (splash_shortcuts_blocked is false)
     super::tick(h.state_mut(), &ctx);
     assert!(h.state().session.job(job).is_none(), "job must be cancelled when injected input is pending");
 

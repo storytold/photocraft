@@ -58,14 +58,6 @@ impl PhotocraftApp {
         !host.injected_idle() || host.injected_pass() || captures_pending
     }
 
-    /// Returns whether the startup splash is still active (including during its initial appearance delay).
-    pub(crate) fn splash_active(&self, ctx: &egui::Context, now: f64) -> bool {
-        let Some(splash) = self.splash.as_ref() else {
-            return false;
-        };
-        splash.is_active(now) && self.ui.notices.is_empty() && !self.system_ready() && !self.splash_automation_active(ctx)
-    }
-
     /// Returns whether application shortcuts are suppressed by an actively rendered splash screen.
     ///
     /// Shortcuts remain available during the initial appearance delay (when [`crate::splash::SplashState::time_until_appearance`]
