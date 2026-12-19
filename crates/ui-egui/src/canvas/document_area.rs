@@ -163,7 +163,7 @@ pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec
 fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
-        let tabs = if app.session.prefs().workspace.large_tabs { size.title } else { size.tab };
+        let tabs = if crate::prefs_ui::large_tabs(app) { size.title } else { size.tab };
         (tabs, size.status)
     })
 }
@@ -248,8 +248,9 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let has_tabs = !panes_show && (opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()));
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
+        let large_tabs = crate::prefs_ui::large_tabs(app);
         let shared = RefCell::new(&mut *app);
-        let mut panel = CanvasPanel::new().opening(opening);
+        let mut panel = CanvasPanel::new().opening(opening).large_tabs(large_tabs);
         if has_tabs {
             panel = panel.tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx));
         }

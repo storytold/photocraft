@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -264,13 +264,15 @@ impl StackDialog for PrefsDialog {
         Some(json!({"values": values, "page": self.state.selected, "search": self.state.search}))
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, mut value: Value) -> Result<(), String> {
         match field {
             "values" => {
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
                 }
-                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))
+                self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
+                ctx.request_repaint();
+                Ok(())
             }
             // A page picked over automation shows as a pick from the search suggestions does: the typed search
             // stays and the list closes (#18242).
@@ -297,7 +299,22 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
-/// The grid and slice values a memoized canvas shows while Preferences is open.
+/// Whether document tabs are drawn large: the open Preferences draft while the window is open,
+/// else the saved setting (#26017).
+pub(crate) fn large_tabs(app: &PhotocraftApp) -> bool {
+    app.framework
+        .dialogs
+        .get::<PrefsDialog>()
+        .and_then(|dialog| draft_large_tabs(dialog.doc.as_ref()?.draft()))
+        .unwrap_or(app.session.prefs().workspace.large_tabs)
+}
+
+fn draft_large_tabs(draft: &SettingsDraft) -> Option<bool> {
+    draft.get::<Workspace>("workspace").map(|workspace| workspace.large_tabs)
+}
+
+/// The live-previewed Preferences values (grid, slices and Large Tabs) a memoized document area shows while
+/// Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
@@ -312,6 +329,7 @@ fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
         g.subdivisions,
         g.slice_color,
         g.show_slice_numbers,
+        draft_large_tabs(draft),
     )))
 }
 
