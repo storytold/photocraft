@@ -154,7 +154,7 @@ pub struct Framework {
     catalog_rows: Vec<craft::keymap::CommandDef>,
     catalog_actions: Vec<String>,
     catalog_layout: Option<CatalogLayout>,
-    catalog_rows_rev: Option<(u64, u64)>,
+    catalog_rows_rev: Option<(u64, u64, crate::i18n::Lang)>,
     catalog_generation: u64,
     /// How many times the rows and the overrides were built, for the count trials.
     #[cfg(test)]
@@ -696,15 +696,13 @@ impl Framework {
         (self.overrides_generation, self.catalog_generation)
     }
 
-    /// The catalog's rows when they were built at actions list revision `actions_rev` and the preferences' catalog
-    /// revision `prefs_rev`, else `None`.
-    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64) -> Option<&[craft::keymap::CommandDef]> {
-        (self.catalog_rows_rev == Some((actions_rev, prefs_rev))).then_some(self.catalog_rows.as_slice())
+    /// The catalog's rows at the given actions list revision, catalog preference revision and panel label language.
+    pub(crate) fn catalog_rows_at(&self, actions_rev: u64, prefs_rev: u64, lang: crate::i18n::Lang) -> Option<&[craft::keymap::CommandDef]> {
+        (self.catalog_rows_rev == Some((actions_rev, prefs_rev, lang))).then_some(self.catalog_rows.as_slice())
     }
 
-    /// Takes `rows`, built from the action names `actions` at the revisions `rows_key` (the actions list's and the
-    /// preferences' catalog revision), as the catalog's rows: a new catalog generation.
-    fn set_catalog(&mut self, rows_key: (u64, u64), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
+    /// Installs the rows built from the action names, catalog preferences and panel label language.
+    fn set_catalog(&mut self, rows_key: (u64, u64, crate::i18n::Lang), actions: Vec<String>, rows: Vec<craft::keymap::CommandDef>) {
         self.catalog_generation += 1;
         self.catalog = crate::shortcut_dispatch::catalog(rows.clone(), self.catalog_generation);
         self.catalog_rows = rows;
@@ -880,7 +878,8 @@ impl PhotocraftApp {
         // The catalog's rows change with the action names and the shortcut preferences (the letters users share
         // between tools give rows of their own, #14208); the bindings with the rows and the shortcut preferences.
         let list = &self.session.actions().list;
-        let rows_key = (list.revision(), self.session.prefs.catalog_rev());
+        let language = crate::i18n::Lang::from_pref(&self.session.prefs().interface.language);
+        let rows_key = (list.revision(), self.session.prefs.catalog_rev(), language);
         if self.framework.catalog_rows_rev != Some(rows_key) {
             let seen = self.framework.catalog_rows_rev;
             let same_names =
@@ -888,7 +887,7 @@ impl PhotocraftApp {
             let layout = CatalogLayout::of(self);
             let same_layout = self.framework.catalog_layout.as_ref() == Some(&layout);
             self.framework.catalog_layout = Some(layout);
-            if same_names && same_layout {
+            if same_names && same_layout && seen.is_some_and(|(_, _, previous)| previous == language) {
                 self.framework.catalog_rows_rev = Some(rows_key);
             } else {
                 let actions: Vec<String> = list.actions().iter().map(|action| action.name.clone()).collect();

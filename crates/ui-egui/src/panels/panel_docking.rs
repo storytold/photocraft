@@ -694,6 +694,29 @@ fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
     CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
 }
 
+/// The label of a shortcut is the command's definition, independent of its current selection or state.
+fn shortcut_command_label(app: &PhotocraftApp, command: &CommandRef) -> String {
+    static APP_LABELS: std::sync::LazyLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::LazyLock::new(|| {
+        let mut labels = std::collections::HashMap::new();
+        for (id, label, ..) in photocraft_engine::prefs::bindable_items() {
+            labels.entry(id).or_insert(label);
+        }
+        for &(_, label, _, id) in crate::menu_catalog::CATALOG {
+            if label != "---" {
+                labels.entry(id).or_insert(label.trim_end_matches('…'));
+            }
+        }
+        labels
+    });
+    let language = crate::i18n::current();
+    if let Some(&label) = APP_LABELS.get(command.id.as_str()) {
+        return crate::i18n::tr_id(language, &command.id, label).to_owned();
+    }
+    let resolved = craft::ui::runtime::commands::resolve(app.ctx(), command.clone());
+    let label = resolved.catalog_label.as_deref().unwrap_or(&command.id);
+    crate::i18n::tr_id(language, &command.id, label).to_owned()
+}
+
 /// The shortcut catalog includes commands from every selection state.
 fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String, CommandRef)> {
     fn walk(rows: &[PanelRow], panel: &str, title: &str, prefix: &str, app: &PhotocraftApp, out: &mut Vec<(String, String, String, CommandRef)>) {
@@ -707,7 +730,7 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
                     let Some(command) = panel_row_command(row) else { continue };
                     let label = match row {
                         PanelRow::Labelled(label, _) => label.as_str().to_owned(),
-                        _ => craft::ui::runtime::commands::resolve(app.ctx(), command.clone()).label.to_string(),
+                        _ => shortcut_command_label(app, command),
                     };
                     out.push((panel.to_owned(), title.to_owned(), format!("{prefix}{label}"), command.clone()));
                 }
@@ -719,6 +742,7 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
         let items = match entry.id {
             "properties" => super::properties::masks_flyout::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
+            "actions" => super::actions::menu::shortcut_rows(),
             _ => (entry.rows)(app),
         };
         let first = rows.len();
@@ -740,7 +764,9 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
 
 /// Shortcut rows ordered by panel name and command label.
 pub(crate) fn shortcut_panel_rows(app: &PhotocraftApp) -> Vec<(String, String, CommandRef)> {
-    let mut rows: Vec<_> = shortcut_flyout_commands(app).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
+    let lang = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let mut rows: Vec<_> =
+        crate::i18n::with_language(lang, || shortcut_flyout_commands(app)).into_iter().map(|(_, title, label, command)| (title, label, command)).collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     rows
 }

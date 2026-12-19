@@ -61,9 +61,12 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// Whether the catalog placed this command in a panel flyout.
-fn is_panel(b: &craft::keymap::CommandDef) -> bool {
-    b.paths.iter().any(|path| path.get(1).is_some_and(|part| part == "Panel Menus"))
+/// The panel title and command label from a catalog-authored flyout path.
+fn panel_path(row: &CommandDef) -> Option<(&str, &str)> {
+    row.paths.iter().find_map(|path| match path.as_slice() {
+        [title, category, label] if category == "Panel Menus" => Some((title.as_str(), label.as_str())),
+        _ => None,
+    })
 }
 
 /// Whether the command is a key used inside one of the workspaces (Select and Mask, Content-Aware Fill, #25170).
@@ -94,7 +97,7 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
         TASKSPACES_AREA
     } else if on_the_tool_rail(b) {
         TOOL_AREA
-    } else if is_panel(b) {
+    } else if panel_path(b).is_some() {
         PANEL_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
@@ -479,7 +482,8 @@ pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
-    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev()) {
+    let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev(), language) {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
@@ -507,8 +511,13 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
     // Panel rows come from several catalogs. Group them by panel title while retaining the order within
     // each panel and the original order of all other commands.
     if hide_unsaved_converts {
+        for row in rows.iter_mut().filter(|row| category_of(row) == PANEL_AREA) {
+            if let Some((_, label)) = panel_path(row) {
+                row.label = label.to_owned();
+            }
+        }
         rows.sort_by_cached_key(|row| {
-            let panel = (category_of(row) == PANEL_AREA).then(|| row.paths.first().and_then(|path| path.first()).cloned()).flatten();
+            let panel = (category_of(row) == PANEL_AREA).then(|| panel_path(row).map(|(title, _)| title.to_owned())).flatten();
             (panel.is_some(), panel)
         });
     }

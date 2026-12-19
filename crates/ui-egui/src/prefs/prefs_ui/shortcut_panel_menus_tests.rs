@@ -102,6 +102,76 @@ fn assigned_layers_command_runs_from_the_keyboard() {
 }
 
 #[test]
+fn both_recording_commands_are_listed_when_idle_and_recording() {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandState};
+
+    let mut h = harness();
+    h.state_mut().run("file.new", serde_json::json!({"width": 8, "height": 8})).expect("new document");
+    let start = CommandRef::from(ActionsPanelCommands::StartRecording);
+    let stop = CommandRef::from(ActionsPanelCommands::StopRecording);
+    let check = |app: &crate::PhotocraftApp, recording: bool| {
+        let keymap = super::shortcuts::dialog_keymap(app);
+        let states = crate::actions::menu::states(app);
+        let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+        for (command, enabled, label) in [(&start, !recording, "Start Recording"), (&stop, recording, "Stop Recording")] {
+            let row = keymap.catalog().iter().find(|row| &row.command == command).expect("recording command");
+            assert_eq!(category_of(row), PANEL_AREA);
+            assert_eq!(row.label, crate::i18n::tr(language, label));
+            let state = states.iter().find(|(id, _)| id == command).expect("recording command state");
+            assert_eq!(state.1, CommandState::new().enabled(enabled));
+        }
+    };
+    check(h.state(), false);
+    h.state_mut().run("actions.record", serde_json::json!({"name": "Recording trial"})).expect("start recording");
+    h.run_steps(2);
+    assert!(h.state().session.recording.target.is_some());
+    check(h.state(), true);
+}
+
+#[test]
+fn panel_shortcuts_follow_the_language_change_with_a_warm_catalog() {
+    use crate::i18n::{Lang, with_language};
+    use crate::panels::{layers_tree::MASK_OPTIONS, registry};
+
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|prefs| prefs.interface.language = "en".into());
+    let mut h = super::shortcut_capture_tests::harness_with(session);
+    h.run_steps(2);
+    let english = super::shortcuts::dialog_keymap(h.state());
+    let english_mask = english.catalog().iter().find(|row| row.command.id == MASK_OPTIONS).expect("Mask Options command");
+    assert_eq!(english_mask.label, "Mask Options…");
+    if !crate::i18n::needs_catalogs() {
+        return;
+    }
+
+    let lang = Lang::from_code("de").expect("German");
+    let properties = registry::entry("properties").expect("Properties panel");
+    let translated_title = with_language(lang, properties.label);
+    assert_ne!(translated_title, "Properties", "the fixture must change the panel heading");
+    h.state_mut().session.prefs.edit(|prefs| prefs.interface.language = lang.code().into());
+    h.run_steps(2);
+    let german = super::shortcuts::dialog_keymap(h.state());
+    let mask = german.catalog().iter().find(|row| row.command.id == MASK_OPTIONS).expect("Mask Options command");
+    assert_eq!(category_of(mask), PANEL_AREA);
+    assert_eq!(mask.paths[0][0], translated_title);
+    assert_eq!(mask.label, with_language(lang, || tl!("Mask Options…")));
+}
+
+#[test]
+fn a_recorded_action_named_panel_menus_stays_in_application_menus() {
+    use photocraft_engine::actions_cmds::ActionsExt as _;
+
+    let mut h = harness();
+    h.state_mut().session.actions_mut().list.new_action("Panel Menus", None).expect("named action");
+    h.run_steps(2);
+    let keymap = super::shortcuts::dialog_keymap(h.state());
+    let id = crate::actions::shortcut_id("Panel Menus");
+    let action = keymap.catalog().iter().find(|row| row.command.id == id).expect("named action row");
+    assert_eq!(category_of(action), MENU_AREA);
+}
+
+#[test]
 fn rendered_panel_headings_are_alphabetical() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
