@@ -506,6 +506,12 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
     retype(params, "color", |_| ParamKind::color(Some([fg[0], fg[1], fg[2]])));
+    // Each run starts from the current foreground with no replacement applied.
+    for key in ["color", "hue", "saturation", "lightness"] {
+        if let Some(p) = row(params, key) {
+            *p = p.clone().not_remembered();
+        }
+    }
     // Range only applies with Localized Color Clusters on, as in Photoshop.
     if let Some(range) = row(params, "range") {
         *range = range.clone().enabled_when("localized", true);

@@ -1223,6 +1223,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     } else {
         Value::Null
     };
+    // Replace Color resets Fuzziness to the last confirmed value it opens with.
+    // Localized Color Clusters also reopens as saved, but Reset turns it off.
+    if command == rows::REPLACE_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+        && let Some(fuzziness) = ParamDialog::remembered(&params, &saved).get("fuzziness")
+    {
+        fields.set("fuzziness", fuzziness.clone());
+    }
     let reset = reset_values(&params, &fields);
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
