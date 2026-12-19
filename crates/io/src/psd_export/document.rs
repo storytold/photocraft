@@ -392,10 +392,11 @@ fn prepare_merged_planes<'a>(
     let mode = if duotone { PsdMode::Duotone } else { psd_mode(fmt.mode) };
     let header = Header::new(ex.version, doc.size.width, doc.size.height, channels, psd_depth(sample), mode);
     // With Maximize Compatibility off the merged image is the white placeholder: it keeps today's compression
-    // (not measured with the setting on, #25917), as a full-canvas white plane stores almost nothing as RLE.
+    // (not measured with the setting on, #25917), as a full-canvas white plane stores almost nothing as RLE. A block
+    // that also holds real planes (alpha, spot or Quick Mask channels) is written raw.
     let compression = if sample == SampleType::F32 {
         Compression::Raw
-    } else if ex.uncompressed && !real_merged {
+    } else if ex.uncompressed && !real_merged && !has_alpha && extra.is_empty() {
         PsdExportOptions::default().merged_compression
     } else {
         opts.merged_compression

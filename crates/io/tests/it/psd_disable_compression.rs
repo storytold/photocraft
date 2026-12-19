@@ -5,7 +5,7 @@
 use crate::common;
 use craft_psd::{Compression, PsdFile};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
+use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent, LayerMask};
 use photocraft_geom::Size;
 use photocraft_io::{ExportOptions, export, import};
 
@@ -83,5 +83,19 @@ fn the_white_placeholder_of_a_save_without_maximize_compatibility_keeps_its_comp
         assert_ne!(placeholder, Compression::Raw, "{depth:?}: the placeholder keeps its compression");
         assert!(layers_raw, "{depth:?}: the layers are still raw");
         assert_eq!(merged(false, false).0, placeholder, "{depth:?}: the same as with the setting off");
+    }
+}
+
+/// The placeholder keeps its compression only while it is all the merged block holds: an alpha channel's real pixels
+/// in the same block are written raw (CodeRabbit on #26302).
+#[test]
+fn a_placeholder_block_that_also_holds_an_alpha_channel_is_written_raw() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = document(depth);
+        let gray = PixelFormat::new(ColorMode::Grayscale, depth, false);
+        doc.channels.push(AlphaChannel::new("Alpha 1", common::pattern(gray, doc.bounds(), 9, false)));
+        let opts = ExportOptions { psd_maximize_compatibility: false, psd_disable_compression: true, ..Default::default() };
+        let file = PsdFile::from_bytes(&export(&doc, "uncompressed.psd", &opts).unwrap().bytes).unwrap();
+        assert_eq!(file.image_data.compression, Compression::Raw, "{depth:?}: the block holds real channel pixels");
     }
 }
