@@ -45,6 +45,7 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     assert_eq!(h.state_mut().run("ui.learn.setTab", json!({"tab": "forYou"})).unwrap()["tab"], "forYou");
     h.run_steps(4);
     h.get_by_label("Browse Skills");
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "the dock is visible before Shift+Tab");
     h.hover_at(h.state().last_canvas_rect.center());
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
@@ -57,15 +58,24 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
     assert!(!is_open(h.state().ctx()));
-    h.state_mut().run("view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().ui.view.screen_mode, craft::ui::shell::ScreenMode::FullScreenWithMenuBar);
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "the dock is visible before Shift+Tab in menu-bar full screen");
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     h.run_steps(4);
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_none(), "Shift+Tab hides the dock in menu-bar full screen");
     assert!(h.query_all_by_label("Browse Skills").next().is_none(), "Shift+Tab hides Learn in full screen with menu bar");
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "opening Learn reveals the hidden dock");
     h.get_by_label("Browse Skills");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    h.state_mut().run("ui.learn.open", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "explicitly opening Learn reveals an already-open pane and hidden dock");
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
     assert!(!is_open(h.state().ctx()));
@@ -103,7 +113,7 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
     }
     assert!(h.get_by_role_and_label(Role::Button, "Back to Skills").is_focused());
     assert_eq!(announcements, 1);
-    assert!(h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(title))));
+    assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(title))), "the one-shot announcement is not repeated as a persistent visible status");
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "Learn home").is_focused(), "redrawing the detail does not take focus back");
@@ -119,7 +129,7 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
         }
         assert!(h.get_by_role_and_label(Role::Button, title).is_focused(), "{route} returns focus to the skill card");
         assert_eq!(announcements, 1, "{route} announces the return once");
-        assert!(h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))));
+        assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))), "the return announcement is not duplicated as a persistent visible status");
         if route == "Learn home" {
             h.key_press(Key::Enter);
             h.run_steps(4);

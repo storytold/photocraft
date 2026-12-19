@@ -37,7 +37,6 @@ struct State {
     expanded: Option<usize>,
     focus_detail: bool,
     focus_skill: Option<usize>,
-    announcement: Option<String>,
 }
 
 fn key() -> Id {
@@ -58,6 +57,10 @@ pub(crate) fn is_open(ctx: &Context) -> bool {
 }
 
 pub(crate) fn set_open(ctx: &Context, open: bool) {
+    if open {
+        use craft::ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
+        request_chrome_toggle(ctx, ctx.viewport_id(), ChromeToggle::ShowPanels);
+    }
     let mut view = state(ctx);
     if view.open != open {
         view.open = open;
@@ -96,7 +99,6 @@ fn go_main(view: &mut State) {
     view.expanded = None;
     view.focus_detail = false;
     view.focus_skill = None;
-    view.announcement = None;
 }
 
 pub(crate) fn show(ui: &mut Ui) {
@@ -126,9 +128,6 @@ fn navigation_button(ui: &mut Ui, id: &'static str, label: &str, move_focus: boo
 }
 
 fn draw(ui: &mut Ui, view: &mut State) {
-    if let Some(message) = &view.announcement {
-        ui.label(message).widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Status, true, message));
-    }
     ui.horizontal(|ui| {
         ui.heading(tl!("Learn"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -144,7 +143,6 @@ fn draw(ui: &mut Ui, view: &mut State) {
             let (back, focused) = navigation_button(ui, "back-to-skills", tl!("Back to Skills"), view.focus_detail);
             if focused {
                 view.focus_detail = false;
-                view.announcement = Some(skill.title.clone());
                 announce(ui.ctx(), skill.title.as_str(), Politeness::Polite);
             }
             let home = ui.push_id("learn-home", |ui| Button::new(tl!("Learn home")).show(ui)).inner;
@@ -185,7 +183,6 @@ fn draw(ui: &mut Ui, view: &mut State) {
                         let (card, focused) = navigation_button(ui, "skill-card", skill.title.as_str(), view.focus_skill == Some(index));
                         if focused {
                             view.focus_skill = None;
-                            view.announcement = Some(tl!("Returned to Skills").into());
                             announce(ui.ctx(), tl!("Returned to Skills"), Politeness::Polite);
                         }
                         if card.clicked() {
