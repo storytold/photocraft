@@ -89,8 +89,8 @@ impl B {
                 // #14951: an Anti-aliased Outer Glow takes the CPU's sub-pixel source offset, on
                 // the CPU's gate only (`fx::aa_shift`: the outer Softer path, the Gaussian contour,
                 // and a Size and Spread that leave the map a shift plus a blur that is not the
-                // identity; a zero offset adds no stage), and the Inner Glow (#14927) keeps today's
-                // map. At a Spread that dilates the CPU recomputes its dilation distance on the
+                // identity; a zero offset adds no stage). At a Spread that dilates the CPU recomputes
+                // its dilation distance on the
                 // offset map while this path hands `dilate` the whole-pixel `StrokeOutside` field of
                 // the unshifted shape, and at a blur of width 1 the offset would be the whole map:
                 // both neighbours take no offset here, which is what keeps them equal on both
@@ -109,7 +109,7 @@ impl B {
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).
-        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center);
+        self.finish_glow(m, fx::glow_paint_lut(g, inner), inner, center, inner && fx::inner_glow_pixel_area(g));
         1
     }
 
