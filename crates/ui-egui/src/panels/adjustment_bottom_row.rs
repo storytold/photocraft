@@ -107,8 +107,15 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     if reset.inner {
         // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
-        let _ = app.run("layer.setAdjustment", params);
+        let reset_result = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if reset_result.is_ok()
+            && matches!(adj, Adjustment::GradientMap { .. })
+            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_color::ColorMode::Rgb && s.doc.depth == photocraft_doc::SampleType::U8)
+            && !app.session.tools.mask_targeted
+        {
+            app.adjust_previous = None;
+        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
