@@ -90,7 +90,7 @@ fn padded_fx(fx: &craft_psd::filter_effects::FilterEffects) -> Vec<u8> {
 
 pub(super) const LINK_KEYS: [&[u8; 4]; 4] = [b"lnk2", b"lnk3", b"lnkD", b"lnkE"];
 
-const FX_KEYS: [&[u8; 4]; 2] = [b"FEid", b"FXid"];
+const FX_KEYS: [&[u8; 4]; 3] = [b"FEid", b"FXid", b"FELS"];
 
 impl SmartOut {
     pub(super) fn new(doc: &Document, depth: u32) -> Self {
@@ -164,7 +164,8 @@ impl SmartOut {
                 };
                 let before = fx.items.len();
                 fx.items.retain(|i| self.keep_fx.contains(&i.id));
-                let fresh = !fx_placed && !self.new_fx.is_empty();
+                // `FELS` holds linked smart-object caches; newly generated caches belong in `FEid`.
+                let fresh = &key != b"FELS" && !fx_placed && !self.new_fx.is_empty();
                 if fresh {
                     fx.items.extend(self.new_fx.iter().cloned());
                     fx_placed = true;
