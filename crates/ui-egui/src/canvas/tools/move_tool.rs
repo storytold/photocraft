@@ -134,6 +134,7 @@ impl MoveTool {
     }
 
     /// The boards outlined while a dragged board lines up with another, in document units (#25459).
+    #[cfg(test)]
     pub(crate) fn board_outlines(&self) -> &[[f64; 4]] {
         self.run.as_ref().map_or(&[], |r| r.boards.as_slice())
     }
