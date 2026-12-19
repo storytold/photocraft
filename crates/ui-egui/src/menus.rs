@@ -32,11 +32,11 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
+pub(crate) use invoke::{frame_convert_row, invoke_typed, invoke_unguarded, panel_alias, paste_clipboard_text_into_type_edit};
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
+pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_path};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
-pub(crate) use items::{holdings, menu_tint};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
@@ -200,6 +200,9 @@ mod layer_style_check_marks_tests;
 mod quick_mask_check_tests;
 
 #[cfg(test)]
+mod menu_colors_greyed_rows_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
 
 #[cfg(test)]
@@ -229,6 +232,9 @@ mod combine_shapes_menu_entries_tests;
 
 #[cfg(test)]
 mod bar_cursor_tests;
+
+#[cfg(test)]
+mod press_drag_release_tests;
 
 #[cfg(test)]
 mod bar_mnemonic_tests;

@@ -435,7 +435,12 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             _ => None,
         };
         if let Some(value) = value {
-            fields.set(param.key.clone(), value);
+            let remembered_key = if command == super::auto_blend_ui::COMMAND && param.key == super::auto_blend_ui::METHOD {
+                super::auto_blend_ui::LAST
+            } else {
+                param.key.as_str()
+            };
+            fields.set(remembered_key.to_owned(), value);
             changed = true;
         }
     }
@@ -499,8 +504,15 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
+            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
+            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            if command == "layer.frame.convert"
+                && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
+            {
+                return row;
+            }
+            // Frame from Layers uses plain pixel fields without sliders (#17323).
+            if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
@@ -642,7 +654,7 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
     let key = key.finish();
     Param::custom("__shapePreview", Label::Empty, move |ui, _, _| {
         let render = || image.as_ref().clone();
-        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        Picture::new(tl!("Shape preview"), key, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
     .beside_next()
     .not_remembered()
@@ -896,6 +908,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
 }
 
 /// What Fade's Reset remembers between the dialog's builds.
@@ -1147,7 +1162,20 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command))
+    open_as(app, command, previews(command), None)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    if layer.is_none() {
+        return open(app, command);
+    }
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_as(app, command, previews(command), layer)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1170,12 +1198,15 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true)
+    open_as(app, command, true, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
+fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    if command == "layer.frame.convert" && layer.is_some() {
+        params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
+    }
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
@@ -1452,6 +1483,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("center");
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
+    }
+    // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
+    // the preset, in the preview or at OK (#24019).
+    if command == "image.mode.colorTable"
+        && let Value::Object(params) = crate::color_table_ui::command_params(fields, Value::Object(std::mem::take(&mut map)))
+    {
+        map = params;
     }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);

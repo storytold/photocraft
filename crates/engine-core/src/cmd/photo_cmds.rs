@@ -13,7 +13,7 @@ use photocraft_algo::panorama::{self, AlignOptions, Alignment, Layout, Placement
 use photocraft_algo::scancrop;
 use photocraft_algo::tone::{HdrCurvePoint, HdrToning};
 use photocraft_algo::transform::{Homography, Interp, warp_surface};
-use photocraft_algo::warp::warp_mesh_surface;
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_surface_checked};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Size};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -540,7 +540,16 @@ pub fn warp_placed(surf: &Surface, rect: Rect, origin: (f64, f64), pl: &Placemen
     if let Some(h) = plane_matrix(&pl, origin) {
         return Ok(warp_surface(surf, rect, &h, interp)?);
     }
-    Ok(warp_mesh_surface(surf, rect, &|x, y| pl.forward(x - origin.0, y - origin.1), interp))
+    warp_mesh_surface_checked(
+        surf,
+        rect,
+        &|x, y| pl.forward(x - origin.0, y - origin.1),
+        Fold::Rows,
+        interp,
+        Outline::Antialiased,
+        &photocraft_raster::Interrupt::NONE,
+    )?
+    .ok_or(EngineError::Cancelled)
 }
 
 /// The projective matrix of a planar, distortion-free placement (surface px → panorama px).
@@ -1290,11 +1299,12 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 info = json!({"gains": b.gains, "vignette": b.vignette});
                 ctx.check()?;
                 if fill {
-                    ctx.progress(0.85, "Photomerge: filling edges");
-                    let filled = content_aware_fill(&b.composite, canvas);
+                    let (filled, selection) = ctx
+                        .stage(0.85, 0.99, "Photomerge: filling edges", |ctl| fill_photomerge_edges(&b.composite, canvas, ctl))
+                        .map_err(|_| EngineError::Cancelled)?;
                     // The filled layer is named after the first source, and the transparent area it filled stays selected.
                     doc.layers.push(Layer::new(format!("{} (merged)", srcs[0].name), LayerContent::Raster(filled)));
-                    doc.selection = uncovered_selection(&b.composite, canvas);
+                    doc.selection = selection;
                 }
             } else {
                 for (k, px) in warped.into_iter().enumerate() {
@@ -1398,13 +1408,18 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
     idx
 }
 
-/// A pixel selection of the composite's fully transparent pixels inside the canvas, the ones
-/// `content_aware_fill` fills, or `None` when every pixel is covered.
-fn uncovered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
+/// A pixel selection of the composite's fully transparent pixels inside the canvas, or `None`
+/// when every pixel is covered.
+fn uncovered_selection(
+    comp: &Surface,
+    canvas: Rect,
+    ctl: &photocraft_raster::Interrupt<'_>,
+) -> std::result::Result<Option<Surface>, photocraft_raster::Cancelled> {
     let n = comp.format().channels();
     let mut sel = Surface::new(PixelFormat::GRAY8);
     let mut any = false;
     for y in canvas.y0..canvas.y1 {
+        ctl.check()?;
         let row = Rect::new(canvas.x0, y, canvas.x1, y + 1);
         let hole: Vec<f32> = comp.read_region(row).chunks_exact(n).map(|q| if q[n - 1] > 0.0 { 0.0 } else { 1.0 }).collect();
         if hole.iter().any(|&v| v > 0.0) {
@@ -1412,17 +1427,23 @@ fn uncovered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
             any = true;
         }
     }
+    ctl.check()?;
     if !any {
-        return None;
+        return Ok(None);
     }
     sel.prune();
-    Some(sel)
+    Ok(Some(sel))
 }
 
-/// Fills the transparent areas of a composite (inside its bounding rectangle) with
-/// content-aware fill, at a reduced scale for large panoramas.
-fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
-    use photocraft_algo::content_aware::{FillOptions, fill};
+/// Fills the composite's transparent areas and returns their selection. Large panoramas use
+/// a reduced scale for the content-aware fill.
+fn fill_photomerge_edges(
+    comp: &Surface,
+    canvas: Rect,
+    ctl: &photocraft_raster::Interrupt<'_>,
+) -> std::result::Result<(Surface, Option<Surface>), photocraft_raster::Cancelled> {
+    use photocraft_algo::content_aware::{FillOptions, fill_owned};
+    ctl.check()?;
     let fmt = comp.format();
     let n = fmt.channels();
     let (w, h) = (canvas.width() as usize, canvas.height() as usize);
@@ -1434,6 +1455,7 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
     let mut acc_a = vec![0.0f32; sw * sh];
     let mut cnt = vec![0.0f32; sw * sh];
     for y in 0..h {
+        ctl.check()?;
         let row = comp.read_region(Rect::new(canvas.x0, canvas.y0 + y as i32, canvas.x1, canvas.y0 + y as i32 + 1));
         for x in 0..w {
             let i = (y / k) * sw + x / k;
@@ -1446,17 +1468,21 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
             cnt[i] += 1.0;
         }
     }
-    for i in 0..sw * sh {
-        let a = acc_a[i];
-        for c in 0..cc {
-            small[i * cc + c] = if a > 0.0 { small[i * cc + c] / a } else { 0.0 };
+    for y in 0..sh {
+        ctl.check()?;
+        for i in y * sw..(y + 1) * sw {
+            let a = acc_a[i];
+            for c in 0..cc {
+                small[i * cc + c] = if a > 0.0 { small[i * cc + c] / a } else { 0.0 };
+            }
+            hole[i] = a / cnt[i].max(1.0) < 0.99;
         }
-        hole[i] = a / cnt[i].max(1.0) < 0.99;
     }
     let source: Vec<bool> = hole.iter().map(|h| !h).collect();
-    let filled = fill(sw, sh, cc, &small, &hole, &source, &FillOptions::default());
+    let filled = fill_owned(sw, sh, cc, small, &hole, &source, &FillOptions::default(), ctl)?;
     let mut s = Surface::new(fmt);
     for y in 0..h {
+        ctl.check()?;
         let area = Rect::new(canvas.x0, canvas.y0 + y as i32, canvas.x1, canvas.y0 + y as i32 + 1);
         let full = comp.read_region(area);
         let mut out = vec![0.0f32; w * n];
@@ -1480,8 +1506,10 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
         }
         s.write_region(area, &out);
     }
+    ctl.check()?;
     s.prune();
-    s
+    let selection = uncovered_selection(comp, canvas, ctl)?;
+    Ok((s, selection))
 }
 
 // ---------- Merge to HDR Pro ----------
@@ -1847,6 +1875,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod hdr_ghost_exposure_tests;
 #[cfg(test)]
 mod merge_hdr_curve_tests;
 #[cfg(test)]

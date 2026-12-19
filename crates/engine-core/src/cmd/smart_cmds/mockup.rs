@@ -1,10 +1,6 @@
 use super::{BlendMode, ColorMode, EngineError, LayerContent, LayerId, Rect, Result, Session, SmartFilter, Value, json, other};
 use photocraft_algo::Image;
 
-#[cfg(windows)]
-mod depth;
-mod perspective;
-
 const DISPLACE: &str = "filter.distort.displace";
 const MAX_SURFACE_PIXELS: u64 = 8_000_000;
 
@@ -63,16 +59,10 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     layers(s).map(|_| ())
 }
 
-pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
-    let mode = p["mode"].as_str().unwrap_or("auto");
-    if !matches!(mode, "auto" | "architecture" | "fabric") {
-        return Err(other("Choose Architecture or Fabric."));
-    }
-
-    let wall = perspective::calibrate(p)?;
-    let estimate_depth = mode != "fabric" && s.authorize.is_none();
+pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
     let (base, depth, art) = layers(s).map_err(other)?;
     super::placing::refuse_open_contents(s, &[art])?;
+    let ctx = s.inline_edit_ctx();
     let id = s.edit("Convert to Mockup", |doc, active| {
         let surface = doc.layer(base).ok_or(EngineError::NoLayer(base))?;
         let area = doc.bounds();
@@ -80,20 +70,12 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         if pixels.rect != area || !pixels.px.iter().any(|p| p[3] > 0.0) {
             return Err(other("The base layer has no visible pixels on the canvas."));
         }
-        let (map, depth_source, mut plane_depth) = if let Some(depth) = depth {
-            let mut layer = doc.layer(depth).ok_or(EngineError::NoLayer(depth))?.clone();
-            layer.visible = true;
-            let height = photocraft_compose::render_layer_in(doc, &layer, area);
-            if height.rect != area || !height.px.iter().any(|p| p[3] > 0.0) {
-                return Err(other("The depth map has no pixels on the canvas."));
-            }
-            (fold_map(&height, true), "layer", Value::Null)
+        let (map, depth_source) = if let Some(depth) = depth {
+            let map = depth_map(doc, depth, area, &ctx)?.ok_or_else(|| other("The depth map has no pixels on the canvas."))?;
+            (map, "layer")
         } else {
-            automatic_map(&pixels, estimate_depth)?
+            (fold_map(&pixels, false, &ctx)?, "image")
         };
-        if plane_depth.is_object() {
-            plane_depth["guides"] = perspective::guide_image(&pixels);
-        }
         // Displace samples in canvas coordinates, so moving the artwork keeps the folds fixed.
         let scale = (area.width().min(area.height()) as f32 * 0.045 / 1.28).clamp(12.0, 120.0);
         let artwork = doc.layer(art).ok_or(EngineError::NoLayer(art))?;
@@ -101,32 +83,15 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let LayerContent::Smart(sm) = &layer.content else { return Err(other("Could not create the mockup layer.")) };
         let bounds = sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(area).intersect(&area);
         let seed = if bounds.is_empty() { area } else { bounds };
-        let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2));
-        if plane_depth.is_object() {
-            let center = [f64::from(seed.x0) + f64::from(seed.width()) * 0.5, f64::from(seed.y0) + f64::from(seed.height()) * 0.5];
-            plane_depth["referenceDepth"] = json!(perspective::sample_depth(&plane_depth, area, center));
-        }
-        let wall = if wall.is_object() { wall } else { perspective::estimate_scene(&plane_depth, area) };
-        let mode = if mode == "auto" { if wall.is_object() { "architecture" } else { "fabric" } } else { mode };
-        let fabric = mode == "fabric";
-        if !fabric && !wall.is_object() && !plane_depth.is_object() {
-            return Err(other("Could not calibrate the surface for Architecture. Supply wall guides or use Fabric."));
-        }
+        let (color, segment) = surface_segment(&pixels, ((seed.x0 + seed.x1) / 2, (seed.y0 + seed.y1) / 2), &ctx)?;
         let settings = json!({
-            "horizontal": scale, "vertical": scale, "__mockupSurface": true,
-            "__mockupBaseLayer": base.0, "__mockupMode": mode,
-            "__mockupDepth": if fabric { 50 } else { 100 },
-            "__mockupPerspective": if fabric { 0 } else { 100 },
-            "__mockupLighting": if fabric { 50 } else { 75 },
-            "__mockupTexture": if fabric { 50 } else { 65 },
-            "__mockupAccent": if fabric { 50 } else { 0 },
-            "__mockupSegmentation": if fabric { 30 } else { 0 },
-            "__mockupNormals": 0, "__mockupColorMask": 0,
-            "__mockupColorTolerance": if fabric { 50 } else { 25 },
+            "horizontal": scale, "vertical": scale, "__mockupSurface": true, "__mockupRefreshMap": true,
+            "__mockupBaseLayer": base.0, "__mockupFrame": frame_json(area),
+            "__mockupDepth": 80, "__mockupLighting": 0, "__mockupTexture": 50,
+            "__mockupAccent": 50, "__mockupNormals": 50, "__mockupSegmentation": 0,
+            "__mockupColorMask": 0, "__mockupColorTolerance": 50,
             "__mockupDepthLayer": depth.map(|id| id.0),
-            "__mockupWall": wall, "__mockupFrame": frame_json(area),
-            "__mockupWallReferenceX": f64::from(seed.x0) + f64::from(seed.width()) * 0.5,
-            "__mockupMaskColor": color, "__mockupSegmentMap": segment, "__mockupDepthSource": depth_source, "__mockupPlaneDepth": plane_depth
+            "__mockupMaskColor": color, "__mockupSegmentMap": segment, "__mockupDepthSource": depth_source
         });
         let params = photocraft_io::smart_map::displace_embed_map(&settings, &map).ok_or_else(|| other("Could not embed the mockup displacement map."))?;
         let id = layer.id;
@@ -144,20 +109,12 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         LayerContent::Smart(sm) => sm.smart_filters.first()?.params["__mockupDepthSource"].as_str(),
         _ => None,
     });
+    let source = if legacy_request && source == Some("image") { Some("luminance") } else { source };
     Ok(json!({"layer": id.0, "depthSource": source}))
 }
 
-fn automatic_map(base: &photocraft_compose::Buffer, _estimate_depth: bool) -> Result<(Image, &'static str, Value)> {
-    #[cfg(windows)]
-    if _estimate_depth && let Some((w, h, heights)) = depth::estimate(base)? {
-        let depth: Vec<_> = heights.iter().map(|v| (v * 255.0).round() as u8).collect();
-        return Ok((project_surface(w, h, &heights), "estimated", json!({"w": w, "h": h, "depth": depth})));
-    }
-    Ok((fold_map(base, false), "luminance", Value::Null))
-}
-
 /// Resample the supplied height map or the luminance fallback onto a small grid.
-fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
+fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool, ctx: &super::JobCtx) -> Result<Image> {
     let width = base.rect.width() as usize;
     let height = base.rect.height() as usize;
     let step = width.max(height).div_ceil(192);
@@ -166,6 +123,9 @@ fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
     let mut luma = vec![0.0; w * h];
     let mut weights = vec![0.0; w * h];
     for (i, p) in base.px.iter().enumerate() {
+        if i % 65_536 == 0 {
+            ctx.check()?;
+        }
         let cell = (i / width / step) * w + (i % width) / step;
         luma[cell] += luminance(p) * p[3];
         weights[cell] += p[3];
@@ -177,7 +137,265 @@ fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool) -> Image {
         let height = if weight > 0.001 { (*value / weight).clamp(0.0, 1.0) } else { 0.5 };
         *value = if explicit_depth { height } else { height.sqrt() };
     }
-    project_surface(w, h, &height_field)
+    ctx.check()?;
+    Ok(if explicit_depth { project_surface(w, h, &height_field) } else { fold_surface(w, h, &height_field) })
+}
+
+/// Estimate fold relief at two scales and attenuate patches without a consistent
+/// orientation. Removing the broad illumination component keeps a light gradient
+/// from bending the artwork across the whole photograph.
+fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
+    let blur = |values: &[f32], sigma| photocraft_algo::matting::gaussian_blur(values, w, h, sigma);
+    let medium = blur(luma, 6.0);
+    let broad = blur(&medium, 15.0);
+    // Retain broad folds while rejecting a smooth illumination ramp.
+    let ambient = blur(&broad, 25.0);
+    let folds: Vec<_> = luma
+        .iter()
+        .zip(&medium)
+        .zip(&broad)
+        .zip(&ambient)
+        .map(|(((&fine, &medium), &broad), &ambient)| 0.55 * (fine - medium) + 0.8 * (medium - broad) + 0.45 * (broad - ambient))
+        .collect();
+    let mut xx = vec![0.0; folds.len()];
+    let mut xy = vec![0.0; folds.len()];
+    let mut yy = vec![0.0; folds.len()];
+    for (i, _) in folds.iter().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let dx = folds[y * w + (x + 1).min(w - 1)] - folds[y * w + x.saturating_sub(1)];
+        let dy = folds[(y + 1).min(h - 1) * w + x] - folds[y.saturating_sub(1) * w + x];
+        xx[i] = dx * dx;
+        xy[i] = dx * dy;
+        yy[i] = dy * dy;
+    }
+    let xx = blur(&xx, 4.0);
+    let xy = blur(&xy, 4.0);
+    let yy = blur(&yy, 4.0);
+    let height = blur(&folds, 1.5);
+    let mut map = Image::new(Rect::new(0, 0, w as i32, h as i32), 3);
+    let radius = (w.min(h) / 15).clamp(3, 12) as i32;
+    let encode = |offset: f32| (128.0 + 240.0 * offset.clamp(-0.49, 0.49)) / 255.0;
+    for (i, dst) in map.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let x = (i % w) as f32;
+        let y = (i / w) as f32;
+        let coherence = (xx[i] - yy[i]).hypot(2.0 * xy[i]) / (xx[i] + yy[i] + 0.000_03);
+        // The major axis is normal to the local fold. Allow the direction to
+        // change across the image so diagonal and curved folds steer the warp.
+        let angle = 0.5 * (2.0 * xy[i]).atan2(xx[i] - yy[i]);
+        let (ny, nx) = angle.sin_cos();
+        let sample = |t: i32| {
+            let u = (x + nx * t as f32).clamp(0.0, (w - 1) as f32);
+            let v = (y + ny * t as f32).clamp(0.0, (h - 1) as f32);
+            let (left, top) = (u as usize, v as usize);
+            let right = (left + 1).min(w - 1);
+            let bottom = (top + 1).min(h - 1);
+            let row = |j| height[j * w + left] * (1.0 - u.fract()) + height[j * w + right] * u.fract();
+            row(top) * (1.0 - v.fract()) + row(bottom) * v.fract()
+        };
+        let arc = |direction: i32| {
+            let mut previous = height[i];
+            (1..=radius)
+                .map(|t| {
+                    let current = sample(t * direction);
+                    let slope = (current - previous) * 20.0;
+                    previous = current;
+                    (1.0 + slope * slope).sqrt() - 1.0
+                })
+                .sum::<f32>()
+                / radius as f32
+        };
+        // Transport along the surface, then project its tilt into the image.
+        // Reversing the unsigned normal reverses both terms and leaves the vector intact.
+        let tilt = (sample(radius / 2) - sample(-radius / 2)) * 3.2;
+        let compression = (arc(-1) - arc(1)) * 1.4;
+        let offset = 0.49 * (coherence * (tilt + compression) / 0.49).tanh();
+        dst[0] = encode(nx * offset);
+        dst[1] = encode(ny * offset);
+    }
+    map
+}
+
+fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect, ctx: &super::JobCtx) -> Result<Option<Image>> {
+    let Some(mut layer) = doc.layer(depth).cloned() else { return Ok(None) };
+    ctx.check()?;
+    layer.visible = true;
+    let height = photocraft_compose::render_layer_in(doc, &layer, canvas);
+    ctx.check()?;
+    (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true, ctx)).transpose()
+}
+
+fn calibrate_image(doc: &super::Document, bounds: Rect, params: &Value, ctx: &super::JobCtx) -> Result<Option<Value>> {
+    ctx.check()?;
+    let Some(base) = params["__mockupBaseLayer"].as_u64().map(LayerId).and_then(|id| doc.layer(id)).filter(|layer| layer.visible) else {
+        return Ok(None);
+    };
+    let canvas = doc.bounds();
+    let pixels = photocraft_compose::render_layer_in(doc, base, canvas);
+    ctx.check()?;
+    if pixels.rect != canvas || !pixels.px.iter().any(|p| p[3] > 0.0) {
+        return Ok(None);
+    }
+    let map = if let Some(depth) = params["__mockupDepthLayer"].as_u64().map(LayerId) {
+        let Some(map) = depth_map(doc, depth, canvas, ctx)? else { return Ok(None) };
+        map
+    } else {
+        fold_map(&pixels, false, ctx)?
+    };
+    let mut params = params.clone();
+    params["__mockupFrame"] = frame_json(canvas);
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("__mockupPendingCalibration");
+    }
+    let bounds = bounds.intersect(&canvas);
+    let seed = if bounds.is_empty() { canvas } else { bounds };
+    let (_, segment) = surface_segment(&pixels, (seed.x0 + seed.width() as i32 / 2, seed.y0 + seed.height() as i32 / 2), ctx)?;
+    params["__mockupSegmentMap"] = json!(segment);
+    photocraft_io::smart_map::displace_embed_map(&params, &map).map(Some).ok_or_else(|| other("Could not embed the mockup displacement map."))
+}
+
+/// Rebuild pending maps using the recovered pixels before the mockup filter.
+/// Stale or already segmented bounds can select the wrong connected region.
+pub(super) fn retry_pending_calibration(
+    doc: &super::Document,
+    sm: &mut super::SmartObject,
+    ctx: &super::JobCtx,
+    render: impl Fn(&super::SmartObject) -> Result<super::Surface>,
+) -> Result<()> {
+    let canvas = doc.bounds();
+    if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
+        return Ok(());
+    }
+    for index in 0..sm.smart_filters.len() {
+        let params = &sm.smart_filters[index].params;
+        if !refreshes_map(params) || params["__mockupPendingCalibration"] != true {
+            continue;
+        }
+        ctx.check()?;
+        let mut prefix = sm.clone();
+        prefix.smart_filters.truncate(index);
+        let bounds = render(&prefix)?.content_bounds();
+        if let Some(params) = calibrate_image(doc, bounds, params, ctx)? {
+            sm.smart_filters[index].params = params;
+        }
+    }
+    Ok(())
+}
+
+fn calibration_inputs(params: &Value) -> impl Iterator<Item = LayerId> + '_ {
+    ["__mockupBaseLayer", "__mockupDepthLayer"].into_iter().filter_map(|key| params[key].as_u64().map(LayerId))
+}
+
+fn refreshes_map(params: &Value) -> bool {
+    // Older documents retain their embedded maps when saved in this version.
+    params["__mockupSurface"] == true && params["__mockupRefreshMap"] == true
+}
+
+fn uses_global_light(layer: &super::Layer, angle_changed: bool) -> bool {
+    use photocraft_doc::Effect;
+
+    let uses_light = layer.effects.enabled
+        && layer.effects.items.iter().filter(|effect| effect.enabled()).any(|effect| match effect {
+            Effect::BevelEmboss(bevel) => bevel.use_global_light,
+            Effect::DropShadow(shadow) | Effect::InnerShadow(shadow) => angle_changed && shadow.use_global_light,
+            _ => false,
+        });
+    uses_light || layer.children().is_some_and(|children| children.iter().any(|child| child.visible && uses_global_light(child, angle_changed)))
+}
+
+/// Keep the mockup map aligned with its source layer.
+pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut super::Document, ctx: &super::JobCtx) -> Result<()> {
+    use std::collections::BTreeSet;
+
+    ctx.check()?;
+    let canvas = doc.bounds();
+    if u64::from(canvas.width()) * u64::from(canvas.height()) > MAX_SURFACE_PIXELS {
+        return Ok(());
+    }
+    let canvas_changed = before.bounds() != canvas;
+    let light_changed = before.global_light != doc.global_light;
+    let light_angle_changed = before.global_light.angle != doc.global_light.angle;
+    let inputs: BTreeSet<_> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, layer)| match &layer.content {
+            LayerContent::Smart(sm) if before.layer(layer.id).is_some() => Some(sm),
+            _ => None,
+        })
+        .flat_map(|sm| sm.smart_filters.iter())
+        .filter(|filter| refreshes_map(&filter.params))
+        .flat_map(|filter| calibration_inputs(&filter.params))
+        .collect();
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let mut dirty: BTreeSet<_> = inputs
+        .into_iter()
+        .filter(|&id| {
+            doc.layer(id).is_some_and(|layer| {
+                (light_changed && uses_global_light(layer, light_angle_changed))
+                    || before.layer(id).is_none_or(|old| !crate::damage::layer_pixels_equal(old, layer))
+            })
+        })
+        .collect();
+    if dirty.is_empty() && !canvas_changed {
+        return Ok(());
+    }
+    let mut redrawn = BTreeSet::new();
+    let roots: Vec<_> = dirty.iter().copied().collect();
+    for id in crate::layer_multi_cmds::mockup_dependency_order(doc, &roots, canvas_changed, true)? {
+        ctx.check()?;
+        if before.layer(id).is_none() {
+            continue;
+        }
+        let sm = super::filters::smart(doc, id)?;
+        let mut updates = Vec::new();
+        let mut redraw = sm.filters_enabled
+            && sm
+                .smart_filters
+                .iter()
+                .any(|f| f.visible && f.params["__mockupSurface"] == true && calibration_inputs(&f.params).any(|source| redrawn.contains(&source)));
+        for (index, filter) in sm.smart_filters.iter().enumerate() {
+            if refreshes_map(&filter.params)
+                && (canvas_changed || calibration_inputs(&filter.params).any(|source| dirty.contains(&source)))
+                && let Some(params) = calibrate_image(doc, sm.cache.as_ref().map(super::Surface::content_bounds).unwrap_or(canvas), &filter.params, ctx)?
+            {
+                updates.push((index, params));
+                redraw |= sm.filters_enabled && filter.visible;
+            }
+        }
+        if updates.is_empty() && !redraw {
+            continue;
+        }
+        let sm = super::filters::smart_mut(doc, id)?;
+        for (index, params) in &mut updates {
+            std::mem::swap(&mut sm.smart_filters[*index].params, params);
+        }
+        if redraw {
+            match super::rendering::refresh_or_fail_in(doc, id, ctx) {
+                Ok(()) => {
+                    dirty.insert(id);
+                    redrawn.insert(id);
+                }
+                Err(error) => {
+                    // A failed refresh leaves the rendered cache intact. Restore its
+                    // matching map as well and keep the edit that changed the input.
+                    let sm = super::filters::smart_mut(doc, id)?;
+                    for (index, mut previous) in updates {
+                        if !matches!(error, EngineError::Cancelled) {
+                            previous["__mockupPendingCalibration"] = json!(true);
+                        }
+                        sm.smart_filters[index].params = previous;
+                    }
+                    if matches!(error, EngineError::Cancelled) {
+                        return Err(error);
+                    }
+                    eprintln!("Could not refresh mockup {} after editing its input: {error}", id.0);
+                }
+            }
+        }
+        ctx.check()?;
+    }
+    Ok(())
 }
 
 fn project_surface(w: usize, h: usize, height_field: &[f32]) -> Image {
@@ -228,9 +446,7 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         return Err(other("Mockup settings must be an object."));
     }
     let adjustable = [
-        "__mockupMode",
         "__mockupDepth",
-        "__mockupPerspective",
         "__mockupLighting",
         "__mockupTexture",
         "__mockupAccent",
@@ -244,9 +460,6 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         request.as_object().is_some_and(|params| params.keys().any(|key| key.starts_with("__mockup") && (!mockup || !adjustable.contains(&key.as_str()))));
     if reserved || (mockup && replace) {
         return Err(other("Mockup inputs and calibration can only be set by Convert to Mockup."));
-    }
-    if mockup && request["__mockupMode"] == "architecture" && !current["__mockupWall"].is_object() && !current["__mockupPlaneDepth"].is_object() {
-        return Err(other("This mockup has no Architecture calibration."));
     }
     Ok(())
 }
@@ -278,23 +491,6 @@ pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32
         let p = &mut f.params;
         let rect = sampling_frame(p, canvas);
         p["__mockupFrame"] = frame_json(rect.translate(dx, dy));
-        let shift = |v: &mut Value, delta| {
-            if let Some(n) = v.as_f64() {
-                *v = json!(n + f64::from(delta));
-            }
-        };
-        shift(&mut p["__mockupWallReferenceX"], dx);
-        if p["__mockupWall"].is_object() {
-            let wall = &mut p["__mockupWall"];
-            shift(&mut wall["x"], dx);
-            shift(&mut wall["y"], dy);
-            if let Some(base) = wall["base"].as_array_mut()
-                && let [a, b, c] = base.as_mut_slice()
-                && let (Some(a), Some(b), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
-            {
-                *c = json!(intercept - a * f64::from(dx) - b * f64::from(dy));
-            }
-        }
     }
 }
 
@@ -312,29 +508,7 @@ pub(crate) fn scale_calibration(layer: &mut super::Layer, canvas: Rect, sx: f64,
         };
         scale_number(&mut p["horizontal"], sx);
         scale_number(&mut p["vertical"], sy);
-        scale_number(&mut p["__mockupWallReferenceX"], sx);
-        if p["__mockupWall"].is_object() {
-            let wall = &mut p["__mockupWall"];
-            scale_number(&mut wall["x"], sx);
-            scale_number(&mut wall["y"], sy);
-            if let Some(base) = wall["base"].as_array_mut()
-                && let [a, b, c] = base.as_mut_slice()
-                && let (Some(x), Some(y), Some(intercept)) = (a.as_f64(), b.as_f64(), c.as_f64())
-            {
-                let (x, y) = (x / sx, y / sy);
-                let length = x.hypot(y);
-                if length > 0.0 {
-                    *a = json!(x / length);
-                    *b = json!(y / length);
-                    *c = json!(intercept / length);
-                }
-            }
-        }
     }
-}
-
-pub(super) fn project_onto_plane(art: &super::Surface, canvas: Rect, params: &Value) -> Result<Option<super::Surface>> {
-    perspective::warp(art, canvas, params)
 }
 
 fn luminance(p: &[f32; 4]) -> f32 {
@@ -349,12 +523,15 @@ const SEGMENT_SIDE: usize = 64;
 
 /// Find the connected region of similar surface color under the original artwork
 /// on a coarse grid so individual threads do not break the region apart.
-fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (String, Vec<u8>) {
+fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32), ctx: &super::JobCtx) -> Result<(String, Vec<u8>)> {
     let n = SEGMENT_SIDE;
     let width = base.rect.width() as usize;
     let height = base.rect.height() as usize;
     let mut sums = vec![[0.0; 4]; n * n];
     for (i, p) in base.px.iter().enumerate() {
+        if i % 65_536 == 0 {
+            ctx.check()?;
+        }
         let cell = (i / width * n / height) * n + (i % width) * n / width;
         for (sum, channel) in sums[cell][..3].iter_mut().zip(p) {
             *sum += channel * p[3];
@@ -385,8 +562,15 @@ fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (Stri
     let mut mask = vec![0; n * n];
     if color[3] <= 0.0 {
         mask.fill(255);
-        return (color_hex, mask);
+        return Ok((color_hex, mask));
     }
+    // Normalize out most brightness variation so highlights and shadows on
+    // the same fabric do not create holes in its connected region.
+    let chroma = |p: &[f32; 4]| {
+        let scale = luminance(p) + 0.03;
+        [p[0] / scale, p[1] / scale, p[2] / scale]
+    };
+    let seed_chroma = chroma(&color);
     let mut pending = vec![start];
     mask[start] = 255;
     while let Some(i) = pending.pop() {
@@ -394,13 +578,13 @@ fn surface_segment(base: &photocraft_compose::Buffer, seed: (i32, i32)) -> (Stri
         let y = i / n;
         let neighbors = [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (y > 0).then(|| i - n), (y + 1 < n).then(|| i + n)];
         for j in neighbors.into_iter().flatten() {
-            if mask[j] == 0 && sums[j][3] > 0.0 && color_distance(&sums[j], &color) < 0.24 {
+            if mask[j] == 0 && sums[j][3] > 0.0 && color_distance(&chroma(&sums[j]), &seed_chroma) < 0.38 {
                 mask[j] = 255;
                 pending.push(j);
             }
         }
     }
-    (color_hex, mask)
+    Ok((color_hex, mask))
 }
 
 fn segment_coverage(mask: &[f32], canvas: Rect, x: i32, y: i32) -> f32 {
@@ -424,10 +608,10 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
     let color_mask = amount(params, "__mockupColorMask", 0.0, 100.0);
     let tolerance = amount(params, "__mockupColorTolerance", 25.0, 100.0).max(0.01);
     let key_color = params["__mockupMaskColor"].as_str().and_then(crate::commands::parse_hex);
-    let segment: Option<Vec<f32>> = params["__mockupSegmentMap"]
-        .as_array()
-        .filter(|m| segmentation > 0.0 && m.len() == SEGMENT_SIDE * SEGMENT_SIDE)
-        .map(|m| m.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as f32 / 255.0).collect());
+    let segment: Option<Vec<f32>> = params["__mockupSegmentMap"].as_array().filter(|m| segmentation > 0.0 && m.len() == SEGMENT_SIDE * SEGMENT_SIDE).map(|m| {
+        let coverage: Vec<_> = m.iter().map(|v| v.as_u64().unwrap_or(0).min(255) as f32 / 255.0).collect();
+        photocraft_algo::matting::gaussian_blur(&coverage, SEGMENT_SIDE, SEGMENT_SIDE, 0.8)
+    });
     let depth_layer = params["__mockupDepthLayer"].as_u64().and_then(|id| doc.layer(LayerId(id))).map(|layer| {
         let mut layer = layer.clone();
         layer.visible = true;
@@ -448,9 +632,15 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
     let halo = if normals > 0.0 { 33 } else { 12 };
     let channels = art.channels();
     let frame = sampling_frame(params, doc.bounds());
-    for y in (area.y0..area.y1).step_by(96) {
+    // Reduce duplicate halo work on narrow artwork without growing wide strips.
+    let rows = (262_144 / area.width()).clamp(96, 384) as usize;
+    for y in (area.y0..area.y1).step_by(rows) {
         ctx.check()?;
-        let strip = Rect::new(area.x0, y, area.x1, (y + 96).min(area.y1));
+        let strip = Rect::new(area.x0, y, area.x1, y.saturating_add(rows as i32).min(area.y1));
+        let mut pixels = art.read_region(strip);
+        if channels == 4 && pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0.0) {
+            continue;
+        }
         let sample = strip.inflate(halo).intersect(&doc.bounds());
         let background = photocraft_compose::render_layer_in(doc, base, sample);
         if background.rect != sample {
@@ -459,20 +649,33 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
         let w = sample.width() as usize;
         let h = sample.height() as usize;
         let luma: Vec<f32> = background.px.iter().map(|p| if p[3] < 0.01 { 0.5 } else { luminance(p) }).collect();
-        let soft = photocraft_algo::matting::gaussian_blur(&luma, w, h, SIGMA);
-        let relief = (normals > 0.0).then(|| {
-            let depth = depth_layer.as_ref().map(|layer| photocraft_compose::render_layer_in(doc, layer, sample));
-            if let Some(depth) = depth.filter(|depth| depth.rect == sample) {
-                let heights: Vec<_> = depth.px.iter().map(luminance).collect();
-                photocraft_algo::matting::gaussian_blur(&heights, w, h, 8.0)
+        let soften = || {
+            if light == 0.0 && texture == 0.0 && accent == 0.0 && normals == 0.0 {
+                luma.clone()
             } else {
-                photocraft_algo::matting::gaussian_blur(&luma, w, h, 8.0)
+                photocraft_algo::matting::gaussian_blur(&luma, w, h, SIGMA)
             }
-        });
-        let mut pixels = art.read_region(strip);
-        for (i, p) in pixels.chunks_exact_mut(channels).enumerate() {
-            let px = strip.x0 + (i % strip.width() as usize) as i32;
-            let py = strip.y0 + (i / strip.width() as usize) as i32;
+        };
+        let relief = || {
+            (normals > 0.0).then(|| {
+                let depth = depth_layer.as_ref().map(|layer| photocraft_compose::render_layer_in(doc, layer, sample));
+                if let Some(depth) = depth.filter(|depth| depth.rect == sample) {
+                    let heights: Vec<_> = depth.px.iter().map(luminance).collect();
+                    photocraft_algo::matting::gaussian_blur(&heights, w, h, 8.0)
+                } else {
+                    photocraft_algo::matting::gaussian_blur(&luma, w, h, 8.0)
+                }
+            })
+        };
+        let (soft, relief) = if normals > 0.0 && w * h >= 16384 { rayon::join(soften, relief) } else { (soften(), relief()) };
+        use rayon::prelude::*;
+        let width = strip.width() as usize;
+        pixels.par_chunks_exact_mut(channels).with_min_len(8192).enumerate().for_each(|(i, p)| {
+            if channels == 4 && p[3] == 0.0 {
+                return;
+            }
+            let px = strip.x0 + (i % width) as i32;
+            let py = strip.y0 + (i / width) as i32;
             let x = (px - sample.x0) as usize;
             let y = (py - sample.y0) as usize;
             let j = y * w + x;
@@ -481,14 +684,18 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
             let fine = ((luma[j] + 0.08) / (soft[j] + 0.08)).clamp(0.2, 1.8);
             let mut gain = (1.0 + light * coverage * (broad - 1.0)) * (1.0 + texture * coverage * (fine - 1.0));
             gain *= 1.0 + accent * coverage * ((soft[j] - 0.5) * 1.5).clamp(-0.7, 0.7);
+            // A dark print still reflects light from the folds and fibers.
+            // Keep the reflection small and let the existing gain darken it.
+            let mut reflection = light * soft[j] * 0.035 + texture * (luma[j] - soft[j]).max(0.0) * 0.18 + accent * (soft[j] - 0.12).max(0.0) * 0.10;
             if let Some(height) = &relief {
                 let dx = 5.0 * (height[y * w + (x + 8).min(w - 1)] - height[y * w + x.saturating_sub(8)]);
                 let dy = 5.0 * (height[(y + 8).min(h - 1) * w + x] - height[y.saturating_sub(8) * w + x]);
                 let facing = (1.0 + 0.65 * dx + 0.40 * dy) / (1.0 + dx * dx + dy * dy).sqrt();
                 gain *= 1.0 + normals * coverage * (facing.clamp(0.15, 1.75) - 1.0);
+                reflection += normals * (facing - 1.0).clamp(0.0, 0.75) * soft[j] * 0.18;
             }
             for channel in &mut p[..3] {
-                *channel *= gain;
+                *channel = *channel * gain + (1.0 - channel.clamp(0.0, 1.0)) * coverage * reflection;
             }
             if channels == 4 {
                 if let Some(segment) = &segment {
@@ -500,7 +707,7 @@ pub(super) fn shade(doc: &super::Document, art: &mut super::Surface, params: &Va
                     p[3] *= 1.0 - color_mask * (1.0 - coverage * (1.0 - edge * edge * (3.0 - 2.0 * edge)));
                 }
             }
-        }
+        });
         art.write_region(strip, &pixels);
     }
     Ok(())
