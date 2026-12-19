@@ -27,6 +27,12 @@ const BLEED_ACTION: &str = "bleed";
 /// The Bleed dialog's key. It runs no command: OK writes `bleed` into the Print dialog.
 const BLEED_KEY: &str = "file.print.bleed";
 
+/// The action the Printing Marks section's Edit... button files.
+const DESCRIPTION_ACTION: &str = "editDescription";
+
+/// The Edit Description dialog's key. It runs no command of its own: OK runs `file.fileInfo` with the description.
+const DESCRIPTION_KEY: &str = "file.print.description";
+
 /// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
 const MAX_BLEED_INCHES: f64 = 3.0;
 
@@ -458,7 +464,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
                 mark("registrationMarks", tl!("Registration Marks")),
             ],
         )
-        .folded(false),
+        .folded(false)
+        .button(DESCRIPTION_ACTION, tl!("Edit..."), true),
         PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
         PrintSection::new(
             tl!("Save as PDF"),
@@ -660,6 +667,7 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
 /// the last sheet's; the open dialog gets it every pass.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     take_bleed(app);
+    take_description(app);
     match app.framework.dialogs.take::<HostedPrint>() {
         Some(DialogResult::Ok(answer)) => return finish(app, answer),
         Some(DialogResult::Cancel) => return,
@@ -682,7 +690,9 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             dialog.fields_mut().set("printer", FieldValue::Text(name));
         }
     }
-    let bleed = dialog.take_action().as_deref() == Some(BLEED_ACTION);
+    let action = dialog.take_action();
+    let bleed = action.as_deref() == Some(BLEED_ACTION);
+    let describe = action.as_deref() == Some(DESCRIPTION_ACTION);
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
@@ -691,6 +701,9 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if bleed {
         open_bleed(app);
+    }
+    if describe {
+        open_description(app);
     }
     if properties {
         let parent = WindowHost::of(ctx).main_window_handle();
@@ -880,6 +893,82 @@ fn bleed_refusal(widest: Option<f64>, unit: &str) -> String {
 #[cfg(test)]
 #[path = "../../../tests/it/print_bleed_button.rs"]
 mod print_bleed_button;
+
+/// The Edit Description dialog over the Print dialog: one multi-line Description field holding the document's File
+/// Info description. Its own type, so its answer comes to Print (`take_description`) and not to the command forms' runner.
+struct DescriptionDialog(HostedParamDialog);
+
+impl StackDialog for DescriptionDialog {
+    type Result = ParamResult;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.0)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.0)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
+        StackDialog::confirm(&mut self.0, ctx)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.0)
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        StackDialog::set_json_field(&mut self.0, ctx, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        StackDialog::set_json_fields(&mut self.0, ctx, fields)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.0, ctx);
+    }
+}
+
+/// The active document's File Info description, empty when it has none.
+fn document_description(app: &PhotocraftApp) -> String {
+    app.session
+        .active()
+        .and_then(|state| photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Edit...: opens the Edit Description dialog on the document's File Info description.
+fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
+    app.session.active()?;
+    let description = document_description(app);
+    let rows = vec![Param::new("description", tl!("Description"), ParamKind::text("")).multiline(5)];
+    let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
+        ParamDialog::new(DESCRIPTION_KEY, tl!("Edit Description"), rows.clone()).values(Bind::bound(fields))
+    });
+    Some(app.framework.dialogs.open(DescriptionDialog(dialog)))
+}
+
+/// Answers the Edit Description dialog: OK writes a changed description to the document's File Info through
+/// `file.fileInfo` (one undoable change, as File Info makes), Cancel changes nothing.
+fn take_description(app: &mut PhotocraftApp) {
+    let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<DescriptionDialog>() else { return };
+    let text = result.fields.text("description").unwrap_or_default().to_string();
+    if text == document_description(app) {
+        return;
+    }
+    if let Err(error) = app.run_command("file.fileInfo", json!({ "description": text })) {
+        crate::notices::error(app, error);
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_description_edit.rs"]
+mod print_description_edit;
 
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
