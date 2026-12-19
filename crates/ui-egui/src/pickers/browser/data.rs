@@ -115,7 +115,7 @@ pub struct PickerBrowserData {
 
 impl PickerBrowserData {
     /// Return the containing group for a group entry. Root groups have no parent.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn parent_of(&self, panel: &str, group: &str) -> Option<&str> {
         self.hierarchy_order.get(panel)?.iter().find_map(|(parent, entries)| {
             (!parent.is_empty() && entries.iter().any(|entry| matches!(entry, HierarchyOrderEntry::Group(name) if name == group))).then_some(parent.as_str())
@@ -342,7 +342,7 @@ impl PickerBrowserData {
     /// Flatten nested group membership for legacy group-only panels while retaining card entries
     /// in their original parent sequences. Descendants are appended to the root in depth-first
     /// sibling order, matching the visible hierarchy order before flattening.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn flatten_group_nesting(&mut self, panel: &str) {
         fn collect_descendants(layout: &PickerBrowserData, panel: &str, parent: &str, seen: &mut BTreeSet<String>, out: &mut Vec<HierarchyOrderEntry>) {
             let mut pending: Vec<String> = layout
@@ -476,7 +476,7 @@ impl PickerBrowserData {
     }
 
     /// Remove a child token from a parent's sibling sequence after it changes parent.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn remove_hierarchy_entry(&mut self, panel: &str, parent: &str, entry: &HierarchyOrderEntry) {
         if let Some(entries) = self.hierarchy_order.get_mut(panel).and_then(|parents| parents.get_mut(parent)) {
             entries.retain(|candidate| candidate != entry);
@@ -492,7 +492,7 @@ impl PickerBrowserData {
     }
 
     /// Move one peer before another peer in the same parent, or append it when `before` is None.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn move_hierarchy_entry(
         &mut self,
         panel: &str,
@@ -515,7 +515,7 @@ impl PickerBrowserData {
 
     /// Keep legacy unqualified Item identities attached to their sibling position after a rename.
     /// RootItem identities require the source-group-aware helper below.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn rename_hierarchy_item(&mut self, panel: &str, from: &str, to: &str) {
         if from == to {
             return;
@@ -534,7 +534,7 @@ impl PickerBrowserData {
     }
 
     /// Rename one item identity without touching same-key cards in sibling domain groups.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn rename_hierarchy_item_in_group(&mut self, panel: &str, group: &str, from: &str, to: &str) {
         if from == to {
             return;
@@ -636,7 +636,7 @@ impl PickerBrowserData {
 
     /// Remove a legacy unqualified Item from sibling sequences in the panel. RootItem identities
     /// require the source-group-aware helper below.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn delete_hierarchy_item(&mut self, panel: &str, key: &str) {
         if let Some(orders) = self.hierarchy_order.get_mut(panel) {
             for entries in orders.values_mut() {
@@ -731,7 +731,7 @@ impl PickerBrowserData {
     }
 
     /// Move a root group before `before` (`None` = last) in the canonical root sibling sequence.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn move_group(&mut self, panel: &str, names: &[String], from: &str, before: Option<&str>) {
         if before == Some(from) {
             return;
@@ -780,7 +780,7 @@ impl PickerBrowserData {
 
     /// Make `child` a child of `parent`, or a root group when `parent` is `None`. Reject cycles and
     /// stale names; expansion keys intentionally remain unchanged across the move.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn nest_group(&mut self, panel: &str, names: &[String], child: &str, parent: Option<&str>) {
         if !names.iter().any(|n| n == child) || parent.is_some_and(|p| !names.iter().any(|n| n == p) || p == child) {
             return;
@@ -879,7 +879,7 @@ impl PickerBrowserData {
     /// Apply the Brushes panel's header-drop convention to asset groups: the upper third inserts
     /// before the target at its sibling level; the remainder nests into the target. A root group
     /// dropped onto a nested header's edge becomes a sibling of that nested group, not a root.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn drop_group_on_header(&mut self, panel: &str, names: &[String], child: &str, target: &str, edge: bool) {
         if child == target || !names.iter().any(|n| n == child) || !names.iter().any(|n| n == target) {
             return;
@@ -1126,7 +1126,7 @@ fn lenient_group_item_anchors<'de, D: Deserializer<'de>>(deserializer: D) -> Res
     Ok(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{HierarchyOrderEntry as Entry, PickerBrowserData};
 

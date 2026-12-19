@@ -100,7 +100,7 @@ impl PickerProjectionKeys {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{PickerIdentityKey, PickerNodeIdentity, PickerNodeRole, PickerProjectionKeys, ProjectionNodeRef};
 

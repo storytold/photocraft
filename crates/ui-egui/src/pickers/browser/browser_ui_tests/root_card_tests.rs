@@ -46,7 +46,7 @@ fn root_cards_from_different_backing_groups_share_one_grid_and_keep_owner_identi
                 nested_group_context_menu: None,
                 hierarchy_item_move: None,
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,
@@ -325,7 +325,7 @@ fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload()
                     nested_group_context_menu: None,
                     hierarchy_item_move: None,
                     hierarchy_group_move: None,
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "picker-tests"))]
                     test_move_observer: None,
                     paint_group: None,
                     paint_item: &mut decoy_paint_item,
@@ -356,7 +356,7 @@ fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload()
                     nested_group_context_menu: None,
                     hierarchy_item_move: Some(&mut commit_target_move),
                     hierarchy_group_move: None,
-                    #[cfg(test)]
+                    #[cfg(all(test, feature = "picker-tests"))]
                     test_move_observer: None,
                     paint_group: None,
                     paint_item: &mut target_paint_item,

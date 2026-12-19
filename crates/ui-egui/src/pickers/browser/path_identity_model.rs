@@ -4,11 +4,11 @@
 //! schema. Adapters project domain assets into this tree and translate validated moves back into
 //! domain commands. Root and group containers both hold an ordered mixture of cards and groups.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use std::fmt;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use std::hash::{Hash, Hasher};
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use std::sync::{Mutex, OnceLock};
 
 use super::identity::PickerIdentityKey;
@@ -40,7 +40,7 @@ impl PickerIdRegistry {
         if let Some(id) = self.ids.get(&key) {
             return id.clone();
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "picker-tests"))]
         if self.scope == 0 {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             key.hash(&mut hasher);
@@ -58,7 +58,7 @@ impl PickerIdRegistry {
         id
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn rekey(&mut self, old: PickerIdentityKey, new: PickerIdentityKey, id: &PickerId) {
         // Keep both keys until the next projection confirms which domain identity survived.
         if self.ids.get(&old) == Some(id) && self.ids.get(&new).is_none_or(|existing| existing == id) {
@@ -72,14 +72,14 @@ impl PickerIdRegistry {
 }
 
 impl PickerId {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     fn test(value: u64, label: impl Into<String>) -> Self {
         let id = Self { scope: 0, value };
         test_id_labels().lock().unwrap().insert((id.scope, id.value), label.into());
         id
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     fn test_key(key: PickerIdentityKey, label: impl Into<String>) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
@@ -88,19 +88,19 @@ impl PickerId {
 
     // Test-only conveniences keep the pure hierarchy model tests readable. Production projection
     // must obtain IDs from PickerIdRegistry instead.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn new(value: impl AsRef<str>) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         value.as_ref().hash(&mut hasher);
         Self::test(hasher.finish().max(1), value.as_ref())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn group(name: impl AsRef<str>) -> Self {
         let name = name.as_ref();
         Self::test_key(PickerIdentityKey::from_parts("test-group", [name]), name)
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn group_path(path: impl IntoIterator<Item = impl Into<String>>, name: impl Into<String>) -> Self {
         let parts = path.into_iter().map(Into::into).collect::<Vec<String>>();
         let name = name.into();
@@ -108,13 +108,13 @@ impl PickerId {
         let folder_path: Vec<String> = parts.into_iter().skip(1).chain(std::iter::once(name.clone())).collect();
         Self::test_key(PickerIdentityKey::from_parts("test-folder", std::iter::once(group.as_str()).chain(folder_path.iter().map(String::as_str))), name)
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn item(group: impl Into<String>, key: impl Into<String>) -> Self {
         let group = group.into();
         let key = key.into();
         Self::test_key(PickerIdentityKey::from_parts("test-item", [group.as_str(), key.as_str()]), key)
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn item_in_path(path: impl IntoIterator<Item = impl Into<String>>, key: impl Into<String>) -> Self {
         let parts = path.into_iter().map(Into::into).collect::<Vec<String>>();
         let group = parts.first().cloned().unwrap_or_default();
@@ -130,13 +130,13 @@ impl PickerId {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 fn test_id_labels() -> &'static Mutex<std::collections::BTreeMap<(u64, u64), String>> {
     static LABELS: OnceLock<Mutex<std::collections::BTreeMap<(u64, u64), String>>> = OnceLock::new();
     LABELS.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 impl fmt::Display for PickerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(label) = test_id_labels().lock().unwrap().get(&(self.scope, self.value)) {
@@ -147,14 +147,14 @@ impl fmt::Display for PickerId {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 impl From<&str> for PickerId {
     fn from(value: &str) -> Self {
         Self::new(value)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 impl From<String> for PickerId {
     fn from(value: String) -> Self {
         Self::from(value.as_str())
@@ -570,7 +570,7 @@ fn find_group_mut<'a>(nodes: &'a mut [HierarchyNode], id: &PickerId) -> Option<&
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{ContainerId, DropPosition, HierarchyError, HierarchyNode as Node, PickerBrowserHierarchy, PickerId, PickerIdRegistry, PickerIdentityKey};
 

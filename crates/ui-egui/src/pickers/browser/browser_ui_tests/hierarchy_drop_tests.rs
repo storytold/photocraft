@@ -32,7 +32,7 @@ fn nested_group_drop_harness(target_nested_card: bool) -> Harness<'static, Prese
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 hierarchy_item_move: None,
                 hierarchy_group_move: None,

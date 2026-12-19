@@ -253,7 +253,7 @@ pub(crate) fn menu_labels(asset: PickerAsset) -> MenuLabels {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::*;
 

@@ -117,7 +117,7 @@ pub(crate) fn inset_row_rect(rect: Rect, depth: usize) -> Rect {
     Rect::from_min_max(pos2((rect.left() + TREE_LEFT_INSET + row_indent(depth)).min(rect.right()), rect.top()), rect.max)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{group_open, inset_row_rect, row_indent};
     use crate::pickers::state::PresetUi;

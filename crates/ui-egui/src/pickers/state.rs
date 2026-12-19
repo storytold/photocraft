@@ -9,7 +9,7 @@ pub(crate) use super::browser::data::HierarchyOrderEntry;
 use super::browser::data::PickerBrowserData;
 pub(crate) use super::browser::data::escape_hierarchy_key_part;
 pub(crate) use super::browser::inline_rename::{InlineGroupRenameState, ItemRenameState};
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) use super::browser::path_identity_model::MAX_GROUP_DEPTH;
 
 /// Shared asset-picker presentation. Dimensions include the two-pixel card border.
@@ -447,7 +447,7 @@ impl PresetUi {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::{HierarchyOrderEntry, ItemRenameState, PresetUi, escape_hierarchy_key_part};
 

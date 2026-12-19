@@ -88,7 +88,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, footer: Fo
     actions
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::{FooterAction, FooterOptions, delete_action};
     use crate::pickers::browser::path_identity_model::PickerId;

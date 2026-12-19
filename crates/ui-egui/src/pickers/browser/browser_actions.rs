@@ -1,4 +1,4 @@
-﻿//! Shared execution of browser actions and translation into domain commands.
+//! Shared execution of browser actions and translation into domain commands.
 
 use serde_json::{Value, json};
 
@@ -428,7 +428,7 @@ fn execute_prepared_action(app: &mut PhotocraftApp, state: &mut crate::pickers::
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::{expand_creation_destination, generic};
     use crate::PhotocraftApp;

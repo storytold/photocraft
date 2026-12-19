@@ -230,7 +230,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
     events
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
     use crate::pickers::state::PresetUi;

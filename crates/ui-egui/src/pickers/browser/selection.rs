@@ -121,7 +121,7 @@ impl BrowserSelection {
 }
 
 /// Resolve every explicitly selected browser node without interpreting its operation semantics.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn resolve_targets(
     selected: &BTreeSet<PickerId>,
     hierarchy: &PickerBrowserHierarchy,

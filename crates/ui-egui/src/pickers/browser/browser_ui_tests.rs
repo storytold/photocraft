@@ -69,7 +69,7 @@ fn harness_with_state_layout(groups: Vec<GroupView>, size: Vec2, mut initial_sta
                 nested_group_context_menu: None,
                 hierarchy_item_move: Some(&mut commit_item_move),
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,
@@ -126,7 +126,7 @@ fn harness_with_intent_capture(
                 item_context_menu: None,
                 group_context_menu: None,
                 nested_group_context_menu: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: Some(&mut capture_intent),
                 hierarchy_item_move: Some(&mut accept_item_move),
                 hierarchy_group_move: Some(&mut accept_group_move),
@@ -151,7 +151,7 @@ mod hierarchy_drop_tests;
 // Unit and projection tests for private asset-browser behavior.
 // Kept in this sibling test module so asset_browser.rs contains production code only.
 /// Test helper for the shared browser's root-group/nested-group/item query contract.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn filter_groups(groups: &[GroupView], query: &str) -> Vec<GroupView> {
     let query = query.trim().to_lowercase();
     groups

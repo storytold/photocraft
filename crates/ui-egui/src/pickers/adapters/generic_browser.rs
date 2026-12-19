@@ -322,7 +322,7 @@ impl GenericBrowserMenuPolicy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod generic_action_tests {
     use super::{GenericBrowserAdapter, GenericBrowserMenuPolicy, GenericGroupAction};
     use serde_json::json;

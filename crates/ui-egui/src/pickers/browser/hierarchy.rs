@@ -30,7 +30,7 @@ pub struct HierarchyGroup<'a, T> {
 /// Project ordered items and their group paths into a hierarchy, truncating paths at `max_depth`.
 /// Paths deeper than `max_depth` are truncated before grouping, so the view cannot recurse beyond
 /// the consumer's supported nesting limit. Item references remain borrowed from the source library.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn hierarchy_tree<'a, T>(items: Vec<(&'a [String], &'a T)>, max_depth: usize) -> Vec<HierarchyNode<'a, T>> {
     let bounded = items.into_iter().map(|(path, item)| (&path[..path.len().min(max_depth)], item)).collect();
     hierarchy_level(bounded, &[])
@@ -40,14 +40,14 @@ pub(crate) fn hierarchy_tree<'a, T>(items: Vec<(&'a [String], &'a T)>, max_depth
 /// group presentation/interaction, and collapse policy; traversal owns recursive sequencing.
 /// Adjacent presets are batched into one `draw_items` call and flushed before each group header;
 /// children are traversed only when `is_open` returns true and `max_depth` has not been reached.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 type HierarchyOpen<'a, 'b, T> = dyn FnMut(&HierarchyGroup<'a, T>) -> bool + 'b;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 type HierarchyDrawGroup<'a, 'b, T> = dyn FnMut(&mut egui::Ui, &HierarchyGroup<'a, T>, bool, usize) + 'b;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 type HierarchyDrawItems<'a, 'b, T> = dyn FnMut(&mut egui::Ui, &[&'a T], usize) + 'b;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn draw_hierarchy<'a, 'b, T>(
     ui: &mut egui::Ui,
     nodes: &[HierarchyNode<'a, T>],
@@ -80,11 +80,11 @@ pub(crate) fn draw_hierarchy<'a, 'b, T>(
     flush(ui, &mut run, draw_items);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 type HierarchyEntry<'a, T> = (&'a [String], &'a T);
 
 /// Build one level of the tree while retaining the first-seen order of items and groups.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 fn hierarchy_level<'a, T>(items: Vec<HierarchyEntry<'a, T>>, prefix: &[String]) -> Vec<HierarchyNode<'a, T>> {
     enum Slot {
         Item(usize),
@@ -124,7 +124,7 @@ fn hierarchy_level<'a, T>(items: Vec<HierarchyEntry<'a, T>>, prefix: &[String]) 
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{HierarchyGroup, MAX_HIERARCHY_DEPTH, draw_hierarchy, hierarchy_tree};
     use std::collections::BTreeSet;

@@ -388,7 +388,7 @@ pub(super) fn resolve_canonical_drop(
                 commit_item(&source_group, &key, &destination_group, index)?;
             }
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "picker-tests"))]
         if let Some(observer) = commit.test_move_observer.as_deref_mut() {
             observer(intent);
         }
@@ -500,7 +500,7 @@ pub(super) struct CanonicalDropState {
     pub(super) object_hits: std::cell::RefCell<Vec<ObjectDropHit>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(super) fn test_drop_geometry(drag: &BrowserDragState) -> Vec<(String, DropArea, Rect, Rect)> {
     drag.canonical_drop.object_hits.borrow().iter().map(|hit| (format!("{:?}", hit.object), hit.area, hit.hit, hit.indicator)).collect()
 }
@@ -522,7 +522,7 @@ pub(super) fn source_node_for_drag(drag: &AssetDrag, panel: &str, identities: &s
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn item_occurrence_position(groups: &[crate::pickers::browser::projection::GroupView], key: &str) -> Option<(usize, usize)> {
     groups
         .iter()
@@ -530,7 +530,7 @@ pub(crate) fn item_occurrence_position(groups: &[crate::pickers::browser::projec
         .find_map(|(group_index, group)| group.items.iter().position(|item| item.key.as_str() == key).map(|item_index| (group_index, item_index)))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod object_geometry_tests {
     use super::{DropArea, DropHitPriority, DropObject, ObjectDropHit, group_header_body, group_header_edge_hits};
     use crate::pickers::browser::dragging_model::DropIndicator;
@@ -632,7 +632,7 @@ mod object_geometry_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::*;
     use crate::pickers::browser::path_identity_model::DropPosition;

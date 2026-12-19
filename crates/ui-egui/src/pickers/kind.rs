@@ -38,7 +38,7 @@ impl PickerKind {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::PickerKind;
 

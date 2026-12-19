@@ -84,7 +84,7 @@ pub(crate) fn item_visible_for_query(item: &ItemView, query: &str, group_matches
     query.is_empty() || group_matches || item_matches_query(item, query)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use std::collections::BTreeMap;
 

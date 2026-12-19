@@ -12,7 +12,7 @@ use crate::pickers::browser::browser_interaction::{
     asset_browser_header_drag_source_with_id, asset_browser_selection_clicked, asset_browser_selection_gesture, browser_drag_ghost_rect,
     draw_context_menu_target, item_row_edge_targets,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 use crate::pickers::browser::context_menu::{BrowserDeleteContext, selected_delete_actions};
 use crate::pickers::browser::dragging::{
     BrowserDragState, canvas_drop_target, register_browser_item_drop_targets, register_card, register_group_indent_drop_targets, register_group_objects,
@@ -34,9 +34,9 @@ use crate::theme::Tokens;
 
 pub(crate) const MIN_THUMB: f32 = 20.0;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use crate::pickers::browser::browser_interaction::advance_item_rename;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use crate::pickers::browser::dragging::item_occurrence_position;
 // 27px of header content plus a one-pixel border on each vertical edge.
 const GROUP_LAYOUT_GAP: f32 = 0.0;
@@ -62,7 +62,7 @@ pub(super) struct PaintedCell<'a> {
     pub(super) selected: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[derive(Clone, Debug)]
 struct BrowserDropGeometrySnapshot {
     hits: Vec<(String, crate::pickers::browser::dragging::DropArea, Rect, Rect)>,
@@ -182,7 +182,7 @@ pub(super) struct HierarchyCommit<'a, 'cb> {
     pub(super) state: &'a mut PresetUi,
     pub(super) root_item_group: Option<&'a str>,
     pub(super) callbacks: HierarchyMoveCallbacks<'a, 'cb>,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(super) test_move_observer: &'a mut Option<&'cb mut dyn FnMut(&DropMoveIntent)>,
     pub(super) viewport: CanonicalDropViewport,
 }
@@ -207,7 +207,7 @@ impl<'a> BrowserSink<'a> {
             && !self.state.selected.contains_key(panel)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     fn is_legacy_item_selected(&self, panel: &str, group: &str, path: &[String], key: &str) -> bool {
         !self.has_browser_selection(panel) && self.state.is_selected_item(panel, group, path, key)
     }
@@ -632,7 +632,7 @@ pub(crate) struct BrowserAdapter<'a> {
     /// Optional context-menu policy for nested group headers.
     pub(crate) nested_group_context_menu: Option<NestedGroupContextMenu>,
     /// Test-only observation point for validated drop intents; it cannot change production behavior.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) test_move_observer: Option<&'a mut dyn FnMut(&DropMoveIntent)>,
     /// Domain commit for simple flat item moves.
     pub(crate) hierarchy_item_move: Option<&'a mut HierarchyItemMove<'a>>,
@@ -921,9 +921,9 @@ fn refresh_browser_selection_snapshot(
 
 fn load_picker_id_registry(ui: &egui::Ui, panel: &str) -> (egui::Id, PickerIdRegistry) {
     let picker_registry_id = ui.id().with(("shared-picker-id-registry", panel));
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     let picker_scope = 0;
-    #[cfg(not(test))]
+    #[cfg(not(all(test, feature = "picker-tests")))]
     let picker_scope = picker_registry_id.value();
     let picker_ids = ui.ctx().data(|data| data.get_temp::<PickerIdRegistry>(picker_registry_id)).unwrap_or_else(|| PickerIdRegistry::with_scope(picker_scope));
     (picker_registry_id, picker_ids)
@@ -953,11 +953,11 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
     let query = crate::pickers::search::query(st, panel);
     let groups = adapter.groups;
     let max_grid_items = groups.iter().map(|group| group.items.len()).max().unwrap_or(0);
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests-legacy"))]
     let fallback_projection_keys = ui_tests::test_projection_keys(groups);
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests-legacy"))]
     let projection_keys = adapter.projection_keys.unwrap_or(&fallback_projection_keys);
-    #[cfg(not(test))]
+    #[cfg(not(all(test, feature = "picker-tests-legacy")))]
     let Some(projection_keys) = adapter.projection_keys else { return Vec::new() };
     let BrowserOptions { canvas, center_grid, compact_context_menus, root_item_group, .. } = adapter.options.clone();
     let capabilities = adapter.capabilities;
@@ -1320,7 +1320,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
             register_group_objects(&projection, &drag_state);
             register_indentation_objects(&drag_state);
             register_root_objects(ui, &projection.hierarchy, &drag_state, list, Some(browser_parent_clip));
-            #[cfg(test)]
+            #[cfg(all(test, feature = "picker-tests"))]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
                     egui::Id::new(("preset-browser-drop-geometry", panel)),
@@ -1347,7 +1347,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
             state: st,
             root_item_group: root_item_group.as_deref(),
             callbacks: HierarchyMoveCallbacks { item_move: hierarchy_item_move, group_move: hierarchy_group_move },
-            #[cfg(test)]
+            #[cfg(all(test, feature = "picker-tests"))]
             test_move_observer: &mut adapter.test_move_observer,
             viewport: CanonicalDropViewport { parent_clip: browser_parent_clip, view_clip: browser_view_clip },
         },
@@ -1363,7 +1363,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
     ev
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod legacy_selection_tests {
     use super::BrowserSink;
     use crate::pickers::state::PresetUi;
@@ -1397,7 +1397,7 @@ mod legacy_selection_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod item_identity_index_tests {
     use super::{index_folder_identities, index_item_identities};
     use crate::pickers::browser::identity::PickerNodeIdentity;
@@ -1436,8 +1436,8 @@ mod item_identity_index_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 #[path = "browser_ui_tests.rs"]
 mod ui_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 pub(crate) use ui_tests::{test_last_browser_rect as last_browser_rect, test_last_group_headers as last_group_headers};

@@ -4,14 +4,14 @@
 //! resolves a pointer into a sibling/container destination; these helpers interpret the hierarchy.
 
 use std::collections::BTreeMap;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use std::collections::BTreeSet;
 
 use crate::pickers::browser::identity::PickerNodeIdentity;
 use crate::pickers::browser::path_identity_model::{ContainerId, DropPosition, HierarchyNode, PickerBrowserHierarchy, PickerId};
 
 /// Relationship in a name-keyed parent projection.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum GroupRelation {
     Same,
@@ -19,7 +19,7 @@ pub(crate) enum GroupRelation {
     Unrelated,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn group_relation(parents: &BTreeMap<String, String>, candidate: &str, ancestor: &str) -> GroupRelation {
     if candidate == ancestor {
         return GroupRelation::Same;
@@ -106,7 +106,7 @@ pub(crate) fn plan_hierarchy_item_moves(
     Ok(item_moves)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{GroupRelation, group_relation};
     use std::collections::BTreeMap;

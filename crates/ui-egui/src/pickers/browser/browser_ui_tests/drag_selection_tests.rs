@@ -137,7 +137,7 @@ fn item_drag_preview_presses_against_asset_browser_viewport_edge() {
                 nested_group_context_menu: None,
                 hierarchy_item_move: None,
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,
@@ -226,7 +226,7 @@ fn item_drag_preview_follows_cursor_with_original_pickup_offset_after_leaving_as
                 nested_group_context_menu: None,
                 hierarchy_item_move: None,
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,

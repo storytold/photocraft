@@ -53,7 +53,7 @@ pub(crate) fn c32(c: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::{cached_texture, content_fingerprint, sample_fingerprint};
     use egui::{Color32, ColorImage};

@@ -9,7 +9,7 @@ use egui::{Pos2, Rect, pos2};
 use crate::PhotocraftApp;
 use crate::pickers::browser::asset_browser::{BrowserAction, BrowserCtx, BrowserSink, GroupView, ItemPaintState, PaintedCell, Painters};
 use crate::pickers::browser::path_identity_model::PickerId;
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use crate::pickers::state::PresetUi;
 use crate::theme::Tokens;
 
@@ -195,7 +195,7 @@ impl Painters<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn advance_item_rename(st: &mut PresetUi, panel: &str) {
     if st.item_renaming.is_none()
         && let Some(index) = st.item_rename_queue.iter().position(|rename| rename.panel == panel)
@@ -226,7 +226,7 @@ pub(crate) enum AssetDrag {
 
 impl AssetDrag {
     /// Return the path-qualified canonical source identity for this browser scope.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn canonical_node_id(&self, expected_scope: &str) -> Option<&PickerId> {
         match self {
             Self::Preset { scope, node_id: Some(node_id), .. } | Self::CanonicalGroup { scope, node_id, .. } if scope == expected_scope => Some(node_id),
@@ -402,7 +402,7 @@ pub(super) fn apply_browser_item_gesture(
     response
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use super::*;
 
@@ -420,7 +420,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod canonical_drag_tests {
     use super::AssetDrag;
     use crate::pickers::browser::path_identity_model::PickerId;

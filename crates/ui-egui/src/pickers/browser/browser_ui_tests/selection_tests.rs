@@ -47,7 +47,7 @@ fn domain_active_item_does_not_select_a_card_in_a_fresh_browser() {
                 nested_group_context_menu: None,
                 hierarchy_item_move: None,
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,
@@ -100,7 +100,7 @@ fn browser_selection_clears_only_when_empty_browser_space_is_clicked() {
                 nested_group_context_menu: None,
                 hierarchy_item_move: Some(&mut commit_item_move),
                 hierarchy_group_move: None,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "picker-tests"))]
                 test_move_observer: None,
                 paint_group: None,
                 paint_item: &mut paint_item,

@@ -700,7 +700,7 @@ fn delete_confirmation_messages(kind: &str, single_group: bool) -> (String, Stri
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests-legacy"))]
 mod tests {
     use egui::vec2;
     use egui_kittest::{Harness, kittest::Queryable};

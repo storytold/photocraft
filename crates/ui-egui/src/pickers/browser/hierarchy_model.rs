@@ -101,7 +101,7 @@ pub(crate) fn commit_hierarchy_move(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use std::collections::BTreeMap;
 

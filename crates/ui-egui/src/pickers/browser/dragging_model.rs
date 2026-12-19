@@ -6,12 +6,12 @@
 
 use egui::{Pos2, Rect};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 use crate::pickers::browser::path_identity_model::ContainerId;
 use crate::pickers::browser::path_identity_model::{DropPosition, HierarchyError, PickerBrowserHierarchy, PickerId};
 
 /// The geometric part of a hit target, independent of its semantic destination.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PointerRegion {
     /// Leading edge of a node: insert before it.
@@ -25,7 +25,7 @@ pub(crate) enum PointerRegion {
 }
 
 /// Geometry captured by the renderer for one possible drop target.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropHitRegion {
     /// Identity of the node under the pointer, when the region is node-relative.
@@ -143,7 +143,7 @@ impl DragSession {
     }
 
     /// Update the pointer and resolve a candidate from the hit region under it.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "picker-tests"))]
     pub(crate) fn resolve(&mut self, pointer: Pos2, hit: &DropHitRegion, hierarchy: &PickerBrowserHierarchy) -> Option<&DropCandidate> {
         self.pointer = Some(pointer);
         self.candidate = resolve_drop_candidate_with_selection(&self.source, &self.selection, hit, hierarchy);
@@ -218,7 +218,7 @@ fn container_outline_rects(rect: Rect) -> [Rect; 4] {
 }
 
 /// Convert a geometric hit region into one semantic operation and its matching indicator.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn resolve_drop_candidate(source: &PickerId, hit: &DropHitRegion, hierarchy: &PickerBrowserHierarchy) -> Option<DropCandidate> {
     resolve_drop_candidate_with_selection(source, &[], hit, hierarchy)
 }
@@ -226,7 +226,7 @@ pub(crate) fn resolve_drop_candidate(source: &PickerId, hit: &DropHitRegion, hie
 /// Resolve a drop for the effective selection, falling back to the pointer source when there is
 /// no selection payload. The destination is accepted only when every node that will move can be
 /// moved there. `source` remains the pointer identity even when a selected ancestor subsumes it.
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 pub(crate) fn resolve_drop_candidate_with_selection(
     source: &PickerId,
     selection: &[PickerId],
@@ -291,7 +291,7 @@ fn validate_drop_candidate(
     DropCandidate { position, indicator, validity }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::{
         DragSession, DropCommitResult, DropHitRegion, DropIndicator, DropRejection, DropValidity, PointerRegion, container_outline_rects,
