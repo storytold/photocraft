@@ -308,13 +308,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 app.live_adjust = Some((id, params));
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named preset (any kind's, labelled by `preset_pick_label`) is a separate
-                // History action, just like accepting a colour picker. Levels Auto joins the current
-                // adjustment edit so the automatic result and the edit it follows undo together.
+                // A named preset or Auto can start a separate History action. Black & White and
+                // Photo Filter preset picks join the layer's edits, as does Auto for Levels and
+                // Black & White.
                 let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                // Photo Filter's preset pick merges with the layer's other edits.
-                let separate = (preset && kind != "photoFilter") || (auto && kind != "levels");
+                let separate = (preset && !matches!(kind, "photoFilter" | "blackWhite")) || (auto && !matches!(kind, "levels" | "blackWhite"));
                 let key = (!separate).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
@@ -334,7 +333,8 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                         if auto != committed {
                             black_white_presets::mark_custom(ui, &auto);
                         }
-                        commit(app, id, &mut record, &committed, &auto, &vcx, None);
+                        let coalesce = (kind == "blackWhite").then(|| layer_key(app, id, kind));
+                        commit(app, id, &mut record, &committed, &auto, &vcx, coalesce);
                     }
                     Err(err) => app.ui.status = err,
                 }
@@ -404,8 +404,8 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: 
                     if answered != *committed {
                         black_white_presets::mark_custom(ui, &answered);
                     }
-                    // A Photo Filter colour joins the layer's other edits; other kinds keep a step of their own.
-                    let coalesce = (kind == "photoFilter").then(|| layer_key(app, id, kind));
+                    // Photo Filter colours and Black & White tints join the layer's other edits.
+                    let coalesce = matches!(kind, "photoFilter" | "blackWhite").then(|| layer_key(app, id, kind));
                     commit(app, id, record, committed, &answered, vcx, coalesce);
                 } else {
                     app.live_adjust = None;
