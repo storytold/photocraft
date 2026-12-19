@@ -421,3 +421,35 @@ fn a_shift_locked_move_aligns_only_the_moving_axis() {
     let got = bounds(&app, id);
     assert!((got.0 - 13.0).abs() < 1e-9 && (got.1 - 10.6).abs() < 1e-9, "the release moves it the same: {got:?}");
 }
+
+/// A ⇧ drag along the 45° diagonal moves both axes by the same distance: Align Edges is skipped there, since snapping
+/// each axis on its own would break the line ([3, 3] became [2.7, 3.4]). The shape at (10.3, 10.6) moves to
+/// (13.3, 13.6), and the live outline, the readout and the release agree.
+#[test]
+fn a_shift_locked_diagonal_move_skips_align_edges() {
+    use craft::ui::runtime::env::{Env, UnitKind};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.extras.snap = false;
+    let id = shape(&mut app, true);
+    // Select the shape's component first: only a drag that starts on a selected component locks.
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 20.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 21.5, y: 21.5, pressure: 1.0 }, Modifiers::NONE);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 23.0, y: 23.0, pressure: 1.0 }, Modifiers::SHIFT);
+    let readout = response.readout.expect("the moved shape requests a readout");
+    let units = Env::of_root(app.ctx()).units();
+    let values = readout.rows.iter().map(|(_, value)| value.clone()).collect::<Vec<_>>();
+    assert_eq!(values, [3.0, 3.0].map(|v: f64| units.text(UnitKind::Pixels, v, 1..=1)).to_vec(), "the readout");
+    let doc = app.session.active().unwrap().doc.id;
+    let shown = super::vector_ui::overlay::overlay_paths(&app, doc);
+    let (_, path, _) = shown.iter().find(|(r, ..)| *r == crate::direct_select::PathRef::Layer(id.0)).expect("the shape's outline shows");
+    let anchors = || path.subpaths.iter().flat_map(|s| s.knots.iter()).map(|k| k.anchor);
+    let (x0, y0) = (anchors().map(|p| p.x).fold(f64::MAX, f64::min), anchors().map(|p| p.y).fold(f64::MAX, f64::min));
+    assert!((x0 - 13.3).abs() < 1e-9 && (y0 - 13.6).abs() < 1e-9, "the preview starts at ({x0}, {y0})");
+    tool_event(&mut app, ToolEvent::Up { x: 23.0, y: 23.0 }, Modifiers::SHIFT);
+    let got = bounds(&app, id);
+    assert!((got.0 - 13.3).abs() < 1e-9 && (got.1 - 13.6).abs() < 1e-9, "the release moves it the same: {got:?}");
+}

@@ -1190,7 +1190,8 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 /// its outline's left and top edges on whole pixels, when that layer has Align Edges on (#13279).
 /// Anything else (another tool, a move of some of its components, a vector mask, a saved or work path, Align
 /// Edges off) keeps `offset`, as before. Under the ⇧ lock (`locked`) only a moving axis lands on whole pixels: an axis
-/// the lock holds still keeps its zero offset, so a horizontal move stays horizontal.
+/// the lock holds still keeps its zero offset, so a horizontal move stays horizontal. A 45° diagonal lock (both axes
+/// moving) keeps `offset` as is, so the move stays on the diagonal.
 fn aligned_offset(app: &PhotocraftApp, offset: [f64; 2], locked: bool) -> [f64; 2] {
     aligned_offset_on(app, target_path_ref(app), offset, locked)
 }
@@ -1209,6 +1210,11 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
         .and_then(|st| st.doc.layer(photocraft_doc::LayerId(id)))
         .is_some_and(|l| matches!(&l.content, LayerContent::Shape(sh) if sh.use_aligned_rendering));
     let Some(bounds) = outline_bounds(path).filter(|_| aligned) else { return offset };
+    // A lock with both axes moving is the 45° diagonal: snapping each axis on its own would break the line, so the
+    // move keeps its exact offset.
+    if locked && offset[0] != 0.0 && offset[1] != 0.0 {
+        return offset;
+    }
     let snap = |edge: f64, d: f64| {
         if locked && d == 0.0 {
             return d;
