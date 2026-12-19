@@ -168,6 +168,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     crate::panels::options_bar::fill::commit_bucket_mode(app);
+    // Springing back is a tool switch: the held tool's stroke end is not the restored tool's Shift-click anchor (#17669).
+    app.last_stroke_end = None;
     app.ui.tool = s.previous;
 }
 

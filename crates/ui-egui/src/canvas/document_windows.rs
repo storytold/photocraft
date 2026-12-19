@@ -410,6 +410,7 @@ pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool 
 
 /// Closes the floating window `id`: its views return to the docked tabs, each keeping its own view state.
 fn close_window(app: &mut PhotocraftApp, id: u64) {
+    app.canvas_tools.selection.retain_lasso_canvas(|_, window| window != Some(id));
     app.ui.document_windows.close_window(id);
     let key = egui::Id::unique(("floating document viewport", id));
     app.ctx().data_mut(|d| d.remove_temp::<egui::ViewportId>(key));
@@ -556,6 +557,16 @@ pub(crate) fn sync_documents(app: &mut PhotocraftApp, ids: &[DocId]) {
             app.ui.document_windows.add_document(&ViewKey::first(*id));
         }
     }
+    // Arrange can move a document to another canvas without closing it.
+    let windows = &app.ui.document_windows;
+    let full_screen = full_screen_shows_active(app);
+    app.canvas_tools.selection.retain_lasso_canvas(|doc, window| {
+        ids.contains(&doc)
+            && match window {
+                Some(id) => windows.floating.iter().any(|(group, _)| group.id == id && group.documents.iter().any(|key| key.doc == doc)),
+                None => full_screen || windows.docked.iter().any(|group| group.documents.iter().any(|key| key.doc == doc)),
+            }
+    });
 }
 
 /// Whether the main window's document area shows the active document in place of the floating windows: in Full
@@ -1478,12 +1489,19 @@ fn deferred_activation_key() -> egui::Id {
     egui::Id::unique("floating document window activation deferred")
 }
 
-fn primary_press_in_canvas(ui: &egui::Ui, rect: Rect) -> bool {
+/// A left press, or a right press the paint tool takes (right-click erase, Alt+right resize), in this canvas.
+fn tool_press_in_canvas(app: &PhotocraftApp, ui: &egui::Ui, rect: Rect, mods: craft::keymap::Mods) -> bool {
+    use craft::behavior::PointerButton;
     let ctx = ui.ctx();
     let layer = ui.layer_id();
     let rect = ctx.layer_transform_to_global(layer).map_or(rect, |transform| transform * rect);
     craft::ui::runtime::pointer::press_state(ctx).press.is_some_and(|press| {
-        press.button == craft::behavior::PointerButton::Primary && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
+        let tool_press = match press.button {
+            PointerButton::Primary => true,
+            PointerButton::Secondary => super::paint_mouse::secondary_takes(app, app.ui.tool, mods) != super::paint_mouse::SecondaryUse::None,
+            _ => false,
+        };
+        tool_press && rect.contains(press.origin) && ctx.layer_id_at(press.origin).is_none_or(|top| top == layer)
     })
 }
 
@@ -1536,7 +1554,7 @@ pub(super) fn document_window_canvas(
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
-            && (deferred.is_some_and(|pending| pending.window == window) || primary_press_in_canvas(ui, rect))
+            && (deferred.is_some_and(|pending| pending.window == window) || tool_press_in_canvas(app, ui, rect, mods))
         {
             // A focus gain and the first press can arrive in the same pass. The window reports the focus gain
             // after drawing its body, so switch the session here before a tool reads the previous document or view.
