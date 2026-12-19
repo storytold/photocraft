@@ -786,6 +786,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "ignoreRotationMetadata" => "Ignore Rotation Metadata",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).
