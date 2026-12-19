@@ -8,6 +8,7 @@
 //! Methods:
 //! - `engine.execute {command, params}`: run any engine or UI command by id
 //! - `engine.commands`: list commands with enablement
+//! - `doc.render {index?, maxSide?}`: bounded flattened document PNG, without activating the document
 //! - `ui.inspect`: full UI state (tool, panels, views, dialogs, windows, window size, `rects`);
 //!   `dialogs` lists the framework `DialogHost`'s dialogs in their one stack order (top last);
 //!   `rects` maps each canvas, hosted dialog and the task bar's id to its last on-screen rect;
@@ -93,6 +94,7 @@ fn run_waiting_command(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mu
 /// The methods that only hand the window input (it reaches a region as a hand's does) or only read: every other method
 /// may change what a settling region shows, so it counts as a command run (`PhotocraftApp::commands_run`).
 const INPUT_OR_READ: &[&str] = &[
+    "doc.render",
     "engine.commands",
     "jobs.list",
     "ui.capsLock",
@@ -141,6 +143,7 @@ pub(super) const METHODS: &[&str] = &[
     "app.open",
     "app.quit",
     "app.save",
+    "doc.render",
     "engine.commands",
     "engine.execute",
     "jobs.cancel",

@@ -1307,6 +1307,17 @@ async fn fake_app_with_responses(screenshot_png: Option<Vec<u8>>, job: Option<Va
                     json!({"id": id, "ok": true, "result": [{"id": "file.new", "label": "New…", "enabled": true}]})
                 }
                 "ui.pointer" => json!({"id": id, "ok": true, "result": req["params"]}),
+                "doc.render" => {
+                    let (width, height) = if req["params"]["index"] == 0 { (16, 8) } else { (8, 16) };
+                    let max = req["params"]["maxSide"].as_u64().unwrap() as u32;
+                    let longest = if max == 0 { width.max(height) } else { max.min(width.max(height)) };
+                    let (w, h) = (width * longest / 16, height * longest / 16);
+                    let img =
+                        photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgba, [255, 0, 0, 255].repeat((w * h) as usize)).unwrap();
+                    let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+                    let png = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    json!({"id": id, "ok": true, "result": {"mime": "image/png", "base64": png}})
+                }
                 "ui.screenshot" => {
                     let bytes = screenshot_png.clone().unwrap_or_else(|| {
                         let img = photocraft_codecs::Image::from_u8(40, 20, photocraft_codecs::ChannelLayout::Rgba, vec![9; 3200]).unwrap();
@@ -1468,7 +1479,7 @@ async fn bridge_lost_reply_does_not_replay_an_edit_and_next_call_reconnects() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bridge_previews_downscale_before_enforcing_the_png_budget() {
+async fn bridge_screenshots_downscale_before_enforcing_the_png_budget() {
     use photocraft_automation::budgets::MAX_PNG_BYTES;
 
     let (width, height) = (1400, 1000);
@@ -1487,15 +1498,12 @@ async fn bridge_previews_downscale_before_enforcing_the_png_budget() {
     let (addr, app) = fake_app_with_screenshot(Some(source_png)).await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
 
-    for (tool, args) in [("ui_screenshot", json!({"max_side": 32})), ("doc_render_preview", json!({"max_side": 32}))] {
-        let reply = call(&client, tool, args).await;
-        assert_ne!(reply.is_error, Some(true), "{tool}: {}", text(&reply));
-        let img = reply.content.iter().find_map(|content| content.as_image()).expect("preview image");
-        let png = base64::engine::general_purpose::STANDARD.decode(&img.data).unwrap();
-        assert!(png.len() <= MAX_PNG_BYTES, "{tool} returned {} bytes", png.len());
-        let decoded = photocraft_codecs::decode(&png).unwrap();
-        assert_eq!(decoded.dimensions(), (32, 22), "{tool}");
-    }
+    let reply = call(&client, "ui_screenshot", json!({"max_side": 32})).await;
+    assert_ne!(reply.is_error, Some(true), "{}", text(&reply));
+    let img = reply.content.iter().find_map(|content| content.as_image()).expect("screenshot image");
+    let png = base64::engine::general_purpose::STANDARD.decode(&img.data).unwrap();
+    assert!(png.len() <= MAX_PNG_BYTES);
+    assert_eq!(photocraft_codecs::decode(&png).unwrap().dimensions(), (32, 22));
 
     let full_size = call(&client, "ui_screenshot", json!({})).await;
     assert_eq!(full_size.is_error, Some(true));
@@ -1506,33 +1514,39 @@ async fn bridge_previews_downscale_before_enforcing_the_png_budget() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn bridge_previews_reject_document_indices() {
+async fn bridge_previews_read_documents_and_screenshots_read_the_window() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
-    let mut errors = Vec::new();
-    for tool in ["ui_screenshot", "doc_render_preview"] {
-        let args = json!({"index": 0, "max_side": 20}).as_object().unwrap().clone();
-        let result = client.call_tool(CallToolRequestParams::new(tool).with_arguments(args)).await;
-        let error = match result {
-            Err(error) => Some(error.to_string()),
-            Ok(reply) if reply.is_error == Some(true) => Some(text(&reply)),
-            Ok(_) => None,
-        };
-        errors.push((tool, error));
-
-        let reply = call(&client, tool, json!({"max_side": 20})).await;
+    for (tool, args, size, rgba) in [
+        ("render_preview", json!({"max_side": 8}), (4, 8), [255, 0, 0, 255]),
+        ("doc_render_preview", json!({"index": 0, "max_side": 0}), (16, 8), [255, 0, 0, 255]),
+        ("ui_screenshot", json!({"max_side": 20}), (20, 10), [9; 4]),
+    ] {
+        let reply = call(&client, tool, args).await;
         assert_ne!(reply.is_error, Some(true), "{tool}: {}", text(&reply));
-        let image = reply.content.iter().find_map(|content| content.as_image()).expect("screenshot");
+        let image = reply.content.iter().find_map(|content| content.as_image()).expect("PNG image");
         let png = base64::engine::general_purpose::STANDARD.decode(&image.data).unwrap();
-        assert_eq!(photocraft_codecs::decode(&png).unwrap().dimensions(), (20, 10), "{tool}");
+        let decoded = photocraft_codecs::decode(&png).unwrap();
+        assert_eq!(decoded.dimensions(), size, "{tool}");
+        assert_eq!(&decoded.to_rgba8()[..4], &rgba, "{tool}");
     }
+    let bad = call(&client, "render_preview", json!({"max_side": 2049})).await;
+    assert_eq!(bad.is_error, Some(true));
+    assert_eq!(bad.structured_content.as_ref().unwrap()["code"], "budget_exceeded");
+    let args = json!({"index": 0, "max_side": 20}).as_object().unwrap().clone();
+    let result = client.call_tool(CallToolRequestParams::new("ui_screenshot").with_arguments(args)).await;
+    assert!(match result {
+        Err(error) => error.to_string().contains("index"),
+        Ok(reply) => reply.is_error == Some(true) && text(&reply).contains("index"),
+    });
     let tools = client.list_all_tools().await.unwrap();
     let schema = &tools.iter().find(|tool| tool.name == "ui_screenshot").unwrap().input_schema;
     client.cancel().await.unwrap();
     let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
 
-    assert!(errors.iter().all(|(_, error)| error.as_ref().is_some_and(|error| error.contains("index"))), "{errors:?}");
-    assert_eq!(seen.iter().filter(|request| request["method"] == "ui.screenshot").count(), 2, "rejected indices must not reach the app");
+    let previews: Vec<_> = seen.iter().filter(|request| request["method"] == "doc.render").map(|request| &request["params"]).collect();
+    assert_eq!(previews, [&json!({"index": null, "maxSide": 8}), &json!({"index": 0, "maxSide": 0})]);
+    assert_eq!(seen.iter().filter(|request| request["method"] == "ui.screenshot").count(), 1);
     assert!(schema["properties"].get("index").is_none(), "{schema:?}");
     assert!(schema["properties"].get("max_side").is_some(), "{schema:?}");
     assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));

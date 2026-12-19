@@ -267,12 +267,11 @@ pub struct SaveParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewParams {
-    /// Headless mode only: document index (default: the active document).
-    /// Bridge previews capture the app window and reject `index`.
+    /// Document index (default: the active document). Does not activate the document.
     #[serde(default)]
     pub index: Option<usize>,
-    /// Longest side of a headless preview (default 1024, maximum 2048).
-    /// Zero requests full size within that ceiling. Bridge mode returns the window screenshot.
+    /// Longest side of the preview (default 1024, maximum 2048).
+    /// Zero requests full size within that ceiling.
     #[serde(default)]
     pub max_side: Option<u32>,
 }
@@ -1068,7 +1067,7 @@ impl PhotocraftMcp {
         to_result(b.call_read("engine.execute", json!({"command": "document.inspect", "params": params})).await)
     }
 
-    #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
+    #[tool(description = "Render the flattened document and return it as a PNG image without activating the document.")]
     async fn render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
         if let Some(r) = self
@@ -1090,10 +1089,21 @@ impl PhotocraftMcp {
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
-        if p.index.is_some() {
-            return Ok(invalid_parameters("`index` is only supported in headless mode; bridge previews capture the app window"));
+        if max > MAX_PREVIEW_SIDE {
+            return Ok(fail_coded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels"), crate::AutomationErrorCode::BudgetExceeded));
         }
-        self.screenshot(&b, Some(max)).await
+        let response = match b.call_read("doc.render", json!({"index": p.index, "maxSide": max})).await {
+            Ok(response) => response,
+            Err(error) => return Ok(fail_coded(&error, error.code())),
+        };
+        let Some(encoded) = response.get("base64").and_then(Value::as_str) else {
+            return Ok(fail("app document preview response did not contain PNG data"));
+        };
+        let png = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+            Ok(png) => png,
+            Err(error) => return Ok(fail(format!("app document preview data: {error}"))),
+        };
+        Ok(png_result(&png, format!("flattened preview (max side {max})")))
     }
 
     #[tool(description = "Make the document at `index` active.")]

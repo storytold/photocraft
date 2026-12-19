@@ -71,7 +71,9 @@ Filesystem capabilities are implemented. General tool and method capabilities re
 
 The five shared core tools are `command_list`, `command_run`, `command_batch`, `doc_inspect`
 and `render_preview`. Clients can still call `doc_render_preview` as an alias, though it is
-omitted from tool discovery. `photocraft://document` and `photocraft://commands` expose live
+omitted from tool discovery. In both modes, the preview shows the flattened document. Use
+`ui_screenshot` in bridge mode for the app window, including if you used a preview alias
+for that purpose before. `photocraft://document` and `photocraft://commands` expose live
 JSON. Long commands that are waited on report progress and stop when the request is cancelled, headless and in
 bridge mode (where they may also outlast the bridge's reply timeout), and direct headless
 Render Video does too, using the granted write root; see

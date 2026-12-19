@@ -149,11 +149,14 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
   Every layer (including groups and nested children) reports raster-only `hasMask`,
   `hasVectorMask` for vector mask presence, and `vectorMaskEnabled` (`true`/`false` when
   present, `null` when absent). A disabled vector mask still has `hasVectorMask:true`.
-- `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
+- `render_preview`: bounded flattened document PNG in both backends; `index` targets an open
+  document without activating it, and `max_side` controls its longest edge (default 1024,
+  maximum 2048, zero for full size within that limit).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
 `render_preview` is the only preview tool listed. Existing clients can still call the
-`doc_render_preview` alias. Every listed tool has a title
+`doc_render_preview` alias. Desktop clients that previously used either name for a window
+capture should call `ui_screenshot` instead. Every listed tool has a title
 and all four annotation hints. Reads (`command_list`, `doc_inspect`, `session_list`, the
 previews, `ui_inspect`, `ui_screenshot`, `jobs_list`) are read-only and idempotent. `doc_new`,
 `doc_open`, `doc_place`, `doc_select` and the scoped exports (`doc_export_layers`,
