@@ -65,6 +65,7 @@ impl PhotocraftApp {
             live_stroke: None,
             committed_stroke: None,
             retouch_from_live: false,
+            transform_controls_ignore_press: false,
             trail: None,
             selection_brush_preview: None,
             remove_pending: Vec::new(),
@@ -72,6 +73,7 @@ impl PhotocraftApp {
             remove_trail: None,
             texture_serials: Default::default(),
             menu_model: None,
+            menu_show_all: Default::default(),
             toolbar_slots: Default::default(),
             dock_model: Default::default(),
             preset_art: Default::default(),
@@ -169,6 +171,7 @@ impl PhotocraftApp {
             run_depth: 0,
             paused_playbacks: Default::default(),
             type_layout: None,
+            recorded_type_edit: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,
@@ -365,6 +368,9 @@ impl eframe::App for PhotocraftApp {
         if let Some(read) = self.services.pen_barrel.as_mut() {
             let input = read();
             let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            // The runtime turns a pen press made with the button down into the tools' secondary press; the rewrite
+            // below leaves it only the Alt presses (pen_barrel.rs, #25086).
+            stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).

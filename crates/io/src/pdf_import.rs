@@ -213,6 +213,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             color_replacement: None,
             // craft-pdf's own default: up to 2^31 coverage values per page.
             max_coverage: None,
+            // The page's own anti-aliased edges, as before the option existed.
+            hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {
@@ -453,6 +455,7 @@ mod tests {
             background: [255, 255, 255, 255],
             color_replacement: None,
             max_coverage: None,
+            hard_edges: false,
         };
         let polls = AtomicUsize::new(0);
         // `render_page` checks once before spawning; the watcher then polls every 5 ms. Ten

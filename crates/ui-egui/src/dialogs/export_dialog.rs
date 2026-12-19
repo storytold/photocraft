@@ -1433,7 +1433,13 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
 
 /// Uploads the prepared image and keeps its texture alive with the dialog.
 fn preview_texture(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, image: egui::ImageData) -> PreviewState {
-    let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+    // Nearest Neighbor magnifies to hard pixels but shrinks with linear sampling, so the fitted
+    // view of a picture larger than the well does not skip rows and columns.
+    let filter = if nearest(&work.settings) {
+        egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR }
+    } else {
+        egui::TextureOptions::LINEAR
+    };
     let texture = ctx.load_texture("export-preview", image, filter);
     let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
     open.texture = Some(texture);

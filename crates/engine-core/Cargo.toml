@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "639396c95ef94f4be56189eb83262a4ae8f3b884" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -77,8 +77,6 @@ dirs = "7"
 # file is that file (std's `MetadataExt::file_index` is unstable).
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
-# The local mockup prototype loads ONNX Runtime from its configured DLL.
-ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 # `file.print` loads Windows.Data.Pdf.dll before calling into it (#5884): the safe binding
 # ui-egui and craft-print already use, pinned to the same version.
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel"] }

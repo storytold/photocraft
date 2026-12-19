@@ -321,7 +321,7 @@ pub fn set_position(s: &mut Session, p: &Value) -> Result<Value> {
     let bounds = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        crate::damage::align_bounds(l, doc.bounds(), doc.pixel_format().sample)
+        crate::damage::align_bounds(l, doc, doc.pixel_format().sample)
             .ok_or_else(|| EngineError::Other(format!("layer \"{}\" has no pixels to position", l.name)))?
     };
     // A placement that moves nothing is still refused for a locked layer, as a move is.
@@ -527,6 +527,7 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
         }
     }
     refresh_moved_mockups(&mut out, ids, false)?;
+    crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
     Ok(out)
 }
 
@@ -550,7 +551,7 @@ pub(crate) fn validate_mockup_dependencies(doc: &Document, id: LayerId) -> Resul
     mockup_dependency_order(doc, &[id], false, true).map(|_| ())
 }
 
-fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
+pub(crate) fn mockup_dependency_order(doc: &Document, ids: &[LayerId], canvas_changed: bool, include_inactive: bool) -> Result<Vec<LayerId>> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     let paths: Vec<_> = ids.iter().filter_map(|&id| doc.path_of(id)).collect();

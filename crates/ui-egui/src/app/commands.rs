@@ -12,6 +12,17 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        self.run_typed_with_target(id, params, None)
+    }
+
+    /// Save for Web's picker can finish while a different document is being edited. Scope only
+    /// the engine command to the source; the app must reconcile views with the actual focused tab.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_web_export_for(&mut self, source: DocId, params: Value) -> Result<Value, String> {
+        self.run_typed_with_target(crate::transform_tool::SAVE_FOR_WEB, params, Some(source)).map_err(|error| error.to_string())
+    }
+
+    fn run_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         let mut params = match id {
             "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
             crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
@@ -73,7 +84,7 @@ impl PhotocraftApp {
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
         let journal_from = self.session.journal.len();
         let adjustment_notice = self.adjustment_warning_label(id, &params);
-        let result = self.run_command_typed(id, params);
+        let result = self.run_command_typed_with_target(id, params, target);
         // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
@@ -204,6 +215,14 @@ impl PhotocraftApp {
     }
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        self.run_command_typed_with_target(id, params, None)
+    }
+
+    fn run_command_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        if id == "file.scripts.browse" {
+            let ctx = self.ctx().clone();
+            crate::tool_memory::persist_accepted_profiles(self, &ctx);
+        }
         // View › Snap To belongs to the document active now, also between commands of one batch
         // with no frame in between, so a document this command creates starts with its targets (#19610).
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
@@ -212,8 +231,11 @@ impl PhotocraftApp {
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
-        let r = self.run_command_at_depth(id, params);
+        let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if id == "tools.swapColors" && r.is_ok() {
+            crate::tool_memory::colors_swapped(self);
+        }
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }
@@ -230,10 +252,28 @@ impl PhotocraftApp {
         if selected && !crate::tool_feedback::has_selection(self) {
             crate::retouch_ui::settle_selection_brush_mode(self);
         }
+        if r.is_ok() {
+            crate::type_tool::remember_history_step(self);
+        }
         r
     }
 
-    fn run_command_at_depth(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+    /// Runs the job of `id`, with `target` focused when given, keeping the engine's typed error.
+    fn run_job(&mut self, target: Option<DocId>, id: &str, params: Value) -> EngineResult<Value> {
+        let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
+        let mut typed = None;
+        let refocused = self.with_document(target, |app| {
+            typed = Some(jobs_ui::run_typed(app, id, params));
+            Ok(())
+        });
+        match (refocused, typed) {
+            (Ok(()), Some(result)) => result,
+            (Err(error), _) => Err(EngineError::Other(error)),
+            (Ok(()), None) => Err(EngineError::Other("no document".into())),
+        }
+    }
+
+    fn run_command_at_depth(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
         self.sync_document_snap();
         self.sync_document_show();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
@@ -410,7 +450,7 @@ impl PhotocraftApp {
         } else if id == "tool.presets.select" {
             crate::preset_panels::tool_presets::run_selection(self, params)
         } else {
-            jobs_ui::run_typed(self, id, params)
+            self.run_job(target, id, params)
         };
         self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
@@ -481,6 +521,7 @@ impl PhotocraftApp {
             // New path text becomes the editable target; its source work path stays intact.
             let _ = self.session.execute("channel.target.composite", json!({}));
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
         }
@@ -570,6 +611,7 @@ impl PhotocraftApp {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
             // was made from is no longer selected, so the next fill layer isn't masked by it too.
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
         }
         if result.is_ok() && creates_active_mask {
             // Adding a mask selects its thumbnail: the next brush or footer Delete targets it.
@@ -584,6 +626,7 @@ impl PhotocraftApp {
             self.ui.mask_target = false;
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
+                self.ui.selected_path_saved = false;
             }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
@@ -734,6 +777,7 @@ impl PhotocraftApp {
         };
         if !same_document {
             self.ui.selected_path = None;
+            self.ui.selected_path_saved = false;
             self.ui.canvas_tool_menu = None;
         }
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
