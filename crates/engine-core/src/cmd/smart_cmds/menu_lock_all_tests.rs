@@ -289,3 +289,24 @@ fn a_named_conversion_ignores_a_locked_layer_elsewhere_in_the_selection() {
         assert!(matches!(&layer(&s, locked).content, LayerContent::Raster(_)), "{cmd}: the locked layer is left alone");
     }
 }
+
+/// Replace Contents and Relink to File asked about a named smart object answer for that one: an
+/// unlocked object is enabled while a locked one is active, as the named call runs, and a named
+/// locked object is greyed whatever is active.
+#[test]
+fn a_named_replace_query_judges_the_named_smart_object() {
+    let (mut s, locked) = smart_session();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s);
+    let free = LayerId(s.execute(TO_SMART, json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[locked]);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    for cmd in [REPLACE, RELINK] {
+        assert!(!s.is_enabled(cmd), "{cmd}: the active locked object is greyed");
+        assert!(s.is_enabled_with(cmd, &json!({"layer": free.0})), "{cmd}: the named unlocked object is enabled");
+        assert_eq!(s.disabled_reason_with(cmd, &json!({"layer": free.0})), None, "{cmd}");
+        select(&mut s, &[free]);
+        assert!(!s.is_enabled_with(cmd, &json!({"layer": locked.0})), "{cmd}: the named locked object is greyed");
+        select(&mut s, &[locked]);
+    }
+}

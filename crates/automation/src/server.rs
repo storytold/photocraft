@@ -891,7 +891,7 @@ impl PhotocraftMcp {
             return to_result(r);
         }
         match &*self.backend {
-            Backend::Live(live) => match live.window_folders().await {
+            Backend::Live(live) => match live.agent_folders().await {
                 Ok(folders) => Ok(ok_json(&craft::control::agents::folders_answer(&folders))),
                 Err(e) => Ok(fail(e)),
             },

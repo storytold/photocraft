@@ -283,6 +283,7 @@ impl Session {
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
     }
 

@@ -383,6 +383,19 @@ async fn the_window_is_checked_by_the_folders_it_applies() {
     assert_eq!(r.is_error, Some(true), "{}", text(&r));
     assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
     client.cancel().await.unwrap();
+
+    // The other way round: saved folders outside, applied ones inside. The window is used, and
+    // `agent_folders` names the folders it applies.
+    prefs(&dir, folders(&elsewhere, &elsewhere));
+    applied(&dir, folders(&inner, &inner));
+    let mut c = live(&dir, None);
+    (c.read_roots, c.write_root) = (vec![roots.clone()], Some(roots.clone()));
+    let client = connect(PhotocraftMcp::live(c)).await;
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&inner), "write_folder": shown(&inner)}));
+    client.cancel().await.unwrap();
     quit(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

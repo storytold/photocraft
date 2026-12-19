@@ -429,6 +429,15 @@ pub(crate) fn explicit_convert_enabled(s: &Session, id: &str, p: &Value) -> Opti
     let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
     Some(base(s).and_then(|_| none_locked(s, &[layer])))
 }
+/// Replace Contents and Relink to File naming their layer: judged on that smart object and every
+/// instance sharing its contents, not on the active layer, as the run does (#26177).
+pub(crate) fn explicit_replace_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if !matches!(id, "layer.smartObjects.replaceContents" | "layer.smartObjects.relinkToFile") {
+        return None;
+    }
+    crate::commands::explicit_layer(s, p).ok().flatten()?;
+    Some(contents::replace_targets(s, p).map_err(|e| e.to_string()).and_then(|ids| none_locked(s, &ids)))
+}
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
     super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
