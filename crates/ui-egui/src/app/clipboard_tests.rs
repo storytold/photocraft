@@ -148,10 +148,10 @@ fn an_actions_copy_is_not_exported_to_the_os_clipboard() {
     assert_eq!(*exports.lock().unwrap(), 0, "recorded action playback never wrote the OS clipboard");
 }
 
-/// A recorded copy that stays in the app cancels an OS export of an older copy that is still
-/// converting; otherwise that older copy lands and makes the action copy look mirrored.
+/// A recorded copy stays in the app without canceling an OS export already converting an
+/// earlier copy. When that older export lands, the action copy is still unexported.
 #[test]
-fn an_action_copy_cancels_an_older_in_flight_export() {
+fn an_action_copy_keeps_an_older_export_running_and_stays_unmirrored() {
     let os: OsClip = Arc::default();
     let exports = Arc::new(Mutex::new(0));
     let (get, set, exported) = (os.clone(), os.clone(), exports.clone());
@@ -180,13 +180,15 @@ fn an_action_copy_cancels_an_older_in_flight_export() {
     ];
     app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
     app.run("actions.play", json!({"action": "Copy"})).unwrap();
-    assert!(app.os_clip_export.is_none(), "the action copy cancels the older export");
+    assert!(app.os_clip_export.is_some(), "the earlier export keeps converting");
     let ctx = egui::Context::default();
-    for _ in 0..20 {
+    let start = std::time::Instant::now();
+    while app.os_clip_export.is_some() && start.elapsed() < std::time::Duration::from_secs(10) {
         app.poll_os_clipboard_export(&ctx);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(*exports.lock().unwrap(), 0, "the older copy never reached the OS clipboard");
+    assert_eq!(*exports.lock().unwrap(), 1, "the earlier copy reached the OS clipboard");
+    assert!(!app.os_clip_export_again, "no queued export picked up the action copy");
     assert!(app.clip_unmirrored && !app.clip_external, "the action copy is still unexported");
     // A later empty OS read keeps the action copy rather than treating it as mirrored.
     *os.lock().unwrap() = None;

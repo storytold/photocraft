@@ -97,6 +97,7 @@ impl PhotocraftApp {
     fn drop_os_clipboard_export(&mut self) {
         self.os_clip_export = None;
         self.os_clip_export_again = false;
+        self.os_clip_export_superseded = false;
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -126,10 +127,15 @@ impl PhotocraftApp {
 
     /// A recorded action's copy step is newer than the OS clipboard's image too, but action
     /// playback keeps the copy in the app, as it did before, instead of writing it to the OS
-    /// clipboard. An older copy still converting for the OS clipboard must not land later.
+    /// clipboard. A conversion already running still lands for the earlier copy that requested
+    /// it, but must not mark this action copy as mirrored. A queued conversion would pick up this
+    /// action copy, so it is dropped.
     pub(crate) fn copied_by_action(&mut self) {
         self.note_clipboard_copy();
-        self.drop_os_clipboard_export();
+        if self.os_clip_export.is_some() {
+            self.os_clip_export_again = false;
+            self.os_clip_export_superseded = true;
+        }
     }
 
     /// Mirror the session clipboard onto the OS clipboard (RGBA8).
@@ -140,6 +146,7 @@ impl PhotocraftApp {
     /// [`Self::poll_os_clipboard_export`] hands the pixels to the OS clipboard when they are ready.
     pub(crate) fn export_os_clipboard(&mut self) {
         self.clip_unmirrored = true;
+        self.os_clip_export_superseded = false;
         // Every copy goes to the OS clipboard while Export Clipboard is on, however large.
         // One conversion at a time: a newer copy waits for the running one, which is then
         // dropped (see `poll_os_clipboard_export`), so superseded copies can't pile up workers.
@@ -182,11 +189,16 @@ impl PhotocraftApp {
                     self.export_os_clipboard();
                 } else {
                     self.set_os_clipboard_image(w, h, &bytes);
+                    if std::mem::take(&mut self.os_clip_export_superseded) {
+                        // The export belonged to an older copy; the current one stays unexported.
+                        self.clip_unmirrored = true;
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.os_clip_export = None;
+                self.os_clip_export_superseded = false;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 }
