@@ -90,9 +90,8 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
-/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, itself or
-/// by a group around it, the reference greys that control on a video layer (#19743). A targeted path, unlinked mask or
-/// Quick Mask transforms instead of the layer, so it keeps the control live.
+/// With Lock All on or the video layer hidden, the bar greys Free Transform (#19743).
+/// An independent target can still transform if it passes the command's lock and visibility checks.
 fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
     if layer.video.is_none() {
         return false;
@@ -101,9 +100,16 @@ fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, lay
     if !doc.effective_locks(layer.id).all && doc.shown_at(&path) {
         return false;
     }
-    let target = crate::canvas::paint_target(app);
-    crate::vector_ui::free_transform_path(app).is_none()
-        && matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None))
+    if crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let Ok(params) = crate::transform_tool::resolved_params(app, &serde_json::Value::Null) else { return true };
+    let id = Some(layer.id);
+    let isolated =
+        photocraft_engine::channel_transform::is_color(&params) || matches!(photocraft_engine::transform_cmds::lone_target(doc, id, &params), Ok(Some(_)));
+    !isolated
+        || photocraft_engine::channel_transform::check_locks(doc, id, &params).is_err()
+        || !matches!(photocraft_engine::channel_transform::visible(&app.session, &params), Ok(true))
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -204,9 +210,8 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let can_remove = can_remove_background(app);
         // The path Free Transform takes instead of the layer (#19686): on the Background the path
         // active in the Paths panel, on another pixel layer the path a selected component is on.
-        // On the Background with no such path, Free Transform is greyed. It is also greyed on a
-        // locked or hidden video layer where it would move the layer: the reference greys only
-        // that control there.
+        // On the Background with no such path, Free Transform is greyed. A locked or hidden
+        // video layer needs an independent target that Free Transform can edit.
         let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
         let can_transform =
             not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !video_transform_held(app, &st.doc, layer));

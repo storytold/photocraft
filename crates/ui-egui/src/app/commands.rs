@@ -749,6 +749,7 @@ impl PhotocraftApp {
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        crate::move_ui::cancel_stale_preview(self);
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
         self.sync_document_show();

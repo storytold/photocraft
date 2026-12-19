@@ -63,13 +63,24 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
         return Vec::new();
     }
     let Some(st) = app.session.active() else { return Vec::new() };
+    if crate::move_ui::color_target(app).is_some() {
+        return st.active_layer.and_then(|id| st.doc.layer(id)).into_iter().collect();
+    }
     let selected = st.selected_layers();
     let several = selected.len() > 1;
     let framed_pixels = st.doc.selection.is_some();
-    // With a selection, a lone layer that moves whole (shape, type) shows no box, as in the
-    // reference application: a drag on it moves it, and the selection with it (#21860).
-    if framed_pixels && !several && selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole) {
-        return Vec::new();
+    // Hide the box when a lone layer would move whole (#21860). An isolated channel
+    // on a Smart Object keeps its own controls.
+    if framed_pixels
+        && let [id] = selected
+        && let Some(layer) = st.doc.layer(*id)
+        && photocraft_engine::transform_cmds::moves_whole(layer)
+    {
+        let isolated = matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+            && crate::transform_tool::resolved_params(app, &serde_json::Value::Null).is_ok_and(|params| params["target"] != "pixels");
+        if !isolated {
+            return Vec::new();
+        }
     }
     // A lone layer that is hidden, or locked in position (Lock Position, Lock All), shows no box, as
     // measured in the reference application (#25466). Several layers and a selection keep their frame.
@@ -110,6 +121,18 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
+    if layers.is_empty() {
+        return None;
+    }
+    if crate::move_ui::color_target(app).is_some() || matches!(layers.as_slice(), [layer] if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))) {
+        let params = crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?;
+        // Quick Mask has its own frame. Keep the underlying layer frame so
+        // the overlay can compare it against the actual placed corners.
+        if !matches!(params["target"].as_str(), Some("pixels" | "quickMask")) {
+            let b = photocraft_engine::channel_transform::source_bounds(&st.doc, st.active_layer, &params).ok()??;
+            return Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
+        }
+    }
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
     if let [l] = layers.as_slice()
@@ -155,7 +178,10 @@ fn placed_controls(app: &mut PhotocraftApp, pressed: bool) -> Option<([f64; 4], 
         let st = app.session.active()?;
         let layers = framed_layers(app, pressed);
         let [layer] = layers.as_slice() else { return None };
-        if photocraft_engine::float_cmds::floating(st).is_some() {
+        if !matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+            || photocraft_engine::float_cmds::floating(st).is_some()
+            || !matches!(crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?["target"].as_str(), Some("pixels" | "quickMask"))
+        {
             return None;
         }
         // A linked layer's box frames its whole link group, as Free Transform's does (`begin`).
@@ -210,7 +236,8 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
     if framed(app, true).is_none() {
         return ControlsPress::Missed;
     }
-    let background = app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::background_among(&st.doc, st.selected_layers()).is_some());
+    let background = crate::move_ui::color_target(app).is_none()
+        && app.session.active().is_some_and(|st| photocraft_engine::transform_cmds::background_among(&st.doc, st.selected_layers()).is_some());
     if background {
         // PLAN: assumed `dialogs::alerts::alert(app: &mut PhotocraftApp, message: &str)` (dialogs-w21).
         crate::dialogs::alerts::alert(app, tl!(CONTROLS_LOCKED));

@@ -492,6 +492,38 @@ fn rounded_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
+fn axis_aligned(h: &Homography) -> bool {
+    h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0
+}
+
+fn hard_scale_edges(h: &Homography, sample: photocraft_color::SampleType, interp: Interp) -> bool {
+    let sx = (h.0[0] / h.0[8]).abs();
+    let sy = (h.0[4] / h.0[8]).abs();
+    sample == photocraft_color::SampleType::U8
+        && interp != Interp::Nearest
+        && axis_aligned(h)
+        && h.0[8].is_finite()
+        && h.0[8] != 0.0
+        && sx > 0.0
+        && sy > 0.0
+        && sx <= 1.0
+        && sy <= 1.0
+        && (sx != 1.0 || sy != 1.0)
+}
+
+/// Extra clipping and hard-edge sampling used by a layer transform without a canvas or crop sampler.
+/// For a smooth turn or perspective, callers still use [`warp_output_bounds`] for tile footprints.
+/// Call only when the source and its one-pixel margin stay on one side of the horizon.
+pub fn direct_warp_edge_clip(src: Rect, h: &Homography, sample: photocraft_color::SampleType, interp: Interp) -> (Option<Rect>, bool) {
+    if hard_scale_edges(h, sample, interp) {
+        (warp_corners(src, h).and_then(|corners| rounded_bounds(&corners)), true)
+    } else if interp != Interp::Nearest && !axis_aligned(h) {
+        (warp_corners(src, h).and_then(|corners| rotated_bounds(&corners)), false)
+    } else {
+        (None, false)
+    }
+}
+
 /// A convex quad clipped against four pixel edges needs at most twelve stored vertices,
 /// including coincident boundary intersections. Keep this scratch on the stack, not per-pixel heap allocations.
 #[derive(Clone, Copy)]
@@ -853,25 +885,7 @@ fn warp(
     // enlargements (not measured), pure
     // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
     // Perspective Crop's own samplers on their existing paths.
-    let hard_scale_edges = fmt.sample == photocraft_color::SampleType::U8
-        && canvas.is_none()
-        && crop_method.is_none()
-        && !crop_bilinear
-        && crop_keys.is_none()
-        && interp != Interp::Nearest
-        && h.0[8] != 0.0
-        && h.0[1] == 0.0
-        && h.0[3] == 0.0
-        && h.0[6] == 0.0
-        && h.0[7] == 0.0
-        && h.0[0].is_finite()
-        && h.0[4].is_finite()
-        && h.0[8].is_finite()
-        && sx > 0.0
-        && sy > 0.0
-        && sx <= 1.0
-        && sy <= 1.0
-        && (sx != 1.0 || sy != 1.0);
+    let hard_scale_edges = canvas.is_none() && crop_method.is_none() && hard_scale_edges(h, fmt.sample, interp);
     // The given box's corners: a turned or distorted result keeps the columns between them, rounded
     // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
     // moves its own rectangle's edges.
@@ -940,7 +954,7 @@ fn warp(
         && h.0[0] / h.0[8] >= 1.0
         && h.0[4] / h.0[8] >= 1.0
         && (sx > 1.0 || sy > 1.0);
-    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
+    let axis_aligned = axis_aligned(&h);
     let bounds = if hard_scale_edges { rounded_bounds(&given) } else { corner_bounds(&corners, i32::from(!exact_scale_support)) };
     // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
     // the filter footprint is estimated per tile, so the kept pixels have the values they had.

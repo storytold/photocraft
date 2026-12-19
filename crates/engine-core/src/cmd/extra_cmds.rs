@@ -312,19 +312,22 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id|name? (ignored for saved channels and Quick Mask),"layers":[id,…]? (whole layers only; mutually exclusive with layer or a mask or channel target),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry; scalar channels and explicitly targeted masks turn alone regardless of linking; an explicit layer without target transforms the layer)}"#;
 
 /// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
 /// anchors and Bézier handles about the same box (#12283).
 fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64; 4])>> {
     let explicit = p.get("target").and_then(Value::as_str) == Some("vectorMask");
-    let panel = p.get("target").is_none() && s.active().is_some_and(|d| d.channel_view.target == crate::channel_cmds::ChannelTarget::VectorMask);
+    let panel = p.get("target").is_none()
+        && p.get("layer").is_none_or(Value::is_null)
+        && p.get("layers").is_none_or(Value::is_null)
+        && s.active().is_some_and(|d| d.channel_view.target == crate::channel_cmds::ChannelTarget::VectorMask);
     if !explicit && !panel {
         return Ok(None);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let id = crate::commands::layer_param(s, p)?;
+    let id = layer_param(s, p)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let vm = l.vector_mask.as_ref().ok_or_else(|| EngineError::Other("the layer has no vector mask".into()))?;
     let (x0, y0, x1, y1) = vm.path.control_bounds().ok_or_else(|| EngineError::Other("nothing to transform".into()))?;
@@ -349,35 +352,30 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         };
         return s.execute("path.transform", json!({"name": "layer", "layer": id.0, "vectorMask": true, "matrix": m}));
     }
+    let p = &crate::channel_transform::params(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
-    // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params, centre) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
-        Some(surf) => {
-            let mut params = json!({"target": p.get("target")});
-            if let Some(id) = explicit {
-                params["layer"] = json!(id.0);
+    // Scalar targets turn alone; an explicit layer without a target retains whole-layer behaviour.
+    let (b, mut params, centre) =
+        match crate::channel_transform::source_bounds(&d.doc, p.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(d.active_layer), p)? {
+            Some(bounds) => (bounds, p.clone(), None),
+            None => {
+                let ids = match crate::transform_cmds::layers_param(&d.doc, p)? {
+                    Some(ids) => ids,
+                    None => match crate::commands::explicit_layer(s, p)? {
+                        Some(id) => vec![id],
+                        None => crate::transform_cmds::selection_targets(d),
+                    },
+                };
+                // Keep implicit selection routing so edit.transform enforces its Background/link rules.
+                let centre = crate::transform_cmds::lone_point_type_centre(&d.doc, &ids);
+                (crate::transform_cmds::transform_frame_of(&d.doc, &ids), p.clone(), centre)
             }
-            (crate::transform_cmds::target_frame(&d.doc, surf), params, None)
-        }
-        None => {
-            let ids = explicit.map_or_else(|| crate::transform_cmds::selection_targets(d), |id| vec![id]);
-            let bounds = crate::transform_cmds::transform_frame_of(&d.doc, &ids);
-            let params = match explicit {
-                Some(id) => json!({"layer": id.0}),
-                None => json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
-            };
-            // A lone point type layer moves by its matrix, not by pixels: it turns about the exact
-            // centre of its text box, so a preset repeated on it comes back to where it began (#20036).
-            let centre = crate::transform_cmds::lone_point_type_centre(&d.doc, &ids);
-            (bounds, params, centre)
-        }
-    };
+        };
     if b.is_empty() {
         return Err(EngineError::Other("nothing to transform".into()));
     }
     // Integer offsets keep these exact pixel permutations on the grid (nearest sampling).
-    let (cx, cy) = centre.unwrap_or(((b.x0 + b.x1) as f64 / 2.0, (b.y0 + b.y1) as f64 / 2.0));
+    let (cx, cy) = centre.unwrap_or(((f64::from(b.x0) + f64::from(b.x1)) / 2.0, (f64::from(b.y0) + f64::from(b.y1)) / 2.0));
     let (sx, sy) = (cx * 2.0, cy * 2.0);
     let snap = |v: f64| if centre.is_none() { v.round() } else { v };
     let m: [f64; 6] = match kind {

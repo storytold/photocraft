@@ -155,12 +155,16 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
     if want.is_some() && s.active().and_then(|st| st.active_layer) != Some(layer) {
         s.select_layer(layer)?;
     }
+    let transform_locked = crate::channel_transform::locked(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let next = want.map(|mode| LayerMaskView { layer, mode, filter });
     // "off" for a layer whose mask isn't the one shown leaves the other view alone.
     let applies = next.is_some() || st.channel_view.layer_mask.is_some_and(|v| v.layer == layer && v.filter == filter);
     if applies && st.channel_view.layer_mask != next {
         st.channel_view.layer_mask = next;
+        if transform_locked {
+            st.channel_view.suppress_mask_fallback = true;
+        }
         // Hiding the mask while every colour channel is off would leave a blank canvas.
         crate::channel_cmds::fix_view(st);
         // A view change: redraw without recompositing, and keep a clean document clean.

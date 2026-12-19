@@ -230,6 +230,17 @@ fn add_frame_content_selection(frame: Option<&Layer>, selection: &[LayerId], act
 }
 
 fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<LayerId>, actions: &mut Vec<Action>) {
+    // Selecting a row also changes shell targets (frame, path, Properties and smart-filter picks)
+    // before its engine actions run. Refuse the event before any of those side effects.
+    if photocraft_engine::channel_transform::locked(&app.session) && matches!(event, LayersEvent::Select(_) | LayersEvent::Activate { .. }) {
+        app.ui.status = photocraft_engine::channel_transform::LOCKED.into();
+        app.ui.status_error = true;
+        return;
+    }
+    map_accepted_event(app, ctx, event, actions);
+}
+
+fn map_accepted_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<LayerId>, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let active = st.active_layer;
@@ -929,6 +940,17 @@ fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
+    // A thumbnail click must not partially switch shell targets after the engine refuses selection.
+    if photocraft_engine::channel_transform::locked(&app.session)
+        && actions
+            .iter()
+            .any(|(id, _)| id.starts_with("layer.select") || matches!(id.as_str(), "ui.maskTarget" | "ui.vectorMaskTarget" | "ui.filterMaskTarget"))
+    {
+        app.ui.status = photocraft_engine::channel_transform::LOCKED.into();
+        app.ui.status_error = true;
+        return;
+    }
+
     for (id, p) in actions {
         if id == COMMIT_TYPE_BEFORE_LOCK_ALL {
             // This marker comes only from the Layers panel's explicit Lock All property event.

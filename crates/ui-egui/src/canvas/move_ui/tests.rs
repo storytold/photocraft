@@ -723,6 +723,23 @@ fn start_costly_drag(app: &mut PhotocraftApp) {
     let _ = super::display_doc(app, 0);
 }
 
+#[test]
+fn a_costly_document_keeps_its_isolated_alpha_move_preview() {
+    let mut app = banded();
+    assert!(costly(&app, None));
+    app.run("select.rect", json!({"x": 2048, "y": 64, "width": 16, "height": 16})).unwrap();
+    app.run("channel.new", json!({"name": "Move target", "fill": "selection"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+
+    start_costly_drag(&mut app);
+    assert!(!super::snapshot_drag(&app));
+    let (shown, _) = super::display_doc(&mut app, 0).unwrap();
+    assert_eq!(shown.layers, before.layers);
+    assert_eq!(shown.channels[0].surface.sample_channel(2150, 96, 0), 1.0);
+    assert_eq!(shown.channels[0].surface.sample_channel(2050, 66, 0), 0.0);
+}
+
 /// A setup step of a costly-drag case.
 type Setup = fn(&mut PhotocraftApp);
 
@@ -901,7 +918,10 @@ fn a_snapshot_uploads_straight_alpha_the_way_the_canvas_does() {
     let mut app = banded();
     start_costly_drag(&mut app);
     let (tx, rx) = std::sync::mpsc::channel();
-    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let snapshot = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
+    // The input frames may already have uploaded the real picture on the app's context.
+    snapshot.textures.clear();
+    snapshot.rx = Some(rx);
     let mut px = photocraft_raster::scratch::take(1, [0.0; 4]);
     px[0] = [1.0, 0.0, 0.0, 0.5];
     tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
@@ -951,12 +971,14 @@ fn a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land() {
     let m = egui::Modifiers::NONE;
     crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 2048.0, y: 64.0, pressure: 1.0 }, m);
     crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 2148.0, y: 94.0, pressure: 1.0 }, m);
+    // The input frames may already have received the render. Hold it while checking the pending state.
+    let already_rendered = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").picture.take();
     assert!(super::display_doc(&mut app, 0).is_none(), "the canvas is unchanged until the snapshot arrives");
     assert!(super::snapshot_drag(&app), "no arrow: a snapshot is on its way");
 
     let s = app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot");
     let rect = s.rect;
-    let buf = s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render");
+    let buf = already_rendered.unwrap_or_else(|| s.rx.take().unwrap().recv_timeout(std::time::Duration::from_secs(120)).expect("the snapshot render"));
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     assert!(w <= super::SNAPSHOT_SIDE as usize && h <= super::SNAPSHOT_SIDE as usize, "reduced: {w}×{h}");
     let at = |x: i32, y: i32| {
@@ -1200,6 +1222,9 @@ fn pattern_preview_drag_wraps_pixels_across_the_canvas_edge() {
     let committed = &app.session.active().unwrap().doc;
     assert!(blue(committed, 2) && !blue(committed, 30), "release commits the wrap");
 }
+
+#[path = "channel_merge_tests.rs"]
+mod channel_merge_tests;
 
 /// Two views on monitors with different profiles each show the snapshot in their own colours,
 /// and a profile changed mid-drag converts it again: the picture is kept, and each display gets a

@@ -1,4 +1,5 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
+use crate::channel_transform;
 
 /// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
 pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
@@ -57,6 +58,8 @@ pub struct DocState {
     pub type_steps: crate::type_edit_steps::TypeSteps,
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
+    /// Interactive single-channel transform; never saved or included in pixel history.
+    pub channel_transform: Option<channel_transform::Guard>,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
@@ -269,6 +272,7 @@ impl DocState {
             coalesce: None,
             type_steps: Default::default(),
             channel_view,
+            channel_transform: None,
             undo_channel_views: Vec::new(),
             state_symmetry: Vec::new(),
             edit_from: None,

@@ -1,8 +1,8 @@
 //! #19743: a video layer's contextual task bar, through the real canvas. A video layer has no bar of its own: it gets
 //! the image layer's bar, the empty-layer variant while its current frame is empty and the full bar once the frame has
 //! pixels. With the layer hidden, only Free Transform greys; with Lock All on, Remove background greys too, because its
-//! own command refuses a locked layer. A group around the layer locks or hides it as well, and a targeted Quick Mask or
-//! unlinked mask keeps Free Transform live. Free Transform on the bar takes the same path as Edit › Free Transform.
+//! own command refuses a locked layer. A group around the layer locks or hides it as well. A targeted Quick Mask
+//! or a visible, unlocked raster mask keeps Free Transform live. The bar takes the same path as Edit › Free Transform.
 
 use craft::behavior::kurbo::Point;
 use craft::ui::dialog::DialogId;
@@ -228,19 +228,32 @@ fn a_held_video_layer_keeps_free_transform_for_the_quick_mask() {
 }
 
 #[test]
-fn a_held_video_layer_keeps_free_transform_only_for_an_unlinked_mask() {
-    for held in [json!({"locks": {"all": true}}), json!({"visible": false})] {
+fn a_video_layer_mask_must_be_visible_and_unlocked_to_transform_from_the_bar() {
+    for (held, locked) in [(json!({"locks": {"all": true}}), true), (json!({"visible": false}), false)] {
         for linked in [false, true] {
             let mut app = document();
             let video = add_video(&mut app, true);
-            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("select.rect", json!({"x": 20, "y": 30, "width": 40, "height": 50})).unwrap();
+            app.run("layer.layerMask.revealSelection", json!({})).unwrap();
             app.run("layer.layerMask.linked", json!({"linked": linked})).unwrap();
             let mut h = harness(app);
             set_props(&mut h, video, &held);
             h.state_mut().ui.mask_target = true;
             h.run_steps(4);
             assert_eq!(crate::canvas::paint_target(h.state()), json!("mask"));
-            assert_eq!(greyed(&h, FREE_TRANSFORM), linked, "{held}, linked {linked}: only a linked mask moves with the layer");
+            assert!(greyed(&h, FREE_TRANSFORM), "{held}, linked {linked}: the mask is hidden or locked");
+            let ctx = h.ctx.clone();
+            assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
+            assert!(h.state().ui.transform.is_none());
+
+            run(&mut h, "view.layerMask", json!({"mode": "gray"}));
+            assert_eq!(greyed(&h, FREE_TRANSFORM), locked, "the visible mask can transform when unlocked, linked {linked}");
+            if !locked {
+                h.get_by_label(FREE_TRANSFORM).click();
+                h.run_steps(4);
+                assert!(conversion_question(h.state()).is_none());
+                assert_eq!(h.state().ui.transform.as_ref().and_then(|t| t.target.as_ref()), Some(&json!("mask")));
+            }
         }
     }
 }

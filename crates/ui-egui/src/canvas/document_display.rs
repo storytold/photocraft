@@ -355,6 +355,23 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
+fn isolated_preview_texture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>) -> Option<egui::TextureId> {
+    let texture = super::channel_transform_preview::texture(app, ctx, idx, output).or_else(|| super::move_ui::channel_texture(app, idx, output));
+    // Texture preparation can start validation on an otherwise idle canvas.
+    if app.gpu.as_ref().is_some_and(super::channel_transform_gpu::poll_validation) {
+        ctx.request_repaint();
+    }
+    texture
+}
+
+fn update_navigator_picture(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, picture: Option<&GpuPicture>, view: &CanvasView) {
+    if let Some(picture) = picture.filter(|p| p.shows_document() && app.navigator_plain.contains(&doc)) {
+        app.navigator_gpu.insert(doc, picture.params(view));
+    } else {
+        app.navigator_gpu.remove(&doc);
+    }
+}
+
 /// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
 /// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
 fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
@@ -582,26 +599,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let size = PixelSize::new(doc.size.width, doc.size.height);
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
         let picture_started = crate::gpu_canvas::now_ms();
-        let picture = gpu_ok
+        let isolated_texture = isolated_preview_texture(app, ctx, idx, output);
+        let picture = (gpu_ok && isolated_texture.is_none())
             .then(|| {
                 let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
                 gpu_picture(app, &GpuRequest { ctx, host, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
             .flatten();
-        match &picture {
-            Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
-                app.navigator_gpu.insert(doc.id, picture.params(&given));
-            }
-            _ => {
-                app.navigator_gpu.remove(&doc.id);
-            }
-        }
+        update_navigator_picture(app, doc.id, picture.as_ref(), &given);
         let prepared = match picture {
             Some(picture) => Some(Prepared::Gpu(picture)),
-            None => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
+            None if isolated_texture.is_none() => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
+            None => None,
         };
-        if prepared.is_some() {
+        if prepared.is_some() || isolated_texture.is_some() {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
         }
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
@@ -610,7 +622,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             .flatten();
         // A channel view or mask tint composites the drawn value again on the CPU, whatever draws the picture.
         let overlay_started = crate::gpu_canvas::now_ms();
-        let overlay = OverlayPrep::new(app, ctx, idx, output, live.as_ref());
+        let overlay = isolated_texture.is_none().then(|| OverlayPrep::new(app, ctx, idx, output, live.as_ref())).flatten();
         if overlay.is_some() {
             picture_cost(ctx, &mut picture_ms, "overlay", overlay_started);
         }
@@ -639,7 +651,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
-        if let Some(picture) = &gpu {
+        if let Some(texture) = isolated_texture {
+            let paint = super::channel_transform_preview::paint(texture, [doc.size.width, doc.size.height]);
+            frame.apply(RasterDisplay::painted(label.clone(), size, paint)).picture().show_at(ui, body.rect);
+        } else if let Some(picture) = &gpu {
             frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
@@ -885,31 +900,42 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;
     }
-    let (ants, tinted) = selection_look(app, idx);
-    // Where a floating piece's selection shows; the tint takes the ants' place there too.
-    let offset = ants_shown(app, idx).unwrap_or((0, 0));
-    if let Some(state) = app.session.documents().get(idx) {
-        let doc = state.doc.clone();
-        if let Some(selection) = doc.selection.as_ref() {
-            if tinted {
-                let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
-                let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
-                // A floating piece's selection shows at its offset, as its ants would.
-                let display = match offset {
-                    (0, 0) => display,
-                    (dx, dy) => display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1),
-                };
-                display.show_at(ui, rect);
-            }
-            let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]);
-            // The map is `transform_tool::selection_map` while a Free Transform carries the selection.
-            let mut overlay = SelectionOverlay::new(label.to_owned(), &mask).visible(ants.is_some()).offset(ants.map_or([0, 0], |(x, y)| [x, y]));
-            if let Some(map) = crate::transform_tool::selection_map(app, doc.id) {
-                overlay = overlay.mapped(map);
-            }
-            overlay.show_at(ui, rect);
-        }
+    let (_, tinted) = selection_look(app, idx);
+    if !tinted {
+        show_selection(app, ui, rect, idx, label);
+        return;
     }
+    let (dx, dy) = ants_shown(app, idx).unwrap_or_default();
+    let Some(state) = app.session.documents().get(idx) else { return };
+    let doc = &state.doc;
+    let Some(selection) = doc.selection.as_ref() else { return };
+    let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
+    let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
+    let display = if (dx, dy) == (0, 0) { display } else { display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1) };
+    display.show_at(ui, rect);
+}
+
+/// The shared selection overlay, with the same bounded and wrapped coverage the native edit commits.
+pub(super) fn show_selection(
+    app: &PhotocraftApp,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    idx: usize,
+    label: &str,
+) -> Option<craft::imaging::ui::selection::SelectionOverlayOutput> {
+    let ants = ants_shown(app, idx);
+    let state = app.session.documents().get(idx)?;
+    let doc = &state.doc;
+    let floated = super::tools::selection::floating_outline(app, idx);
+    let selection = floated.as_ref().or(doc.selection.as_ref())?;
+    let wrapped = floated.is_none().then(|| crate::move_ui::wrapped_selection_offset(app, idx)).flatten();
+    let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]).wrapped(wrapped);
+    let offset = if wrapped.is_some() { [0, 0] } else { ants.map_or([0, 0], |(x, y)| [x, y]) };
+    let mut overlay = SelectionOverlay::new(label.to_owned(), &mask).visible(ants.is_some()).offset(offset);
+    if let Some(map) = crate::transform_tool::selection_map(app, doc.id) {
+        overlay = overlay.mapped(map);
+    }
+    Some(overlay.show_at(ui, rect))
 }
 
 /// The controls the tools show over the document on display `output`, in the order that decides who takes a press: a
