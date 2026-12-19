@@ -95,12 +95,15 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blendi
 /// computes the same result channel, and that run's document holds it for [`preview_picture`] -
 /// nothing else of the dialog's answer is previewed, which keeps the New Document and Selection
 /// results at their measured behaviour.
-pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> (String, Value) {
+pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> Option<(String, Value)> {
     let mut params = crate::filter_dialog::params_of(fields);
     if let Some(object) = params.as_object_mut() {
+        crate::menus::view_cmds::dialogs::nest_calculations_sources(object);
         object.insert("result".to_owned(), json!("newDocument"));
     }
-    (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))
+    let captured = crate::dialogs::params::captured(app, COMMAND);
+    crate::menus::view_cmds::dialogs::resolve_calculations_sources(app, &captured, &mut params).ok()?;
+    Some((COMMAND.to_owned(), app.with_mask_target(COMMAND, params)))
 }
 
 /// The grey picture the reference shows, from the document [`preview_request`]'s run made: a
