@@ -610,7 +610,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
     const SAVING: &str = "File Saving Options";
     const COMPATIBILITY: &str = "File Compatibility";
     let row = |rules: &mut BTreeMap<String, SettingRule>, key: &str, change: &dyn Fn(SettingRule) -> SettingRule| {
-        tweak(rules, &format!("fileHandling.{key}"), |r| change(r));
+        tweak(rules, &format!("fileHandling.{key}"), change);
     };
     row(rules, "imagePreviews", &|r| {
         r.label("Image Previews").choices(&[("never", "Never Save"), ("always", "Always Save"), ("ask", "Ask When Saving")]).group(SAVING)
