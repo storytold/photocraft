@@ -213,7 +213,7 @@ fn settings(ui: &mut egui::Ui, t: &Target, changes: &mut Vec<Change>) {
             changes.push(Change::View(mode));
         }
         Divider::horizontal().show(ui);
-        Button::command(CommandRef::new("select.selectAndMask")).show(ui);
+        Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
     });
     ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
 }
