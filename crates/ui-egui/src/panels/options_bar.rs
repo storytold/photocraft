@@ -176,7 +176,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         match end {
             RightEnd::Search => run_menu_command(app, ui.ctx(), "edit.search"),
             RightEnd::Learn => {
-                if !learn_open && app.ui.view.screen_mode == craft::ui::shell::ScreenMode::Standard {
+                if !learn_open {
                     use craft::ui::runtime::frame::{ChromeToggle, request_chrome_toggle};
                     let ctx = ui.ctx();
                     request_chrome_toggle(ctx, ctx.viewport_id(), ChromeToggle::ShowPanels);

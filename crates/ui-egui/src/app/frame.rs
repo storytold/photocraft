@@ -280,7 +280,9 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    panels::learn::show(ui);
+                    if !panels_hidden {
+                        panels::learn::show(ui);
+                    }
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
                 notices::show(app, ui);

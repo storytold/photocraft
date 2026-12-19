@@ -96,6 +96,7 @@ fn go_main(view: &mut State) {
     view.expanded = None;
     view.focus_detail = false;
     view.focus_skill = None;
+    view.announcement = None;
 }
 
 pub(crate) fn show(ui: &mut Ui) {

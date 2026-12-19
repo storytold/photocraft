@@ -14,7 +14,7 @@ fn automation_remembers_the_tab_and_rejects_unknown_tabs() {
 
 #[test]
 fn bulb_and_commands_leave_the_document_and_history_unchanged() {
-    use egui::vec2;
+    use egui::{Key, Modifiers, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
 
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
@@ -43,6 +43,27 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     h.run_steps(4);
     h.get_by_label("1. Choose Window > Layers if the Layers panel is hidden.");
     assert_eq!(h.state_mut().run("ui.learn.setTab", json!({"tab": "forYou"})).unwrap()["tab"], "forYou");
+    h.run_steps(4);
+    h.get_by_label("Browse Skills");
+    h.hover_at(h.state().last_canvas_rect.center());
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("Browse Skills").next().is_none(), "hiding the dock also hides Learn");
+    assert!(is_open(h.state().ctx()), "hiding the dock preserves the open Learn pane");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    h.get_by_label("Browse Skills");
+    h.get_by_label("Explore starter tutorials").click();
+    h.run_steps(4);
+    assert!(!is_open(h.state().ctx()));
+    h.state_mut().run("view.screenMode.fullScreenWithMenuBar", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.view.screen_mode, craft::ui::shell::ScreenMode::FullScreenWithMenuBar);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("Browse Skills").next().is_none(), "Shift+Tab hides Learn in full screen with menu bar");
+    h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
     h.get_by_label("Browse Skills");
     h.get_by_label("Explore starter tutorials").click();
@@ -107,4 +128,8 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "Paint with a sampled color").is_focused(), "redrawing the list does not take focus back");
+
+    h.state_mut().run("ui.learn.setTab", json!({"tab": "forYou"})).unwrap();
+    h.run_steps(2);
+    assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))), "leaving the Skills page clears its old announcement");
 }
