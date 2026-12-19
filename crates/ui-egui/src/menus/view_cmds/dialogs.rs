@@ -2338,7 +2338,10 @@ pub(crate) fn nest_data_sets_compatibility(map: &mut serde_json::Map<String, Val
 /// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
 /// whose replacement image is missing asks whether to export the remaining sets.
 pub(crate) fn data_sets_run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
-    let remembered = serde_json::to_value(&result.fields).unwrap_or_default();
+    // A Record Again editor answers its recorded step instead of exporting, so its values are not an export's.
+    // `confirm` takes the held editor state, so this is asked before `run_command`.
+    let record_again = crate::actions::record_again::owns_dialog(app, result.id);
+    let remembered = if record_again { Value::Null } else { serde_json::to_value(&result.fields).unwrap_or_default() };
     result.fields.set("missingImage", FieldValue::Text("stop".into()));
     let doc = app.session.active().map(|st| st.doc.id);
     let params = crate::dialogs::filter_dialog::command_params(DATA_SETS, &result.fields);
