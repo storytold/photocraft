@@ -1177,7 +1177,7 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
             .collect();
         egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &flat)
     };
-    Picture::new(name, id.0, &image).revision(Revision::new(preview.generation)).sizing(Sizing::Fill).show(ui);
+    Picture::new(name, id.0, image).revision(Revision::new(preview.generation)).sizing(Sizing::Fill).show(ui);
     true
 }
 

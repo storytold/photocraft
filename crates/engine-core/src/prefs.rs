@@ -54,7 +54,7 @@ choice!(
     /// Length units for rulers, the Info panel and size dialogs.
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
-choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
+choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -805,6 +805,7 @@ pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
@@ -1266,17 +1267,17 @@ impl TransparencyAndGamut {
             CheckerSize::Large => Some(16.0),
         }
     }
-    /// The two checkerboard colours (light, dark) as sRGB bytes.
+    /// The two checkerboard colours as sRGB bytes: the top-left cell's first, then the next cell's.
     pub fn colors(&self) -> [[u8; 3]; 2] {
         match self.grid_colors {
             CheckerColors::Light => [[255, 255, 255], [204, 204, 204]],
             CheckerColors::Medium => [[153, 153, 153], [102, 102, 102]],
-            CheckerColors::Dark => [[102, 102, 102], [51, 51, 51]],
+            CheckerColors::Dark => [[51, 51, 51], [102, 102, 102]],
             CheckerColors::Red => [[255, 255, 255], [255, 204, 204]],
-            CheckerColors::Orange => [[255, 255, 255], [255, 229, 204]],
-            CheckerColors::Green => [[255, 255, 255], [204, 255, 204]],
-            CheckerColors::Blue => [[255, 255, 255], [204, 229, 255]],
-            CheckerColors::Purple => [[255, 255, 255], [229, 204, 255]],
+            CheckerColors::Orange => [[255, 255, 255], [255, 216, 189]],
+            CheckerColors::Green => [[255, 255, 255], [204, 228, 204]],
+            CheckerColors::Blue => [[255, 255, 255], [204, 224, 248]],
+            CheckerColors::Purple => [[255, 255, 255], [220, 204, 248]],
             CheckerColors::Custom => [parse_hex(&self.custom_light).unwrap_or([255; 3]), parse_hex(&self.custom_dark).unwrap_or([204; 3])],
         }
     }
@@ -2700,6 +2701,14 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/transparency_preset_colors_tests.rs"]
+mod transparency_preset_colors_tests;
+
+#[cfg(test)]
+#[path = "prefs/type_units_order_tests.rs"]
+mod type_units_order_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

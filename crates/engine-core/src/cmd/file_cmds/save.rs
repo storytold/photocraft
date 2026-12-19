@@ -1,3 +1,5 @@
+use photocraft_raster::Interrupt;
+
 use super::paths::{same_file, write_file};
 use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json, str_param};
 
@@ -263,6 +265,11 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
 
 /// Encodes `doc` for `path`'s extension.
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
+    encode_with_interrupt(doc, path, save, &Interrupt::NONE)
+}
+
+/// The same save options with cooperative cancellation while the encoder prepares the output.
+pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<SaveOpts>, ctl: &Interrupt<'_>) -> Result<(Vec<u8>, Vec<String>)> {
     crate::allocation::checkpoint("saving document")?;
     let save = save.into();
     let mut opts = photocraft_io::ExportOptions {
@@ -309,7 +316,10 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     if let Some(on) = save.jpeg_chroma_subsampling {
         opts.encode.jpeg_chroma_subsampling = on;
     }
-    photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    photocraft_io::export_with(doc, path, &opts, ctl).map(|r| (r.bytes, r.warnings)).map_err(|e| match e {
+        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
+        error => EngineError::Other(format!("{path}: {error}")),
+    })
 }
 
 pub fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {

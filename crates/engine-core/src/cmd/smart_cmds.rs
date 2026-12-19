@@ -444,8 +444,10 @@ pub use contents::{Fit, commit_child, contents_of, replace_contents_bytes, repla
 use contents::{
     convert_to_embedded, convert_to_embedded_layers, edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all,
 };
+#[cfg(test)]
+pub(crate) use filters::refresh_after_filter_mask_edit;
 use filters::smart_mut;
-pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
+pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit_in};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
@@ -494,14 +496,14 @@ pub fn specs() -> Vec<CommandSpec> {
             not_smart,
             convert
         ),
-        spec!(
-            "layer.convertToMockup",
-            "Convert to Mockup",
-            &["Layer"],
-            r#"{"mode":"auto|architecture|fabric","wallGuides":json,"wallBase":json}"#,
-            mockup::enabled,
-            mockup::convert
-        ),
+        spec!("layer.convertToMockup", "Convert to Mockup", &["Layer"], r#"{"mode":str?}"#, mockup::enabled, |s, p| {
+            if let Some(mode) = p["mode"].as_str()
+                && mode != "fabric"
+            {
+                return Err(bad("layer.convertToMockup", "unsupported mode"));
+            }
+            mockup::convert(s, p["mode"] == "fabric")
+        }),
         spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, one_embedded_smart_unlocked, |s, p| {
             lock_all(s, &via_copy_target(s, p)?)?;
             via_copy(s, p)
