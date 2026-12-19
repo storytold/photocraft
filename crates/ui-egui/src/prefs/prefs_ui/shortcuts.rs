@@ -744,7 +744,7 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()))
-        || (is_panel(def) && def.command.key() == def.command.id && photocraft_engine::prefs::is_menu_command(&def.command.id));
+        || (panel_path(def).is_some() && def.command.key() == def.command.id && photocraft_engine::prefs::is_menu_command(&def.command.id));
     let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus
