@@ -185,6 +185,12 @@ pub(super) fn lay_coverage(
 /// phase and alignment follow the Pattern Stamp's rules. The Healing Brush has no Scale or Angle
 /// control, so the tile goes in at 100 % and 0°.
 pub(super) fn heal_pattern_setup(s: &Session, p: &Value, cmd: &str, first: &StrokePoint) -> Result<(Pattern, std::sync::Arc<Tile>, (f32, f32))> {
+    // A supplied pattern has to be a string, the guard `sourceMode` carries (#12104): a non-string
+    // value would resolve as the empty key and quietly paint the library's current pattern. An
+    // absent or null key stays the default.
+    if let Some(v) = p.get("pattern").filter(|v| !v.is_null() && !v.is_string()) {
+        return Err(bad(cmd, "`pattern` must be a string (a pattern id or name)"));
+    }
     let pat = crate::pattern_cmds::resolve_param(s, cmd, p)?;
     mode_refusal(s, &pat)?;
     if pat.is_empty() {

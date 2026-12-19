@@ -4,9 +4,9 @@
 //! `mode:"replace"` (#12101) - laid as it stands, byte for byte equal to the tile's source pixels
 //! read from our own document (the pattern's pixels through the same conversion chain the Pattern
 //! Stamp lays). A stroke needs no source point; the phase follows the Pattern Stamp's aligned
-//! rule (document origin with `aligned`). An unknown pattern, an unknown `sourceMode` string or a
-//! supplied `sourceMode` that is not a string is an `Err` that paints nothing and adds no History
-//! step; `sourceMode:"sampled"` (or no `sourceMode`) keeps the sampled path byte for byte, and one
+//! rule (document origin with `aligned`). An unknown pattern, an unknown `sourceMode` string,
+//! a supplied `sourceMode` or a supplied `pattern` that is not a string is an `Err` that paints
+//! nothing and adds no History step; `sourceMode:"sampled"` (or no `sourceMode`) keeps the sampled path byte for byte, and one
 //! pattern stroke is one "Healing Brush" step.
 
 use photocraft_color::{Color, ColorMode, SampleType};
@@ -281,6 +281,22 @@ fn a_non_string_source_mode_is_an_error_and_paints_nothing() {
     }
     let plain = sampled_run(json!({}));
     assert_eq!(sampled_run(json!({"sourceMode": Value::Null})), plain, "a null sourceMode is the absent key");
+}
+
+#[test]
+fn a_non_string_pattern_is_an_error_and_paints_nothing() {
+    // A supplied `pattern` has to be a string, the guard `sourceMode` carries: a non-string value
+    // would resolve as the empty key and quietly paint the library's current pattern, the way an
+    // unknown string already errors.
+    for pat in [json!(true), json!(3), json!(["Heal tile"]), json!({"id": "Heal tile"})] {
+        let mut s = document();
+        let before = state(&s);
+        let mut p = stroke("Heal tile", json!({}));
+        p["pattern"] = pat.clone();
+        let err = s.execute("paint.healingBrush", p).unwrap_err().to_string();
+        assert!(err.contains("`pattern` must be a string"), "{pat}: {err}");
+        assert_eq!(state(&s), before, "{pat}: nothing painted, no step");
+    }
 }
 
 #[test]
