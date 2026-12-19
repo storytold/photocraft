@@ -1,5 +1,5 @@
-//! Byte tiles only need a decoded row and the horizontal blur.
-//! Keep both convolution passes in normalized, premultiplied f32.
+//! Direct RGBA8 tile path running both separable blur passes and the unsharp combine per tile.
+//! Keeps both convolution passes in normalized, premultiplied f32 before encoding back to u8.
 use super::{filter_row, zeros};
 use crate::FilterParams;
 use photocraft_color::PixelFormat;
