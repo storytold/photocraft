@@ -35,6 +35,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "findReplaceLocked",
     "findReplaceEnd",
     "symmetry.unsupportedTool",
+    "file.open.highMemory",
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
