@@ -217,8 +217,18 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     });
-    if let Some(list) = picked {
-        apply(app, json!({ "list": list }), None);
+    let Some(list) = picked else { return };
+    // A bare caret lists only its own paragraph, the one the buttons show; with no range the command would take the
+    // whole text.
+    match app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
+        Some(ed) => {
+            let p = json!({"layer": ed.layer, "range": [ed.caret, ed.caret], "list": list, "coalesce": ed.session});
+            if let Err(e) = app.run("type.setStyle", p) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        None => apply(app, json!({ "list": list }), None),
     }
 }
 

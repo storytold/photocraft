@@ -47,10 +47,14 @@ fn lists(app: &PhotocraftApp, layer: LayerId) -> String {
         .into_iter()
         .map(|p| {
             let mut end = 0;
-            let run = runs.iter().find(|r| {
-                end += r.len;
-                p.start < end
-            });
+            // The empty paragraph after a trailing line break takes the last run, which may have no bytes.
+            let run = runs
+                .iter()
+                .find(|r| {
+                    end += r.len;
+                    p.start < end
+                })
+                .or(runs.last());
             match run.and_then(|r| r.style.list.as_ref()).map(|l: &ListStyle| &l.marker) {
                 Some(ListMarker::Bullet { .. }) => 'b',
                 Some(ListMarker::Numbered { .. }) => 'n',
@@ -165,4 +169,49 @@ fn while_editing_the_buttons_follow_and_change_only_the_paragraphs_the_selection
     assert_eq!(pressed(&h), [false, false]);
     click(&mut h, BULLETED);
     assert_eq!(lists(h.state(), id), "bb-", "the third paragraph is not in the selection");
+}
+
+#[test]
+fn a_bare_caret_changes_only_its_own_paragraph() {
+    let mut app = new_app(Tool::Type);
+    let id = layer(&mut app);
+    set_list(&mut app, id, None, "bullet");
+    // A caret in the second paragraph, "Two".
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 5,
+        anchor: 5,
+        session: "list-caret".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    let mut h = panel(app);
+    assert_eq!(pressed(&h), [true, false]);
+    click(&mut h, BULLETED);
+    assert_eq!(lists(h.state(), id), "b-b");
+    assert_eq!(pressed(&h), [false, false]);
+    click(&mut h, NUMBERED);
+    assert_eq!(lists(h.state(), id), "bnb");
+}
+
+#[test]
+fn a_layer_ending_in_a_line_break_toggles_its_list_on_and_off() {
+    let mut app = new_app(Tool::Move);
+    let made = app
+        .run(
+            "type.create",
+            json!({"text": "One
+Two
+", "x": 300, "y": 80}),
+        )
+        .unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let mut h = panel(app);
+    click(&mut h, BULLETED);
+    assert_eq!(lists(h.state(), id), "bbb", "the empty last paragraph is listed too");
+    assert_eq!(pressed(&h), [true, false]);
+    click(&mut h, BULLETED);
+    assert_eq!(lists(h.state(), id), "---");
 }

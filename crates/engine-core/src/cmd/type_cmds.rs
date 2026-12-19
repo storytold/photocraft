@@ -773,11 +773,14 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
     let style_at = |off: usize| old[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut out: Vec<(usize, ParagraphStyle)> = Vec::new();
     let trailing_break = t.text.ends_with(['\r', '\n']);
+    // The whole text reaches the empty paragraph after a trailing line break too, which has no bytes for a range to
+    // cover: a layer styled as a whole is styled in every paragraph (#26175).
+    let whole = a == 0 && b == t.text.len() && b > 0;
     for pr in photocraft_text::layout::split_paragraphs(&t.text) {
         let mut st = style_at(pr.start);
         let terminal_empty = pr.start == pr.end;
         let touches =
-            (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
+            whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
         if touches {
             f(&mut st);
         }
