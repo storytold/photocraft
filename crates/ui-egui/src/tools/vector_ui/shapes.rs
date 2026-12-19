@@ -388,12 +388,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
-        // Triangle and Polygon press operations use the tool's own step; Ellipse press operations
-        // and options-bar additions keep the Add Shape label.
+        // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
+        // the Add Shape label.
         if triangle_press_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Triangle Tool");
         } else if press_path_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Polygon Tool");
+        } else if ellipse_press_op(app, kind, press).is_some() {
+            p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
     if let Err(e) = app.run("shape.create", p) {
