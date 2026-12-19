@@ -228,9 +228,11 @@ fn starting_serial_past_the_range_takes_the_closest_value_and_alerts() {
     let id = open_create_droplet(&mut app).unwrap();
     let ctx = app.ctx().clone();
     set(&mut app, &ctx, id, "destination", json!("folder"));
+    // The form grew with the framed Save Droplet In section and the Errors rows (#23735, #13713):
+    // at 1400 the Starting Serial # row stays in the viewport, so the click reaches it.
     let mut h = egui_kittest::Harness::builder()
         .with_context(app.ctx().clone())
-        .with_size(egui::vec2(760.0, 700.0))
+        .with_size(egui::vec2(760.0, 1400.0))
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     h.run_steps(4);
@@ -464,8 +466,9 @@ fn an_overlong_naming_text_holds_ok_in_the_form() {
     let id = open_create_droplet(&mut app).unwrap();
     let ctx = app.ctx().clone();
     set(&mut app, &ctx, id, "path", json!(path.to_string_lossy()));
-    set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
+    // The Output row is greyed with Destination None (#13711), so the folder comes first.
     set(&mut app, &ctx, id, "destination", json!("folder"));
+    set(&mut app, &ctx, id, "output", json!(dir.path().join("out").to_string_lossy()));
     set(&mut app, &ctx, id, "namingComponents", json!([{"text": "\u{e9}".repeat(128)}, {"component": "extension"}]));
     let mut h = egui_kittest::Harness::builder()
         .with_context(ctx)
