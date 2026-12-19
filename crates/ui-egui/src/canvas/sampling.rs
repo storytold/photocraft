@@ -128,12 +128,13 @@ fn same_cmyk_space(source: &photocraft_doc::Document, target: Option<&photocraft
     profile(source) == profile(target)
 }
 
-/// Picks from the inactive document's own layer or channel state without activating its canvas.
-pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Option<([f32; 3], Option<[f32; 4]>)> {
-    let st = app.session.documents().get(idx)?;
+/// Picks from the inactive document's own layer or channel state without activating its canvas, at the zoom of the
+/// view `key` that was clicked (a document's second view can show another zoom than its front view, #16893).
+pub(crate) fn inactive_pick(app: &PhotocraftApp, key: crate::state::ViewKey, at: [f64; 2]) -> Option<([f32; 3], Option<[f32; 4]>)> {
+    let st = app.session.documents().get(super::tabs::document_index(app, key.doc)?)?;
     let options = app.ui.tool_options.eyedropper;
     let size = options.size.pixels();
-    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
+    let zoom = super::document_windows::view_of(app, key).map_or(1.0, |view| f64::from(view.zoom));
     inactive_pick_from(app, st, at, size, options.source, zoom, false)
 }
 
@@ -183,12 +184,18 @@ fn inactive_pick_from(
 /// The colour at document point `at` averaged over `size`, from the layers `source` names
 /// (`document.sampleColor`). `None` off the image or over transparency.
 pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    // The box depends on the view zoom at 100 % and below, as in Photoshop (#11751).
+    let zoom = f64::from(app.current_zoom());
+    sample_color_at_zoom(app, at, size, source, zoom)
+}
+
+/// [`sample_color`] at the view zoom `zoom` (screen pixels per document pixel) instead of the front view's: a second
+/// view of the active document can show another zoom (#16893).
+fn sample_color_at_zoom(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, zoom: f64) -> Option<[f32; 3]> {
     let [x, y] = at;
     if !(x.is_finite() && y.is_finite()) {
         return None;
     }
-    // The box depends on the view zoom at 100 % and below, as in Photoshop (#11751).
-    let zoom = f64::from(app.current_zoom());
     let v = app.run("document.sampleColor", json!({"x": x, "y": y, "size": size.pixels(), "sampleLayer": source.id(), "zoom": zoom})).ok()?;
     match serde_json::from_value::<Vec<f32>>(v).ok()?[..] {
         [r, g, b, a] if a > 0.0 => Some([r, g, b]),
@@ -199,10 +206,17 @@ pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, sou
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless the paint target is pixels).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    let eyedropper = app.ui.tool == Tool::Eyedropper;
+    pick_for(app, at, size, source, eyedropper)
+}
+
+/// [`pick`] for a pick that is the Eyedropper's (`eyedropper`) whatever tool is selected, as Fill's pick is.
+/// Only the Eyedropper's pick reads a targeted mask.
+pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
     }
-    if let Some((surface, canvas)) = eyedropper_mask_source(app, source) {
+    if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
     sample_color(app, at, size, source)
@@ -221,8 +235,8 @@ pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
     eyedropper_mask_source(app, source).is_some()
 }
 
-/// The pasteboard's colour as the canvas draws it (#11755): Preferences › Interface's canvas colour, else black in
-/// Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
+/// The pasteboard's colour as the canvas draws it (#11755): the canvas colour of the active document's slot in
+/// Preferences › Interface (`prefs_ui::pasteboard_slot`), else black in Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
 pub fn pasteboard_rgb(app: &PhotocraftApp) -> [f32; 3] {
     let color = match crate::prefs_ui::pasteboard_color(app) {
         Some(color) => color,
@@ -258,7 +272,14 @@ pub fn composite_color(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 
     sample_color(app, [x, y], size, SampleSource::All)
 }
 
-/// The Color Picker's Multichannel spot sample: an encoded working Gray tone and its sRGB preview.
+/// [`composite_color`] at the zoom of the view `key` of the active document, which may not be its front view (#16893).
+pub(crate) fn composite_color_in_view(app: &mut PhotocraftApp, key: crate::state::ViewKey, x: f64, y: f64) -> Option<[f32; 3]> {
+    let size = app.ui.tool_options.eyedropper.size;
+    let zoom = super::document_windows::view_of(app, key).map_or_else(|| f64::from(app.current_zoom()), |view| f64::from(view.zoom));
+    sample_color_at_zoom(app, [x, y], size, SampleSource::All, zoom)
+}
+
+/// The Color Picker's Multichannel spot or alpha channel sample: an encoded working Gray tone and its sRGB preview.
 pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: SampleSize) -> Option<(f32, [f32; 3])> {
     use craft::cms::{Builtin, TransformOptions, cached};
     use photocraft_doc::ColorMode;
@@ -273,12 +294,13 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     }
     let ink = match state.channel_view.target {
         ChannelTarget::Composite => doc.channels.iter().find(|ch| ch.spot.is_some()),
-        ChannelTarget::Alpha(index) => doc.channels.get(index).filter(|ch| ch.spot.is_some()),
+        ChannelTarget::Alpha(index) => doc.channels.get(index),
         _ => None,
     }?;
     let rect = sample_rect_at(at[0], at[1], size.pixels(), Some(f64::from(app.current_zoom())), doc.bounds())?;
-    // Spot channels store ink density, with white document tone at zero ink.
-    let gray = (1.0 - mean_plane(&ink.surface, rect)?).clamp(0.0, 1.0);
+    // Spot channels store ink density, with white document tone at zero ink; an alpha channel stores its tone directly.
+    let plane = mean_plane(&ink.surface, rect)?;
+    let gray = if ink.spot.is_some() { 1.0 - plane } else { plane }.clamp(0.0, 1.0);
     let profile = app.session.color().working(ColorMode::Grayscale);
     let transform = cached(&profile, Builtin::Srgb.profile(), TransformOptions::default()).ok()?;
     let mut rgb = [0.0; 3];
@@ -288,9 +310,18 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
 
 /// Only the Eyedropper's Current Layer and Current & Below modes pick the targeted raster mask.
 fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
+    if app.ui.tool != Tool::Eyedropper {
+        return None;
+    }
+    targeted_mask_source(app, source)
+}
+
+/// The targeted raster mask a Current Layer or Current & Below pick reads, whatever tool is selected (Fill's
+/// Eyedropper pick, #14654); [`eyedropper_mask_source`] adds the selected-tool check.
+fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
     use photocraft_engine::{channel_cmds::ChannelTarget, mask_view_cmds};
 
-    if app.ui.tool != Tool::Eyedropper || app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
+    if app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
         return None;
     }
     let st = app.session.active()?;

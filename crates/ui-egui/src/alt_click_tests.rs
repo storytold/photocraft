@@ -138,13 +138,14 @@ fn alt_click_routes_by_tool_held_or_latched() {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = Tool::MixerBrush;
         h.state_mut().run("tools.setColors", json!({"foreground": [0.0, 0.0, 1.0, 1.0]})).unwrap();
-        let rev = h.state().session.active().unwrap().revision;
+        let before = h.state().session.active().unwrap().doc.clone();
         assert!(h.state().session.tools.mixer.reservoir.is_none());
         latch_alt(&mut h, latched);
         click(&mut h, 50.0, 50.0, m);
         assert_eq!(h.state().session.tools.mixer.reservoir, Some([1.0, 0.0, 0.0, 1.0]), "Mixer {how}: loaded red");
         assert_eq!(h.state().session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "Mixer {how}: the foreground is unchanged");
-        assert_eq!(h.state().session.active().unwrap().revision, rev, "Mixer {how}: nothing was painted");
+        // The ⌥-click adds a "Mixer Brush" state (#11954) but paints nothing.
+        assert!(*before == *h.state().session.active().unwrap().doc, "Mixer {how}: nothing was painted");
         click(&mut h, 150.0, 50.0, m);
         assert_eq!(h.state().session.tools.mixer.reservoir, Some([0.0, 1.0, 0.0, 1.0]), "Mixer {how}: loaded green");
     }
@@ -173,8 +174,10 @@ fn mixer_alt_click_samples_the_tip_through_zoomed_rotated_canvas_input() {
         let load = state.spatial.as_ref().expect("Alt loads a spatial brush tip");
         assert!(load.iter().any(|c| c[0] > 0.9 && c[1] < 0.1 && c[3] > 0.9));
         assert!(load.iter().any(|c| c[1] > 0.9 && c[0] < 0.1 && c[3] > 0.9));
-        assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+        // The ⌥-click keeps the pixels and adds one "Mixer Brush" state (#11954).
+        assert!(*before == *h.state().session.active().unwrap().doc);
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
+        let steps = steps + 1;
         click(&mut h, 40.0, 50.0, Modifiers::NONE);
         let st = h.state().session.active().unwrap();
         let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -182,6 +185,47 @@ fn mixer_alt_click_samples_the_tip_through_zoomed_rotated_canvas_input() {
         assert_eq!(st.history.past_len(), steps + 1);
         assert!(crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT));
         assert!(!crate::alt_grab::alt_click_tool(Tool::MixerBrush, Modifiers::ALT | Modifiers::CTRL));
+    }
+}
+
+/// Alt-click loads an adjustment layer's mask while ordinary Mixer Brush content strokes stay refused.
+#[test]
+fn mixer_alt_click_on_adjustment_content_loads_its_mask() {
+    for sample_all_layers in [false, true] {
+        let mut app = two_colours();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"sampleAllLayers":sample_all_layers}}})).unwrap();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::MixerBrush;
+        assert_eq!(crate::canvas::paint_target(h.state()), json!("pixels"), "ordinary content stroke remains refused");
+        let before = h.state().session.active().unwrap().doc.clone();
+        let steps = h.state().session.active().unwrap().history.past_len();
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
+        let st = h.state().session.active().unwrap();
+        let load = h.state().session.tools.mixer.spatial.as_ref().expect("Alt-click loads the selected mask");
+        assert!(load.iter().any(|c| c[0] > 0.99 && c[1] > 0.99 && c[2] > 0.99 && c[3] > 0.99), "white mask sample: {load:?}");
+        assert!(*before == *st.doc, "Alt-click loads paint without editing the document");
+        assert_eq!(st.history.past_len(), steps + 1, "one Mixer Brush load state");
+    }
+}
+
+/// Solid Colors Only keeps the existing point sampler's Sample All Layers behavior.
+#[test]
+fn mixer_solid_color_alt_load_keeps_sample_all_layers_behavior() {
+    for (sample_all_layers, expected) in [(false, None), (true, Some([0.0, 1.0, 1.0, 1.0]))] {
+        let mut app = two_colours();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"solidColorsOnly":true,"sampleAllLayers":sample_all_layers}}})).unwrap();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::MixerBrush;
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
+        assert_eq!(h.state().session.tools.mixer.reservoir, expected, "Sample All Layers={sample_all_layers}");
     }
 }
 
@@ -321,12 +365,14 @@ fn grabbed_alt_click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f3
 
 #[test]
 fn an_alt_click_the_window_manager_took_says_so() {
+    // Windows and macOS have no window-move key to point at, so they say nothing (#10904).
+    let expected = if cfg!(any(windows, target_os = "macos")) { "" } else { crate::alt_grab::message() };
     for tool in [Tool::Brush, Tool::Pencil, Tool::CloneStamp, Tool::Healing, Tool::Zoom] {
         let mut h = harness(two_colours());
         h.state_mut().ui.tool = tool;
         grabbed_alt_click(&mut h, 50.0, 50.0, true);
-        assert_eq!(h.state().ui.status, crate::alt_grab::message(), "{tool:?}");
-        assert!(h.state().ui.status_error);
+        assert_eq!(h.state().ui.status, expected, "{tool:?}");
+        assert_eq!(h.state().ui.status_error, !expected.is_empty(), "{tool:?}");
     }
 }
 
@@ -353,8 +399,9 @@ fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
         click(&mut h, 60.0, 50.0, Modifiers::NONE);
         let shown = alerts(&h);
         assert_eq!(shown.len(), 1, "grabbed={grabbed} brush={brush_alt_click}: one alert: {shown:?}");
-        // macOS doesn't move windows with Option-drag: no hint there.
-        let hint = grabbed && !brush_alt_click && !cfg!(target_os = "macos");
+        // Windows and macOS take no ⌥-click for a window move, so no grab is seen there and no hint
+        // shows (#10904).
+        let hint = grabbed && !brush_alt_click && !cfg!(any(windows, target_os = "macos"));
         assert_eq!(shown[0].contains(crate::alt_grab::message()), hint, "grabbed={grabbed} brush={brush_alt_click}: {shown:?}");
     }
 }

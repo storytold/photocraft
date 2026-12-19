@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "canvas_size_background_crop_tests.rs"]
+mod canvas_size_background_crop_tests;
+
 #[test]
 fn crop_rejects_rectangles_that_would_wrap() {
     let mut s = session();
@@ -70,6 +73,23 @@ fn session() -> Session {
 
 fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
+}
+
+/// A layer's stored PSD rect follows a crop and is dropped by a resample, so a later save never
+/// reuses a rect in an old coordinate system.
+#[test]
+fn stored_psd_rect_follows_a_crop_and_is_dropped_by_a_resize() {
+    let stored = Rect::new(0, 0, 40, 20);
+    let mut s = session();
+    s.edit("psd rect", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().psd_rect = Some(stored);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.crop", json!({"x": 5, "y": 2, "width": 20, "height": 10})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, Some(Rect::new(-5, -2, 35, 18)));
+    s.execute("image.imageSize", json!({"width": 10, "height": 5})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, None);
 }
 
 /// Document-wide conversions must move every stored video frame, not just the displayed one (#4956).
@@ -283,6 +303,23 @@ fn image_size_with_a_new_resolution_scales_type_with_the_pixels_only() {
     }
 }
 
+/// A `percent` of null is the same as leaving it out, as it is for the other optional sizes; a
+/// supplied value that is not a finite positive number is still refused, and resizes nothing
+/// (#11575 review).
+#[test]
+fn image_size_reads_a_null_percent_as_omitted() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "resolution": 72})).unwrap();
+    s.execute("image.imageSize", json!({"resolution": 144, "keepPrintSize": true, "percent": null})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (64, 48), "a null percent leaves the step as the step without it");
+    for percent in [json!("50"), json!(0), json!(-50), json!(true), json!([50])] {
+        let before = (doc(&s).size.width, doc(&s).size.height);
+        let e = s.execute("image.imageSize", json!({"resolution": 144, "percent": percent.clone()})).unwrap_err();
+        assert!(e.to_string().contains("percent"), "{percent}: {e}");
+        assert_eq!((doc(&s).size.width, doc(&s).size.height), before, "{percent} must not resize");
+    }
+}
+
 /// Type in a font that isn't installed keeps its own pixels (a PSD's rendering), resampled,
 /// through Image Size instead of re-rendering in a substitute face (#8860). Export As
 /// previews through Image Size, so its preview showed the wrong font. Type in an installed
@@ -302,6 +339,7 @@ fn image_size_keeps_the_pixels_of_type_in_a_missing_font() {
                     let mut cache = Surface::new(fmt);
                     cache.fill_rect(Rect::new(10, 20, 90, 60), &photocraft_raster::from_rgba(&fmt, [0.4, 0.2, 0.6, 1.0]));
                     t.cache = Some(cache.clone());
+                    t.cache_from_file = Some(true);
                     *active = Some(doc.insert_above(None, Layer::new("Hello!", LayerContent::Text(t))));
                     Ok(cache)
                 })
@@ -334,6 +372,64 @@ fn image_size_reports_the_size_it_applied() {
         // 64×48 → (none) → 32×24 → 128×96 (aspect kept) → (none) → unchanged.
         assert_eq!(doc(&s).size, Size::new(128, 96), "{depth}-bit");
     }
+}
+
+/// The largest canvas extends the Background without reading the whole new area: only where
+/// the Background has tiles is it blended, the rest is filled (a 300000 px square read whole
+/// was hundreds of gigabytes, and the allocation aborted the app).
+#[test]
+fn the_largest_canvas_extends_the_background_without_reading_it_whole() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100, "resolution": 72})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 300000, "height": 300000, "anchor": "center", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.size, Size::new(300000, 300000));
+    let bg = d.layers[0].surface().unwrap();
+    assert_eq!(bg.pixel(0, 0), vec![0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(bg.pixel(299_999, 299_999), vec![0.0, 1.0, 0.0, 1.0]);
+    // The old canvas, and the part of its tiles outside it, as before.
+    assert_eq!(bg.pixel(150_000, 150_000), vec![1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(bg.pixel(149_950 + 101, 150_000), vec![0.0, 1.0, 0.0, 1.0]);
+}
+
+/// A Background whose tiles still cover the largest canvas after it was made small again (its
+/// pixels outside the canvas are kept, as after a crop that keeps them) is blended tile by tile
+/// when the canvas grows back, not read as one box, and shows its own pixels there again. Reveal
+/// All's crop keeps them: a Canvas Size shrink cuts the Background (#14538).
+#[test]
+fn a_background_shrunk_and_grown_back_to_the_largest_canvas_is_blended_tile_by_tile() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300000, "height": 300000, "resolution": 72})).unwrap();
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 300000, "height": 300000, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    let bg = d.layers[0].surface().unwrap();
+    // The hidden white shows again over the extension colour, at the edges and inside.
+    for (x, y) in [(5, 5), (20, 5), (150_000, 150_000), (299_999, 299_999)] {
+        assert_eq!(bg.pixel(x, y), vec![1.0, 1.0, 1.0, 1.0], "({x}, {y})");
+    }
+}
+
+/// A Background whose empty tiles show an opaque default (white, as some imports make it) keeps
+/// that white where it holds no tile when the canvas grows back, beside tiles it does hold.
+#[test]
+fn a_background_with_an_opaque_default_keeps_it_where_it_holds_no_tile() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1024, "height": 1024, "resolution": 72})).unwrap();
+    let st = s.active_mut().unwrap();
+    let target = std::sync::Arc::make_mut(st.doc_mut());
+    let mut bg = Surface::with_default(target.pixel_format(), &[1.0, 1.0, 1.0, 1.0]);
+    let red = [1.0, 0.0, 0.0, 1.0];
+    bg.write_region(Rect::new(0, 0, 1, 1), &red);
+    bg.write_region(Rect::new(1000, 1000, 1001, 1001), &red);
+    *crate::pixels_mut(&mut target.layers[0]).unwrap() = bg;
+    // Reveal All's crop keeps the tiles past the canvas; a Canvas Size shrink cuts them (#14538).
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 1024, "height": 1024, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    let bg = d.layers[0].surface().unwrap();
+    assert_eq!(bg.pixel(300, 300), vec![1.0, 1.0, 1.0, 1.0], "an empty tile still shows the default");
+    assert_eq!(bg.pixel(1000, 1000), red.to_vec(), "a held tile shows its own pixels");
 }
 
 #[test]
@@ -766,9 +862,9 @@ fn crop_target_budgets_the_hidden_pixels_it_resamples() {
             p["angle"] = json!(a);
         }
         let err = s.execute("image.crop", p).unwrap_err().to_string();
-        // Since the crop turns the Background into Layer 0 (#10867), the turned layer's
-        // bounds are 2001 px a side, resampled x100 to 200100.
-        let want = if angle.is_some() { "200100 x 200100 px is 40040 megapixels" } else { "200000 x 200000 px is 40000 megapixels" };
+        // Since the crop turns the Background into Layer 0 (#10867), the turned layer is
+        // resampled too; a quarter turn keeps its 2000 px a side (#17885), x100 to 200000.
+        let want = "200000 x 200000 px is 40000 megapixels";
         assert!(err.contains(want) && err.contains("Delete Cropped Pixels"), "{angle:?}: {err}");
         assert_eq!(doc(&s).size, Size::new(2000, 2000), "{angle:?}: the document is unchanged");
         assert_eq!(s.active().unwrap().history.past_len(), past, "{angle:?}: no history step");
@@ -819,6 +915,32 @@ fn hidden_resample_budget_names_what_delete_cropped_pixels_keeps() {
     assert!(err.contains("200000 x 200000 px is 40000 megapixels"), "{err}");
     assert!(err.contains("channels") && !err.contains("delete them first"), "{err}");
     assert_eq!(doc(&s).size, Size::new(10, 10));
+}
+
+/// #17243: a generative layer's hidden variation is one of the pixels Delete Cropped Pixels
+/// clips, so the refusal offers it, although the variations are still shared with the history
+/// (the check detaches them before it tells them apart).
+#[test]
+fn hidden_resample_budget_offers_delete_cropped_pixels_for_a_generative_variation() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": true})).unwrap();
+    s.edit("Generative Fill", |doc, _| {
+        let fmt = doc.pixel_format();
+        let mut shown = Surface::new(fmt);
+        shown.fill_rect(Rect::new(0, 0, 10, 10), &[1.0; 4]);
+        let mut hidden = Surface::new(fmt);
+        hidden.fill_rect(Rect::new(0, 0, 100, 100), &[1.0; 4]);
+        let mut l = Layer::raster("a cloud", fmt);
+        *l.surface_mut().ok_or(EngineError::Other("no pixels".into()))? = shown.clone();
+        l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown, hidden])));
+        doc.layers.push(l);
+        Ok(())
+    })
+    .unwrap();
+    let err = s.execute("image.imageSize", json!({"width": 20000, "height": 20000})).unwrap_err().to_string();
+    assert!(err.contains("200000 x 200000 px is 40000 megapixels"), "{err}");
+    assert!(err.contains("or delete them first (Crop with Delete Cropped Pixels)"), "{err}");
 }
 
 #[test]
@@ -913,6 +1035,36 @@ fn thirty_two_bit_holds_linear_light() {
     let px = doc(&s).layers[1].surface().unwrap().pixel(0, 0);
     for (got, want) in px.iter().zip([128.0 / 255.0, 32.0 / 255.0, 1.0, 128.0 / 255.0]) {
         assert!((got - want).abs() < 0.6 / 255.0, "{px:?}");
+    }
+}
+
+#[test]
+fn image_size_clears_ruler_line_for_resampled_and_resolution_only_changes() {
+    for (params, redraw_end, want_len) in [
+        (json!({"width": 320, "height": 240, "resolution": 72, "resample": "nearest"}), [116, 64], 25.0),
+        (json!({"resolution": 144, "resample": "none"}), [66, 64], 12.5),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
+        s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
+        s.execute("image.analysis.rulerTool", json!({"start": [16, 64], "end": [66, 64]})).unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+
+        s.execute("image.imageSize", params).unwrap();
+        let info = s.execute("image.analysis.info", json!({})).unwrap();
+        assert!(info["ruler"].is_null(), "Image Size must clear the active ruler line: {info}");
+        assert_eq!(info["scale"]["units"].as_str(), Some("mm"), "calibration must be retained");
+        assert!(s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).is_err());
+        let rows = s.execute("measurementLog.list", json!({})).unwrap();
+        assert_eq!(rows["rows"].as_array().map(Vec::len), Some(1), "prior row stays, no new row added");
+
+        // Drawing a fresh ruler works with the retained scale.
+        s.execute("image.analysis.rulerTool", json!({"start": [16, 64], "end": redraw_end})).unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "ruler"})).unwrap();
+        let rows = s.execute("measurementLog.list", json!({})).unwrap();
+        assert_eq!(rows["rows"].as_array().map(Vec::len), Some(2));
+        let len = rows["rows"][1]["values"]["length"].as_f64().unwrap();
+        assert!((len - want_len).abs() < 1e-6, "redrawn ruler length {len} vs {want_len}");
     }
 }
 
@@ -1146,4 +1298,26 @@ fn trim_and_duplicate_merged_on_too_large_document_fail_gracefully_without_panic
     assert_eq!(doc(&s).layers.len(), initial_layers, "layer count unchanged after failed duplicate");
     assert_eq!(doc(&s).bounds(), initial_bounds, "canvas size unchanged after failed duplicate");
     assert_eq!(s.active().unwrap().revision, initial_rev, "revision unchanged after failed duplicate");
+}
+
+/// #15176: each Image › Mode conversion names its history state after the menu item, not
+/// "Mode Change" / "Bit Depth".
+#[test]
+fn mode_conversions_name_history_after_menu_item() {
+    let mut s = session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    for (cmd, label) in [
+        ("image.mode.grayscale", "Grayscale"),
+        ("image.mode.rgb", "RGB Color"),
+        ("image.mode.cmyk", "CMYK Color"),
+        ("image.mode.lab", "Lab Color"),
+        ("image.mode.multichannel", "Multichannel"),
+        ("image.mode.rgb", "RGB Color"),
+        ("image.mode.bits16", "16 Bits/Channel"),
+        ("image.mode.bits32", "32 Bits/Channel"),
+        ("image.mode.bits8", "8 Bits/Channel"),
+    ] {
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.undo_label(), Some(label), "{cmd}");
+    }
 }

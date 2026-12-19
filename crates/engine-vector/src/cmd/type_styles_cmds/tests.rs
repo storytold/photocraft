@@ -254,6 +254,64 @@ fn preview_options_validates_without_mutating_source() {
 }
 
 #[test]
+fn a_family_only_character_style_preserves_an_inherited_face() {
+    for (key, postscript) in [("font", None), ("family", Some("Inter-SemiBold"))] {
+        let (mut s, layer_id) = session("Heading");
+        // A paragraph can supply the subfamily even if the document stores no PostScript name.
+        s.execute(
+            "type.paragraphStyle.set",
+            json!({"id": 0, "attrs": {
+                "font_family": "Inter", "font_style": "SemiBold", "weight": 600, "postscript_name": postscript
+            }}),
+        )
+        .unwrap();
+        let before = run_at(&layer(&s, layer_id), 0);
+        assert_eq!(before.font_style, "SemiBold");
+        assert_eq!(before.postscript_name.as_deref(), postscript);
+        assert_eq!(before.weight, 600);
+
+        let created = s
+            .execute(
+                "type.characterStyle.new",
+                json!({
+                    "attrs": {(key): "Inter", "size": 24}, "fromSelection": false
+                }),
+            )
+            .unwrap();
+        let style_id = created["id"].as_u64().unwrap() as u32;
+        let attrs = &s.active().unwrap().doc.text_styles.char_style(style_id).unwrap().attrs;
+        assert_eq!(json!(attrs), json!({"font_family": "Inter", "size_pt": 24.0}));
+
+        s.execute("type.characterStyle.apply", json!({"id": style_id, "layer": layer_id})).unwrap();
+        let after = run_at(&layer(&s, layer_id), 0);
+        assert_eq!(after.style_sheet, Some(style_id));
+        assert_eq!(after.size_pt, 24.0);
+        assert_eq!(
+            (after.font_family, after.font_style, after.postscript_name, after.weight),
+            (before.font_family, before.font_style, before.postscript_name, before.weight)
+        );
+    }
+}
+
+#[test]
+fn character_style_family_normalization_keeps_explicit_face_attributes() {
+    let (mut s, _) = session("Heading");
+    for (attrs, family, face, postscript) in [
+        (json!({"font": "Inter-SemiBold"}), "Inter", None, "Inter-SemiBold"),
+        (json!({"font": "Inter", "fontStyle": "SemiBold", "postscriptName": "Explicit Face"}), "Inter", Some("SemiBold"), "Explicit Face"),
+        (json!({"font": "Inter", "font_style": "Saved Face", "postscript_name": "SavedFacePS"}), "Inter", Some("Saved Face"), "SavedFacePS"),
+    ] {
+        let id = s.execute("type.characterStyle.new", json!({"attrs": attrs, "fromSelection": false})).unwrap()["id"].as_u64().unwrap() as u32;
+        let saved = &s.active().unwrap().doc.text_styles.char_style(id).unwrap().attrs;
+        assert_eq!(saved["font_family"], family);
+        assert_eq!(saved["postscript_name"], postscript);
+        if let Some(face) = face {
+            assert_eq!(saved["font_style"], face);
+        }
+    }
+}
+
+#[test]
 fn style_options_take_a_family_with_the_style_picked_under_it() {
     // The font menu's ">" picks a family in one of its styles: Style Options sends both.
     let (mut s, _) = session("Hello");

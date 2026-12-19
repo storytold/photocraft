@@ -9,7 +9,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::canvas::document_display::CanvasHost;
-use crate::state::{Tool, ToolOptions};
+use crate::state::{Tool, ToolOptions, ViewKey};
 use crate::{PhotocraftApp, Services};
 
 type Window = Harness<'static, Box<PhotocraftApp>>;
@@ -159,19 +159,21 @@ fn floating_app(floating: &[(u64, usize, bool)]) -> Box<PhotocraftApp> {
         view.clear_pending();
     }
     let ids: Vec<_> = app.session.documents().iter().map(|state| state.doc.id).collect();
-    let group = |id: u64, doc: usize| {
-        let mut g = DocumentGroup::new(id, vec![ids[doc]]);
-        g.shown = Some(ids[doc]);
+    // A window with a view of its own shows the document's view numbered after the window.
+    let key = |id: u64, doc: usize, own: bool| if own { ViewKey { doc: ids[doc], view: id as u32 } } else { ViewKey::first(ids[doc]) };
+    let group = |id: u64, key: ViewKey| {
+        let mut g = DocumentGroup::new(id, vec![key]);
+        g.shown = Some(key);
         g
     };
     let area = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 200.0));
-    app.ui.document_windows.docked = floating.iter().all(|(_, doc, own)| *doc != 0 || *own).then(|| group(0, 0)).into_iter().collect();
-    app.ui.document_windows.floating = floating.iter().map(|(id, doc, _)| (group(*id, *doc), area)).collect();
+    app.ui.document_windows.docked = floating.iter().all(|(_, doc, own)| *doc != 0 || *own).then(|| group(0, key(0, 0, false))).into_iter().collect();
+    app.ui.document_windows.floating = floating.iter().map(|(id, doc, own)| (group(*id, key(*id, *doc, *own)), area)).collect();
     for (id, doc, own) in floating {
         if *own {
             let mut view = app.ui.views[*doc].clone();
             view.center = [1.0, 1.0];
-            app.ui.window_views.insert(*id, view);
+            app.ui.extra_views.insert(key(*id, *doc, true), view);
         }
     }
     app.session.set_active(1);
@@ -186,9 +188,10 @@ fn the_other_views_follow_from_the_new_window_the_tool_ran_in() {
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     response.pan = Some(craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true));
     let mut tools = std::mem::take(&mut app.canvas_tools);
-    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3) }, &response);
+    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response);
     app.canvas_tools = tools;
-    assert_eq!(app.ui.window_views[&3].center, [1.0, 1.0], "the window the tool ran in is not moved again");
+    let own = ViewKey { doc: app.session.documents()[1].doc.id, view: 3 };
+    assert_eq!(app.ui.extra_views.get(own).map(|v| v.center), Some([1.0, 1.0]), "the window the tool ran in is not moved again");
     assert_eq!(app.ui.views[0].center, [210.0, 155.0], "the docked document follows");
 }
 
@@ -198,7 +201,7 @@ fn full_screen_leaves_the_put_away_floating_windows() {
     let mut app = floating_app(&[(5, 0, false), (6, 1, false)]);
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
     let mut visited = Vec::new();
-    super::each_other_view(&mut app, super::Source::Main(1), |doc, _| visited.push(doc));
+    super::each_other_view(&mut app, super::Source::Main { idx: 1, view: 0 }, |doc, _| visited.push(doc));
     assert!(!visited.contains(&Some(0)), "the hidden window's document keeps its view: {visited:?}");
     app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
     let mut visited = Vec::new();

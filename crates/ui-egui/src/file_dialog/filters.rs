@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
-/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
-/// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), swatches (.aco, .act, .ase) and keyboard shortcut sets
-/// (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
+/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, PDFs, flat images,
+/// EPS, and Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), patterns (.pat), swatches (.aco, .act, .ase) and
+/// keyboard shortcut sets (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps", "apng", "jpe", "jfif", "icb", "vda", "vst", "sr2", "3fr", "fff",
+    "pat", "jp2", "j2k", "j2c", "jpf", "jpx", "jls", "pdf",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -32,26 +33,31 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("DDS", &["dds"]),
     ("DICOM", &["dcm", "dicom", "dc3"]),
     ("DPX and Cineon", &["dpx", "cin"]),
+    ("EPS", &["eps"]),
     ("FITS", &["fits", "fit", "fts"]),
     ("GIF", &["gif"]),
     ("GIMP", &["xcf", "xcfgz", "gz"]),
     ("HEIF", &["heic", "heif", "hif"]),
     ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
+    ("JPEG", &["jpg", "jpeg", "jpe", "jfif"]),
+    ("JPEG 2000", &["jp2", "j2k", "j2c", "jpf", "jpx"]),
+    ("JPEG-LS", &["jls"]),
     ("Krita", &["kra", "krz"]),
     ("OpenEXR", &["exr"]),
     ("OpenRaster", &["ora"]),
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
+    // Dropped PDFs always opened; the picker hid them (#15532).
+    ("PDF", &["pdf"]),
     // Any file read as pixel bytes after Raw Options says how (#14051).
     ("Photoshop Raw", &["raw"]),
-    ("PNG", &["png"]),
+    ("PNG", &["png", "apng"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
     ("Radiance HDR", &["hdr"]),
-    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf"]),
+    ("RAW images", &["dng", "cr2", "cr3", "nef", "nrw", "arw", "sr2", "pef", "orf", "rw2", "raf", "3fr", "fff"]),
     ("SVG", SVG_EXTS),
-    ("Targa", &["tga"]),
+    ("Targa", &["tga", "icb", "vda", "vst"]),
     ("TIFF", &["tif", "tiff"]),
     // maketx render textures (tiled, MIP-mapped TIFF); they open read-only.
     ("TX Texture", &["tx"]),
@@ -60,11 +66,13 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Brushes", &["abr"]),
     ("Gradients", &["grd"]),
     ("Styles", &["asl"]),
+    ("Patterns", &["pat"]),
     ("Swatches", &["aco", "act", "ase"]),
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
+use photocraft_engine::prefs::save_formats::SaveFormats;
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -110,12 +118,20 @@ impl SaveCopyFormats {
     }
 }
 
-/// Non-document files the shell saves (Swatches panel exports): offered alone, so the dialog
-/// never swaps their extension for a document format's.
-const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"])];
+/// Non-document files the shell saves (Swatches panel exports, toolbar presets, a menu set's `.mnu` file):
+/// offered alone, so the dialog never swaps their extension for a document format's. The menu-set type is the
+/// one the reference application's Save dialog shows for a menu set (#14450).
+const OTHER_SAVE_FILTERS: &[(&str, &[&str])] =
+    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"]), ("Menu Customization", &["mnu"])];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
+
+/// The name File › Open gives the format of a file with extension `ext` ("TIFF" for `tif`), in any case; `None` for an
+/// extension it does not read.
+pub(crate) fn format_name(ext: &str) -> Option<&'static str> {
+    OPEN_FILTERS.iter().find(|(_, exts)| exts.iter().any(|known| ext.eq_ignore_ascii_case(known))).map(|(name, _)| *name)
+}
 
 /// `req` with the Open picker's types: All Formats then one type per format, or, for a command
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
@@ -142,8 +158,23 @@ fn netpbm_as_pnm(suggested: &str) -> String {
     if subtype { path.with_extension("pnm").to_string_lossy().into_owned() } else { suggested.to_string() }
 }
 
+/// The save type `ext` names, by its ID (first extension): the type it is first for (`.psb` is
+/// PSB, not PSD's second extension), else any type that lists it (`.jpeg` is JPEG), else the type
+/// of the writable codec it is an alias of (`.fts` is FITS, which lists only `.fits` and `.fit`).
+fn save_type(ext: &str) -> Option<&'static str> {
+    let ext = ext.to_ascii_lowercase();
+    let own = SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == ext);
+    let listed = own.or_else(|| SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))).map(|(_, exts)| exts[0]);
+    listed.or_else(|| {
+        let format = photocraft_codecs::from_extension(&ext).filter(|format| format.caps().write)?;
+        let id = format.extensions().first()?;
+        SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == *id).map(|(_, exts)| exts[0])
+    })
+}
+
 /// Lists the save dialog's file types with the `suggested` type first (added if unlisted), so the dialog keeps that extension instead of .psd.
-fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String, Vec<String>)> {
+/// With `formats` (Save As and Save a Copy), only the types it enables, in its order (#18241).
+fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> Vec<(String, Vec<String>)> {
     let ext = suggested.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     // A Netpbm subtype's name (an opened .pgm) starts on the Netpbm type as .pnm: the encoder picks
     // the subtype from the image, so the old name could describe other data (CodeRabbit on #9775).
@@ -151,15 +182,22 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
     if let Some((name, exts)) = OTHER_SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str())) {
         return vec![(name.to_string(), exts.iter().map(|e| e.to_string()).collect())];
     }
-    let mut v: Vec<(String, Vec<String>)> = SAVE_FILTERS
-        .iter()
+    let types: Vec<&(&str, &[&str])> = match formats {
+        Some(formats) => formats.enabled.iter().filter_map(|id| SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == id.as_str())).collect(),
+        None => SAVE_FILTERS.iter().collect(),
+    };
+    let mut v: Vec<(String, Vec<String>)> = types
+        .into_iter()
         .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),
     // else any type that lists it.
     let own = v.iter().position(|(_, exts)| exts.first() == Some(&ext));
-    match own.or_else(|| v.iter().position(|(_, exts)| exts.contains(&ext))) {
+    let listed = own.or_else(|| v.iter().position(|(_, exts)| exts.contains(&ext)));
+    // An alias only the codec knows (`.fts`) starts on its type, not on a type of its own.
+    let alias = || save_type(&ext).and_then(|id| v.iter().position(|(_, exts)| exts.first().is_some_and(|first| first == id)));
+    match listed.or_else(alias) {
         Some(i) => {
             let (name, mut exts) = v.remove(i);
             // Windows adds the first type's first extension to a bare name: `cat.jpeg` stays
@@ -176,12 +214,18 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
 
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
-/// for an answer typed without one.
-pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>) -> PickRequest {
+/// for an answer typed without one. A suggested type that `formats` disables becomes PSD; the name
+/// is kept.
+pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
     if let Some(formats) = copy
         && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
+    {
+        path.set_extension("psd");
+    }
+    if let Some(formats) = formats
+        && path.extension().and_then(|ext| ext.to_str()).and_then(save_type).is_some_and(|id| !formats.enabled.iter().any(|on| on == id))
     {
         path.set_extension("psd");
     }
@@ -195,7 +239,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy) {
+    for (name, exts) in save_filters(&path, copy, formats) {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
         req = req.filter(name, &exts);
     }
