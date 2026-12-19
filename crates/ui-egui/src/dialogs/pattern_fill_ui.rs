@@ -42,6 +42,7 @@ pub(crate) struct Session {
     serial: u64,
     document: DocId,
     target: Target,
+    creation_params: Value,
     opened: PatternFillOptions,
     preview: Option<Preview>,
     /// The swatches' textures. The picker paints them by id and doesn't ask the texture cache again, so the dialog
@@ -87,7 +88,8 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session = Some(Session { serial, document, target, opened: options, preview: None, _swatch_textures: swatch_textures });
+    app.pattern_fill.session =
+        Some(Session { serial, document, target, creation_params: json!({}), opened: options, preview: None, _swatch_textures: swatch_textures });
     id
 }
 
@@ -130,13 +132,22 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     Ok(start(app, idx, document, Target::Create { insert }, PatternFillOptions::bitmap(pattern)))
 }
 
+/// The menu's New Layer step feeds both the preview and the final creation command.
+pub(crate) fn open_new_with_props(app: &mut PhotocraftApp, props: Value) -> Result<DialogId, String> {
+    let id = open_new(app)?;
+    if let Some(session) = &mut app.pattern_fill.session {
+        session.creation_params = props;
+    }
+    Ok(id)
+}
+
 /// The command and its params: the target plus the values. An edit sends only the keys that differ from
 /// the opened ones, so an imported scale or angle outside the dialog's range does not make an unrelated
 /// phase edit fail the strict `SET`; a new layer sends them all.
 fn command(app: &PhotocraftApp, session: &Session, options: &PatternFillOptions) -> Option<(&'static str, Value)> {
     let (cmd, mut params) = match session.target {
         Target::Edit(layer) => (cmds::SET, json!({"layer": layer.0, "document": session.document.0})),
-        Target::Create { .. } => (cmds::CREATE, json!({})),
+        Target::Create { .. } => (cmds::CREATE, session.creation_params.clone()),
     };
     let create = cmd == cmds::CREATE;
     let o = &session.opened;

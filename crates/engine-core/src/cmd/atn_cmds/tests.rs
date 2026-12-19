@@ -6513,6 +6513,17 @@ fn pattern_steps_named_only_by_pattern_name_export_the_name() {
     assert_eq!(steps[0].params["pattern"], json!("Checkerboard"), "{}", steps[0].params);
 }
 
+#[test]
+fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
+    for (key, value) in
+        [("name", json!("Pat X")), ("labelColor", json!("none")), ("mode", json!("Multiply")), ("opacity", json!(0.5)), ("clipped", json!(true))]
+    {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an
 /// older actions.json can have one, and New Action records into it under that exact name) saves
 /// by that name. `actions.save` used to trim it and then find no set.

@@ -1031,7 +1031,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             || id == photocraft_engine::pattern_fill_cmds::CREATE
         {
             let params = if p.is_null() { json!({}) } else { p };
-            if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
+            if let Err(e) = crate::menus::invoke::invoke_from_layers_panel(app, ctx, &id, params) {
                 app.ui.status = e;
                 app.ui.status_error = true;
             }
