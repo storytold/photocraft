@@ -197,7 +197,7 @@ pub fn copy_texture_to_other_tools(app: &mut PhotocraftApp) {
 /// The rows of the Brush Settings panel menu that are the panel's own; the dock adds Close and
 /// the group rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
-#[command(prefix = "brushSettingsPanel", scope = "app")]
+#[command(prefix = "brushSettingsPanel")]
 pub(crate) enum BrushSettingsCommand {
     /// Open the New Brush Preset dialog.
     #[command(label = "New Brush Preset…")]
