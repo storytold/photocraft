@@ -400,6 +400,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    // History States and Cache Levels alert on a value typed past their range (#25960).
+    for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
@@ -642,6 +646,11 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
+        // finds them by "Language", "font size" and "scale" (the label's words and the key).
+        "language" => "UI Language",
+        "uiFontSize" => "UI Font Size",
+        "uiScale" => "UI Scaling",
         "arrowKeysRotateBrushTip" => "Arrow Keys Rotate Brush Tip",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",

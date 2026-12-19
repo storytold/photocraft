@@ -134,6 +134,13 @@ enum SaveKind {
     Export,
 }
 
+/// A save picker's title: a command label shown only on macOS (Save As, Save a Copy), or a picker's own
+/// title shown wherever the platform shows one (Contact Sheet II's Save…, #14182).
+enum PickerTitle {
+    MacOnly(String),
+    Everywhere(String),
+}
+
 impl PhotocraftApp {
     /// Whether a file dialog is open (or about to be shown).
     pub fn file_dialog_open(&self) -> bool {
@@ -182,11 +189,10 @@ impl PhotocraftApp {
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
-        // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
-        // A native picker the app no longer waits for may still be on screen, behind the window, and holds the
-        // service's single native slot: a native request would queue behind it and show nothing (#24480).
-        let native_busy = self.framework.files().pending_pick().is_some();
-        if native_busy && self.services.file_panels.is_some() {
+        // An abandoned Open or Folder releases its native slot. A Save can keep it until the provider answers.
+        let native_save_pending =
+            self.framework.files().pending_pick().is_some_and(|pending| pending.request.kind == PickKind::Save && !pending.request.fallback);
+        if native_save_pending && self.services.file_panels.is_some() {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
@@ -283,6 +289,17 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
+    /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
+    /// Save…, #14182), instead of the system's default title.
+    pub(crate) fn pick_save_titled(
+        &mut self,
+        suggested: &str,
+        title: String,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, Some(PickerTitle::Everywhere(title)), then)
+    }
+
     /// Use the download name for the file type and web downloads, but ask for a name on desktop.
     pub(crate) fn pick_save_unnamed(
         &mut self,
@@ -304,7 +321,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::MacOnly), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -321,7 +338,7 @@ impl PhotocraftApp {
             SaveKind::Document,
             SaveCopyFormats::for_document(mode, depth),
             Listed::Enabled,
-            Some(tl!("Save a Copy").to_string()),
+            Some(PickerTitle::MacOnly(tl!("Save a Copy").to_string())),
             then,
         )
     }
@@ -367,7 +384,7 @@ impl PhotocraftApp {
         kind: SaveKind,
         copy: Option<SaveCopyFormats>,
         listed: Listed,
-        title: Option<String>,
+        title: Option<PickerTitle>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let export = matches!(kind, SaveKind::Export);
@@ -392,10 +409,18 @@ impl PhotocraftApp {
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
-        if let Some(title) = title
-            && cfg!(not(target_arch = "wasm32"))
-            && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
-        {
+        // A command label is shown only on macOS, where the panel has no title bar; a picker's own
+        // title (Contact Sheet II's Save…) on every platform.
+        let title = match title {
+            Some(PickerTitle::Everywhere(title)) => Some(title),
+            Some(PickerTitle::MacOnly(title))
+                if cfg!(not(target_arch = "wasm32")) && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac =>
+            {
+                Some(title)
+            }
+            _ => None,
+        };
+        if let Some(title) = title {
             request = request.title(title);
         }
         self.ask_file(request, move |app, picked| {

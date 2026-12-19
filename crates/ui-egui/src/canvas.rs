@@ -322,6 +322,9 @@ mod art_history_shift_click_tests;
 mod brush_leash_pref_tests;
 
 #[cfg(test)]
+mod live_stroke_control_edit_tests;
+
+#[cfg(test)]
 mod warp_context_menu_tests;
 
 #[cfg(test)]
