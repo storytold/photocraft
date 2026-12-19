@@ -1,6 +1,7 @@
 //! Photoshop's on-canvas brush resize (#231, #297): with a painting tool, Alt+right-drag
-//! (Windows, Linux) or Control+Option+drag (macOS; Control+Alt+drag works everywhere) changes the
-//! brush instead of painting. Left and right set the diameter, up and down the hardness (the opacity
+//! (Windows, Linux) or Control+Option+drag (macOS) changes the
+//! brush instead of painting. Windows/Linux can opt into Ctrl+Alt+left-drag too (#26301).
+//! Left and right set the diameter, up and down the hardness (the opacity
 //! with "Vary Round Brush Hardness on HUD" off). The gesture, its rates and its readout rows are the
 //! framework's `BrushResize`; this file applies its steps to the brush and shows its falloff preview.
 //!
@@ -9,12 +10,13 @@
 //! request in #231) is not used: ⇧ is Photoshop's straight-line modifier for painting tools.
 
 use craft::behavior::{CancelReason, GesturePhase, PointerButton};
-use craft::keymap::Mods;
+use craft::keymap::{Mods, Platform};
 use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
 use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeAxes, ResizeChords, ResizeStep, TipFalloff};
 use craft::ui::contract::Show as _;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::windows;
 use craft::ui::style::DataColor;
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
 
@@ -41,8 +43,8 @@ pub(crate) struct PaintResize {
     resize: BrushResize,
     /// Numbers the drags: the `coalesce` key of one drag's `tools.setBrush` calls.
     key: u64,
-    /// Whether the running resize was started with Ctrl as well as Alt (the primary-button chord).
-    needs_ctrl: bool,
+    /// Which additional modifier the running resize started with, if any.
+    held_modifier: ResizeModifier,
     /// The screen point of the last movement the resize took: where it ends when the chord is let go.
     last: Option<egui::Pos2>,
     /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
@@ -61,6 +63,28 @@ pub(crate) struct PaintResize {
     hardness_at_press: bool,
     /// Whether this drag has set the brush yet: a later step back to the start values then puts them back.
     applied: bool,
+}
+
+/// Alt is common to all resize chords. The window host reports the Control key as Command off macOS.
+#[derive(Clone, Copy, Default)]
+enum ResizeModifier {
+    #[default]
+    AltOnly,
+    Control,
+    Command,
+}
+
+/// Resolve the primary/secondary chord once, using the existing resize gesture or the non-Mac opt-in.
+fn resize_modifier(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> Option<ResizeModifier> {
+    if ResizeChords::AltDrag.axes(button, mods).is_some() {
+        return Some(if button == PointerButton::Primary { ResizeModifier::Control } else { ResizeModifier::AltOnly });
+    }
+    (button == PointerButton::Primary
+        && mods.alt
+        && mods.cmd
+        && app.session.prefs().tools.ctrl_alt_drag_resizes_brush
+        && windows::os_of(app.ctx()) != Platform::Mac)
+        .then_some(ResizeModifier::Command)
 }
 
 /// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
@@ -153,7 +177,7 @@ impl PaintResize {
     /// resizing, erasing or opening a menu (#17696).
     pub(crate) fn takes(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> bool {
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
-            return ResizeChords::AltDrag.axes(button, mods).is_some();
+            return resize_modifier(app, button, mods).is_some();
         }
         applies(app) && ResizeChords::AltDrag.takes(button, mods)
     }
@@ -161,8 +185,8 @@ impl PaintResize {
     /// Whether a press of `button` with `mods` on the painting `tool` is the resize gesture's chord (Ctrl+Alt with the
     /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in. Block mode
     /// stays a chord here so the press reaches [`press`](Self::press), which claims it without resizing (#17696).
-    pub(crate) fn chord(tool: Tool, button: PointerButton, mods: Mods) -> bool {
-        brushlike(tool) && ResizeChords::AltDrag.axes(button, mods).is_some()
+    pub(crate) fn chord(app: &PhotocraftApp, tool: Tool, button: PointerButton, mods: Mods) -> bool {
+        brushlike(tool) && resize_modifier(app, button, mods).is_some()
     }
 
     /// Whether a resize runs.
@@ -173,9 +197,7 @@ impl PaintResize {
     /// A press: begins a resize when it is the gesture's chord on a tool it resizes, and says whether it did, so the
     /// tool paints nothing. In the Eraser's Block mode the chord is claimed without beginning a resize (#17696).
     pub(crate) fn press(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
-        if ResizeChords::AltDrag.axes(pointer.button, pointer.mods).is_none() {
-            return false;
-        }
+        let Some(held_modifier) = resize_modifier(app, pointer.button, pointer.mods) else { return false };
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
             return true;
         }
@@ -202,7 +224,7 @@ impl PaintResize {
             return false;
         }
         self.key += 1;
-        self.needs_ctrl = pointer.button == PointerButton::Primary;
+        self.held_modifier = held_modifier;
         self.last = Some(pointer.pos);
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
@@ -219,7 +241,12 @@ impl PaintResize {
     /// Whether `mods` still hold the chord the resize started with: Alt, and Ctrl too for the primary-button chord
     /// (#17616). Letting go of either ends the resize.
     fn chord_held(&self, mods: Mods) -> bool {
-        mods.alt && (!self.needs_ctrl || mods.ctrl)
+        mods.alt
+            && match self.held_modifier {
+                ResizeModifier::AltOnly => true,
+                ResizeModifier::Control => mods.ctrl,
+                ResizeModifier::Command => mods.cmd,
+            }
     }
 
     /// Ends the resize where its last movement left it, keeping the values reached: the chord was let go.

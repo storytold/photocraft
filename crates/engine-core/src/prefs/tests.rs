@@ -801,6 +801,22 @@ fn right_click_with_painting_tools_pref() {
 }
 
 #[test]
+fn ctrl_alt_drag_resize_preference_round_trips_and_resets() {
+    let mut s = session();
+    let path = "tools.ctrlAltDragResizesBrush";
+    assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), json!(false));
+    s.execute("prefs.set", json!({"path": path, "value": true})).unwrap();
+    let mut restored = session();
+    restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+    assert!(restored.prefs().tools.ctrl_alt_drag_resizes_brush);
+    assert!(restored.execute("prefs.set", json!({"path": path, "value": "on"})).is_err());
+    restored.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(!restored.prefs().tools.ctrl_alt_drag_resizes_brush);
+    let old: Tools = serde_json::from_value(json!({"showTooltips": false})).unwrap();
+    assert!(!old.ctrl_alt_drag_resizes_brush, "old preferences retain the previous gesture");
+}
+
+#[test]
 fn gpu_adapter_round_trips_and_defaults_to_automatic() {
     let mut s = session();
     assert_eq!(s.prefs().performance.gpu_adapter, "");

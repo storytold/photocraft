@@ -475,7 +475,7 @@ impl CanvasTool for Preflight<'_, '_> {
             }
             // The Control+Alt resize drag changes the brush, not the layer: it runs where a stroke would be refused
             // (a hidden layer, a Clone Stamp without a source), as quick pick does before it.
-            let resizes = crate::brush_resize::PaintResize::chord(tool, pointer.button, pointer.mods);
+            let resizes = self.scope.with_app(|app| crate::brush_resize::PaintResize::chord(app, tool, pointer.button, pointer.mods));
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }

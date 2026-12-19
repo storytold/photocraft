@@ -706,6 +706,8 @@ pub struct Tools {
     pub layer_mask_double_click_answered: bool,
     /// What the right mouse button does on the canvas with the Brush and other painting tools.
     pub right_click_with_painting_tools: RightClickPaint,
+    /// Off macOS, Control+Alt with the primary button resizes the brush instead of moving a copy.
+    pub ctrl_alt_drag_resizes_brush: bool,
     /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
     pub use_tablet_pressure: bool,
     /// Pen pressure response: `[input, output]` control points in 0..1 that the pen's pressure
@@ -741,6 +743,7 @@ impl Default for Tools {
             double_click_layer_mask_launches_select_and_mask: true,
             layer_mask_double_click_answered: false,
             right_click_with_painting_tools: RightClickPaint::BrushPicker,
+            ctrl_alt_drag_resizes_brush: false,
             use_tablet_pressure: true,
             erase_with_brush_tip_on_stylus_eraser: false,
             tablet_input: TabletInput::WindowsInk,
