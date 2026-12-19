@@ -96,7 +96,7 @@ fn clone_stamp_controls_show_their_tooltips_on_hover() {
         ("Flow", "Set flow rate for stroke"),
         ("Aligned", "Keep the same source offset between strokes"),
         ("Sample", "Choose which layers to sample"),
-        ("Brush Preset picker", "Open the Brush Preset picker"),
+        ("Brush Preset picker", "Click to open the Brush Preset picker"),
         ("Toggle the Brush Settings panel", "Toggle the Brush Settings panel  (F5)"),
     ] {
         let pos = match label {

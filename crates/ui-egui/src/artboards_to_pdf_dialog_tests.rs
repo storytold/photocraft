@@ -5,7 +5,7 @@ use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{Harness, kittest::NodeT as _, kittest::Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -114,7 +114,7 @@ fn only_successful_eligible_options_are_remembered() {
     set(&mut h, id, "dir", json!(temp.path().to_string_lossy()));
     set(&mut h, id, "prefix", json!("batch-"));
     set(&mut h, id, "artboards", Value::Null);
-    let kept = json!({"content": "artboard", "includeBackground": false, "quality": 3, "encoding": "jpeg", "mode": "perArtboard", "reversePageOrder": true});
+    let kept = json!({"content": "artboard", "includeBackground": false, "quality": 3.0, "encoding": "jpeg", "mode": "perArtboard", "reversePageOrder": true});
     for (key, value) in kept.as_object().unwrap() {
         set(&mut h, id, key, value.clone());
     }
@@ -141,11 +141,50 @@ fn only_successful_eligible_options_are_remembered() {
         cancel(&mut h, id);
     }
     let id = open(&mut h);
-    assert_eq!(params(&h, id)["quality"], 3, "a failed run is not remembered");
+    assert_eq!(params(&h, id)["quality"], 3.0, "a failed run is not remembered");
     set(&mut h, id, "quality", json!(7));
     cancel(&mut h, id);
     let id = open(&mut h);
-    assert_eq!(params(&h, id)["quality"], 3, "a cancelled change is not remembered");
+    assert_eq!(params(&h, id)["quality"], 3.0, "a cancelled change is not remembered");
+    cancel(&mut h, id);
+}
+
+/// Types `text` into the Quality row's number field and commits it with Tab.
+fn type_quality(h: &mut H, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, "Quality").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Quality").type_text(text);
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    // A value past an end opens the form's range alert; close it so the next value reaches the field.
+    let alerts: Vec<DialogId> = h.state().framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert")).map(|d| d.id).collect();
+    for alert in alerts {
+        cancel(h, alert);
+    }
+}
+
+fn quality(h: &H, id: DialogId) -> f64 {
+    params(h, id)["quality"].as_f64().unwrap()
+}
+
+/// #21338: Quality is a slider beside a number field that keeps a fractional value; a typed value past an end
+/// lands on that end, and a non-number leaves the value as it was.
+#[test]
+fn quality_is_a_slider_with_a_field_that_keeps_fractions() {
+    let mut h = harness(None);
+    let id = open(&mut h);
+    assert!(h.query_all_by_role(Role::Slider).any(|node| node.accesskit_node().label().as_deref() == Some("Quality")), "Quality has a slider beside its field");
+    type_quality(&mut h, "7.6");
+    let kept = quality(&h, id);
+    assert!(kept > 7.0 && kept < 8.0 && kept.fract() != 0.0, "a fractional quality is kept: {kept}");
+    type_quality(&mut h, "abc");
+    assert_eq!(quality(&h, id), kept, "a non-number keeps the previous value");
+    type_quality(&mut h, "99");
+    assert_eq!(quality(&h, id), 12.0, "past the top lands on the top");
+    type_quality(&mut h, "-5");
+    assert_eq!(quality(&h, id), 0.0, "below the bottom lands on the bottom");
     cancel(&mut h, id);
 }
 

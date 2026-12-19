@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
-use photocraft_raster::Surface;
+use photocraft_raster::{AllocationError, Surface, Tile};
 use serde::{Deserialize, Serialize};
 
-use crate::photo_util::{par_map, par_rows};
+use crate::photo_util::{par_rows, try_par_map};
 
 /// How a new selection combines with the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -35,17 +35,44 @@ impl SelectionMode {
     }
 }
 
+/// What the infallible entry points do when their fallible twin fails. Running out of memory
+/// aborts, as the allocator would have; their areas are bounded by the canvas, and a band that is
+/// not (a Type Mask past the pasteboard) goes through the `try_` entry points instead. Any other
+/// failure (an unreadable scratch tile) is not an allocation failure: they carry on with what
+/// `scratch` gives, as they did before the `try_` twins existed. The unreadable tile keeps its
+/// storage and has already marked the scratch as failed, so the transaction's scratch-health
+/// check still refuses the edit.
+pub(crate) fn recover<T>(error: AllocationError, scratch: impl FnOnce() -> T) -> T {
+    match error {
+        AllocationError::NotEnoughMemory { .. } | AllocationError::SizeOverflow => std::alloc::handle_alloc_error(std::alloc::Layout::new::<Tile>()),
+        AllocationError::ScratchRead(_) | AllocationError::LengthMismatch { .. } => scratch(),
+    }
+}
+
+/// A zeroed `f32` buffer of `n`, or the error when it cannot be had.
+fn try_zeroed(n: usize) -> Result<Vec<f32>, AllocationError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| AllocationError::NotEnoughMemory { bytes: n.saturating_mul(std::mem::size_of::<f32>()) })?;
+    v.resize(n, 0.0);
+    Ok(v)
+}
+
 /// Reads a selection surface over `area` (no selection → all zero).
 pub fn mask_from_surface(s: Option<&Surface>, area: Rect) -> Vec<f32> {
-    let n = area.width() as usize * area.height() as usize;
-    match s {
-        None => vec![0.0; n],
+    try_mask_from_surface(s, area).unwrap_or_else(|e| recover(e, || vec![0.0; (area.width() as usize).saturating_mul(area.height() as usize)]))
+}
+
+/// [`mask_from_surface`] that reports a buffer it cannot have instead of aborting.
+pub fn try_mask_from_surface(s: Option<&Surface>, area: Rect) -> Result<Vec<f32>, AllocationError> {
+    let n = (area.width() as usize).checked_mul(area.height() as usize).ok_or(AllocationError::SizeOverflow)?;
+    Ok(match s {
+        None => try_zeroed(n)?,
         // Selections are GRAY8: copy tile bytes through a table, tile rows in parallel.
         Some(s) if s.format() == PixelFormat::GRAY8 && !area.is_empty() => {
             let w = area.width() as usize;
             let lut: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
             let dp = s.default_pixel().first().copied().unwrap_or(0.0);
-            let mut out = vec![0.0f32; n];
+            let mut out = try_zeroed(n)?;
             par_rows(&mut out, w, 1, |yy, row| {
                 let y = area.y0 + yy as i32;
                 let mut x = area.x0;
@@ -68,12 +95,18 @@ pub fn mask_from_surface(s: Option<&Surface>, area: Rect) -> Vec<f32> {
             out
         }
         Some(s) => {
-            let mut v = Vec::new();
-            s.read_region_into(area, &mut v);
+            let mut v = s.try_read_region(area)?;
             let ch = s.channels();
-            if ch > 1 { v.chunks_exact(ch).map(|p| p[0]).collect() } else { v }
+            if ch > 1 {
+                // The first channel of each pixel, packed to the front: no second buffer.
+                for i in 0..v.len() / ch {
+                    v[i] = v[i * ch];
+                }
+                v.truncate(v.len() / ch);
+            }
+            v
         }
-    }
+    })
 }
 
 /// 8-bit selection value of a coverage (clamped and rounded, as GRAY8 surfaces store it; NaN → 0).
@@ -89,13 +122,18 @@ fn coverage8(v: f32) -> u8 {
 /// would leave them), and fully selected tiles share one tile (copy-on-write), so the inside of a
 /// large selection costs no memory per tile (#211).
 fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> Surface {
+    try_surface_from_masks(area, new, prev, f).unwrap_or_else(|e| recover(e, || Surface::new(PixelFormat::GRAY8)))
+}
+
+/// [`surface_from_masks`] that reports tiles it cannot have instead of aborting.
+fn try_surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> Result<Surface, AllocationError> {
     let mut s = Surface::new(PixelFormat::GRAY8);
     if area.is_empty() {
-        return s;
+        return Ok(s);
     }
     let w = area.width() as usize;
     let ts = TILE_SIZE as usize;
-    let full = s.solid_tile(&[1.0]);
+    let full = s.try_solid_tile(&[1.0])?;
     let row = |i0: usize, dst: &mut [u8]| {
         let n = dst.len();
         match (new.get(i0..i0 + n), prev.map(|p| p.get(i0..i0 + n))) {
@@ -110,12 +148,12 @@ fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(
         }
     };
     // Every tile starts as one shared blank tile; `Arc::make_mut` gives each task its own copy.
-    let blanks = s.take_tiles(area);
-    let built = par_map(blanks.len(), |k| {
-        let (tc, blank) = blanks.get(k)?;
+    let blanks = s.try_take_tiles(area)?;
+    let built = try_par_map(blanks.len(), |k| -> Result<Option<(TileCoord, Arc<Tile>)>, AllocationError> {
+        let Some((tc, blank)) = blanks.get(k) else { return Ok(None) };
         let tr = tc.rect().intersect(&area);
         let (lx, span) = ((tr.x0 - area.x0) as usize, tr.width() as usize);
-        let mut tile = Arc::clone(blank);
+        let mut tile = Arc::new(blank.try_clone()?);
         let mut data = Arc::make_mut(&mut tile).bytes_mut();
         let (mut lo, mut hi) = (if tr == tc.rect() { u8::MAX } else { 0 }, 0u8);
         for y in tr.y0..tr.y1 {
@@ -125,10 +163,13 @@ fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(
             (lo, hi) = dst.iter().fold((lo, hi), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
         }
         drop(data);
-        (hi > 0).then(|| (*tc, if lo == u8::MAX { Arc::clone(&full) } else { tile }))
-    });
-    s.put_tiles(built.into_iter().flatten());
-    s
+        Ok((hi > 0).then(|| (*tc, if lo == u8::MAX { Arc::clone(&full) } else { tile })))
+    })?;
+    if let Some(error) = built.iter().find_map(|tile| tile.as_ref().err()) {
+        return Err(error.clone());
+    }
+    s.put_tiles(built.into_iter().flatten().flatten());
+    Ok(s)
 }
 
 /// Builds a GRAY8 selection surface from a mask over `area` (missing samples are 0).
@@ -136,38 +177,48 @@ pub fn mask_to_surface(m: &[f32], area: Rect) -> Surface {
     surface_from_masks(area, m, None, |_, v| v)
 }
 
+/// [`mask_to_surface`] that reports tiles it cannot have instead of aborting.
+pub fn try_mask_to_surface(m: &[f32], area: Rect) -> Result<Surface, AllocationError> {
+    try_surface_from_masks(area, m, None, |_, v| v)
+}
+
 mod combine_mask;
-pub use combine_mask::{combine_band, combine_band_scaled};
+pub use combine_mask::{combine_band, combine_band_scaled, default_selected, try_combine_band};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
+    try_combine(old, new, area, mode).unwrap_or_else(|e| recover(e, || old.cloned()))
+}
+
+/// [`combine`] that reports buffers and tiles it cannot have instead of aborting.
+pub fn try_combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Result<Option<Surface>, AllocationError> {
     if area.is_empty() {
-        return None;
+        return Ok(None);
     }
     // Replace already writes straight from the input mask to tiles; it needs no old mask.
     if mode == SelectionMode::Replace || (old.is_none() && mode == SelectionMode::Add) {
-        let s = mask_to_surface(new, area);
-        return (s.tile_count() > 0).then_some(s);
+        let s = try_mask_to_surface(new, area)?;
+        return Ok((s.tile_count() > 0).then_some(s));
     }
-    let old = old?;
+    let Some(old) = old else { return Ok(None) };
     if old.format() == PixelFormat::GRAY8 {
-        return combine_mask::gray8(Some(old), new, area, mode, false);
+        return combine_mask::try_gray8(Some(old), new, area, mode, false);
     }
     // Quantize to the 8-bit grid selections are stored on, so combining a mask with itself is
     // exact. Below half an 8-bit step is nothing.
     let q = |v: f32| f32::from(coverage8(v)) / 255.0;
     let s = match mode {
-        SelectionMode::Replace => surface_from_masks(area, new, None, |_, v| v),
+        SelectionMode::Replace => try_surface_from_masks(area, new, None, |_, v| v)?,
         _ => {
-            let prev = mask_from_surface(Some(old), area);
+            let prev = try_mask_from_surface(Some(old), area)?;
             match mode {
-                SelectionMode::Add => surface_from_masks(area, new, Some(&prev), |p, v| p.max(q(v))),
-                SelectionMode::Subtract => surface_from_masks(area, new, Some(&prev), |p, v| (p - q(v)).max(0.0)),
-                _ => surface_from_masks(area, new, Some(&prev), |p, v| p.min(q(v))),
+                SelectionMode::Add => try_surface_from_masks(area, new, Some(&prev), |p, v| p.max(q(v)))?,
+                SelectionMode::Subtract => try_surface_from_masks(area, new, Some(&prev), |p, v| (p - q(v)).max(0.0))?,
+                _ => try_surface_from_masks(area, new, Some(&prev), |p, v| p.min(q(v)))?,
             }
         }
     };
-    (s.tile_count() > 0).then_some(s)
+    Ok((s.tile_count() > 0).then_some(s))
 }
 
 /// [`combine`] for a channel loaded as a selection, with Photoshop's channel arithmetic: where
@@ -329,9 +380,41 @@ pub fn float_rgb_levels_pixel(p: [f32; 4]) -> [i32; 4] {
     [float_rgb_level(p[0]), float_rgb_level(p[1]), float_rgb_level(p[2]), a]
 }
 
+/// One 32-bit Grayscale value as the Magic Eraser's linear level (#20165): `⌊255·v + 0.5⌋`, the
+/// 8-bit level [`rgba8_image`] gives below `1.0`, unclamped above it. Non-positive and NaN inputs map
+/// to `0`; positive infinity caps at a finite level, as in [`float_rgb_level`].
+pub fn float_gray_level(v: f32) -> i32 {
+    const MAX_LEVEL: f32 = 1_000_000.0;
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else if !v.is_finite() {
+        MAX_LEVEL as i32
+    } else {
+        // f32 like the 8-bit read (`v * 255.0 + 0.5`), so 0.7 gives the same level (179) as before.
+        (v * 255.0 + 0.5).floor().min(MAX_LEVEL) as i32
+    }
+}
+
+/// Straight 32-bit Grayscale RGBA (grey in every colour channel) as linear levels, unclamped above
+/// `1.0`, and an 8-bit alpha level (#20165).
+pub fn float_gray_levels_pixel(p: [f32; 4]) -> [i32; 4] {
+    let a = if p[3].is_finite() { (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as i32 } else { 0 };
+    [float_gray_level(p[0]), float_gray_level(p[1]), float_gray_level(p[2]), a]
+}
+
 /// Straight 32-bit linear RGB surface read over `area` as 2.2-gamma levels (unclamped above `1.0`)
 /// and 8-bit alpha, in parallel bands (#18065).
 pub fn float_rgb_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
+    float_levels_image(s, area, float_rgb_levels_pixel)
+}
+
+/// Straight 32-bit Grayscale surface read over `area` as linear levels (unclamped above `1.0`) and
+/// 8-bit alpha, in parallel bands (#20165).
+pub fn float_gray_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
+    float_levels_image(s, area, float_gray_levels_pixel)
+}
+
+fn float_levels_image(s: &Surface, area: Rect, level: fn([f32; 4]) -> [i32; 4]) -> Vec<[i32; 4]> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut img = vec![[0i32; 4]; w * h];
     if w == 0 || h == 0 {
@@ -344,7 +427,7 @@ pub fn float_rgb_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
         let mut rgba = vec![[0.0f32; 4]; chunk.len()];
         s.read_rgba_into(Rect::new(area.x0, y0, area.x1, y0 + rows as i32), &mut rgba);
         for (d, p) in chunk.iter_mut().zip(rgba) {
-            *d = float_rgb_levels_pixel(p);
+            *d = level(p);
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -616,6 +699,24 @@ pub fn wand_region_with_reference(
     within: Option<&[f32]>,
 ) -> Option<Region> {
     region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
+}
+
+/// The Paint Bucket's match rule for callers outside this crate, over the 8-bit RGBA sample of a
+/// straight picture whose alpha is as stored. Without `stored`, the rule of a single-layer RGB/8
+/// fill over its own pixels; with the sample's alphas as a 16-bit layer stores them, the rule of a
+/// single-layer RGB/16 fill, which reads a candidate's alpha only where the seed's is an exact 8-bit
+/// step. The Paint Bucket uses it on the composite of the visible layers when it samples all layers
+/// (#17734).
+pub fn bucket_region_rgba8(
+    img: &[[u8; 4]],
+    stored: Option<&Surface>,
+    area: Rect,
+    seed: (i32, i32),
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+) -> Option<Region> {
+    wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, stored.map_or(BucketAlpha::Visible, BucketAlpha::Stepped16))
 }
 
 /// Which Paint Bucket inputs use the measured visible-alpha class (#17733).
@@ -969,6 +1070,9 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
             how.distance.rgb([v[0], v[1], v[2], v[3]], [target[0], target[1], target[2], target[3]])
+        } else if CH == 3 && alpha.is_none() && how.distance == ColorDistance::Spread {
+            // The Lab Magic Eraser uses the same spread for an opaque three-channel surface.
+            how.distance.rgb([v[0], v[1], v[2], 255], [target[0], target[1], target[2], 255])
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
@@ -1107,7 +1211,7 @@ pub fn combine_region(old: Option<&Surface>, new: Option<&Region>, mode: Selecti
         s.prune();
         Some(s)
     };
-    let nonempty = |s: Surface| -> Option<Surface> { (!s.content_bounds().is_empty()).then_some(s) };
+    let nonempty = |s: Surface| -> Option<Surface> { (combine_mask::default_selected(&s) || !s.content_bounds().is_empty()).then_some(s) };
     match (mode, old) {
         (SelectionMode::Replace, _) | (SelectionMode::Add, None) => from_bytes(&new.mask),
         (SelectionMode::Subtract | SelectionMode::Intersect, None) => None,
@@ -1120,8 +1224,15 @@ pub fn combine_region(old: Option<&Surface>, new: Option<&Region>, mode: Selecti
                 return nonempty(o.clone());
             }
             let p = prev_u8(o);
-            let out: Vec<f32> =
-                p.iter().zip(&new.mask).map(|(a, n)| if mode == SelectionMode::Add { *a.max(n) } else { a.saturating_sub(*n) } as f32 / 255.0).collect();
+            // One value per channel of the old selection: one loaded from a `.pcraft` can be any
+            // format (#25501), and each channel takes the combined coverage, as in
+            // `combine_mask::try_band_with`.
+            let ch = o.channels();
+            let out: Vec<f32> = p
+                .iter()
+                .zip(&new.mask)
+                .flat_map(|(a, n)| std::iter::repeat_n(if mode == SelectionMode::Add { *a.max(n) } else { a.saturating_sub(*n) } as f32 / 255.0, ch))
+                .collect();
             let mut s = o.clone();
             s.write_region(b, &out);
             s.prune();
@@ -1462,7 +1573,7 @@ mod wand_antialias_tests;
 pub use distance::edt;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
-pub use lasso::{MAX_PAINTED_TILES, polygon_edge_tiles, polygon_surface};
+pub use lasso::{MAX_EDGE_SAMPLES, MAX_PAINTED_TILES, polygon_edge_samples, polygon_edge_tiles, polygon_surface};
 pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
 
 /// Grows the selection by `r` pixels.

@@ -102,7 +102,13 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
+    // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
+    let right_end = (right_end, super::options_bar::grip_enabled(app));
+    // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
+    // one, or the Satin one. A page change runs no command, so each hint is in the version.
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    let view = (bar_view(app), new_type_size(app));
+    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -115,7 +121,8 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
-    settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress))
+    let file_size = app.session.active().and_then(|st| app.document_file_size(st));
+    settings(app, (values, item, zoom, message, super::chrome_ui::render_path_label(app), progress, file_size))
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
@@ -162,6 +169,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             keys,
             crate::menus::zoom_out_at_minimum(app),
             rows,
+            // A menu shown whole, and its reopen after Show All Menu Items (#14333).
+            (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
         ),
     )
 }
@@ -170,7 +179,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// shows, the Layers panel the layer the Move tool's
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
-/// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
+/// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
+/// strokes wait, which shuts the panel (#12545), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
 /// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom hint inputs and whether the Type tool has a text edit open;
 /// the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
@@ -181,7 +191,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
-/// ([`families_key`](crate::type_tool::families_key)).
+/// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
+/// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command.
 ///
 /// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
 /// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
@@ -204,7 +215,15 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
             // The missing-font badges need the scan's result (#18326).
             let fonts = crate::type_tool::families_key();
-            version(app, (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor))
+            // Remove strokes (#12545) and a Type Mask's editing lifetime disable the panel without a command.
+            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+            // A transform box opens, changes and closes without a document edit; what it holds in the header still
+            // changes (#17889, #20038).
+            let transform_hold = super::layers::transform_hold(app);
+            version(
+                app,
+                (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut, transform_hold),
+            )
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -219,7 +238,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
-            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some(), super::info::tool_color_picker_open(app));
+            let hints = (
+                super::info::zoom_hint_inputs(app),
+                app.ui.tool == Tool::Type && app.ui.text_edit.is_some(),
+                super::info::tool_color_picker_open(app),
+                super::info::rotate_view_hint_blocked_by_canvas_tool(app),
+            );
             version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
@@ -234,13 +258,17 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 text_target(app),
                 crate::type_tool::families_key(),
                 app.session.active_job().is_some(),
+                // Its Transform fields only read while a transform box is open (#17887).
+                app.ui.transform.is_some(),
+                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
+                crate::layer_props_ui::changed_type_box_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
-        "character" => version(app, (colours(app), type_defaults(app), text_target(app), crate::type_tool::families_key())),
+        "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
@@ -326,6 +354,12 @@ fn brush(app: &PhotocraftApp) -> (u64, u64) {
 fn type_defaults(app: &PhotocraftApp) -> impl Hash + '_ {
     let o = &app.ui.tool_options;
     (&o.type_font, &o.type_style, o.type_size.to_bits(), &o.type_aa, &o.type_align, &o.type_direction, &o.type_style_defaults)
+}
+
+/// The Type tool's computed size for new type, which the options bar and the Character panel show in place of the
+/// stored size. It follows the view's zoom, and a view command is no counted command.
+fn new_type_size(app: &PhotocraftApp) -> Option<u32> {
+    crate::type_tool::new_type_size(app).map(f32::to_bits)
 }
 
 /// The adjustment preview the Histogram counts while it shows: an adjustment layer's Properties drag (its proposed
@@ -439,7 +473,7 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 /// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
 /// arranged panes); each view as stored, with the view commands queued for its next pass and its requested zoom motion (an ease or a direct jump); the
-/// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
+/// document windows, the arrangement and its dividers, and the status item the arranged panes' status bars show; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
@@ -453,8 +487,8 @@ pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
 pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let ui = &app.ui;
     let documents: Vec<(u64, u64, bool)> = app.session.documents().iter().map(|st| (st.doc.id.0, st.revision, st.is_dirty())).collect();
-    let views: Vec<_> = ui.views.iter().chain(ui.window_views.values()).map(view_key).collect();
-    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at));
+    let views: Vec<_> = ui.views.iter().chain(ui.extra_views.iter().map(|(_, v)| v)).map(view_key).collect();
+    let windows = serialized(&(&ui.view, &ui.panels, &ui.windows, &ui.document_windows, &ui.split_at, &ui.extra_views));
     let tools = serialized(&(
         &ui.brush_tool,
         &ui.cam_transform,
@@ -477,18 +511,28 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::crop_ui::pending(app),
         app.canvas_tools.crop.tool.straighten_armed(),
     );
-    let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
+    // The words Ignore All took change which words the type edit underlines.
+    let editing = (
+        text_target(app),
+        ui.pen.as_ref().map(|p| p.draft.knots.len()),
+        crate::canvas::tools::in_gesture(app),
+        crop,
+        task_bars,
+        crate::type_tool::ignored_words(app),
+    );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
     // The open Brush Preset picker lists the presets and shows the brush.
     let picker = ui.brush_picker.map(|_| brush(app));
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
+    // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
+    let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
     version(
         app,
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
+            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden, status_item),
             sessions,
             editing,
             previews(app),
@@ -578,7 +622,16 @@ mod tests {
         let sample = moved(&mut app, &|app| app.ui.tool_options.eyedropper.size = craft::color_ui::ui::SampleSize::Avg5);
         assert_eq!(sample, ["info", "optionsBar"], "the Sample Size the canvas menu picks");
         app.ui.tool = Tool::Type;
-        let edit = |caret| crate::state::TextEdit { layer: 1, document: None, caret, anchor: 0, session: String::new(), created: false, mask: false };
+        let edit = |caret| crate::state::TextEdit {
+            layer: 1,
+            document: None,
+            caret,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        };
         app.ui.text_edit = Some(edit(0));
         let caret = moved(&mut app, &|app| app.ui.text_edit = Some(edit(2)));
         assert_eq!(caret, ["properties", "character", "paragraph", "glyphs", "optionsBar"], "the caret moved in the type being edited");
@@ -654,6 +707,29 @@ mod tests {
         let during = panel(&app, "properties");
         open.store(true, Ordering::Relaxed);
         assert_ne!(during, before, "a job on the active document");
+    }
+
+    /// Waiting Remove strokes grey the options bar's answer cells and shut the Layers panel, and the
+    /// state runs no command of its own: both versions must move when a stroke starts waiting and
+    /// when the answer clears it, or the bar replays its greyed cells and the panel its last run
+    /// (#12545).
+    #[test]
+    fn a_waiting_remove_stroke_moves_the_layers_and_bar_version() {
+        let _fonts = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 100, "height": 100})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        let (free_layers, free_bar) = (panel(&app, "layers"), options_bar(&app));
+        crate::retouch_ui::remove_pending_add(&mut app, &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+        assert!(!app.remove_pending.is_empty(), "the stroke waits");
+        let (waiting_layers, waiting_bar) = (panel(&app, "layers"), options_bar(&app));
+        assert_ne!(waiting_layers, free_layers, "a stroke waiting moves the Layers version");
+        assert_ne!(waiting_bar, free_bar, "and the options bar's, whose answer cells change");
+        crate::retouch_ui::remove_pending_cancel(&mut app);
+        assert!(app.remove_pending.is_empty(), "the answer cleared the strokes");
+        assert_ne!(panel(&app, "layers"), waiting_layers, "the Layers version moves back when nothing waits");
+        assert_ne!(options_bar(&app), waiting_bar, "and the options bar's");
     }
 
     /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the
