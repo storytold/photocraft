@@ -74,6 +74,9 @@ mod opacity_alert_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
+mod pattern_field;
+#[cfg(test)]
+mod pattern_overlay_gear_tests;
 #[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
@@ -583,6 +586,8 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .blend_modes(blend_modes(&layer))
         .blending_options_modes(blending_options_modes(&layer))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
+        .pattern_picker(pattern_field::settings(&ctx))
+        .group_titles(pattern_field::group_titles())
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
         .style_presets(style_presets(app))
@@ -774,10 +779,11 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
             let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
-            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
-                // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
-                // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
-                // so the host moves the row; the group titles belong to the framework's page.
+            if kind == EffectKind::OuterGlow {
+                // #14944: the reference application puts the Outer Glow's Noise right under Opacity.
+                // The hosted page draws the spec's rows in order, so the host moves the row. The
+                // framework's Inner Glow spec has Noise there already, inside its Structure group
+                // row (#16723), so the host leaves that page's rows as they are.
                 if let Some(noise) = spec.fields.iter().position(|f| f.key == "noise") {
                     let field = spec.fields.remove(noise);
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
@@ -1244,6 +1250,7 @@ fn fail(app: &mut PhotocraftApp, error: String) {
 /// Once per pass, after the host ran: the dialog's result (OK applies the style) or, while it is
 /// open, its asks and its children's answers.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let gear = pattern_field::take_pick(ctx);
     let Some((id, doc, layer)) = app.layer_style_target else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedLayerStyle>(id) {
         app.layer_style_target = None;
@@ -1313,6 +1320,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+    pattern_field::answer(app, ctx, gear, id);
     color_picker::answered(app, id);
     contour::answered(app, id);
     stroke_fill::refresh(app, id);
@@ -1769,6 +1777,8 @@ mod satin_last_values_tests {
     }
 }
 
+#[cfg(test)]
+mod inner_glow_groups_tests;
 #[cfg(test)]
 mod inner_glow_last_values_tests;
 #[cfg(test)]
