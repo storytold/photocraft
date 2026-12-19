@@ -440,6 +440,69 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     adjustable_layer_ok(s, None)
 }
 
+/// Image > Adjustments > Black & White's id.
+pub(crate) const BLACK_WHITE_ID: &str = "image.adjustments.blackWhite";
+/// Why Black & White cannot adjust this target.
+pub(crate) const BLACK_WHITE_UNAVAILABLE: &str = "Black & White is unavailable for this target.";
+/// Why an empty RGB pixel layer cannot be adjusted.
+pub(crate) const BLACK_WHITE_EMPTY: &str = "Black & White requires nonempty layer pixels.";
+
+/// Black & White's precondition with no params: the Channels panel's target, as
+/// [`black_white_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn black_white_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, BLACK_WHITE_ID, Value::Null);
+    black_white_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Black & White's precondition for a call with `p`, its target filled in from the Channels panel
+/// (#14401): measured unsupported image modes and hidden RGB pixel layers (the active one or
+/// the one `"layer"` names) are refused; other layer checks remain [`has_adjustable`]'s. An alpha
+/// channel or Quick Mask target and the modes not measured (Bitmap, Duotone, Multichannel) keep
+/// [`has_adjustable`]; `None` for a layer mask or a filter mask, which keep their own checks.
+pub(crate) fn black_white_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            Some(match d.doc.mode {
+                ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed => Err(BLACK_WHITE_UNAVAILABLE.into()),
+                // Not measured, so a hidden layer there is not refused either.
+                ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Multichannel => has_adjustable(s),
+                ColorMode::Rgb => {
+                    let layer = crate::commands::layer_param(s, p).ok();
+                    let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+                    if hidden { Err(BLACK_WHITE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) }
+                }
+            })
+        }
+    }
+}
+
+/// Refuse Black & White before any edit for an unavailable target or an empty RGB pixel layer.
+/// Unmeasured modes and non-pixel targets retain their current application path.
+pub(crate) fn black_white_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = black_white_enabled_with(s, p) {
+        return Err(EngineError::Disabled(BLACK_WHITE_ID.into(), why));
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if d.doc.mode != photocraft_color::ColorMode::Rgb || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(BLACK_WHITE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
 /// the menu and every other Image > Adjustments command checks), an id is the layer a step's
 /// params resolve to. A command that edits a layer it names must be checked on that layer: the

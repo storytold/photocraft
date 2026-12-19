@@ -163,7 +163,9 @@ pub fn specs() -> Vec<CommandSpec> {
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
             // a hidden layer and a layer mask (#14749).
+            // Black & White also checks its resolved pixel target's mode and visibility (#14401).
             enabled: match kind {
+                "blackWhite" => crate::adjust_cmds::black_white_enabled,
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
@@ -173,6 +175,9 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "blackWhite" {
+                    crate::adjust_cmds::black_white_refusal(s, p)?;
+                }
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
                 }
