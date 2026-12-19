@@ -82,21 +82,23 @@ impl PhotocraftApp {
         for capture in finished {
             let mut write_error = None;
             let mut reply = match capture.result {
-                Ok(image) => screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), &mut |path, bytes| {
-                    self.services
-                        .automation_write
-                        .as_mut()
-                        .ok_or_else(|| photocraft_engine::EngineError::Automation {
-                            code: AutomationErrorCode::PathNotAuthorized,
-                            message: "automation write authority is not configured".into(),
-                        })
-                        .and_then(|write| write(path, bytes))
-                        .map_err(|error| {
-                            let message = error.to_string();
-                            write_error = Some(error);
-                            message
-                        })
-                }),
+                Ok(image) => {
+                    screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), capture.form, &mut |path, bytes| {
+                        self.services
+                            .automation_write
+                            .as_mut()
+                            .ok_or_else(|| photocraft_engine::EngineError::Automation {
+                                code: AutomationErrorCode::PathNotAuthorized,
+                                message: "automation write authority is not configured".into(),
+                            })
+                            .and_then(|write| write(path, bytes))
+                            .map_err(|error| {
+                                let message = error.to_string();
+                                write_error = Some(error);
+                                message
+                            })
+                    })
+                }
                 Err(error) => {
                     let mut reply = serde_json::json!({"ok": false, "error": error});
                     if let Some(code) = failure_code {

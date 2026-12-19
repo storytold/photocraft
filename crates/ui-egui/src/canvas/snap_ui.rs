@@ -472,6 +472,37 @@ pub(crate) fn tree_rect(doc: &photocraft_doc::Document, id: LayerId) -> Option<[
     (!b.is_empty()).then(|| [b.x0, b.y0, b.x1, b.y1].map(f64::from))
 }
 
+/// The boards a Move-tool drag outlines in the Smart Guides colour (#25459), in document units: each artboard in the
+/// drag at its place `by` from where it started, and each other board, when an edge or the centre of the two lines up
+/// on either axis. Empty with Smart Guides off (View › Show › Smart Guides, or View › Extras) or when nothing lines up.
+pub(crate) fn lined_up_boards(app: &PhotocraftApp, by: [f64; 2]) -> Vec<[f64; 4]> {
+    let Some(st) = app.session.active().filter(|st| options(app, Some(st.doc.id)).smart_guides) else { return Vec::new() };
+    let moving = moving_set(app);
+    let (mut dragged, mut still) = (Vec::new(), Vec::new());
+    for (id, _, board) in st.doc.artboards() {
+        let r = [board.rect.x0, board.rect.y0, board.rect.x1, board.rect.y1].map(f64::from);
+        if moving.contains(&id) {
+            dragged.push([r[0] + by[0], r[1] + by[1], r[2] + by[0], r[3] + by[1]]);
+        } else {
+            still.push(r);
+        }
+    }
+    // The left, centre and right (or top, centre and bottom) of `r` along the axis that starts at index `i`.
+    let stops = |r: &[f64; 4], i: usize| [r[i], (r[i] + r[i + 2]) / 2.0, r[i + 2]];
+    let lined_up = |a: &[f64; 4], b: &[f64; 4]| [0, 1].iter().any(|&i| stops(a, i).iter().any(|p| stops(b, i).iter().any(|q| (p - q).abs() < 0.5)));
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    for a in &dragged {
+        for b in still.iter().filter(|b| lined_up(a, b)) {
+            for r in [a, b] {
+                if !out.contains(r) {
+                    out.push(*r);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The Smart Guides colour from Preferences › Guides, Grid & Slices; `None` when it does not parse
 /// (the guides' own colour).
 pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {

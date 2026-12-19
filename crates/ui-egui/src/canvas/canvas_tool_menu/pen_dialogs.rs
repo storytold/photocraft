@@ -133,8 +133,8 @@ pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, sa
 
 /// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
 /// of the path `name` only.
-pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize]) {
-    open_with(app, command, name, Some(subpaths), false);
+pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
+    open_with(app, command, name, Some(subpaths), saved);
 }
 
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
@@ -328,7 +328,8 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     let name = if pending_layer { Some("layer".to_string()) } else { crate::vector_ui::active_path_name(app) }
         .ok_or_else(|| "No path is available for this action".to_string())?;
-    open(app, "path.toSelection", &name);
+    let saved = !pending_layer && crate::vector_ui::active_path_is_saved(app);
+    open_target(app, "path.toSelection", &name, saved);
     Ok(())
 }
 

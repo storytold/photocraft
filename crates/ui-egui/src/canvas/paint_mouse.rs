@@ -135,6 +135,8 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
                 // Behind is a Mode too: a Behind Brush doesn't make the first History Brush or
                 // Pattern Stamp paint behind (CodeRabbit on #22020).
                 behind: false,
+                // Build-up starts off per tool, even when the tip comes from an airbrush.
+                build_up: fresh.build_up,
                 opacity,
                 flow,
                 size,
@@ -149,6 +151,10 @@ pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<(BrushSe
             }
             // Color Replacement's size follows pen pressure from first use (#17785).
             if tool == Tool::ColorReplacement {
+                // Enabling pressure must not wake dynamics that the outgoing tool had turned off.
+                if !b.shape_dynamics.enabled {
+                    b.shape_dynamics = Default::default();
+                }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             // The Spot Healing Brush starts with the measured tip (#12560); the rest of its brush
@@ -725,3 +731,7 @@ mod eraser_default_pressure_size_tests;
 #[cfg(test)]
 #[path = "history_brush_default_pressure_size_tests.rs"]
 mod history_brush_default_pressure_size_tests;
+
+#[cfg(test)]
+#[path = "build_up_first_use_tests.rs"]
+mod build_up_first_use_tests;
