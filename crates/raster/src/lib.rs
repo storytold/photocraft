@@ -980,7 +980,7 @@ impl Surface {
     /// Whether the default pixel is clear: the surface has alpha and the default's alpha bytes are all zero.
     /// Then [`Surface::covered_bounds`] holds every pixel that is not clear; otherwise the default is content
     /// everywhere and it falls back to [`Surface::content_bounds`].
-    fn default_is_clear(&self) -> bool {
+    pub fn default_is_clear(&self) -> bool {
         let sample_bytes = self.format.sample.bytes();
         self.format.alpha
             && self.default_pixel.len().checked_sub(sample_bytes).and_then(|i| self.default_pixel.get(i..)).is_some_and(|a| a.iter().all(|&b| b == 0))
