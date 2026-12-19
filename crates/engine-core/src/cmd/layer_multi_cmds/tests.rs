@@ -807,9 +807,9 @@ fn align_each_edge() {
 #[test]
 fn align_uses_a_shape_layers_full_extent_off_the_canvas() {
     let mut s = session(8);
-    let drawn = |s: &Session, id: LayerId| align_bounds(doc(s).layer(id).unwrap(), doc(s).bounds(), SampleType::U8).unwrap();
+    let drawn = |s: &Session, id: LayerId| align_bounds(doc(s).layer(id).unwrap(), doc(s), SampleType::U8).unwrap();
     let shape = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
-    let measured = align_bounds(doc(&s).layer(shape).unwrap(), doc(&s).bounds(), SampleType::U8);
+    let measured = align_bounds(doc(&s).layer(shape).unwrap(), doc(&s), SampleType::U8);
     assert_eq!(measured, Some(Rect::new(-20, 10, 20, 30)), "Align: the shape's own extent, not the canvas-clipped render");
     // Everything else keeps the cheap measure of the cached render (no re-render per layer).
     assert_eq!(bounds(&s, shape), Rect::new(0, 10, 20, 30), "layer_bounds: the cache, clipped to the canvas");
@@ -846,13 +846,13 @@ fn align_uses_a_shape_layers_full_extent_off_the_canvas() {
     })
     .unwrap();
     let LayerContent::Shape(sh) = &doc(&s).layer(soft).unwrap().content else { panic!("shape") };
-    assert_eq!(shape_pixel_bounds(sh, doc(&s).bounds(), SampleType::U8), None);
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), None);
     // Without a cached render yet, such a fill still measures as the canvas, not as empty.
     let mut uncached = doc(&s).layer(soft).unwrap().clone();
     if let LayerContent::Shape(sh) = &mut uncached.content {
         sh.cache = None;
     }
-    assert_eq!(align_bounds(&uncached, doc(&s).bounds(), SampleType::U8), Some(doc(&s).bounds()));
+    assert_eq!(align_bounds(&uncached, doc(&s), SampleType::U8), Some(doc(&s).bounds()));
 }
 
 /// Review of #8779: shape extents are measured at the document's own alpha precision. A faint
@@ -877,8 +877,8 @@ fn align_bounds_follow_the_documents_alpha_precision() {
         .unwrap();
         assert_eq!(doc(&s).pixel_format().sample, sample);
         let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
-        assert_eq!(shape_pixel_bounds(sh, doc(&s).bounds(), sample), Some(expected), "depth {depth}");
-        assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s).bounds(), sample), Some(expected), "depth {depth}");
+        assert_eq!(shape_pixel_bounds(sh, doc(&s), sample), Some(expected), "depth {depth}");
+        assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), sample), Some(expected), "depth {depth}");
     }
 }
 
@@ -887,7 +887,7 @@ fn align_single_layer_to_selection() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
-        assert!(s.is_enabled("layer.align.leftEdges"), "one layer aligns to the canvas");
+        assert!(!s.is_enabled("layer.align.leftEdges"), "one layer, no selection: greyed (#18442)");
         s.execute("select.rect", json!({"x": 50, "y": 40, "width": 30, "height": 30})).unwrap();
         assert!(s.is_enabled("layer.align.leftEdges"));
         s.execute("layer.align.rightEdges", json!({})).unwrap();
@@ -901,15 +901,19 @@ fn align_single_layer_to_selection() {
 
 #[test]
 fn align_single_layer_to_canvas() {
-    // Photoshop: a single selected layer with no active selection aligns to the canvas.
+    // #18442: a single selected layer with no active selection is greyed (it no longer quietly
+    // aligns to the canvas); an explicit `to: "canvas"` still aligns it to the canvas.
     let mut s = session(8); // 100 x 80
     let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20)); // 10 x 10
-    assert!(s.is_enabled("layer.align.horizontalCenters"));
-    s.execute("layer.align.horizontalCenters", json!({})).unwrap();
+    assert!(!s.is_enabled("layer.align.horizontalCenters"), "one layer, no selection: greyed (#18442)");
+    // `to: auto` is refused with one layer outside an artboard and no selection.
+    assert!(s.execute("layer.align.horizontalCenters", json!({})).is_err());
+    // An explicit `to: "canvas"` still aligns one layer to the canvas.
+    s.execute("layer.align.horizontalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 10, 55, 20), "centred on the 100px-wide canvas");
-    s.execute("layer.align.verticalCenters", json!({})).unwrap();
+    s.execute("layer.align.verticalCenters", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(45, 35, 55, 45), "centred on the 80px-tall canvas");
-    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    s.execute("layer.align.leftEdges", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(0, 35, 10, 45), "left edge to the canvas");
 }
 
@@ -2674,4 +2678,78 @@ fn moves_toward_the_coordinate_limits_do_not_overflow() {
         }
         s.execute("document.inspect", json!({})).unwrap();
     }
+}
+
+/// A shape with a solid fill and an outside pattern stroke is measured with the stroke: the
+/// pattern paint is resolved from the document's patterns, not left clear.
+#[test]
+fn align_bounds_include_a_pattern_stroke() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [30, 20, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern stroke", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("blocks", tile, 5, 5);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let paint = photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            sh.stroke = Some(photocraft_doc::ShapeStroke { width: 10.0, paint, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), Some(Rect::new(20, 10, 60, 50)));
+    assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), SampleType::U8), Some(Rect::new(20, 10, 60, 50)));
+}
+
+/// #25136: a shape painted only with a pattern, partly off the canvas, is measured over its whole
+/// extent (it measured empty and fell back to the canvas-clipped cache, the #8660 bug), so Align
+/// Left lines a pixel layer up with its edge off the canvas.
+#[test]
+fn align_measures_a_pattern_shape_off_the_canvas() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [-20, 10, 40, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("pattern fill", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[0.0, 0.0, 0.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("blocks", tile, 5, 5);
+        pattern.id = "blocks".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            sh.fill = Some(photocraft_doc::Fill::Pattern { name: "blocks".into(), id: "blocks".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) });
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(align_bounds(doc(&s).layer(id).unwrap(), doc(&s), SampleType::U8), Some(Rect::new(-20, 10, 20, 30)), "the shape's own extent");
+    let pixels = rect_layer(&mut s, Rect::new(30, 40, 60, 50));
+    select_all(&mut s, &[id, pixels]);
+    s.execute("layer.align.leftEdges", json!({})).unwrap();
+    assert_eq!(bounds(&s, pixels), Rect::new(-20, 40, 10, 50), "Align Left: to the shape's left edge off the canvas");
+}
+
+/// #25136 (review of #25154): an outside white pattern stroke at an opacity an 8-bit document stores as zero
+/// alpha draws nothing, so it does not widen the measured bounds (the stored colour under zero alpha is not content).
+#[test]
+fn align_bounds_ignore_an_invisible_pattern_stroke() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"kind": "rect", "rect": [30, 20, 20, 20], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("faint pattern stroke", |doc, _| {
+        let mut tile = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        tile.fill_rect(Rect::new(0, 0, 5, 5), &[1.0, 1.0, 1.0, 1.0]);
+        let mut pattern = photocraft_doc::pattern::Pattern::new("white", tile, 5, 5);
+        pattern.id = "white".into();
+        doc.patterns.push(pattern);
+        if let Some(LayerContent::Shape(sh)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let paint = photocraft_doc::Fill::Pattern { name: "white".into(), id: "white".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            sh.stroke =
+                Some(photocraft_doc::ShapeStroke { width: 10.0, paint, opacity: 0.001, align: photocraft_doc::StrokeAlign::Outside, ..Default::default() });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let LayerContent::Shape(sh) = &doc(&s).layer(id).unwrap().content else { panic!("shape") };
+    assert_eq!(shape_pixel_bounds(sh, doc(&s), SampleType::U8), Some(Rect::new(30, 20, 50, 40)));
 }

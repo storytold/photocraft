@@ -53,13 +53,16 @@ fn pen_command_z_and_backspace_retract_points_before_document_undo() {
     testing::key(&mut app, Key::Z, Modifiers::COMMAND);
     assert_eq!(pen_knots(&app), 2);
     assert_eq!(app.session.active().unwrap().history.past_len(), history + 2);
+    // Backspace takes the last anchor out of the Work Path as a step of its own ("Delete Anchor Point"), so the path
+    // and the draft stay the same; Delete on the only anchor left ends the drawing and adds none.
     testing::key(&mut app, Key::Backspace, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 1);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "Backspace is one step");
     testing::key(&mut app, Key::Delete, Modifiers::NONE);
     assert_eq!(pen_knots(&app), 0);
-    assert_eq!(app.session.active().unwrap().history.past_len(), history + 2, "the draft's own deletions add no step");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 3, "removing the last anchor adds none");
     // The Work Path's steps go one at a time, and only then does regular Undo reach the rectangle.
-    for want in [history + 1, history] {
+    for want in [history + 2, history + 1, history] {
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.session.active().unwrap().history.past_len(), want);
     }

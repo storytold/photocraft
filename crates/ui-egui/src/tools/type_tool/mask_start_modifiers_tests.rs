@@ -208,14 +208,14 @@ fn the_added_and_subtracted_glyphs_stay_in_the_mask_s_one_history_step() {
     point_mask(&mut app, (100.0, 200.0), "AB", Modifiers::SHIFT);
     commit(&mut app, Modifiers::NONE);
     assert_eq!(steps(&app), start + 1, "⇧ start: typing and the add are one state");
-    assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Type Mask"));
+    assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Type Mask Tool"));
 
     select_all(&mut app, 800.0, 400.0);
     let start = steps(&app);
     box_mask(&mut app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::ALT);
     commit(&mut app, Modifiers::NONE);
     assert_eq!(steps(&app), start + 1, "⌥ start: typing and the subtract are one state");
-    assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Type Mask"));
+    assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Type Mask Tool"));
 }
 
 /// The mode is the press's: ⇧ or ⌥ let go before the release still adds or subtracts, for the

@@ -85,7 +85,7 @@ fn ruler_line(r: &Ruler) -> RulerLine {
 fn ruler(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document) {
     let factor = doc.measurement.scale.factor();
     let can_straighten = app.session.is_enabled("image.analysis.straightenLayer");
-    let line = doc.measurement.ruler.as_ref().map(ruler_line);
+    let line = super::canvas::live_ruler(app).as_ref().map(ruler_line);
     // The readouts are in the Units & Rulers unit, as the canvas's rulers are (#11989); pixels without a document.
     let rulers = app
         .session
@@ -200,13 +200,7 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
     // bar shows, and edits, the tool's defaults for new notes.
     let selected = super::selected_note(app);
     match selected {
-        None => {
-            let a = &mut app.ui.analysis;
-            a.note_author.clone_from(&a.note_default_author);
-            a.note_color = a.note_default_color;
-            a.note_shown = None;
-            a.note_loaded = None;
-        }
+        None => app.ui.analysis.restore_note_defaults(),
         // Another document's note, or a note selected without loading it: show this one.
         Some(i) if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) => super::show_note_options(app, i),
         // The same note, changed since the bar read it (undo, redo): show what it holds now.
@@ -244,13 +238,19 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
     if crate::option_cells::action(ui, Label::from(tl!("Clear All")), IconId::new("eraser"), !doc.notes.is_empty(), compact).clicked() {
         note_alerts::ask_clear_notes(app);
     }
-    let shown = panel_docking::is_shown(app, "notes");
+    let shown = notes_toggle_pressed(app);
     let toggle = ToggleButton::new(Label::from(tl!("Show or hide the Notes panel")), Bind::given(shown)).icon(IconId::new("note")).icon_only().show(ui);
     if toggle.response.clicked()
         && let Err(error) = panel_docking::show_panel(app, "notes", None)
     {
         report(app, error);
     }
+}
+
+/// Whether the Notes toggle reads pressed: the panel is visible, not merely in the layout. In a column collapsed to icons
+/// that means its flyout is open, as the Window menu row has it.
+pub(super) fn notes_toggle_pressed(app: &PhotocraftApp) -> bool {
+    panel_docking::is_checked(app, "notes")
 }
 
 fn sampler(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
