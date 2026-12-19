@@ -256,6 +256,51 @@ fn clear_and_undo() {
     assert_eq!(effects(&s).len(), 1);
 }
 
+/// A legacy `lrFX` block kept beside a modern style goes with the style it described: it parses to nothing for a bevel,
+/// so the export could not tell the style was cleared and would write the bevel back.
+#[test]
+fn clearing_the_style_drops_the_kept_legacy_block() {
+    let mut s = session();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("Keep lrFX", |doc, _| {
+        doc.layer_mut(id).unwrap().psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.clear", json!({})).unwrap();
+    let d = s.active().unwrap();
+    assert!(!d.doc.layer(id).unwrap().psd_blocks.iter().any(|(k, _)| k == b"lrFX"));
+}
+
+/// The same for a single effect deleted, and for one moved or copied by its index: the kept legacy block of the layer
+/// that lost an effect, and of the layer that got one, is dropped.
+#[test]
+fn deleting_or_moving_one_effect_drops_the_kept_legacy_block() {
+    let has_lrfx = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().psd_blocks.iter().any(|(k, _)| k == b"lrFX");
+    let keep = |s: &mut Session, id| {
+        s.edit("Keep lrFX", |doc, _| {
+            doc.layer_mut(id).unwrap().psd_blocks.push((*b"lrFX", std::sync::Arc::new(vec![0, 0, 0, 0])));
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut s = session();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    let from = s.active().unwrap().active_layer.unwrap();
+    let to = s.execute("layer.new.layer", json!({"name": "Target"})).unwrap()["layer"].as_u64().unwrap();
+    let to = photocraft_doc::LayerId(to);
+    keep(&mut s, from);
+    keep(&mut s, to);
+    s.execute("layer.layerStyle.transferEffects", json!({"from": from.0, "to": to.0, "effect": 0})).unwrap();
+    assert!(!has_lrfx(&s, from), "the source lost its block");
+    assert!(!has_lrfx(&s, to), "the destination lost its block");
+    s.execute("layer.layerStyle.colorOverlay", json!({"layer": from.0, "color": "#00ff00"})).unwrap();
+    keep(&mut s, from);
+    s.execute("layer.layerStyle.clear", json!({"layer": from.0, "effect": 0})).unwrap();
+    assert!(!has_lrfx(&s, from), "Delete Effect dropped it");
+}
+
 /// #3102: an effect row dropped on the Delete button deletes only that effect, in one step.
 #[test]
 fn clear_one_effect_by_index() {

@@ -102,6 +102,10 @@ pub(crate) fn install(
     spec = spec.pen(pen.source());
     // The icons the interface draws are registered before the runtime reads its first frame.
     crate::icons::register();
+    // A test's pointer obeys the put-backs of a pointer hold as the system's does. Added before the runtime, so its
+    // input hook runs before the runtime's, which rewrites the moves for the hold.
+    #[cfg(test)]
+    crate::testing::emulate_system_pointer(ctx);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -508,9 +512,10 @@ impl Framework {
     }
 
     /// Opens the suite folder this machine shares with the other Craft apps, in place of the
-    /// in-memory suite the app starts with.
+    /// in-memory suite the app starts with; `own`, when given, in place of the shared folder
+    /// (a portable copy's data folder, #23376). `CRAFT_SUITE_DIR` wins over both.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_suite(&mut self, ctx: &egui::Context) {
+    pub(crate) fn open_suite(&mut self, ctx: &egui::Context, own: Option<&std::path::Path>) {
         // A nightly keeps its in-memory suite; never open the stable shared theme store.
         if !crate::os_window::stable_services_allowed() {
             return;
@@ -518,7 +523,11 @@ impl Framework {
         use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
-        self.suite = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
+        let dir = match own {
+            Some(own) if std::env::var_os(craft::theme_store::SUITE_DIR_ENV).is_none() => SuiteDir::at(own),
+            _ => SuiteDir::resolve(false),
+        };
+        self.suite = SuiteClient::new(SuiteWatch::open(&dir, options, move || ctx.request_repaint()));
         self.synced = None;
         self.synced_rev = None;
         self.started = false;

@@ -129,13 +129,22 @@ fn canvas_clicks_open_the_notes_flyout_and_focus_each_new_note() {
             h.state_mut().session.prefs.edit(|prefs| prefs.workspace.auto_collapse_icon_panels = true);
         }
         let pos = center + vec2(offset, 0.0);
-        h.event(Event::PointerMoved(pos));
-        h.run_steps(1);
-        for pressed in [true, false] {
-            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        // With Auto-Collapse Iconic Panels the primary press beside the open flyout only closes it (the flyout absorbs
+        // the press that closes it), so the second note takes a second click.
+        let clicks = if index == 1 { 2 } else { 1 };
+        for click in 0..clicks {
+            h.event(Event::PointerMoved(pos));
             h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                h.run_steps(1);
+            }
+            h.run_steps(4);
+            if click + 1 < clicks {
+                let notes = h.state().session.active().expect("the image is open").doc.notes.len();
+                assert_eq!(notes, index, "the press that closes the flyout makes no note");
+            }
         }
-        h.run_steps(4);
 
         assert_eq!(h.state().ui.analysis.note_selected, Some(index));
         assert_eq!(h.state().ui.flyout.as_deref(), Some("notes"), "the Notes editor opens from the collapsed column");

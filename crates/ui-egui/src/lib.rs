@@ -334,6 +334,10 @@ pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<phot
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
+    /// The scratch disk message the status bar last showed (see `app::show_scratch_status`).
+    shown_scratch_error: Option<String>,
+    /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
+    blocked_scratch_status: Option<String>,
     pub services: Services,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
@@ -626,7 +630,7 @@ pub struct PhotocraftApp {
     transform_preparing: Option<crate::transform_tool::Preparing>,
     /// The smart-filter notice of a Free Transform that a held press opened (the Move tool's transform controls, the
     /// Frame tool): shown once the button is let go, so the modal does not open in the middle of the drag (#17909).
-    held_notice: Option<&'static str>,
+    held_notice: Option<crate::transform_tool::HeldNotice>,
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
@@ -1022,6 +1026,98 @@ pub(crate) mod testing {
         }
     }
 
+    /// Makes the pointer a test hands `ctx` behave as the system's does under a pointer hold (a label or icon scrub,
+    /// `craft::ui::runtime::pointer_hold`). A `CursorPosition` a frame sends while the primary button is down puts the
+    /// pointer back there: the next frame reports it there, and the hand's later moves start from it. A locked pointer
+    /// (`CursorGrab::Locked`) reports the hand's moves as raw `MouseMoved` motion. The hold reads its travel that way on
+    /// Windows (put back, folded), X11 (put back, reported) and macOS and Wayland (locked). Kittest obeys no viewport
+    /// command, so without this every scripted position of a scrub counts as travel from the press point again.
+    pub(crate) fn emulate_system_pointer(ctx: &egui::Context) {
+        ctx.add_plugin(SystemPointer::default());
+    }
+
+    /// The system pointer of each viewport.
+    #[derive(Default)]
+    struct SystemPointer(std::collections::HashMap<egui::ViewportId, Pointer>);
+
+    #[derive(Default)]
+    struct Pointer {
+        /// The primary button is down.
+        down: bool,
+        /// Where the test last put the hand.
+        hand: Option<egui::Pos2>,
+        /// How far the system pointer is from the hand: the put-backs of the running press.
+        offset: egui::Vec2,
+        /// Where the last frame put the pointer back; the next frame's input reports it there first.
+        put_back: Option<egui::Pos2>,
+        /// The pointer is locked: the system reports motion, not positions.
+        locked: bool,
+    }
+
+    impl egui::Plugin for SystemPointer {
+        fn debug_name(&self) -> &'static str {
+            "photocraft.testing.system_pointer"
+        }
+
+        fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+            let zoom = ctx.zoom_factor();
+            let pointer = self.0.entry(input.viewport_id).or_default();
+            let mut events = Vec::with_capacity(input.events.len() + 1);
+            if let Some(at) = pointer.put_back.take() {
+                if let Some(hand) = pointer.hand {
+                    pointer.offset = at - hand;
+                }
+                events.push(egui::Event::PointerMoved(at));
+            }
+            for event in std::mem::take(&mut input.events) {
+                match event {
+                    egui::Event::PointerMoved(hand) => {
+                        if pointer.locked
+                            && let Some(last) = pointer.hand
+                        {
+                            events.push(egui::Event::MouseMoved((hand - last) * zoom));
+                        }
+                        pointer.hand = Some(hand);
+                        events.push(egui::Event::PointerMoved(hand + pointer.offset));
+                    }
+                    egui::Event::PointerButton { pos, button, pressed, modifiers } => {
+                        pointer.hand = Some(pos);
+                        events.push(egui::Event::PointerButton { pos: pos + pointer.offset, button, pressed, modifiers });
+                        if button == egui::PointerButton::Primary {
+                            pointer.down = pressed;
+                            if !pressed {
+                                // The hold shows the pointer back at the press point itself; the test's next
+                                // positions are the hand's again.
+                                pointer.offset = egui::Vec2::ZERO;
+                            }
+                        }
+                    }
+                    // A window that loses focus ends the press without a release: the put-backs end with it.
+                    egui::Event::WindowFocused(false) => {
+                        pointer.down = false;
+                        pointer.offset = egui::Vec2::ZERO;
+                        events.push(egui::Event::WindowFocused(false));
+                    }
+                    other => events.push(other),
+                }
+            }
+            input.events = events;
+        }
+
+        fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+            for (viewport, out) in &output.viewport_output {
+                let pointer = self.0.entry(*viewport).or_default();
+                for command in &out.commands {
+                    match command {
+                        egui::ViewportCommand::CursorPosition(at) if pointer.down => pointer.put_back = Some(*at),
+                        egui::ViewportCommand::CursorGrab(grab) => pointer.locked = *grab == egui::CursorGrab::Locked,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     /// One pass of `ui` on `ctx` with `input`, its output taken as the window's renderer takes it: no renderer applies
     /// the texture changes in a test, so they are consumed here and the output drops clean.
     pub(crate) fn run_ui(ctx: &egui::Context, input: egui::RawInput, ui: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
@@ -1218,6 +1314,8 @@ mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_group_tile_tests;
+#[cfg(test)]
 mod layers_hidden_eye_box_tests;
 #[cfg(test)]
 mod layers_lock_icon_tests;
@@ -1280,6 +1378,8 @@ mod doc_tracked_trials;
 mod drag_settle_trials;
 #[cfg(test)]
 mod layer_thumb_bounds_tests;
+#[cfg(test)]
+mod layers_settle_trials;
 #[cfg(test)]
 mod mask_thumb_refresh_tests;
 #[cfg(test)]
@@ -1462,6 +1562,8 @@ mod layer_comps_to_files_remember_tests;
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod layers_to_files_labels_tests;
+#[cfg(test)]
+mod layers_to_files_layout_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]

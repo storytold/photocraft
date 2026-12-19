@@ -131,7 +131,8 @@ pub const UNGROUPED: &str = photocraft_engine::brush_key_cmds::UNGROUPED;
 
 /// A fresh "Brush N" name.
 pub(crate) fn new_preset_name(presets: &[paint::BrushPreset]) -> String {
-    (1..).map(|n| format!("Brush {n}")).find(|n| !presets.iter().any(|p| &p.name == n)).unwrap_or_else(|| "Brush".into())
+    // The same case-insensitive lookup saving uses: "Brush 1" next to "brush 1" would replace it.
+    (1..).map(|n| format!("Brush {n}")).find(|n| paint::presets::find(presets, n).is_none()).unwrap_or_else(|| "Brush".into())
 }
 
 pub(crate) fn run_or_status(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -270,5 +271,7 @@ mod brushes_drop_group_tests;
 mod brushes_inline_rename_tests;
 #[cfg(test)]
 mod brushes_search_group_tests;
+#[cfg(test)]
+mod brushes_view_remembered_tests;
 #[cfg(test)]
 mod tests;
