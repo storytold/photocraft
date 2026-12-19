@@ -152,15 +152,16 @@ impl Live {
             .map_err(|e| format!("task failed: {e}"))
     }
 
-    /// The folders `agent_folders` names: those the window in use applies, else the saved ones
-    /// ([`Self::window_folders`]).
+    /// The folders `agent_folders` names: those the window in use applies, and the saved ones
+    /// ([`Self::window_folders`]) while no window is in use. A window in use that can't say is an
+    /// error: the saved folders may not be the ones it applies.
     pub(crate) async fn agent_folders(&self) -> Result<craft::control::agents::AgentFolders, String> {
-        if let Some(Target::Bridge(window)) = self.current()
-            && let Some(folders) = self.applied_folders(&window).await
-        {
-            return Ok(folders);
+        match self.current() {
+            Some(Target::Bridge(window)) => {
+                self.applied_folders(&window).await.ok_or_else(|| format!("{APP_NAME} didn't say which agent folders it uses; try again"))
+            }
+            _ => self.window_folders().await,
         }
-        self.window_folders().await
     }
 
     /// Whether the session went headless because the window's agent folders lay outside the

@@ -85,6 +85,20 @@ fn prefs(dir: &Path, integrations: Value) {
 /// Where a fake app keeps the agent settings it applies when they differ from the saved ones.
 const APPLIED: &str = "applied-agent-settings.json";
 
+/// How many more `agents.settings` requests the fake app in `dir` answers (`None`: every one), one
+/// fewer after each ([`answer_settings`]).
+fn answers_left(dir: &Path) -> Option<u32> {
+    let file = dir.join("agent-settings-answers-left");
+    let left: u32 = std::fs::read_to_string(&file).ok()?.trim().parse().ok()?;
+    std::fs::write(&file, left.saturating_sub(1).to_string()).unwrap();
+    Some(left)
+}
+
+/// The fake app in `dir` answers `agents.settings` only `times` more times, then fails it.
+fn answer_settings(dir: &Path, times: u32) {
+    std::fs::write(dir.join("agent-settings-answers-left"), times.to_string()).unwrap();
+}
+
 /// The fake app in `dir` applies `integrations` without saving them (Preferences changed, not yet saved).
 fn applied(dir: &Path, integrations: Value) {
     std::fs::write(dir.join(APPLIED), integrations.to_string()).unwrap();
@@ -132,6 +146,7 @@ fn fake_app(dir: &Path, name: &'static str) -> FakeApp {
                     let id = req["id"].clone();
                     let reply = match req["method"].as_str().unwrap_or("") {
                         "ui.inspect" => json!({"id": id, "ok": true, "result": {"app": name}}),
+                        "agents.settings" if answers_left(&dir) == Some(0) => json!({"id": id, "ok": false, "error": "no answer"}),
                         "agents.settings" => {
                             let read = |file: &str| std::fs::read_to_string(dir.join(file)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
                             let settings = read(APPLIED).unwrap_or_else(|| read("preferences.json").map_or(json!({}), |p| p["integrations"].clone()));
@@ -395,6 +410,12 @@ async fn the_window_is_checked_by_the_folders_it_applies() {
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
     let a = answer(&call(&client, "agent_folders", json!({})).await);
     assert_eq!(a, json!({"read_folder": shown(&inner), "write_folder": shown(&inner)}));
+    // The window stops saying which folders it applies after the call's own check: `agent_folders`
+    // is an error, not the saved folders, which it doesn't use.
+    answer_settings(&dir, 1);
+    let r = call(&client, "agent_folders", json!({})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!text(&r).contains(&*elsewhere.to_string_lossy()), "{}", text(&r));
     client.cancel().await.unwrap();
     quit(app);
     let _ = std::fs::remove_dir_all(&dir);
