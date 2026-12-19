@@ -302,6 +302,9 @@ mod triangle_press_path_ops_tests;
 mod rectangle_gear_tests;
 
 #[cfg(test)]
+mod custom_shape_gear_tests;
+
+#[cfg(test)]
 mod rectangle_click_in_shape_tests;
 
 #[cfg(test)]
