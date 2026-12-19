@@ -106,7 +106,13 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
+            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
+            // cover, as styling the whole text does (`type.setStyle`).
+            let paras = if a == 0 && b == t.text.len() && b > 0 {
+                t.paragraph_runs().into_iter().map(|r| r.style).collect()
+            } else {
+                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
+            };
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }

@@ -279,7 +279,11 @@ impl Session {
                 None => Err("no such layer".into()),
             };
         }
-        channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
+        // Convert to Smart Object (or for Smart Filters) naming its layer is judged on that layer, not on the selection
+        // the menu reads (#26177).
+        channel_cmds::mask_target_enabled(self, spec.id, params)
+            .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .unwrap_or_else(|| (spec.enabled)(self))
     }
 
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no

@@ -245,3 +245,47 @@ fn convert_to_smart_object_refuses_a_selection_with_a_locked_layer() {
     select(&mut s, &[low, high]);
     refused(&mut s, TO_SMART, json!({}), "locked");
 }
+
+/// A Lock All group locks the smart object inside it: the items refuse it as if the object itself
+/// were locked, also Replace Contents through an unlocked instance outside the group that shares
+/// its contents.
+#[test]
+fn a_lock_all_group_locks_the_smart_object_inside_it() {
+    let (mut s, id) = smart_session();
+    let outside = LayerId(s.execute("layer.duplicate", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[id]);
+    let group = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    select(&mut s, &[group]);
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    select(&mut s, &[id]);
+    assert!(!layer(&s, id).locks.all && !layer(&s, outside).locks.all, "only the group is locked");
+    for cmd in GREYED {
+        refused(&mut s, cmd, json!({}), "locked");
+    }
+    refused(&mut s, REPLACE, json!({"path": green_png("group")}), "locked");
+    select(&mut s, &[outside]);
+    refused(&mut s, REPLACE, json!({"path": green_png("group-shared"), "layer": outside.0}), "locked");
+}
+
+/// Convert to Smart Object (and for Smart Filters) naming its layer wraps that layer only, so a
+/// locked layer elsewhere in the selection doesn't refuse it; the menu still reads the selection.
+#[test]
+fn a_named_conversion_ignores_a_locked_layer_elsewhere_in_the_selection() {
+    for cmd in [TO_SMART, "filter.convertForSmartFilters"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let locked = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let free = s.active().unwrap().active_layer.unwrap();
+        paint_active(&mut s);
+        select(&mut s, &[locked, free]);
+        if cmd == TO_SMART {
+            assert!(!s.is_enabled(cmd), "{cmd}: the menu reads the whole selection");
+        }
+        let id = LayerId(s.execute(cmd, json!({"layer": free.0})).unwrap()["layer"].as_u64().unwrap());
+        assert!(matches!(&layer(&s, id).content, LayerContent::Smart(_)), "{cmd}: the named layer is wrapped");
+        assert!(matches!(&layer(&s, locked).content, LayerContent::Raster(_)), "{cmd}: the locked layer is left alone");
+    }
+}

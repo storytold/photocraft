@@ -133,10 +133,11 @@ fn has_smart(s: &Session) -> std::result::Result<(), String> {
 /// New Smart Object via Copy, Edit Contents, Convert to Layers and Rasterize: greyed with
 /// Lock All on a smart object the item would run on, and refused by the same check before
 /// anything changes. Measured in the reference application (#18460). The partial locks
-/// (pixels, position, artboard) were not measured and keep today's behaviour.
+/// (pixels, position, artboard) were not measured and keep today's behaviour. A Lock All group
+/// locks the smart objects inside it the same way (`Document::effective_locks`).
 fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if ids.iter().any(|id| d.doc.layer(*id).is_some_and(|l| l.locks.all)) {
+    if ids.iter().any(|id| d.doc.layer(*id).is_some() && d.doc.effective_locks(*id).all) {
         return Err("the smart object is locked (Lock All)".into());
     }
     Ok(())
@@ -415,6 +416,18 @@ fn convertible(s: &Session) -> std::result::Result<(), String> {
         _ => {}
     }
     super::enabled::has_layer(s)
+}
+/// Convert to Smart Object and Convert for Smart Filters naming their layer wrap only that layer, whatever else is
+/// selected (`placing::convert_targets`): the lock that counts is that layer's, not the selection's (#26177).
+/// `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_convert_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let base: fn(&Session) -> std::result::Result<(), String> = match id {
+        "layer.smartObjects.convertToSmartObject" => convertible,
+        "filter.convertForSmartFilters" => not_smart,
+        _ => return None,
+    };
+    let layer = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    Some(base(s).and_then(|_| none_locked(s, &[layer])))
 }
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
     super::enabled::has_layer(s)?;
