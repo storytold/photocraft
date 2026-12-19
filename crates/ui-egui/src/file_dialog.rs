@@ -130,6 +130,7 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
+    SaveAs,
     Unnamed,
     Export,
 }
@@ -304,7 +305,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
+        self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -382,8 +383,14 @@ impl PhotocraftApp {
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
                 .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
-            let remembered = export.then(|| self.session.prefs().export.last_folder.clone());
-            if let Some(dir) = export_start_dir(remembered.as_deref(), document_dir, folder_exists) {
+            // Successful opens and saves share the recent list across sessions. An untitled
+            // document's export folder is independent of where Save As starts.
+            let (remembered, fallback) = match kind {
+                SaveKind::Export => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                _ => (None, document_dir),
+            };
+            if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
                 suggested = dir.join(suggested);
             }
         }
