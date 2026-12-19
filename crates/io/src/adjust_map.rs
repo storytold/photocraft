@@ -172,6 +172,44 @@ pub fn unreadable_reason(key: &[u8; 4], data: &[u8]) -> Option<String> {
     }
 }
 
+/// The Hue/Saturation payload (PSD `hue2`, and a `.ahu` preset file, which holds the same bytes).
+pub(crate) fn hue_saturation(data: &[u8]) -> Option<Adjustment> {
+    let colorize = *data.get(2)? != 0;
+    let base = if colorize { 4 } else { 10 };
+    // Six ranges from byte 16: four range values (degrees) then hue, saturation, lightness.
+    let mut ranges = HueRange::defaults();
+    for (i, r) in ranges.iter_mut().enumerate() {
+        let at = 16 + i * 14;
+        let v = |k: usize| bei16(data, at + 2 * k).map(f32::from);
+        if let (Some(a), Some(b), Some(c), Some(d), Some(h), Some(s), Some(l)) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6)) {
+            *r = HueRange { hue: h, saturation: s, lightness: l, bounds: HueRange::canonical_bounds([a, b, c, d]) };
+        }
+    }
+    // The colorize triplet at byte 4, the master one at byte 10. Photoshop stores the
+    // colorize hue signed (200 as -160); the model keeps 0..360.
+    let triplet = |at: usize, colorize_slot: bool| -> Option<[f32; 3]> {
+        let hue = f32::from(bei16(data, at)?);
+        let hue = if colorize_slot { hue.rem_euclid(360.0) } else { hue };
+        Some([hue, f32::from(bei16(data, at + 2)?), f32::from(bei16(data, at + 4)?)])
+    };
+    let [hue, saturation, lightness] = triplet(base, colorize)?;
+    // The other set is kept (#14747); one at its defaults, or a truncated block, reads as
+    // `None`.
+    let (other_at, defaults) = if colorize { (10, HUE_SATURATION_MASTER_DEFAULTS) } else { (4, HUE_SATURATION_COLORIZE_DEFAULTS) };
+    let inactive = triplet(other_at, !colorize).filter(|t| *t != defaults);
+    Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
+}
+
+/// The Hue/Saturation payload of `adj` as [`hue_saturation`] reads it; `None` for another kind.
+pub(crate) fn hue_saturation_bytes(adj: &Adjustment) -> Option<Vec<u8>> {
+    match adj {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
+            Some(encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges, *inactive))
+        }
+        _ => None,
+    }
+}
+
 /// Parses an adjustment block. `cged` is the optional `CgEd` block data
 /// (modern brightness/contrast parameters). Levels/Curves store the
 /// composite record first, then one per document channel (see [`Channels`]).
@@ -266,32 +304,7 @@ fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
             modern
                 .or_else(|| Some(Adjustment::BrightnessContrast { brightness: f32::from(bei16(data, 0)?), contrast: f32::from(bei16(data, 2)?), legacy: true }))
         }
-        b"hue2" => (|| {
-            let colorize = *data.get(2)? != 0;
-            let base = if colorize { 4 } else { 10 };
-            // Six ranges from byte 16: four range values (degrees) then hue, saturation, lightness.
-            let mut ranges = HueRange::defaults();
-            for (i, r) in ranges.iter_mut().enumerate() {
-                let at = 16 + i * 14;
-                let v = |k: usize| bei16(data, at + 2 * k).map(f32::from);
-                if let (Some(a), Some(b), Some(c), Some(d), Some(h), Some(s), Some(l)) = (v(0), v(1), v(2), v(3), v(4), v(5), v(6)) {
-                    *r = HueRange { hue: h, saturation: s, lightness: l, bounds: HueRange::canonical_bounds([a, b, c, d]) };
-                }
-            }
-            // The colorize triplet at byte 4, the master one at byte 10. Photoshop stores the
-            // colorize hue signed (200 as -160); the model keeps 0..360.
-            let triplet = |at: usize, colorize_slot: bool| -> Option<[f32; 3]> {
-                let hue = f32::from(bei16(data, at)?);
-                let hue = if colorize_slot { hue.rem_euclid(360.0) } else { hue };
-                Some([hue, f32::from(bei16(data, at + 2)?), f32::from(bei16(data, at + 4)?)])
-            };
-            let [hue, saturation, lightness] = triplet(base, colorize)?;
-            // The other set is kept (#14747); one at its defaults, or a truncated block, reads as
-            // `None`.
-            let (other_at, defaults) = if colorize { (10, HUE_SATURATION_MASTER_DEFAULTS) } else { (4, HUE_SATURATION_COLORIZE_DEFAULTS) };
-            let inactive = triplet(other_at, !colorize).filter(|t| *t != defaults);
-            Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
-        })(),
+        b"hue2" => hue_saturation(data),
         b"expA" => (|| Some(Adjustment::Exposure { exposure: bef32(data, 2)?, offset: bef32(data, 6)?, gamma: bef32(data, 10)? }))(),
         b"levl" => (|| {
             let m = levels_rec(data, 2)?;
