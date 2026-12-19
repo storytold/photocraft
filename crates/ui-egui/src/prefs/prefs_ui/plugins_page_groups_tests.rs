@@ -3,7 +3,7 @@
 use craft::ui::patterns::preferences::{PreferencesModel, SettingsDocument};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT as _, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_engine::prefs;
 
 use super::{PrefPages, rules};
