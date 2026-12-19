@@ -12,7 +12,7 @@ use crate::state::Tool;
 
 /// 800 x 600 with the saved path "Path 1" (a square and a triangle) targeted, and the square
 /// selected as a component.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
     let path = json!({"subpaths": [
@@ -46,8 +46,8 @@ fn nothing_selected(app: &PhotocraftApp) {
     assert_eq!(app.ui.direct_selection, DirectSelection::default());
 }
 
-/// Until Path Selection has its own arrow-key nudge (#10920), an arrow key must move nothing once
-/// the components are deselected.
+/// Path Selection's arrow keys nudge only selected components (#10920): once the components are
+/// deselected, an arrow key moves nothing.
 fn arrow_moves_nothing(app: &mut PhotocraftApp) {
     let (before, n) = (path_1(app), steps(app));
     press(app, Key::ArrowRight, Modifiers::NONE);

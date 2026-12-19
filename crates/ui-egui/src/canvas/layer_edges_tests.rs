@@ -5,7 +5,7 @@ use serde_json::json;
 
 const ORIGINAL: DRect = DRect::new(100, 100, 300, 260);
 
-fn app(depth: u32) -> PhotocraftApp {
+fn app(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 600, "height": 400, "depth": depth, "background": "transparent"})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 160})).unwrap();
@@ -80,6 +80,8 @@ fn layer_edges_follow_the_displayed_document_in_secondary_views() {
     app.run("edit.fill", json!({"color": "#3060e0"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
+    // Layer Edges starts off in every new document (#18534); turn it on for the second document too.
+    app.ui.view.show.layer_edges = true;
     tool_event(&mut app, ToolEvent::Down { x: 180.0, y: 180.0, pressure: 1.0 }, egui::Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 260.0, y: 220.0, pressure: 1.0 }, egui::Modifiers::NONE);
     assert_edges(&mut app, &ctx, 1, false, ORIGINAL.translate(80, 40));

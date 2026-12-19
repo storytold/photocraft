@@ -2,8 +2,10 @@
 //! drag one step) and never reach the document under the open box; and the
 //! handles have a generous grab radius, so a press just off a corner scales instead of rotating.
 
-use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
+use craft::imaging::ui::transform_preview::PreviewTextures;
+use egui::{Key, Modifiers, PointerButton, Pos2, Shape, TextureId, vec2};
 use egui_kittest::Harness;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -12,14 +14,14 @@ use crate::state::Tool;
 
 /// A 400 × 300 document with a 100 × 60 red rectangle on its own layer at (100, 100), the Move
 /// tool active, at 100 %.
-fn harness() -> Harness<'static, PhotocraftApp> {
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     harness_tool(Tool::Move)
 }
 
 /// The same document with a chosen tool selected (e.g. Hand, #2302).
-fn harness_tool(tool: Tool) -> Harness<'static, PhotocraftApp> {
+fn harness_tool(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
@@ -29,7 +31,7 @@ fn harness_tool(tool: Tool) -> Harness<'static, PhotocraftApp> {
     app.ui.tool = tool;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -42,12 +44,12 @@ fn harness_tool(tool: Tool) -> Harness<'static, PhotocraftApp> {
     h
 }
 
-fn screen(h: &mut Harness<'static, PhotocraftApp>, p: [f64; 2]) -> Pos2 {
+fn screen(h: &mut Harness<'static, Box<PhotocraftApp>>, p: [f64; 2]) -> Pos2 {
     crate::canvas::testing::to_screen(h.state_mut(), p)
 }
 
 /// Press at document point `from`, drag to `to` in a few steps and release.
-fn drag(h: &mut Harness<'static, PhotocraftApp>, from: [f64; 2], to: [f64; 2]) {
+fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, from: [f64; 2], to: [f64; 2]) {
     let (a, b) = (screen(h, from), screen(h, to));
     h.event(egui::Event::PointerMoved(a));
     h.run_steps(1);
@@ -61,21 +63,21 @@ fn drag(h: &mut Harness<'static, PhotocraftApp>, from: [f64; 2], to: [f64; 2]) {
     h.run_steps(3);
 }
 
-fn begin(h: &mut Harness<'static, PhotocraftApp>) {
+fn begin(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
     h.run_steps(2);
 }
 
-fn quad(h: &Harness<'static, PhotocraftApp>) -> [[f64; 2]; 4] {
+fn quad(h: &Harness<'static, Box<PhotocraftApp>>) -> [[f64; 2]; 4] {
     h.state().ui.transform.as_ref().expect("transforming").session.quad().map(|p| [p.x, p.y])
 }
 
-fn history(h: &Harness<'static, PhotocraftApp>) -> usize {
+fn history(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     h.state().session.active().unwrap().history.entries().len()
 }
 
-fn key(h: &mut Harness<'static, PhotocraftApp>, m: Modifiers, k: Key) {
+fn key(h: &mut Harness<'static, Box<PhotocraftApp>>, m: Modifiers, k: Key) {
     h.key_press_modifiers(m, k);
     h.run_steps(2);
 }
@@ -103,6 +105,7 @@ fn undo_steps_back_through_the_transform_not_the_document() {
     let mut h = harness();
     h.state_mut().run("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap();
     let steps = history(&h);
+    let sets = h.state().session.actions().list.sets().len();
     begin(&mut h);
     let q0 = quad(&h);
     assert!(close(q0, [[100.0, 100.0], [200.0, 100.0], [200.0, 160.0], [100.0, 160.0]]), "{q0:?}");
@@ -138,14 +141,14 @@ fn undo_steps_back_through_the_transform_not_the_document() {
     // Outside the transform, ⌘Z is the document's Undo again.
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(width(&h), 100, "the committed transform is undone");
-    assert_eq!(h.state().session.actions.list.sets().len(), 1);
+    assert_eq!(h.state().session.actions().list.sets().len(), sets);
     key(&mut h, Modifiers::COMMAND, Key::Z);
-    assert!(h.state().session.actions.list.sets().is_empty(), "the preceding library edit is next");
+    assert!(h.state().session.actions().list.sets().is_empty(), "the preceding library edit is next");
 }
 
 /// `engine.execute` over the control channel (and MCP, which goes through it) as a programmatic
 /// caller: the result's `ok` flag.
-fn execute(h: &mut Harness<'static, PhotocraftApp>, command: &str) -> bool {
+fn execute(h: &mut Harness<'static, Box<PhotocraftApp>>, command: &str) -> bool {
     let ctx = h.ctx.clone();
     let (req, _rx) = crate::control::ControlRequest::new("engine.execute", json!({"command": command}));
     let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &req) else {
@@ -183,7 +186,7 @@ fn automation_undo_steps_through_the_transform() {
     assert_eq!(history(&h), steps - 1, "the fill is undone");
 }
 
-fn width(h: &Harness<'static, PhotocraftApp>) -> u32 {
+fn width(h: &Harness<'static, Box<PhotocraftApp>>) -> u32 {
     let st = h.state().session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().width()
 }
@@ -222,7 +225,7 @@ fn holding_space_still_pans_while_transforming() {
     begin(&mut h);
     let q0 = quad(&h);
     let center0 = h.state().ui.views[0].center;
-    let space = |h: &mut Harness<'static, PhotocraftApp>, down: bool| {
+    let space = |h: &mut Harness<'static, Box<PhotocraftApp>>, down: bool| {
         h.event(egui::Event::Key { key: Key::Space, physical_key: None, pressed: down, repeat: false, modifiers: Modifiers::NONE });
         h.run_steps(1);
     };
@@ -244,18 +247,19 @@ fn transform_preview_stays_visible_while_panning() {
         .as_ref()
         .unwrap()
         .textures
-        .pick(&h.ctx, craft::imaging::ui::transform_preview::PreviewTextures::choose(1.0, 1.0, false), None)
+        .pick(&h.ctx, PreviewTextures::choose(1.0, 1.0, false), None)
         .expect("the preview uploads its texels")
         .0;
     // The preview paints in the canvas's picture slot, a list shape holding the document and the preview.
     fn shows(shape: &egui::epaint::Shape, texture: egui::TextureId) -> bool {
         match shape {
             egui::epaint::Shape::Vec(list) => list.iter().any(|shape| shows(shape, texture)),
+            egui::epaint::Shape::PaintChunk(list) => list.iter().map(|clipped| &clipped.shape).any(|shape| shows(shape, texture)),
             egui::epaint::Shape::Mesh(mesh) => mesh.texture_id == texture,
             _ => false,
         }
     }
-    let has_preview = |h: &Harness<'static, PhotocraftApp>| h.output().shapes.iter().any(|clipped| shows(&clipped.shape, texture));
+    let has_preview = |h: &Harness<'static, Box<PhotocraftApp>>| h.output().shapes.iter().any(|clipped| shows(&clipped.shape, texture));
     assert!(has_preview(&h), "the transformed pixels are visible before panning");
 
     let center0 = h.state().ui.views[0].center;
@@ -272,6 +276,109 @@ fn transform_preview_stays_visible_while_panning() {
 
     assert_ne!(h.state().ui.views[0].center, center0, "the held Hand panned the view");
     assert!(has_preview(&h), "the transformed layer stays visible during the pan");
+}
+
+/// Texture meshes, in paint order, whose triangles and clip both cover the screen point.
+fn pictures_at(h: &Harness<'_, Box<PhotocraftApp>>, point: Pos2) -> Vec<TextureId> {
+    fn triangle_contains([a, b, c]: [Pos2; 3], point: Pos2) -> bool {
+        let side = |a: Pos2, b: Pos2, p: Pos2| {
+            let (edge, rel) = (b - a, p - a);
+            edge.x * rel.y - edge.y * rel.x
+        };
+        let winding = side(a, b, c);
+        winding != 0.0 && [(a, b), (b, c), (c, a)].iter().all(|&(a, b)| side(a, b, point) * winding >= 0.0)
+    }
+
+    fn visit(shape: &Shape, point: Pos2, textures: &mut Vec<TextureId>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, point, textures)),
+            Shape::PaintChunk(chunk) => chunk.iter().filter(|item| item.clip_rect.contains(point)).for_each(|item| visit(&item.shape, point, textures)),
+            Shape::Mesh(mesh)
+                if mesh.texture_id != TextureId::default()
+                    && mesh.indices.as_chunks::<3>().0.iter().any(|tri| triangle_contains(tri.map(|i| mesh.vertices[i as usize].pos), point)) =>
+            {
+                textures.push(mesh.texture_id);
+            }
+            _ => {}
+        }
+    }
+
+    let mut textures = Vec::new();
+    for shape in &h.output().shapes {
+        if shape.clip_rect.contains(point) {
+            visit(&shape.shape, point, &mut textures);
+        }
+    }
+    textures
+}
+
+#[test]
+fn transform_preview_does_not_paint_on_the_tab_it_switches_to() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "Other image"})).unwrap();
+    assert!(h.state_mut().session.set_active(0));
+    h.run_steps(2);
+    let view = &mut h.state_mut().ui.views[1];
+    view.zoom = 1.0;
+    view.center = [200.0, 150.0];
+    view.clear_pending();
+    begin(&mut h);
+    let point = screen(&mut h, [150.0, 130.0]);
+    let preview = h.state().transform_preview.as_ref().unwrap();
+    let (texture, _) = preview.textures.pick(&h.ctx, PreviewTextures::choose(1.0, 1.0, false), None).unwrap();
+    assert!(pictures_at(&h, point).contains(&texture), "the owner shows the preview");
+
+    let tab = h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().is_some_and(|label| label.starts_with("Other image"))).rect().center();
+    h.event(egui::Event::PointerMoved(tab));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: tab, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.step();
+        if h.state().session.active_index() == Some(1) {
+            // Tabs switch in the canvas pass, before the next frame ends the old transform.
+            assert!(h.state().ui.transform.is_some(), "the old session still exists in the switching frame");
+            let point = screen(&mut h, [150.0, 130.0]);
+            assert!(!pictures_at(&h, point).contains(&texture), "the other document must not show the preview");
+            return;
+        }
+    }
+    panic!("the tab did not switch");
+}
+
+#[test]
+fn scaled_text_preview_paints_over_the_document() {
+    let mut h = harness();
+    h.state_mut().run("type.create", json!({"x": 110, "y": 145, "text": "Hello 🐺 World", "size": 24})).unwrap();
+    let view = &mut h.state_mut().ui.views[0];
+    view.zoom = 4.825;
+    view.center = [155.0, 133.0];
+    view.clear_pending();
+    h.run_steps(2);
+    // Identify the composite before opening the transform: the document is the 400 × 300
+    // texture at this point, and its raster display updates that texture in place.
+    let point = screen(&mut h, [155.0, 133.0]);
+    let manager = h.ctx.tex_manager();
+    let document = pictures_at(&h, point)
+        .into_iter()
+        .find(|&id| manager.read().meta(id).is_some_and(|meta| meta.size == [400, 300]))
+        .expect("the document's raster texture is visible before the transform");
+    begin(&mut h);
+    let t = h.state_mut().ui.transform.as_mut().unwrap();
+    t.edit_box(|b| *b = b.scaled_about_pivot(1.8582, 1.8582));
+    h.run_steps(2);
+
+    let [a, _, c, _] = quad(&h);
+    let center = screen(&mut h, [(a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5]);
+    let preview = h.state().transform_preview.as_ref().unwrap();
+    let texels = preview.textures.level_image(0).unwrap().0;
+    assert!(texels.pixels.iter().any(|p| p.a() != 0), "the text preview contains ink");
+    let (texture, _) = preview.textures.pick(&h.ctx, PreviewTextures::choose(4.825, 1.8582, false), None).unwrap();
+    let pictures = pictures_at(&h, center);
+    assert_ne!(document, texture);
+    assert!(pictures.contains(&document), "the document covers the same point as the preview: {pictures:?}");
+    assert_eq!(pictures.last(), Some(&texture), "the text preview must paint over the document: {pictures:?}");
 }
 
 /// A transform started by dragging a Move-tool control: that first drag is undoable too.
@@ -330,7 +437,7 @@ fn free_transform_opens_on_the_selection_and_moves_it_with_the_pixels() {
 }
 
 /// The harness's red layer plus a blue 50 × 50 one at (250, 200), both selected (#3592).
-fn two_selected(h: &mut Harness<'static, PhotocraftApp>) -> (u64, u64) {
+fn two_selected(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (u64, u64) {
     let app = h.state_mut();
     let red = app.session.active().unwrap().active_layer.unwrap().0;
     app.run("layer.new.layer", json!({})).unwrap();
@@ -344,7 +451,7 @@ fn two_selected(h: &mut Harness<'static, PhotocraftApp>) -> (u64, u64) {
     (red, blue)
 }
 
-fn bounds(h: &Harness<'static, PhotocraftApp>, id: u64) -> photocraft_geom::Rect {
+fn bounds(h: &Harness<'static, Box<PhotocraftApp>>, id: u64) -> photocraft_geom::Rect {
     let st = h.state().session.active().unwrap();
     st.doc.layer(photocraft_doc::LayerId(id)).unwrap().surface().unwrap().content_bounds()
 }
@@ -414,7 +521,7 @@ fn a_locked_layer_in_the_selection_refuses_the_box() {
 }
 
 /// Sets the open box's corners through the session, as a typed field would.
-fn set_quad(h: &mut Harness<'static, PhotocraftApp>, quad: [[f64; 2]; 4]) {
+fn set_quad(h: &mut Harness<'static, Box<PhotocraftApp>>, quad: [[f64; 2]; 4]) {
     h.state_mut().ui.transform.as_mut().expect("transforming").edit_box(|b| b.quad = quad.map(|[x, y]| (x, y).into()));
 }
 
@@ -441,7 +548,7 @@ fn free_transform_a_copy_duplicates_every_selected_layer_and_moves_the_copies() 
     let mut h = harness();
     let (red, blue) = two_selected(&mut h);
     let steps = history(&h);
-    let count = |h: &Harness<'static, PhotocraftApp>| h.state().session.active().unwrap().doc.walk().len();
+    let count = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.walk().len();
     let n = count(&h);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransformCopy", json!({})).unwrap();
@@ -483,6 +590,23 @@ fn flip_and_rotate_menu_items_turn_every_selected_layer_around_the_shared_box() 
     h.run_steps(2);
     assert_eq!(bounds(&h, red), photocraft_geom::Rect::new(200, 190, 300, 250));
     assert_eq!(bounds(&h, blue), photocraft_geom::Rect::new(100, 100, 150, 150));
+}
+
+#[test]
+fn a_misspelled_transform_preset_parameter_leaves_the_open_box_untouched() {
+    let mut h = harness();
+    begin(&mut h);
+    let before = quad(&h);
+    let steps = history(&h);
+    let err = h.state_mut().run("edit.transform.flipVertical", json!({"layre": 1})).unwrap_err();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert!(close(quad(&h), before));
+    assert_eq!(history(&h), steps);
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.flipVertical", json!({})).unwrap();
+    assert!(!close(quad(&h), before), "a valid menu action still flips the box");
+    assert_eq!(history(&h), steps, "the flip stays in the transform until commit");
 }
 
 #[test]

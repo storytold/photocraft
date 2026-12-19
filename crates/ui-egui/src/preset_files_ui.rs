@@ -96,11 +96,18 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         _ => return None,
     };
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
-    let stem = std::path::Path::new(name)
+    let mut stem = std::path::Path::new(name)
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
+    // A brush import cuts the group name to this many bytes, so the clash check must too.
+    // A library made before that cut can hold a group under the full name: keep the full name
+    // then, so the question still opens and Replace drops that group (the engine stores the cut).
+    if what == "brushes" && !app.session.tools.presets.iter().any(|x| !x.builtin && x.group == stem) {
+        stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+        stem.truncate(stem.trim_end().len());
+    }
     let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {
@@ -138,7 +145,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             _ => ("Imported {n} gradient from {file}", "Imported {n} gradients from {file}"),
         };
         let imported = crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, one, other), &[("file", stem)]);
-        // Name the group too when it isn't the file's: "Kit (2)" beside an existing "Kit" (#10640).
+        // Name the group too when it isn't the file's: "Kit 2" beside an existing "Kit" (#10640).
         let imported = match r.get("group").and_then(Value::as_str) {
             Some(group) if group != stem.trim() => crate::i18n::fmt(tl!("{message} into “{group}”"), &[("message", &imported), ("group", group)]),
             _ => imported,
@@ -162,6 +169,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
 
 #[cfg(test)]
 mod tests {
+    use photocraft_engine::presets::PresetsExt;
     use std::sync::Arc;
 
     use craft::host::{PickKind, Picked, ScriptedFiles};
@@ -211,7 +219,7 @@ mod tests {
         assert!(prompt(&app).is_none(), "a new group imports without asking");
         assert!(app.ui.status.ends_with("brushes from Kit"), "{}", app.ui.status);
         // The user edits one of its brushes.
-        let edited = app.session.tools.presets.iter_mut().find(|p| p.group == "Kit").unwrap();
+        let edited = std::sync::Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.group == "Kit").unwrap();
         edited.brush.size = 77.0;
         let edited = edited.name.clone();
 
@@ -219,28 +227,28 @@ mod tests {
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open");
         press(&mut app, "Cancel");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 0));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 0));
         assert!(prompt(&app).is_none(), "nothing is held once it is answered");
 
         // A file name with a trailing space (`Kit .abr`) names the same group.
         open(&mut app, "Kit .abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open for the trimmed name");
         press(&mut app, "Cancel");
-        assert_eq!(in_group(&app, "Kit (2)"), 0);
+        assert_eq!(in_group(&app, "Kit 2"), 0);
 
         // The default answer imports beside it.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Import as New Group");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         // The status names the file and the group it landed in.
-        assert!(app.ui.status.ends_with("from Kit into “Kit (2)”"), "{}", app.ui.status);
+        assert!(app.ui.status.ends_with("from Kit into “Kit 2”"), "{}", app.ui.status);
         let size = |app: &PhotocraftApp| app.session.tools.presets.iter().find(|p| p.name == edited).map(|p| p.brush.size);
         assert_eq!(size(&app), Some(77.0), "the edited brush is kept");
 
         // Replace deletes the group's brushes first.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Replace");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
         assert!(prompt(&app).is_none());
     }
@@ -255,7 +263,7 @@ mod tests {
             GrdGradient { name: "Ember".into(), stops: vec![stop(0.0, GrdColor::Foreground), stop(1.0, GrdColor::Rgb([1.0, 0.0, 0.0]))], ..Default::default() };
         let grd = write(&[ember]);
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let groups = |app: &PhotocraftApp, g: &str| app.session.presets.gradients.iter().filter(|x| x.name == g).count();
+        let groups = |app: &PhotocraftApp, g: &str| app.session.presets().gradients.iter().filter(|x| x.name == g).count();
         open(&mut app, "Fire.grd", &grd).unwrap().unwrap();
         assert_eq!(groups(&app, "Fire"), 1);
         assert!(prompt(&app).is_none(), "a new group imports without asking");
@@ -299,7 +307,7 @@ mod tests {
         }
         assert!(!app.ui.status_error, "{}", app.ui.status);
         assert_eq!(app.session.tools.current_preset.as_deref(), Some("Leaf"));
-        let TipShape::Sampled(tip) = &app.session.tools.brush.tip else { panic!("sampled tip expected") };
+        let TipShape::Sampled(tip) = &*app.session.tools.brush.tip else { panic!("sampled tip expected") };
         assert_eq!((tip.width, tip.height), (3, 8));
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
     }

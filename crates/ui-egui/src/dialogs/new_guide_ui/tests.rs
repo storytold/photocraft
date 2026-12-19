@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 
-type H = Harness<'static, PhotocraftApp>;
+type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// One 4 × 2 inch document at 100 ppi, with the rulers in `unit`, under a harness whose passes run the dialog host.
 fn harness(unit: &str) -> H {
@@ -15,11 +15,11 @@ fn harness(unit: &str) -> H {
     with_app(app)
 }
 
-fn with_app(app: PhotocraftApp) -> H {
-    Harness::<'static, PhotocraftApp>::builder()
+fn with_app(app: Box<PhotocraftApp>) -> H {
+    Harness::<'static, Box<PhotocraftApp>>::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1000.0, 700.0))
-        .build_ui_state(|ui: &mut egui::Ui, app: &mut PhotocraftApp| crate::dialogs::run(app, ui), app)
+        .build_ui_state(|ui: &mut egui::Ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app)
 }
 
 /// Opens New Guide and shows its first pass, which recalls the remembered values.
@@ -120,6 +120,16 @@ fn percent_rulers_open_at_zero_percent() {
     set_guide(&mut h, id, "horizontal", 25.0);
     assert!(confirm(&mut h, id));
     assert_eq!(guides(h.state()).0, vec![50.0], "25% of the 200 px height");
+}
+
+#[test]
+fn first_new_guide_starts_with_the_current_preference() {
+    let mut h = harness("pixels");
+    h.state_mut().run("prefs.set", json!({"path": "guidesGridAndSlices.guideColor", "value": "#123456"})).unwrap();
+    let id = open_new(&mut h);
+    assert_eq!(rgb8(&fields(&h, id)["color"]), [0x12, 0x34, 0x56]);
+    assert!(confirm(&mut h, id));
+    assert_eq!(color_of(h.state(), false, 0.0), Some([0x12, 0x34, 0x56]));
 }
 
 /// The guide stores the chosen colour; Cyan is the default and the last choice opens next time.
@@ -290,7 +300,8 @@ fn draft_cannot_commit_after_guides_are_locked() {
 
 fn deny_edits(h: &mut H, message: &'static str) {
     h.state_mut().automation_input = true;
-    h.state_mut().services.automation_command = Some(Box::new(move |id, _| if id == "view.editGuide" { Err(message.into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(move |id, _| if id == "view.editGuide" { Err(photocraft_engine::EngineError::Other(message.into())) } else { Ok(()) }));
 }
 
 /// A late policy refusal retains the typed proposal and history until a successful retry.
@@ -347,4 +358,18 @@ fn refused_edit_draft_cannot_follow_a_document_switch() {
     assert_eq!(history(&h), before);
     assert!(h.state().guide_edit.is_none());
     assert!(!h.state().framework.dialogs.is_open::<HostedNewGuideDialog>());
+}
+
+/// The canvas is memoized: Edit Selected Guides' draft moves with the typed position, with no input reaching the
+/// canvas.
+#[test]
+fn typing_a_position_changes_the_canvas_version() {
+    let mut h = harness("pixels");
+    h.state_mut().run(COMMAND, json!({"orientation": "vertical", "position": 10})).unwrap();
+    crate::guide_select::select(h.state_mut(), true, 0);
+    let id = open_edit_dialog(&mut h);
+    set(&mut h, id, "position", json!(20.0));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set(&mut h, id, "position", json!(30.0));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
 }
