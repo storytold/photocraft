@@ -19,7 +19,12 @@ pub(super) enum Mode {
     Pixels,
     Path,
     Shape,
+    /// An embedded smart object holding the original SVG, as File > Place Embedded makes one.
+    Smart,
 }
+
+/// The name of the smart object a vector paste makes; the layer takes it without the extension.
+const SMART_NAME: &str = "Vector Smart Object.svg";
 
 fn bad(message: &str) -> EngineError {
     EngineError::BadParams { cmd: "edit.paste".into(), msg: message.into() }
@@ -33,9 +38,10 @@ pub(super) fn mode(p: &Value) -> Result<Option<Mode>> {
             "pixels" => Ok(Some(Mode::Pixels)),
             "path" => Ok(Some(Mode::Path)),
             "shape" => Ok(Some(Mode::Shape)),
-            _ => Err(bad("`as` must be pixels, path or shape")),
+            "smart" => Ok(Some(Mode::Smart)),
+            _ => Err(bad("`as` must be pixels, path, shape or smart")),
         },
-        Some(_) => Err(bad("`as` must be pixels, path or shape")),
+        Some(_) => Err(bad("`as` must be pixels, path, shape or smart")),
     }
 }
 
@@ -200,6 +206,28 @@ pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
         return Err(bad("the paste offset is not addressable"));
     }
     let (dx, dy) = (dx as i32, dy as i32);
+    if mode == Mode::Smart {
+        layer_target(s)?;
+        // The SVG keeps its own size, centred like the other modes; Place Embedded's fit, its
+        // physical size (an SVG reads as 72 ppi, so a document below that would shrink it) and the
+        // smart-object preference are for files, not for a paste.
+        let place = json!({"smartObject": true, "fit": false, "scale": 100.0, "center": center, "frame": false});
+        let mut result = crate::file_cmds::place_bytes(s, SMART_NAME, bytes.to_vec(), None, &place)?;
+        if let Some(fields) = result.as_object_mut() {
+            fields.insert("as".into(), json!("smart"));
+            // The place step's warnings (those of rendering the smart object included) stay,
+            // with the import warnings found before it.
+            let mut all = fields.get("warnings").and_then(Value::as_array).cloned().unwrap_or_default();
+            for warning in warnings {
+                let warning = json!(warning);
+                if !all.contains(&warning) {
+                    all.push(warning);
+                }
+            }
+            fields.insert("warnings".into(), Value::Array(all));
+        }
+        return Ok(result);
+    }
     if mode == Mode::Path {
         let path = paths(&copies)?.transform(&Affine::translate(f64::from(dx), f64::from(dy)));
         photocraft_vector::flatten::validate_path(&path).map_err(bad)?;

@@ -54,6 +54,9 @@ craft-xml = { workspace = true }
 craft-update = { workspace = true }
 rfd = { workspace = true }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
+# The clipboard's own SVG format (`image/svg+xml`, `public.svg-image` on macOS), which a vector
+# app's Copy writes beside text that need not be the markup (#11158).
+craft = { workspace = true, features = ["platform-clipboard-system"] }
 open = "5"
 # Reads the saved window layout (eframe persistence) to drop values that would abort startup.
 ron = "0.12"

@@ -221,6 +221,12 @@ fn invalid_modes_targets_and_capabilities_preserve_source_and_history() {
     for mode in ["pixels", "shape"] {
         rejected(&mut locked, json!({"as":mode}));
     }
+    // What a dialog asks before it closes agrees with the paste: Path alone passes the lock.
+    for mode in ["pixels", "shape", "smart"] {
+        assert!(photocraft_engine::edit_cmds::explicit_paste_refusal(&locked, mode).is_err(), "{mode}");
+    }
+    assert!(photocraft_engine::edit_cmds::explicit_paste_refusal(&locked, "path").is_ok());
+    assert!(photocraft_engine::edit_cmds::explicit_paste_refusal(&scene(8), "smart").is_ok());
     locked.clipboard.as_mut().unwrap().svg = None;
     rejected(&mut locked, json!({"as":"pixels"}));
 }
@@ -282,7 +288,7 @@ fn save(s: &mut Session) -> Vec<u8> {
 /// Raw classes survive save/reimport and drive actual source-backed document output.
 #[test]
 fn atn_classes_roundtrip_and_play_real_modes() {
-    for (class_id, mode) in [("Pxel", "pixels"), ("Path", "path"), ("shapeClass", "shape")] {
+    for (class_id, mode) in [("Pxel", "pixels"), ("Path", "path"), ("shapeClass", "shape"), ("smartObject", "smart")] {
         let mut s = scene(8);
         assert_eq!(load(&mut s, &recorded(descriptor(class_id)))["unsupported"], json!([]));
         // `As Pxel` is what an ordinary Paste records: it keeps the ordinary route.
@@ -302,6 +308,7 @@ fn atn_classes_roundtrip_and_play_real_modes() {
         match mode {
             "path" => assert_curve(&s.active().unwrap().doc.paths.last().unwrap().path),
             "shape" => assert!(matches!(output(&s).content, LayerContent::Shape(_))),
+            "smart" => assert!(matches!(output(&s).content, LayerContent::Smart(_))),
             _ => assert!(matches!(output(&s).content, LayerContent::Raster(_))),
         }
     }
@@ -374,4 +381,56 @@ fn recorded_pixels_paste_in_place_maps() {
     let mut s = Session::new();
     assert_eq!(load(&mut s, &recorded(recorded_pixels_paste(true)))["unsupported"], json!([]));
     assert_eq!(s.actions().list.actions()[0].steps, vec![ActionStep::new("edit.pasteSpecial.pasteInPlace", json!({}))]);
+}
+
+/// Paste as a smart object embeds the original SVG, centred like the other modes, in one undo step (#11158).
+#[test]
+fn smart_paste_embeds_the_original_svg_centred_in_one_step() {
+    let mut s = scene(8);
+    // A raster mirror that differs from the source: the smart object must not be made from it.
+    let clip = s.clipboard.as_mut().unwrap();
+    clip.surface.fill_rect(clip.bounds, &[0.0, 1.0, 0.0, 1.0]);
+    let raw = source(&s).clone();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let result = s.execute("edit.paste", json!({"as": "smart"})).unwrap();
+    assert_eq!(result["as"], json!("smart"), "{result}");
+    let state = s.active().unwrap();
+    let layer = output(&s);
+    let LayerContent::Smart(smart) = &layer.content else { panic!("Smart must make a smart object layer, not {:?}", layer.content) };
+    let (_, embedded) = photocraft_engine::smart_cmds::source_bytes(&state.doc.metadata, &smart.source).expect("the source is embedded");
+    assert_eq!(embedded.as_slice(), raw.as_slice(), "the smart object holds the copied SVG itself");
+    let b: Vec<f64> = result["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let centre = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    assert!((centre.0 - 10.0).abs() < 0.5 && (centre.1 - 8.0).abs() < 0.5, "centred on the canvas: {b:?}");
+    let px = layer.surface().map(|surface| surface.pixel(10, 8));
+    assert!(px.as_ref().is_none_or(|px| px[1] < 0.1), "rendered from the source, not the green mirror: {px:?}");
+    assert_eq!(state.history.past_len(), history + 1);
+    assert!(Arc::ptr_eq(source(&s), &raw));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc, before);
+    // Like Path and Shape, Smart needs the vector source.
+    s.clipboard.as_mut().unwrap().svg = None;
+    rejected(&mut s, json!({"as": "smart"}));
+}
+
+/// Smart keeps the SVG's own size in a document below the 72 ppi an SVG reads as, as Pixels does
+/// there: Place Embedded's physical size is for files, not for a paste (#11158).
+#[test]
+fn smart_paste_keeps_the_svg_size_below_72_ppi() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 20, "height": 16, "resolution": 36.0, "depth": 8, "background": "transparent"})).unwrap();
+    *s.clipboard = Some(clip_from_svg(SVG).unwrap());
+    let pixels = s.execute("edit.paste", json!({"as": "pixels"})).unwrap();
+    let pixels_box = output(&s).surface().unwrap().content_bounds();
+    assert!(!pixels_box.is_empty(), "{pixels}");
+    let result = s.execute("edit.paste", json!({"as": "smart"})).unwrap();
+    let b: Vec<f64> = result["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (w, h) = (b[2] - b[0], b[3] - b[1]);
+    // The smart object's box is the SVG's whole canvas, the Pixels paste's the art drawn in it:
+    // at the SVG's size, the box holds the art; shrunk to half, it can't.
+    assert!(
+        w >= f64::from(pixels_box.width()) - 0.5 && h >= f64::from(pixels_box.height()) - 0.5,
+        "the smart object keeps the SVG's size, at least the art the Pixels paste drew: {b:?} vs {pixels_box:?}"
+    );
 }

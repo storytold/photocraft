@@ -26,6 +26,27 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
     super::vector_clipboard::from_svg(bytes)
 }
 
+/// Whether Paste with `as` (pixels, path, shape or smart) can paste into the active document now:
+/// a layered document with its layer composite targeted (no layer mask, Quick Mask or channel), no
+/// background job on it, and no lock on the group the new layer would go into. Where it can't,
+/// Edit › Paste keeps its ordinary route, which pastes the bitmap into the targeted mask or channel,
+/// or as an editable layer past a locked group (#11158).
+pub fn explicit_paste_target(s: &Session) -> bool {
+    super::vector_clipboard::validate(s, &Value::Null, false).is_ok() && super::vector_clipboard::layer_target(s).is_ok()
+}
+
+/// Why Paste with `as` = `mode` would be refused now, or `Ok`: what [`explicit_paste_target`] checks
+/// for the mode itself (a locked group refuses every mode but Path). For a dialog to judge its
+/// choice before it closes.
+pub fn explicit_paste_refusal(s: &Session, mode: &str) -> Result<()> {
+    let Some(mode) = super::vector_clipboard::mode(&json!({ "as": mode }))? else { return Ok(()) };
+    super::vector_clipboard::validate(s, &Value::Null, false)?;
+    if mode != super::vector_clipboard::Mode::Path {
+        super::vector_clipboard::layer_target(s)?;
+    }
+    Ok(())
+}
+
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
 /// whole when it is a smart object (#2428), a type or shape layer, or a group (its whole subtree)
 /// (#2670), so Paste recreates it instead of its pixels. Fill and adjustment layers have no
@@ -1555,7 +1576,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape|smart"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape/Smart require retained vector source; Smart embeds the SVG as a smart object layer named "Vector Smart Object"),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),
