@@ -25,6 +25,8 @@ fn harness(smart: bool) -> AppHarness {
         }
         app
     });
+    // The Properties panel of a smart object has its own Interpolation menu (#12802); these tests look at the options bar.
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(4);
     h
 }

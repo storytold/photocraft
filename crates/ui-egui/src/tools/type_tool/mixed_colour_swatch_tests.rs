@@ -326,6 +326,20 @@ fn one_color_in_the_task_bar_swatch_shows_that_color() {
     );
 }
 
+/// The options bar and Character panel wells name the mixed state too (the black "?" on white is drawn by the
+/// shared well from the same mark), and a single colour reads as that colour.
+#[test]
+fn mixed_colors_read_mixed_in_the_options_bar_and_panel_wells() {
+    for panel in [false, true] {
+        let mut app = new_app();
+        let id = create(&mut app, "#00ff00");
+        recolour(&mut app, id, 2, 5, "#0000ff");
+        select(&mut app, &[id]);
+        let h = if panel { panel_harness(app) } else { bar_harness(app) };
+        assert_eq!(h.get_by_label("Text color").accesskit_node().value().as_deref(), Some("Mixed"), "the well reports Mixed (panel: {panel})");
+    }
+}
+
 /// A target with no type layer is untouched: the well still opens the picker and the type layer keeps its colour.
 /// The colour the host hands `open_color_picker` is dropped there (no type target means the foreground picker), so
 /// this pins only that nothing recolours and no white rule reaches a non-type target.

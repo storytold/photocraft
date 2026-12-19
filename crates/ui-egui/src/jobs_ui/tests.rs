@@ -536,6 +536,9 @@ fn save_in_background_off_blocks_the_app_until_the_file_is_written() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/fg.psd"));
     assert!(!st.is_dirty());
+    // Give the two key events the same input time: this is a tap, even in the slow job harness.
+    let tap_time = h.ctx.input(|i| i.time) + 1.0 / 60.0;
+    h.input_mut().time = Some(tap_time);
     h.key_press(egui::Key::B);
     for _ in 0..2 {
         h.step();
@@ -1512,6 +1515,18 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 3);
     assert!(app.held_opens.is_empty());
     control.assert_untouched(&app);
+}
+
+/// Cancel on a profile prompt stops the whole open request: files still queued behind the job
+/// limit do not start later (#23908).
+#[test]
+fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
+    let mut app = identity_app();
+    for name in ["late1.png", "late2.png"] {
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+    }
+    assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
+    assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
 }
 
 #[test]

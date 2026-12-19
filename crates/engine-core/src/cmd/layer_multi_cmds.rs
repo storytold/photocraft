@@ -18,16 +18,17 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, step_damage};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
 pub use moves::{
-    MoveAim, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, split_move, translate, wrapped_delta,
+    MoveAim, affected_mockups, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, set_position,
+    split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{mockup_dependency_order, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
@@ -57,12 +58,28 @@ fn two_plus(s: &Session) -> std::result::Result<(), String> {
 }
 fn can_align(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
-    match d.selected_layers().len() {
-        0 => Err("no layer selected".into()),
-        // Photoshop aligns to an active selection however many layers are selected; without one,
-        // a single layer aligns to the canvas and 2+ align to each other. A selected layer with
-        // Lock Position greys the entries (#18443).
-        _ => position_locked(&d.doc, d.selected_layers(), false).map_or(Ok(()), Err),
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    // A selected layer with Lock Position greys the entries (#18443); so does a linked layer that joins the
+    // alignment, and one layer plus such a partner counts as two layers (#18445).
+    let partners = align::joining_partners(&d.doc, sel);
+    let held: Vec<LayerId> = sel.iter().chain(&partners).copied().collect();
+    if let Some(refusal) = position_locked(&d.doc, &held, false) {
+        return Err(refusal);
+    }
+    match held.len() {
+        n if n >= 2 => Ok(()),
+        _ => {
+            // One layer (or one group, or the Background): a pixel selection, an artboard to
+            // align to (#7945), or being an artboard itself (which aligns to the canvas) is
+            // needed (#18442).
+            let has_selection = d.doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
+            let in_artboard = d.doc.artboard_of(sel[0]).is_some_and(|b| b != sel[0]);
+            let is_artboard = d.doc.layer(sel[0]).is_some_and(|l| l.artboard().is_some());
+            if has_selection || in_artboard || is_artboard { Ok(()) } else { Err("select two or more layers or make a selection".into()) }
+        }
     }
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
@@ -236,3 +253,6 @@ mod move_board_position_lock_tests;
 
 #[cfg(test)]
 mod move_board_takes_layers_tests;
+
+#[cfg(test)]
+mod align_one_layer_enabled_tests;

@@ -5,18 +5,15 @@ use std::cell::RefCell;
 
 use craft::behavior::PressPhase;
 use craft::behavior::dock::Arrangement;
-use craft::ui::bars::{Bar, BarKind};
-use craft::ui::canvas::{PanePress, SplitAt, SplitViews};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Elide, Text};
+use craft::ui::canvas::{PanePress, SplitAt, SplitViews, ToolHost};
+use craft::ui::contract::{Bind, ShowContainer as _};
 use craft::ui::docking::Arranged;
 use craft::ui::shell::CanvasPanel;
 use craft::ui::style::StyleCx;
-use craft::ui::tabs::{Tab, TabPartEvent};
 use egui::Rect;
 
 use super::document_display::CanvasHost;
-use super::document_windows::{activate_view, front_key, store_view, view_of};
+use super::document_windows::{activate_view, front_key, store_view, view_mut, view_of};
 use super::start_screen::start_screen;
 use super::tabs::{self, document_index, main_canvas_document, main_canvas_key};
 use super::textures::retain_gpu_documents;
@@ -64,9 +61,12 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// column runs none of its own code, so none of this lives in them. A Batch preview in place of the documents
 /// ([`crate::jobs_ui::batch_preview`]) holds all of it back.
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
+    super::open_fit::each_pass(ctx);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
+    crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
@@ -95,6 +95,11 @@ pub(super) fn arranged_panes(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
 
 /// [`arranged_panes`] with the view each pane shows: two panes can show two views of one document (#16893).
 pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey, usize, Rect)>> {
+    Some(arranged_groups(app, rect)?.into_iter().map(|(_, key, d, pane)| (key, d, pane)).collect())
+}
+
+/// [`pane_views`] with the docked group each pane shows: `(group, view, document, rect)`.
+fn arranged_groups(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, ViewKey, usize, Rect)>> {
     let windows = &app.ui.document_windows;
     let layout = windows.arrangement?;
     let count = windows.docked.len();
@@ -107,9 +112,10 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
             .docked
             .iter()
             .zip(panes)
-            .filter_map(|(group, pane)| {
+            .enumerate()
+            .filter_map(|(g, (group, pane))| {
                 let shown = group.shown.or_else(|| group.documents.first().copied())?;
-                Some((shown, document_index(app, shown.doc)?, pane))
+                Some((g, shown, document_index(app, shown.doc)?, pane))
             })
             .collect(),
     )
@@ -138,7 +144,7 @@ pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> 
     inactive_tiled_view(app, canvas).map(|(_, idx)| idx)
 }
 
-/// The arranged canvases' display and drop areas, inside any title and status bars.
+/// The arranged canvases' display and drop areas, inside each pane's tab and status bars.
 pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, Rect)>> {
     Some(arranged_view_cells(app, rect)?.into_iter().map(|(_, d, cell)| (d, cell)).collect())
 }
@@ -146,41 +152,48 @@ pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
 /// [`arranged_cells`] with the canvas each cell shows.
 pub(crate) fn arranged_view_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(CanvasHost, usize, Rect)>> {
     let mut panes = pane_views(app, rect)?;
-    if app.ui.document_windows.arrangement == Some(Arrangement::Tile) {
-        let heights = tile_bar_heights(app);
-        for (_, _, pane) in &mut panes {
-            *pane = TilePane::new(*pane, heights).canvas;
-        }
+    let heights = pane_bar_heights(app);
+    for (_, _, pane) in &mut panes {
+        *pane = PaneLayout::new(*pane, heights).canvas;
     }
     Some(panes.into_iter().map(|(key, d, cell)| (CanvasHost { view: key.view, ..CanvasHost::main(d) }, d, cell)).collect())
 }
 
-fn tile_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
+/// The heights of a pane's tab bar (a tab's, or a title's with Large Tabs on) and of its status bar.
+fn pane_bar_heights(app: &PhotocraftApp) -> (f32, f32) {
     StyleCx::with_root(app.ctx(), |cx| {
         let size = &cx.tokens.size.bar;
-        let title = if app.session.prefs().workspace.large_tabs { size.title } else { size.tab };
-        (title, size.status)
+        let tabs = if app.session.prefs().workspace.large_tabs { size.title } else { size.tab };
+        (tabs, size.status)
     })
 }
 
-/// Tile chrome takes its own rows so it is outside the tools and drop targets of the canvas.
-struct TilePane {
-    title: Rect,
+/// An arranged pane's rows: its tab bar along the top, its status bar along the bottom and the canvas between them, so
+/// the bars are outside the tools and drop targets of the canvas.
+struct PaneLayout {
+    tabs: Rect,
     canvas: Rect,
     status: Rect,
 }
 
-impl TilePane {
-    fn new(pane: Rect, (title, status): (f32, f32)) -> Self {
+impl PaneLayout {
+    fn new(pane: Rect, (tabs, status): (f32, f32)) -> Self {
         // With an exceptionally short pane, preserve a canvas before adding either full-height bar.
-        let top = pane.top() + if pane.height() > title { title } else { 0.0 };
+        let top = pane.top() + if pane.height() > tabs { tabs } else { 0.0 };
         let bottom = pane.bottom() - if pane.bottom() - top > status { status } else { 0.0 };
         Self {
-            title: Rect::from_x_y_ranges(pane.x_range(), pane.top()..=top),
+            tabs: Rect::from_x_y_ranges(pane.x_range(), pane.top()..=top),
             canvas: Rect::from_x_y_ranges(pane.x_range(), top..=bottom),
             status: Rect::from_x_y_ranges(pane.x_range(), bottom..=pane.bottom()),
         }
     }
+}
+
+/// A child of `ui` that fills `rect` and draws only inside it, named by `salt`; it takes no room in `ui`.
+fn pane_row(ui: &mut egui::Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Ui {
+    let mut row = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    row.set_clip_rect(rect.intersect(ui.clip_rect()));
+    row
 }
 
 /// Tell the GPU canvas which documents are on screen (the arranged panes or the main canvas's, plus the shown
@@ -229,7 +242,10 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.dock_drop_rect = Some(Rect::from_min_size(area.min, egui::vec2(area.width(), DOCK_BAND.min(area.height()))));
     // Files opening in the background (#210) have tabs before they have documents.
     let opening = !app.jobs.opens.is_empty();
-    let has_tabs = opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty());
+    // Window › Arrange's panes each show a tab bar of their own (`arranged`), in place of the window's; an opening
+    // file's progress shown in their place brings the window's back, to return to a document from.
+    let panes_show = app.jobs.focus.is_none() && !app.session.documents().is_empty() && arranged_panes(app, area).is_some();
+    let has_tabs = !panes_show && (opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty()));
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
         let shared = RefCell::new(&mut *app);
@@ -268,7 +284,9 @@ pub(crate) fn single_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
 /// show the same page twice. The full-screen modes are the exception: with every document floating they show the
 /// active one here, without its window ([`single_canvas_document`]).
 fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
-    if !ui.is_sizing_pass() {
+    // A pass that will be discarded lays the area out where it will not show (the toolbar changed its columns to fit
+    // the window, #13426): windows waiting for their first place take it from the pass that shows.
+    if !ui.is_sizing_pass() && !ui.ctx().will_discard() {
         crate::view_cmds::document_area_laid_out(app, rect);
     }
     // A tab click switches documents before any canvas is drawn this pass.
@@ -279,6 +297,7 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     }
     let Some(active) = app.session.active_index() else { return };
+    tabs::remember_shown_tab(app);
     let Some(idx) = single_canvas_document(app) else { return };
     let Some(key) = single_canvas_key(app).filter(|key| document_index(app, key.doc) == Some(idx)) else { return };
     // The panel's document area (`CanvasPanelOutput::document`).
@@ -314,8 +333,10 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
-/// Window › Arrange's n-up or Tile arrangement: a canvas per pane in `SplitViews`. The active document is the active pane;
-/// a press on another pane activates its document, and a divider drag moves the panes. Returns false when no
+/// Window › Arrange's n-up or Tile arrangement: a canvas per pane in `SplitViews`, each pane with its own tab bar over
+/// the documents of its group and its own status bar (the zoom field and the readout of the document it shows). The
+/// active document is the active pane; a press on another pane or a tab of its bar activates that document, a zoom
+/// typed into a pane's field zooms only that pane's document, and a divider drag moves the panes. Returns false when no
 /// arrangement shows.
 fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usize) -> bool {
     let Some(layout) = app.ui.document_windows.arrangement else { return false };
@@ -326,8 +347,9 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             group.shown = Some(active_key);
         }
     }
-    let Some(panes) = pane_views(app, rect) else { return false };
-    let heights = (layout == Arrangement::Tile).then(|| tile_bar_heights(app));
+    let Some(groups) = arranged_groups(app, rect) else { return false };
+    let panes: Vec<(ViewKey, usize, Rect)> = groups.iter().map(|&(_, key, d, pane)| (key, d, pane)).collect();
+    let heights = pane_bar_heights(app);
     let count = app.ui.document_windows.docked.len();
     let active_pane = app.ui.document_windows.docked.iter().position(|group| group.shown == Some(active_key)).unwrap_or(0);
     let shown: Vec<Option<ViewKey>> = app.ui.document_windows.docked.iter().map(|group| group.shown).collect();
@@ -342,8 +364,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     let out = SplitViews::new(tl!("Documents"), layout, Bind::bound(&mut at)).count(count).active(active_pane).pane_press(pane_press).show(ui, |ui, _| {
         for &(key, d, pane) in &panes {
             let Some(view) = view_of(app, key) else { continue };
-            let tile = heights.map(|heights| TilePane::new(pane, heights));
-            let canvas = tile.as_ref().map_or(pane, |tile| tile.canvas);
+            let canvas = PaneLayout::new(pane, heights).canvas;
             let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
             // Another document's pane samples at its own view's zoom; the active document's other view is not scoped.
             let scoped = d != active && ((plain_eyedropper && view.zoom >= 1.0) || tools::inactive_eyedropper_owns(app, host));
@@ -357,59 +378,53 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             if scoped && sampling::inactive_image_press(app, d, &output) {
                 sampled = Some(key);
             }
-            if let Some(tile) = &tile
-                && tile.status.height() > 0.0
-            {
-                let zoom = format!("{}%", super::fmt_zoom(v.zoom * 100.0));
-                Bar::new("", BarKind::Status).id_salt(("tile-status", key)).show_at(ui, tile.status, |ui, _| {
-                    Text::new(zoom.clone()).elide(Elide::End).show(ui);
-                });
-            }
             if key != active_key {
                 store_view(app, key, v);
             }
         }
     });
     app.ui.split_at = at;
-    let mut selected = out.output.activated.and_then(|pane| shown.get(pane).copied().flatten()).filter(|key| Some(*key) != sampled);
-    let mut closing = Vec::new();
-    if let Some(heights) = heights {
-        // SplitViews places a hit surface above each inactive canvas to handle its first press.
-        // Title controls are siblings above those surfaces so Close works even on an inactive tile.
-        for &(key, d, pane) in &panes {
-            let title = TilePane::new(pane, heights).title;
-            if title.height() <= 0.0 {
-                continue;
-            }
-            let Some(doc) = app.session.documents().get(d) else { continue };
-            let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            let label = tabs::tab_title_at(app, d, zoom);
-            let mut tab = Tab::new(label).id_salt(("tile-title", key)).selected(key == active_key);
-            if app.session.prefs().workspace.large_tabs {
-                tab = tab.large();
-            }
-            if doc.is_dirty() {
-                tab = tab.modified();
-            }
-            let out = tab.show_at(ui, title);
-            if matches!(out.event, Some(TabPartEvent::Close)) {
-                closing.push(key);
-            } else if out.response.clicked() {
-                selected = Some(key);
+    let selected = out.output.activated.and_then(|pane| shown.get(pane).copied().flatten()).filter(|key| Some(*key) != sampled);
+    // SplitViews places a hit surface above each inactive canvas to handle its first press. Each pane's bars are
+    // siblings drawn after it, above those surfaces, so a tab, its close button and the zoom field of an inactive pane
+    // take their own presses.
+    let mut strips = Vec::with_capacity(groups.len());
+    let mut zooms = Vec::new();
+    for &(group, key, d, pane) in &groups {
+        let layout = PaneLayout::new(pane, heights);
+        let salt = ("arranged pane", group);
+        if layout.tabs.height() > 0.0 {
+            let mut row = pane_row(ui, layout.tabs, (salt, "tabs"));
+            strips.push((tabs::pane_tabs(app, &mut row, group), egui::Id::unique((salt, "tab menu"))));
+        }
+        if layout.status.height() > 0.0 {
+            // The view the pane's canvas showed this pass, as a floating window's status bar reads its own.
+            let host = CanvasHost { view: key.view, ..CanvasHost::main(d) };
+            let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
+            let mut row = pane_row(ui, layout.status, (salt, "status"));
+            if let Some(edited) = crate::panels::document_window_status(app, &mut row, host, shown) {
+                zooms.push((key, edited.zoom));
             }
         }
     }
     if let Some(key) = selected {
-        // The tiles drew before the press activated another one: run the pass again, so this frame already shows the
-        // contextual task bar on the new active tile and not on the tile that was active.
-        if key != active_key {
-            ui.ctx().request_discard("a pressed tile became the active document");
-        }
         activate_view(app, key);
     }
-    // A clean document can leave the session immediately, so close only after the pane indices were used.
-    for key in closing {
-        tabs::close_tab(app, ui.ctx(), key);
+    // A zoom typed into a pane's status bar zooms that pane's view about its centre, and no other.
+    let ppp = app.canvas_ppp();
+    for (key, zoom) in zooms {
+        if let Some(view) = view_mut(app, key) {
+            view.set_zoom(zoom, ppp);
+        }
+    }
+    // The bars name views by identity, so a close on one bar cannot shift what another bar's events point at.
+    for (out, menu) in strips {
+        tabs::apply_pane(app, ui, out, menu);
+    }
+    if super::document_windows::active_key(app) != Some(active_key) {
+        // The panes drew before the press activated another view: run the pass again, so this frame already shows the
+        // contextual task bar on the new active pane and not on the pane that was active.
+        ui.ctx().request_discard("a pressed pane became the active document");
     }
     true
 }
