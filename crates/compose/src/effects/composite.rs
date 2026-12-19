@@ -889,7 +889,6 @@ impl<'a> EffectPass<'a> {
             // stroke keeps today's path below, unchanged.
             if stroke_overprint_shown(self.layer, st, self.doc_mode) {
                 let limit = in_w + 0.5;
-                let opacity = st.common.opacity;
                 let mut m = Map::new(self.w, self.h, 0.0);
                 for ((cov, &a), &distance) in m.v.iter_mut().zip(&shape.v).zip(&fields.din) {
                     *cov = inside_stroke_coverage(a, distance, limit);
@@ -1015,7 +1014,7 @@ impl<'a> EffectPass<'a> {
             // the backdrop, replacing it reveals that backdrop beneath the translucent stroke.
             let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
             self.paint_stroke_fill(&mut stroke_px, m, st, BlendMode::Normal, st.common.opacity);
-            for (i, ((p, s), cov)) in lay.px.iter_mut().zip(&m.v).enumerate() {
+            for (i, ((p, s), cov)) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v).enumerate() {
                 if s[3] <= 0.0 {
                     continue;
                 }
