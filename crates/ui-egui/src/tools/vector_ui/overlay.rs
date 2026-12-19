@@ -1,4 +1,5 @@
-use craft::draw::ui::pen::{AnchorsShown, BezierOutput, BezierOverlay, BezierTool, EditPath, PathMode, PathSelection};
+use craft::behavior::{CanvasView, PointerButton};
+use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
 use photocraft_doc::vector::Path;
@@ -165,7 +166,7 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
 /// Shows the paths of the canvas of `doc` as one `BezierOverlay` over `at` and returns
 /// its report with the path of each `EditPath`. `None` when no path shows; the editing state is
 /// then told so (`edits::not_shown`).
-pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId) -> Option<BezierShown> {
+pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId, view: &CanvasView) -> Option<BezierShown> {
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let (tool, shown) = plan(app, doc, mods);
     if shown.is_empty() {
@@ -174,7 +175,30 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let selection = overlay_selection(app, tool);
+    let selection = if app.ui.tool == Tool::Pen
+        && tool == BezierTool::Direct
+        && let Some((mut picked, endpoint)) = crate::direct_select::pen_draft_selection(app)
+    {
+        // The Pen draws the endpoint handles even when another anchor is picked.
+        // Expose those handles to the pointer, but leave anchor clicks (including
+        // Shift toggles) and keyboard edits to the real selection (#24011).
+        if !picked.anchors.contains(&endpoint) && !craft::ui::runtime::keys::keyed(ui.ctx()) {
+            // The overlay must declare the handles on hover, before the press
+            // that targets one, and keep them through the drag and release.
+            picked.anchors.push(endpoint);
+            let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
+            if let Some(press) = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) {
+                let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
+                let hit = BezierOverlay::hit_test(&paths, &picked, HandlesShown::default(), view, press.origin, reach);
+                if !matches!(hit, Some(BezierHit::Handle { .. })) {
+                    picked.anchors.pop();
+                }
+            }
+        }
+        picked
+    } else {
+        overlay_selection(app, tool)
+    };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let overlay = BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options);
