@@ -385,6 +385,9 @@ pub(crate) mod params {
             // The dialog is gone: its eyedropper and its file pickers have nobody to answer.
             canvas_input::disarm_dropper(app);
             drop_picks(app, ctx, id);
+            if key == image_processor_ui::COMMAND {
+                app.forget_image_processor_source_folder(id);
+            }
             app.framework.captured.remove(&key);
         }
         answer_held(app);
@@ -751,6 +754,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
     match_font_ui::show(app, ui.ctx());
+    image_processor_ui::feed_source_availability(app, ui.ctx());
     history_copy::run_host(app, ui);
     take_results(app, &ui.ctx().clone());
 }
