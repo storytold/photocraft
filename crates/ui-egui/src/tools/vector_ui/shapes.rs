@@ -388,7 +388,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
-        // Press operations use the tool's own step; options-bar additions stay Add Shape.
+        // Triangle and Polygon press operations use the tool's own step; Ellipse press operations
+        // and options-bar additions keep the Add Shape label.
         if triangle_press_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Triangle Tool");
         } else if press_path_op(app, kind, press).is_some() {
@@ -452,8 +453,8 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
 /// The Polygon tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode with one shape layer selected:
 /// the drag joins that layer as a Combine, Subtract or Intersect component, as in the reference
 /// application (#13320). The same keys still constrain and draw from the centre while held. Not
-/// measured, so None (the options bar's operation, as before; the Triangle and Custom Shape tools
-/// pick theirs through [`triangle_press_op`] and [`custom_press_path_op`]): another shape tool, Path mode, a
+/// measured, so None (the options bar's operation, as before; the Triangle, Ellipse and Custom Shape
+/// tools pick theirs through [`triangle_press_op`], [`ellipse_press_op`] and [`custom_press_path_op`]): another shape tool, Path mode, a
 /// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
 fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     if kind != ShapeKind::Polygon || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {

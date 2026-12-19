@@ -218,14 +218,21 @@ fn unmeasured_modes_and_modifier_combinations_keep_options_bar_rule() {
         let mut app = app();
         app.ui.tool_options.shape_mode = mode;
         app.ui.tool_options.shape_path_op = "exclude".into();
+        if mode == VectorMode::Path {
+            // The first Work Path component always combines, so add one with a plain press; the
+            // Shift-pressed second component must then keep the options bar's Exclude.
+            super::shapes::finish_drag_pressed(&mut app, ShapeKind::Ellipse, &geometry, Mods::NONE, Mods::NONE);
+        }
         super::shapes::finish_drag_pressed(&mut app, ShapeKind::Ellipse, &geometry, Mods::NONE, Mods::SHIFT);
         assert_eq!(active(&app).1.path.subpaths.len(), if mode == VectorMode::Path { 1 } else { 2 });
         let op = if mode == VectorMode::Path {
-            app.session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].op
+            let work_path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+            assert_eq!(work_path.subpaths.len(), 2);
+            work_path.subpaths[1].op
         } else {
             active(&app).1.path.subpaths[1].op
         };
-        assert_eq!(op, if mode == VectorMode::Path { PathOp::Combine } else { PathOp::Exclude });
+        assert_eq!(op, PathOp::Exclude);
     }
     for press in [Mods { cmd: true, shift: true, ..Mods::NONE }, Mods { ctrl: true, alt: true, ..Mods::NONE }] {
         let mut app = app();
