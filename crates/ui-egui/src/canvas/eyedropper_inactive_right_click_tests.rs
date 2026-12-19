@@ -74,6 +74,9 @@ fn right_click_samples_the_inactive_tile_and_keeps_the_active_tiles_menus() {
         assert_eq!(app.session.active().unwrap().doc.id, active);
         assert_eq!(ctx.memory(|memory| memory.focused()), focus);
         assert!(app.ui.canvas_tool_menu.is_none(), "B opens neither the tool menu nor A's pasteboard menu");
+        let fg = app.session.tools.foreground;
+        let newest = crate::paint_picker::recent_colors(&app.session).first().map(|c| crate::color_picker_ui::hex(*c));
+        assert_eq!(newest, Some(crate::color_picker_ui::hex([fg[0], fg[1], fg[2]])), "{source:?}: the inactive-tile sample joins the Recently Used Colors");
     }
 
     let swatches = (app.session.tools.foreground, app.session.tools.background);
