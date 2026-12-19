@@ -734,6 +734,10 @@ pub struct ImportOptions {
     /// Optional estimate limit for high-memory approval. When set, approval only applies if
     /// the fresh preflight estimate does not exceed this amount.
     pub psd_approved_estimate: Option<u64>,
+    /// Open a flat image as its pixels are stored, without turning it by its EXIF orientation
+    /// (Preferences › File Handling › Ignore Rotation Metadata). Camera raws and TIFFs are not
+    /// affected.
+    pub ignore_rotation: bool,
 }
 
 impl Default for ImportOptions {
@@ -749,6 +753,7 @@ impl Default for ImportOptions {
             pdf_editable: false,
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
+            ignore_rotation: false,
         }
     }
 }
