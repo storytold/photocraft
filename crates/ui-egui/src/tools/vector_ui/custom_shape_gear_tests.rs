@@ -106,8 +106,10 @@ fn defined_size_places_the_preset_size_at_the_release_point() {
     assert_eq!(drawn("Arrow Down", defined_size, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE), [600.0, 400.0, 670.0, 500.0]);
     // A drag the other way still puts the size at the release point, not at the press.
     assert_eq!(drawn("Arrow Right", defined_size, [600.0, 400.0], [400.0, 300.0], Modifiers::NONE), [400.0, 300.0, 500.0, 370.0]);
-    // A short drag places the same size: the drag sets only where the shape lands.
-    assert_eq!(drawn("Arrow Right", defined_size, [400.0, 300.0], [410.0, 310.0], Modifiers::NONE), [410.0, 310.0, 510.0, 380.0]);
+    // A short drag places the same size: the drag sets only where the shape lands. Away from the
+    // canvas centre: main's shape-draw snap (cb0f85bbaa, #19816) pulls a release within its
+    // tolerance onto the canvas centre, and the size lands there instead.
+    assert_eq!(drawn("Arrow Right", defined_size, [500.0, 400.0], [510.0, 410.0], Modifiers::NONE), [510.0, 410.0, 610.0, 480.0]);
 }
 
 #[test]
