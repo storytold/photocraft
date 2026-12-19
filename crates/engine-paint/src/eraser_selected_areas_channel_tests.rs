@@ -1,8 +1,8 @@
-//! #19315: real `paint.stroke` runs on a Selected Areas alpha channel, so the rule in
-//! `stroke_target` that picks the Eraser (`erase` on, outside Clear mode) is covered end to end.
-//! The Eraser's background colour is reversed before it lands as selection strength (#19165);
-//! a Clear-mode Brush stroke, which also sends `erase`, and the Eraser on a Masked Areas channel
-//! keep the colour as it is.
+//! #19315: real `paint.stroke` runs on an alpha channel, so the Eraser and Clear paths of
+//! `stroke_target` are covered end to end.
+//! A saved channel stores the gray it shows (#17641), so the Eraser's background lands as it is:
+//! black selects on a Selected Areas channel and white on a Masked Areas one. A Clear-mode Brush
+//! stroke, which also sends `erase`, paints the same background gray.
 
 use crate::Session;
 use serde_json::{Value, json};
@@ -35,8 +35,8 @@ fn the_eraser_on_a_selected_areas_channel_paints_the_inverse_strength() {
 
 #[test]
 fn a_clear_mode_stroke_on_a_selected_areas_channel_keeps_the_background_colour() {
-    assert_eq!(stroke_and_load("selected", &json!({"erase": true, "mode": "clear"})), [0.0, 1.0, 0.0]);
-    assert_eq!(stroke_and_load("selected", &json!({"mode": "clear"})), [0.0, 1.0, 0.0], "Clear without the erase flag");
+    assert_eq!(stroke_and_load("selected", &json!({"erase": true, "mode": "clear"})), [1.0, 0.0, 0.0]);
+    assert_eq!(stroke_and_load("selected", &json!({"mode": "clear"})), [1.0, 0.0, 0.0], "Clear without the erase flag");
 }
 
 #[test]
