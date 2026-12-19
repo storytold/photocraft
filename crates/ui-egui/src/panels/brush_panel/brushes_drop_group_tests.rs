@@ -262,7 +262,7 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
     for (case, presets, rows, moved, before, parent, closed, lands) in table {
         let remaining: Vec<&BrushKey> = rows.iter().filter(|k| **k != p(moved)).collect();
         let to = before.as_ref().map_or(remaining.len(), |b| remaining.iter().position(|k| *k == b).expect("the row after the drop"));
-        let place = drop_place(&presets, moved, &remaining, to, parent.as_ref(), case.starts_with("grid"), &closed);
+        let place = drop_place(&presets, (moved, 0), &remaining, to, parent.as_ref(), case.starts_with("grid"), &closed);
         let (place, (lands_in, followed_by)) = match (place, lands) {
             (None, None) => continue,
             (Some(place), Some(lands)) => (place, lands),
@@ -289,6 +289,25 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_drop_before_a_later_duplicate_uses_that_rows_group() {
+    use super::brushes::{BrushKey, drop_place};
+
+    let presets = [kit("Moving", "Alpha"), kit("Twin", "Alpha"), kit("Twin", "Beta")];
+    let rows = [
+        BrushKey::Folder { group: "Alpha".into(), folder: vec![] },
+        BrushKey::Preset("Moving".into()),
+        BrushKey::Preset("Twin".into()),
+        BrushKey::Folder { group: "Beta".into(), folder: vec![] },
+        BrushKey::Duplicate { name: "Twin".into(), nth: 1 },
+    ];
+    let remaining: Vec<&BrushKey> = rows.iter().filter(|key| **key != BrushKey::Preset("Moving".into())).collect();
+    let to = remaining.iter().position(|key| **key == (BrushKey::Duplicate { name: "Twin".into(), nth: 1 })).unwrap();
+    let (destination, index) = drop_place(&presets, ("Moving", 0), &remaining, to, None, true, &[]).unwrap();
+    assert_eq!(destination, BrushKey::Folder { group: "Beta".into(), folder: vec![] });
+    assert_eq!(index, Some(0));
 }
 
 #[test]

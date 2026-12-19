@@ -23,6 +23,25 @@ fn names(app: &PhotocraftApp) -> Vec<String> {
     app.session.tools.presets.iter().map(|p| p.name.clone()).collect()
 }
 
+fn three_same_name_tips(presets: &[photocraft_paint::BrushPreset]) -> Vec<photocraft_paint::BrushPreset> {
+    let duplicates: Vec<_> = ["Soft Round", "Chalk", "Charcoal"]
+        .into_iter()
+        .zip([11.0, 22.0, 33.0])
+        .map(|(source_name, size)| {
+            let mut preset = presets.iter().find(|preset| preset.name == source_name).expect("factory preset exists").clone();
+            preset.name = "Same name".into();
+            preset.builtin = false;
+            preset.captures.size = true;
+            preset.brush.size = size;
+            preset
+        })
+        .collect();
+    assert_ne!(duplicates[0].brush.tip.source(), duplicates[1].brush.tip.source());
+    assert_ne!(duplicates[1].brush.tip.source(), duplicates[2].brush.tip.source());
+    assert_ne!(duplicates[0].brush.tip.source(), duplicates[2].brush.tip.source());
+    duplicates
+}
+
 /// Picks preset `name` the way any route does, then runs the frame's note.
 fn pick(app: &mut PhotocraftApp, name: &str) {
     app.run("tools.setBrush", json!({ "preset": name })).unwrap();
@@ -91,6 +110,82 @@ fn a_deleted_preset_leaves_the_row() {
     app.run("brush.presets.delete", json!({ "name": n[0] })).unwrap();
     note_recent(&mut app);
     assert_eq!(recent(&app), [n[1].clone()], "no stale entry");
+}
+
+#[test]
+fn deleting_a_same_name_peer_drops_the_ambiguous_recent() {
+    let mut app = app();
+    let originals = app.session.tools.presets.clone();
+    let original_names = names(&app);
+    let mut duplicates = three_same_name_tips(&originals);
+    duplicates.extend(originals.iter().cloned());
+    *app.session.tools.presets = std::sync::Arc::new(duplicates);
+
+    let seed = original_names[0].clone();
+    pick(&mut app, &seed);
+    let mut h = harness(app);
+    assert!(h.query_by_label("Recent brushes").is_some());
+    let unique_preset = originals.iter().find(|preset| preset.captures.size && preset.name != seed).unwrap();
+    let unique = unique_preset.name.clone();
+    let unique_size = unique_preset.brush.size;
+
+    h.state_mut().run("tools.setBrush", json!({"preset":"Same name", "presetOccurrence":1})).unwrap();
+    assert_eq!(h.state().session.tools.brush.size, 22.0);
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    h.state_mut().run("tools.setBrush", json!({"preset":unique})).unwrap();
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    assert!(h.state().ui.brush_picker_state.recent.iter().any(|entry| entry.key == BrushKey::Duplicate { name: "Same name".into(), nth: 1 }));
+
+    let expected_healthy: Vec<_> =
+        h.state().ui.brush_picker_state.recent.iter().filter(|entry| entry.key.preset_name().is_none_or(|(name, _)| name != "Same name")).cloned().collect();
+    h.state_mut().run("brush.presets.delete", json!({"name":"Same name", "occurrence":0})).unwrap();
+    h.run_steps(2);
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    let remaining_sizes: Vec<_> = h.state().session.tools.presets.iter().filter(|preset| preset.name == "Same name").map(|preset| preset.brush.size).collect();
+    assert_eq!(remaining_sizes, [22.0, 33.0]);
+    assert_eq!(h.state().ui.brush_picker_state.recent, expected_healthy, "unrelated prior Recent entries retain order");
+    assert!(h.state().ui.brush_picker_state.recent.iter().any(|entry| entry.key == BrushKey::Preset(seed.clone())));
+    assert!(h.state().ui.brush_picker_state.recent.iter().any(|entry| entry.key == BrushKey::Preset(unique.clone())));
+    assert_eq!(h.state().session.tools.brush.size, unique_size);
+    assert!(h.get_by_label("Recent brushes").query_all_by_label_contains("Same name").next().is_none(), "displayed Recent omits the ambiguous duplicate tile");
+    let alternate = originals.iter().find(|preset| preset.name != unique && preset.captures.size && preset.brush.size != unique_size).unwrap();
+    h.state_mut().run("tools.setBrush", json!({"preset":alternate.name})).unwrap();
+    note_recent(h.state_mut());
+    h.run_steps(1);
+    let recent = h.get_by_label("Recent brushes");
+    let tiles: Vec<_> = recent.query_all_by_label_contains(&unique).collect();
+    assert_eq!(tiles.len(), 1, "the healthy preset remains as one displayed tile");
+    tiles[0].click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.tools.brush.size, unique_size, "the displayed healthy Recent tile reselects its preset");
+}
+
+#[test]
+fn unrelated_edits_keep_healthy_recents_and_duplicate_reorders_drop_only_ambiguous_keys() {
+    let mut app = app();
+    let originals = app.session.tools.presets.clone();
+    let mut duplicates = three_same_name_tips(&originals);
+    duplicates.extend(originals.iter().cloned());
+    *app.session.tools.presets = std::sync::Arc::new(duplicates);
+    pick(&mut app, &originals[0].name);
+    pick(&mut app, "Same name");
+    pick(&mut app, &originals[1].name);
+    let healthy: Vec<_> =
+        app.ui.brush_picker_state.recent.iter().filter(|entry| entry.key.preset_name().is_none_or(|(name, _)| name != "Same name")).cloned().collect();
+    let unrelated = originals.iter().find(|preset| preset.name != originals[0].name && preset.name != originals[1].name).unwrap().name.clone();
+    app.run("brush.presets.rename", json!({"name":unrelated, "newName":"Unrelated renamed"})).unwrap();
+    note_recent(&mut app);
+    assert!(healthy.iter().all(|entry| app.ui.brush_picker_state.recent.contains(entry)), "unrelated edit preserves healthy prior Recent entries");
+    app.run("brush.presets.move", json!({"name":"Same name", "occurrence":1, "before":"Same name"})).unwrap();
+    note_recent(&mut app);
+    assert!(healthy.iter().all(|entry| app.ui.brush_picker_state.recent.contains(entry)), "duplicate reorder preserves unrelated Recent entries");
+    assert!(
+        !app.ui.brush_picker_state.recent.iter().any(|entry| entry.key.preset_name().is_some_and(|(name, _)| name == "Same name")),
+        "reorder drops stale duplicate identities"
+    );
 }
 
 #[test]

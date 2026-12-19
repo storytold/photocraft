@@ -181,18 +181,50 @@ pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, outgoing:
     // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let preset_store_loaded = app.session.preset_store().is_some();
     let tools = &mut app.session.tools;
+    let outgoing_entry = tools.remembered_preset_entry();
     tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    tools.tool_preset_entries.retain(|entry| entry.tool != outgoing);
     if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
+        tools.tool_presets.push((outgoing.clone(), name));
+        tools.tool_preset_entries.push(photocraft_engine::RememberedToolPreset {
+            tool: outgoing,
+            entry: outgoing_entry.map(|(group, occurrence)| photocraft_engine::PresetEntryIdentity { group, occurrence }),
+        });
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
-    tools.current_preset_occurrence = 0;
     tools.pending_preset_entry = None;
+    let remembered_name = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    let remembered_entry = tools.tool_preset_entries.iter().position(|entry| entry.tool == incoming).and_then(|i| tools.tool_preset_entries.remove(i).entry);
+    tools.current_preset = remembered_name;
+    tools.current_preset_occurrence = 0;
+    if let (Some(name), Some(entry)) = (tools.current_preset.as_deref(), remembered_entry) {
+        match occurrence_of_entry(&tools.presets, name, &entry) {
+            Some(occurrence) => tools.current_preset_occurrence = occurrence,
+            None if !preset_store_loaded => {
+                // The desktop library attaches asynchronously. Keep the exact saved entry
+                // pending so switching tools before it loads cannot forget its selection.
+                tools.pending_preset_entry = Some((entry.group, entry.occurrence));
+            }
+            // The loaded library no longer contains the selected entry. Keep its settings but
+            // never let Update Brush fall through to another equal-name preset.
+            None => tools.current_preset = None,
+        }
+    }
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
+}
+
+/// Resolve a remembered preset's group and within-group identity to its current same-name index.
+/// Name-only legacy references intentionally keep the first-match behavior.
+fn occurrence_of_entry(presets: &[photocraft_engine::paint::BrushPreset], name: &str, entry: &photocraft_engine::PresetEntryIdentity) -> Option<usize> {
+    let index = presets
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.name.eq_ignore_ascii_case(name) && (!p.builtin).then_some(&p.group) == entry.group.as_ref())
+        .nth(entry.occurrence)?
+        .0;
+    Some(presets[..index].iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count())
 }
 
 /// A genuinely new Brush already owns the live brush, so the normal tool-swap path would

@@ -1684,13 +1684,33 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.delete";
     let name = name_param(p, cmd)?;
-    let before = s.tools.presets.len();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| !x.name.eq_ignore_ascii_case(&name));
-    if s.tools.presets.len() == before {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
-    }
-    forget_deleted_preset(s);
-    Ok(json!({ "count": s.tools.presets.len() }))
+    // Scripts keep name-only deletion of all case-insensitive matches. The panel supplies an
+    // occurrence so deleting one duplicate row leaves its same-named siblings intact.
+    let occurrence = p
+        .get("occurrence")
+        .filter(|v| !v.is_null())
+        .map(|value| value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer")))
+        .transpose()?;
+    let missing = || bad(cmd, format!("no brush preset named `{name}`"));
+    let at = match occurrence {
+        Some(n) => {
+            Some(s.tools.presets.iter().enumerate().filter(|(_, preset)| preset.name.eq_ignore_ascii_case(&name)).nth(n).map(|(i, _)| i).ok_or_else(missing)?)
+        }
+        None => None,
+    };
+    crate::brush_preset_cmds::preserve_selection(s, |s| {
+        let before = s.tools.presets.len();
+        let library = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        match at {
+            Some(i) => drop(library.remove(i)),
+            None => library.retain(|preset| !preset.name.eq_ignore_ascii_case(&name)),
+        }
+        if s.tools.presets.len() == before {
+            return Err(missing());
+        }
+        forget_deleted_preset(s);
+        Ok(json!({ "count": s.tools.presets.len() }))
+    })
 }
 
 /// Overwrite an existing preset with the current brush (or the current brush plus a `brush`
@@ -1714,6 +1734,8 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     validate_brush(&brush, cmd)?;
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
     let previous_entry = s.tools.remembered_preset_entry();
+    // Capture parked tool rows while a built-in still resolves to its pre-update identity.
+    let parked = crate::brush_preset_cmds::parked_tool_preset_indices(s);
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
         .filter(|x| x.name.eq_ignore_ascii_case(&name))
@@ -1722,6 +1744,10 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     pr.brush = brush;
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
+    // Updating a built-in changes its parked identity from factory to user preset without moving its row.
+    for (tool, index) in parked {
+        crate::brush_preset_cmds::refresh_parked_tool_entry(s, &tool, index);
+    }
     s.brush_presets_changed();
     if s.tools.remembered_preset_entry() != previous_entry {
         s.tools.brush_changed();
@@ -1735,11 +1761,15 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
 fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.setCurrent";
     let name = name_param(p, cmd)?;
-    if !s.tools.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
-        return Err(bad(cmd, format!("no brush preset named `{name}`")));
+    let occurrence = match p.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
+    };
+    if s.tools.presets.iter().filter(|preset| preset.name.eq_ignore_ascii_case(&name)).nth(occurrence).is_none() {
+        return Err(bad(cmd, format!("no brush preset named `{name}` at occurrence {occurrence}")));
     }
     s.tools.current_preset = Some(name.clone());
-    s.tools.current_preset_occurrence = 0;
+    s.tools.current_preset_occurrence = occurrence;
     s.tools.pending_preset_entry = None;
     s.tools.brush_changed();
     Ok(json!({ "name": name }))
@@ -2531,8 +2561,22 @@ pub fn specs() -> Vec<CommandSpec> {
             presets_update,
             true
         ),
-        spec!("brush.presets.delete", "Delete Brush Preset", r##"{"name":string}"##, always, presets_delete, true),
-        spec!("brush.presets.setCurrent", "Set Current Brush Preset", r##"{"name":string}"##, always, presets_set_current, true),
+        spec!(
+            "brush.presets.delete",
+            "Delete Brush Preset",
+            r##"{"name":string,"occurrence":integer? (delete only that zero-based case-insensitive match; omitted deletes every match)}"##,
+            always,
+            presets_delete,
+            true
+        ),
+        spec!(
+            "brush.presets.setCurrent",
+            "Set Current Brush Preset",
+            r##"{"name":string,"occurrence":integer?=0 (select that zero-based case-insensitive name match; omitted selects the first)}"##,
+            always,
+            presets_set_current,
+            true
+        ),
         spec!("brush.defineFromSelection", "Define Brush Preset…", r##"{"name":string}"##, has_selection_and_pixels, define_from_selection, true),
         spec!("brush.get", "Get Brush", "{}", always, |s, _| Ok(brush_json(&s.tools.brush)), false),
         spec!(
@@ -2943,3 +2987,6 @@ mod preset_tool_options_tests {
 #[cfg(test)]
 #[path = "../eraser_bitmap_fallback_tests.rs"]
 mod eraser_bitmap_fallback_tests;
+
+#[cfg(test)]
+mod parked_preset_update_tests;
