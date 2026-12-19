@@ -84,10 +84,18 @@ pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 pub fn star_path(sides: u64, percent: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
     let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
+    box_filling_polygon(sides, inner, radius, w, h)
+}
+
+/// A Triangle or Polygon frame's unit outline (#22430): the polygon (a star below a `star_ratio`
+/// of 1) stretched so its tight box is the frame's `w` × `h` box, as a star frame is, not inscribed
+/// in the box's ellipse; its corners rounded by `radius` px after the stretch.
+fn box_filling_polygon(sides: u64, star_ratio: f64, radius: f64, w: f64, h: f64) -> Result<Path> {
+    let sides = sides.clamp(3, 100);
     let sharp =
-        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio: inner, corner_radius: 0.0, fills_box: false });
+        vector::shapes::live_path(&LiveShape::Polygon { rect: [0.0, 0.0, w, h], sides: sides as u32, star_ratio, corner_radius: 0.0, fills_box: false });
     let sized = normalized(&sharp)?.0.transform(&Affine { m: [w, 0.0, 0.0, h, 0.0, 0.0] });
-    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(inner, i));
+    let rounded = vector::shapes::round_corners_where(sized, radius, |i| vector::shapes::polygon_rounds_vertex(star_ratio, i));
     Ok(rounded.transform(&Affine { m: [1.0 / w, 0.0, 0.0, 1.0 / h, 0.0, 0.0] }))
 }
 
@@ -127,6 +135,8 @@ fn geometry(p: &Value) -> Result<Frame> {
             };
             if shape == "polygon" && star < 100.0 {
                 star_path(sides, star, radius, f64::from(w), f64::from(h))?
+            } else if kind == "polygon" {
+                box_filling_polygon(sides, 1.0, radius, f64::from(w), f64::from(h))?
             } else if radius > 0.0 && shape != "ellipse" {
                 // Rounded at the frame's size, then scaled into its unit outline, so the corners
                 // stay circular on a frame that isn't square.
