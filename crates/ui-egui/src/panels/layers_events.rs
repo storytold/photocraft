@@ -1003,6 +1003,8 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             }
             continue;
         }
+        // A drop the canvas already shows as its preview redraws, once it lands, only where the document differs from
+        // that preview (`layers_panel_ui::reorder_damage`).
         run_with_field(app, &id, p);
     }
 }

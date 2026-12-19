@@ -16,8 +16,8 @@ fn the_drop_side_over_one_row_changes_the_canvas_version() {
     let layers = &app.session.active().unwrap().doc.layers;
     let id = |name: &str| layers.iter().find(|l| l.name == name).unwrap().id.0;
     let (moved, target) = (id("c"), id("a"));
-    preview_reorder(&mut app, &json!({"layer": moved, "target": target, "position": "above"}));
+    preview_reorder(&mut app, &egui::Context::default(), &json!({"layer": moved, "target": target, "position": "above"}));
     let above = crate::panels::region_versions::canvas(&app);
-    preview_reorder(&mut app, &json!({"layer": moved, "target": target, "position": "below"}));
+    preview_reorder(&mut app, &egui::Context::default(), &json!({"layer": moved, "target": target, "position": "below"}));
     assert_ne!(crate::panels::region_versions::canvas(&app), above);
 }

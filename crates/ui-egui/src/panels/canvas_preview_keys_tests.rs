@@ -174,7 +174,7 @@ const TRIALS: [Trial; 14] = [
             let moved = active_layer(app);
             let st = app.session.active().unwrap();
             let target = st.doc.layers.iter().map(|l| l.id).find(|&id| id != moved && Some(id) != st.doc.layers.first().map(|l| l.id)).unwrap();
-            crate::layers_panel_ui::preview_reorder(app, &json!({"layer": moved.0, "target": target.0, "position": "below"}));
+            crate::layers_panel_ui::preview_reorder(app, &egui::Context::default(), &json!({"layer": moved.0, "target": target.0, "position": "below"}));
         },
         shown: document_shown,
     },
