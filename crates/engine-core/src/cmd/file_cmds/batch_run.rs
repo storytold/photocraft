@@ -1645,6 +1645,10 @@ impl Session {
                 paused.reason = OpenedPause::Cancelled;
                 return Some(Ok(json!({"pending":true})));
             }
+            // Opening another file while the picker is up can add an input absent from the plan.
+            Ok(Some(path)) if self.docs.iter().any(|state| state.path.as_ref().is_some_and(|other| super::paths::same_destination(other, &path))) => {
+                Err(EngineError::Other(format!("Batch save would replace an open document: {path}")))
+            }
             Ok(Some(path)) => batch.write_chosen(doc, *revision, path),
             Err(error) => Err(error),
         };
@@ -1727,6 +1731,7 @@ struct OpenedBatch {
     /// Document id, written revision and whether the user picked a path for an untitled tab.
     closed: Vec<(u64, u64, bool)>,
     ask_save: bool,
+    save_warnings: Vec<String>,
     written: OutputClaims,
     check_duplicates: bool,
 }
@@ -1780,6 +1785,7 @@ impl OpenedBatch {
             done: 0,
             closed: Vec::new(),
             ask_save: false,
+            save_warnings: Vec::new(),
             written: OutputClaims::default(),
             check_duplicates: recorded_output_guard(p),
         })
@@ -1799,11 +1805,20 @@ impl OpenedBatch {
         validate_error_log(&self.policy, std::iter::empty::<&str>(), [&path])?;
         self.written.check(&path).map_err(EngineError::Other)?;
         let planned = paths.get_mut(index).ok_or_else(incomplete)?;
-        save_doc(doc, &path, self.save)?;
+        let warnings = save_doc(doc, &path, self.save)?;
         self.written.record(&path, source);
         planned.clone_from(&path);
+        // A flat export is a copy. Only close an untitled tab on evidence that the
+        // file can hold the editable document and the encoder reported no losses.
+        let layered_tiff = self.save.tiff_layers
+            && matches!(extension(&path).as_deref(), Some("tif" | "tiff"))
+            && photocraft_io::tiff_layers::keeps_layers(doc)
+            && super::paths::losses_at(doc, &path).is_empty();
+        if warnings.is_empty() && (super::paths::holds_at(doc, &path) || layered_tiff) {
+            self.closed.push((doc.id.0, revision, true));
+        }
+        self.save_warnings.extend(warnings);
         self.files.push(path);
-        self.closed.push((doc.id.0, revision, true));
         Ok(())
     }
 
@@ -1840,8 +1855,9 @@ impl OpenedBatch {
             }
             let position = s.documents().iter().position(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?;
             s.set_active(position);
+            let ask_save = self.ask_save && self.planned.is_some() && s.active().is_some_and(|state| state.path.is_none());
             let mut saved: Option<(Arc<Document>, u64)> = None;
-            for (command, params) in steps {
+            for (step, (command, params)) in steps.iter().enumerate() {
                 // A recorded Save is a step too: Batch writes the output for it.
                 charge_script_step(s)?;
                 if batch_save_point(command) {
@@ -1862,6 +1878,25 @@ impl OpenedBatch {
                     continue;
                 }
                 let params = crate::actions_cmds::playback_params(s, command, params)?;
+                // A recorded Save only marks a snapshot. Its Close must wait for the
+                // picker too, otherwise Cancel or a failed write loses the edited tab.
+                if ask_save && command == "file.close" && saved.as_ref().is_some_and(|(doc, _)| doc.id.0 == *id) {
+                    let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(s.active_index());
+                    if let Some(state) = target.and_then(|i| s.documents().get(i)).filter(|state| state.doc.id.0 == *id) {
+                        if let Some(gate) = s.authorize {
+                            gate(command, &params)?;
+                        }
+                        let save = params.get("save").filter(|v| !v.is_null());
+                        if save.is_none_or(|v| v.as_bool() == Some(false) || v == "discard" || (v == "ask" && !state.is_dirty())) {
+                            if step + 1 != steps.len() {
+                                return Err(
+                                    EngineError::Other("Batch cannot run more steps after closing a document that still needs a save location".into()).into()
+                                );
+                            }
+                            break;
+                        }
+                    }
+                }
                 let response = s.execute(command, params)?;
                 if let Some(error) = crate::actions_cmds::nested_failure(command, &response) {
                     return Err(FileFailure { error: EngineError::Other(error), result: Some(response) });
@@ -1882,7 +1917,7 @@ impl OpenedBatch {
                     (state.doc.clone(), state.revision)
                 }
             };
-            if self.ask_save && doc.id.0 == *id && s.documents().iter().any(|state| state.doc.id == doc.id && state.path.is_none()) {
+            if ask_save && doc.id.0 == *id {
                 pending = Some(OpenedPause::Save { suggested: out.clone(), doc, revision });
                 return Ok(());
             }
@@ -1967,6 +2002,9 @@ impl OpenedBatch {
         // The same plan the log guard was checked against, as a folder-source run reports it.
         if let Some(paths) = &self.planned {
             result["plannedOutputs"] = json!(paths);
+        }
+        if !self.save_warnings.is_empty() {
+            result["warnings"] = json!(self.save_warnings);
         }
         result["documents"] = json!(self.originals.len());
         mark_script_limit(s, &mut result);

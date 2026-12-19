@@ -444,3 +444,52 @@ fn opened_files_picker_protects_other_inputs_and_the_log() {
         assert_eq!(top_left(&input), [1.0, 0.0, 0.0, 1.0]);
     }
 }
+
+#[test]
+fn opened_files_recorded_close_waits_for_a_real_save() {
+    let (dir, _workspace) = tmp("ask-before-close");
+    for choice in [None, Some("copy.png"), Some("saved.psd")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+        s.set_batch_failure_questions(true);
+        s.set_batch_save_questions(true);
+        let steps = json!([["layer.new.layer",{}],["file.saveAs",{}],["file.close",{"save":"ask"}]]);
+        let params = json!({"source":"open","steps":steps,"output":dir});
+        s.execute("file.automate.batch", params).unwrap();
+        assert!(s.opened_batch_save_path().is_some(), "a recorded Close must not bypass Save");
+        assert!(!std::path::Path::new(&join(&dir, "First.psd")).exists());
+        let path = choice.map(|name| join(&dir, name));
+        let result = s.answer_opened_batch_save(Ok(path.clone())).unwrap().unwrap();
+        if let Some(path) = path {
+            assert_eq!(result["files"], json!([path]));
+            assert!(std::path::Path::new(&path).is_file());
+        } else {
+            s.answer_opened_batch(false).unwrap().unwrap();
+        }
+        if choice == Some("saved.psd") {
+            assert!(s.documents().is_empty());
+        } else {
+            assert!(s.active().unwrap().is_dirty(), "a flat copy or cancellation keeps the editable original");
+        }
+    }
+}
+
+#[test]
+fn opened_files_picker_rechecks_documents_opened_during_save() {
+    let (dir, _workspace) = tmp("late-open");
+    let input = png(&dir, "late.png", 8, 6, "#ff0000");
+    let before = std::fs::read(&input).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(true);
+    s.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir})).unwrap();
+    s.execute("file.openAs", json!({"path":input})).unwrap();
+    // Restore the original tab so history resumption cannot hide a destination conflict.
+    assert!(s.set_active(0));
+    let result = s.answer_opened_batch_save(Ok(Some(input.clone()))).unwrap();
+    assert_eq!(std::fs::read(input).unwrap(), before);
+    let result = result.unwrap();
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(s.documents().len(), 2);
+}

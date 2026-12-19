@@ -499,3 +499,24 @@ fn opened_files_asks_before_saving_and_closes_only_the_chosen_copy() {
     assert_eq!(h.state().session.documents().len(), 3);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn opened_files_reports_a_rejected_picker_path_without_a_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = batch_harness(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let app = h.state_mut();
+    app.session.execute("file.new", json!({"name":"Second","width":8,"height":6})).unwrap();
+    app.sync_views();
+    let params = json!({"source":"open","output":dir.path(),"steps":[]});
+    assert_eq!(app.run("file.automate.batch", params).unwrap()["pending"], true);
+    frames_until(&mut h, 1, |_| !files.requests().is_empty());
+    files.answer(Picked::Paths(vec![dir.path().join("Second.psd")])).unwrap();
+    frames_until(&mut h, 1, |_| files.requests().len() == 2);
+    files.answer(Picked::Cancelled).unwrap();
+    frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+    h.get_by_label("Stop").click();
+    frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_none());
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("Second.psd"), "{}", h.state().ui.status);
+    assert!(!dir.path().join("Second.psd").exists());
+}

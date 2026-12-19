@@ -1309,6 +1309,13 @@ fn ask_batch_interrupt(app: &mut PhotocraftApp, id: JobId) {
 /// user decides whether Batch should visit the remaining tabs.
 fn finish_batch_save(app: &mut PhotocraftApp, reply: Result<Value, String>) -> Result<Value, String> {
     let choice = match reply {
+        Ok(Value::String(path)) if app.jobs.saves.iter().any(|save| photocraft_engine::file_cmds::same_destination(&save.path, &path)) => {
+            let name = crate::file_open::display_name(&path);
+            Err(photocraft_engine::EngineError::Other(crate::i18n::fmt(
+                tl!("A save to {name} is still running; try again when it finishes"),
+                &[("name", &name)],
+            )))
+        }
         Ok(Value::String(path)) => Ok(Some(path)),
         Err(error) if error == crate::file_dialog::CANCELLED => Ok(None),
         Err(error) => Err(photocraft_engine::EngineError::Other(error)),
@@ -1318,8 +1325,16 @@ fn finish_batch_save(app: &mut PhotocraftApp, reply: Result<Value, String>) -> R
     app.sync_views();
     app.ctx().request_repaint();
     let result = result.map_err(|error| error.to_string())?;
-    crate::dialogs::batch_result(app, &result);
+    report_opened_batch(app, &result);
     Ok(result)
+}
+
+/// The original form saw only a pending response. Report its per-document
+/// errors when the picker or the Continue/Stop prompt completes the run.
+fn report_opened_batch(app: &mut PhotocraftApp, result: &Value) {
+    notices::io_result_warnings(app, result, tl!("Batch"));
+    crate::dialogs::batch_result(app, result);
+    crate::filter_dialog::report_file_errors(app, "file.automate.batch", result);
 }
 
 /// Both live documents and the folder worker use the same Stop For Errors prompts.
@@ -1346,7 +1361,7 @@ impl BatchDecision {
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
                     app.sync_views();
                     match result {
-                        Ok(result) => crate::dialogs::batch_result(app, &result),
+                        Ok(result) => report_opened_batch(app, &result),
                         Err(error) => notices::error(app, error.to_string()),
                     }
                     ctx.request_repaint();
