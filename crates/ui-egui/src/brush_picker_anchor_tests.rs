@@ -1,4 +1,4 @@
-//! #25074: the Brush Preset picker opened from the options bar's chip is about 360 x 420 and centred under the chip.
+//! #25074: the Brush Preset picker opened from the options bar's chip is about 360 x 420 and centred under the chip when the viewport has room.
 
 use crate::app::framework::BuildApp as _;
 use egui::accesskit::Role;
@@ -44,7 +44,10 @@ fn the_chip_picker_opens_centred_under_the_chip_at_a_default_size() {
     h.get_all_by_role(Role::ComboBox).next().unwrap().click();
     h.run_steps(12);
     let pop = popover(&h);
-    assert!((pop.center().x - chip.center().x).abs() < 2.0, "centred on the chip: {pop:?} under {chip:?}");
+    // Keep the 360-point picker inside the viewport when the chip is near an edge.
+    let viewport = h.ctx.viewport_rect();
+    let expected_left = (chip.center().x - pop.width() / 2.0).clamp(viewport.left(), viewport.right() - pop.width());
+    assert!((pop.left() - expected_left).abs() < 2.0, "centred on the chip within the viewport: {pop:?} under {chip:?}");
     assert!(pop.min.y >= chip.max.y - 1.0, "it hangs below the chip: {pop:?} under {chip:?}");
     assert!((pop.height() - 420.0).abs() < 20.0, "about 420 points high: {pop:?}");
     assert!((pop.width() - 360.0).abs() < 20.0, "about 360 points wide: {pop:?}");
