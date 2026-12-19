@@ -606,7 +606,7 @@ pub(crate) fn replace_color_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface, d.doc.bounds())?
+        && !has_visible_pixels(surface, d.doc.bounds(), true)?
     {
         return Err(EngineError::Other(REPLACE_COLOR_EMPTY.into()));
     }
@@ -661,7 +661,7 @@ pub(crate) fn hue_saturation_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface, d.doc.bounds())?
+        && !has_visible_pixels(surface, d.doc.bounds(), false)?
     {
         return Err(EngineError::Other(HUE_SATURATION_EMPTY.into()));
     }
@@ -772,7 +772,7 @@ pub(crate) fn channel_mixer_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface, d.doc.bounds())?
+        && !has_visible_pixels(surface, d.doc.bounds(), false)?
     {
         return Err(EngineError::Other(CHANNEL_MIXER_EMPTY.into()));
     }
@@ -838,7 +838,7 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
     let id = crate::commands::layer_param(s, p)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
-        && !has_visible_pixels(surface, d.doc.bounds())?
+        && !has_visible_pixels(surface, d.doc.bounds(), false)?
     {
         return Err(EngineError::Other(COLOR_LOOKUP_EMPTY.into()));
     }
@@ -848,10 +848,10 @@ pub(crate) fn color_lookup_refusal(s: &Session, p: &Value) -> Result<()> {
 /// Whether `s` has a pixel the layer shows, as the reference application's "the active layer is
 /// empty" counts it: alpha above 0, so pixels the Eraser cleared (it keeps their colour bytes) are
 /// empty. A tile that can't be read from scratch storage is an error, not an empty layer.
-fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
+fn has_visible_pixels(s: &Surface, canvas: Rect, extends_to_canvas: bool) -> Result<bool> {
     let fmt = s.format();
     if !fmt.alpha {
-        return Ok(!canvas.is_empty() || !s.content_bounds().is_empty());
+        return Ok((extends_to_canvas && !canvas.is_empty()) || !s.content_bounds().is_empty());
     }
     let (alpha, bpp) = (fmt.channels() - 1, fmt.bytes_per_pixel());
     // An opaque default shows wherever the canvas holds no tile; a stored tile shows only its

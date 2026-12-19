@@ -6,7 +6,10 @@ use photocraft_color::ColorMode;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::adjust_cmds::{REPLACE_COLOR_EMPTY, REPLACE_COLOR_ID, REPLACE_COLOR_UNAVAILABLE};
+use crate::adjust_cmds::{
+    CHANNEL_MIXER_EMPTY, CHANNEL_MIXER_ID, COLOR_LOOKUP_EMPTY, COLOR_LOOKUP_ID, HUE_SATURATION_EMPTY, HUE_SATURATION_ID, REPLACE_COLOR_EMPTY, REPLACE_COLOR_ID,
+    REPLACE_COLOR_UNAVAILABLE,
+};
 
 /// A 32 x 24 document with a white Background and a red pixel layer above it, active.
 fn doc_at(depth: u32) -> Session {
@@ -341,6 +344,27 @@ fn alpha_less_tile_free_surface_agrees_between_visibility_check_and_edit() {
         let surf = single.active().unwrap().doc.layer(active_id).unwrap().surface().unwrap();
         assert!(surf.content_bounds().is_empty(), "via_panel={via_panel}: single-channel Replace Color must not expand tile-free surface over canvas");
         assert_eq!(pixel(&single, 4, 4), before_px, "via_panel={via_panel}: single-channel Replace Color keeps prior tile-free output");
+    }
+
+    // Sibling empty-layer guards (Hue/Saturation, Channel Mixer, Color Lookup) do not expand
+    // tile-free alpha-less layers over the canvas and continue to stop with their empty-layer
+    // alert without recording a history step.
+    for (cmd, expected_alert) in [(HUE_SATURATION_ID, HUE_SATURATION_EMPTY), (CHANNEL_MIXER_ID, CHANNEL_MIXER_EMPTY), (COLOR_LOOKUP_ID, COLOR_LOOKUP_EMPTY)] {
+        let mut sibling = crate::session();
+        sibling.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+        sibling.execute("layer.new.layer", json!({})).unwrap();
+        sibling
+            .edit("alpha-less tile-free red layer", |doc, active| {
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let fmt = photocraft_color::PixelFormat { alpha: false, ..surf.format() };
+                *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap();
+        let before = steps(&sibling);
+        let err = sibling.execute(cmd, json!({})).unwrap_err().to_string();
+        assert!(err.contains(expected_alert), "{cmd} on alpha-less tile-free layer: {err}");
+        assert_eq!(steps(&sibling), before, "{cmd} refusal must add no history step");
     }
 }
 
