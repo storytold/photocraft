@@ -1267,17 +1267,17 @@ impl TransparencyAndGamut {
             CheckerSize::Large => Some(16.0),
         }
     }
-    /// The two checkerboard colours (light, dark) as sRGB bytes.
+    /// The two checkerboard colours as sRGB bytes: the top-left cell's first, then the next cell's.
     pub fn colors(&self) -> [[u8; 3]; 2] {
         match self.grid_colors {
             CheckerColors::Light => [[255, 255, 255], [204, 204, 204]],
             CheckerColors::Medium => [[153, 153, 153], [102, 102, 102]],
-            CheckerColors::Dark => [[102, 102, 102], [51, 51, 51]],
+            CheckerColors::Dark => [[51, 51, 51], [102, 102, 102]],
             CheckerColors::Red => [[255, 255, 255], [255, 204, 204]],
-            CheckerColors::Orange => [[255, 255, 255], [255, 229, 204]],
-            CheckerColors::Green => [[255, 255, 255], [204, 255, 204]],
-            CheckerColors::Blue => [[255, 255, 255], [204, 229, 255]],
-            CheckerColors::Purple => [[255, 255, 255], [229, 204, 255]],
+            CheckerColors::Orange => [[255, 255, 255], [255, 216, 189]],
+            CheckerColors::Green => [[255, 255, 255], [204, 228, 204]],
+            CheckerColors::Blue => [[255, 255, 255], [204, 224, 248]],
+            CheckerColors::Purple => [[255, 255, 255], [220, 204, 248]],
             CheckerColors::Custom => [parse_hex(&self.custom_light).unwrap_or([255; 3]), parse_hex(&self.custom_dark).unwrap_or([204; 3])],
         }
     }
@@ -2701,6 +2701,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/transparency_preset_colors_tests.rs"]
+mod transparency_preset_colors_tests;
 
 #[cfg(test)]
 #[path = "prefs/type_units_order_tests.rs"]
