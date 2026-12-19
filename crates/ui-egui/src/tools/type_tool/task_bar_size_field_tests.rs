@@ -1,4 +1,4 @@
-//! #22348: the Type task bar's Size field changes the size of the text being edited when the typed size commits.
+//! The Type task bar previews size drags and applies typed sizes on commit (#22348).
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, PointerButton};
@@ -36,6 +36,80 @@ fn size(h: &Harness<'_, Box<PhotocraftApp>>) -> f32 {
     let layer = app.ui.text_edit.as_ref().expect("a text edit is live").layer;
     let doc = &app.session.active().expect("a document").doc;
     super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer").char_runs()[0].style.size_pt
+}
+
+#[test]
+fn dragging_size_resizes_the_selection_before_release() {
+    drag_size(&mut editing(), size);
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+fn hold_size_drag(h: &mut Harness<'_, Box<PhotocraftApp>>) -> egui::Pos2 {
+    let start = h.get_by_role_and_label(Role::SpinButton, "Size").rect().center();
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(pointer(start, true));
+    h.run_steps(1);
+    // Cross the drag threshold, then move with the button still held.
+    h.hover_at(start + egui::vec2(8.0, 0.0));
+    h.run_steps(1);
+    let held = start + egui::vec2(24.0, 0.0);
+    h.hover_at(held);
+    h.run_steps(2);
+    held
+}
+
+fn drag_size(h: &mut Harness<'static, Box<PhotocraftApp>>, read_size: impl Fn(&Harness<'static, Box<PhotocraftApp>>) -> f32) {
+    let before = read_size(h);
+    let held = hold_size_drag(h);
+    let larger = read_size(h);
+    assert!(larger > before, "the selected text grows while dragging right");
+
+    let end = held - egui::vec2(12.0, 0.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    let smaller = read_size(h);
+    assert!(smaller < larger, "the selected text shrinks while dragging back");
+    h.event(pointer(end, false));
+    h.run_steps(2);
+    assert_eq!(read_size(h), smaller, "release keeps the last preview");
+}
+
+#[test]
+fn escape_preserves_mixed_sizes_while_typing_and_dragging() {
+    for drag in [false, true] {
+        let mut h = editing();
+        let ed = h.state().ui.text_edit.as_ref().unwrap();
+        let layer = ed.layer;
+        let params = json!({"layer": layer, "range": [2, 5], "size": size(&h) / 2.0, "coalesce": ed.session});
+        h.state_mut().run("type.setStyle", params).unwrap();
+        h.run_steps(2);
+        let sizes = |app: &PhotocraftApp| {
+            let doc = &app.session.active().unwrap().doc;
+            let text = super::super::text_layer(doc, super::super::LayerId(layer)).unwrap();
+            text.char_runs().into_iter().map(|r| (r.len, r.style.size_pt)).collect::<Vec<_>>()
+        };
+        let before = sizes(h.state());
+        assert_ne!(before[0].1, before[1].1);
+        let held = if drag {
+            let pos = hold_size_drag(&mut h);
+            assert_ne!(sizes(h.state()), before, "drag previews a new size");
+            Some(pos)
+        } else {
+            type_size(&mut h, before[0].1 * 2.0);
+            None
+        };
+        tap(&mut h, Key::Escape, Modifiers::NONE);
+        if let Some(pos) = held {
+            h.event(pointer(pos, false));
+        }
+        h.run_steps(2);
+        assert!(h.state().ui.text_edit.is_some(), "Escape leaves the text edit open");
+        assert_eq!(sizes(h.state()), before, "each run keeps its size (drag = {drag})");
+    }
 }
 
 /// Clicks the task bar's Size field, selects its text and types `typed`.
