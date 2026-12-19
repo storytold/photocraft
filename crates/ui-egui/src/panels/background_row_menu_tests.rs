@@ -54,7 +54,12 @@ fn last_step(app: &PhotocraftApp) -> Option<String> {
 #[test]
 fn the_background_row_starts_with_layer_from_background_and_a_separator() {
     let mut app = setup();
-    let ink = values(&menu(&app, active(&app)));
+    let mut ink = values(&menu(&app, active(&app)));
+    // Copy CSS is offered for ordinary layers only (#19220), so the Background's rest matches the
+    // pixel layer's menu without its trailing Copy CSS block.
+    if ink.len() >= 3 && ink[ink.len() - 2].as_deref() == Some(photocraft_engine::layer_css_cmds::ID) {
+        ink.truncate(ink.len() - 3);
+    }
     let bg = background(&app).expect("the document has a Background");
     // The right-click selects the row it opens on.
     app.run("layer.select", json!({"layer": bg.0, "mode": "replace"})).unwrap();
