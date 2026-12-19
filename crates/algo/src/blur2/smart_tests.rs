@@ -231,3 +231,31 @@ fn smart_blur_apply_matches_the_oracle_at_each_sample_depth() {
         }
     }
 }
+
+#[test]
+fn dense_rgba_weights_colour_but_compares_straight_samples() {
+    let win = Rect::new(-9, -8, 40, 53);
+    let ctx = Ctx { bounds: win, mode: ColorMode::Rgb, alpha: true };
+    let mut src = image(win, 4, true);
+    // Cross the band boundary with mixed opacity, including a fully transparent
+    // patch with hidden colour and a centre exactly at the threshold.
+    for (i, p) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if i / (win.width() as usize) < 20 {
+            p[3] = 0.0;
+        }
+    }
+    let start = 24 * win.width() as usize + 12;
+    src.data.as_chunks_mut::<4>().0[start..start + 3].copy_from_slice(&[[0.0, 0.0, -0.0, 0.5], [25.0 / 255.0, 0.0, 0.0, 0.25], [f32::NAN, 0.0, 0.0, 0.0]]);
+    for radius in [3.0, 5.0, 12.0, 13.0] {
+        for width in [3, 10, 21] {
+            let out = Rect::new(3, 4, 3 + width, 39);
+            let quality = BlurQuality::High;
+            let mode = SmartBlurMode::Normal;
+            exact(
+                &smart_blur(&src, out, &ctx, radius, 25.0, quality, mode),
+                &smart_blur_oracle(&src, out, &ctx, radius, 25.0, quality, mode),
+                &format!("mixed RGBA r={radius} width={width}"),
+            );
+        }
+    }
+}
