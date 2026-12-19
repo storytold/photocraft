@@ -298,9 +298,32 @@ impl<'a> PrefTypes<'a> {
             (_, Some(krate)) => (from, self.external.get(krate)?),
             (_, None) => (None, &self.model),
         };
+        // Any other qualifier names a module of the declaring source (`timing::Duration`), or a
+        // type from outside the workspace (`std::time::Duration`), which is one setting: never a
+        // same-named struct of the declaring source (#26257).
+        if let Some((first, _)) = ty.split_once("::")
+            && !first.starts_with("photocraft_")
+            && !local_module(src, first.trim())
+        {
+            return None;
+        }
         let fields = types.get(name).filter(|f| !f.is_empty())?;
         Some((origin, *src, name.to_string(), fields.clone()))
     }
+}
+
+/// Whether `first`, the first segment of a type path written in `src`, is a module of that source:
+/// `crate`, `self`, `super`, or a `mod first` it declares.
+fn local_module(src: &str, first: &str) -> bool {
+    if matches!(first, "crate" | "self" | "super") {
+        return true;
+    }
+    !first.is_empty()
+        && src.match_indices("mod ").any(|(i, _)| {
+            let starts_word = src[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            let rest = &src[i + 4..];
+            starts_word && rest.strip_prefix(first).is_some_and(|r| r.trim_start().starts_with([';', '{']))
+        })
 }
 
 /// `Vec<T>`, `Option<T>`, `Box<T>` (nested too) → `T`.
@@ -533,10 +556,21 @@ fn model_sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     }
 }
 
+/// The workspace crates the structs of `src` name as `photocraft_<crate>::Type`.
+fn crates_named(src: &str) -> BTreeSet<String> {
+    structs(src)
+        .values()
+        .flatten()
+        .filter_map(|(_, ty)| elem_type(ty).split_once("::").map(|(k, _)| k.to_string()))
+        .filter(|k| k.starts_with("photocraft_") && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        .collect()
+}
+
 /// The sources the prefs walk resolves settings types from: the model (`prefs.rs` plus the
 /// files under `prefs/`, joined), and each workspace crate a model field names as
-/// `photocraft_<crate>::Type` (its `src/`, joined). Types from outside the workspace
-/// (craft-libs' `AgentSettings`) are not resolved and count as one setting each.
+/// `photocraft_<crate>::Type` (its `src/`, joined), then each crate those crates' structs name
+/// in turn (#26257), as deep as the walk goes. Types from outside the workspace (craft-libs'
+/// `AgentSettings`) are not resolved and count as one setting each.
 fn pref_type_sources(root: &Path, prefs_rs: &str) -> (String, BTreeMap<String, String>) {
     let mut files = Vec::new();
     model_sources(&root.join(PREFS_RS).with_extension(""), &mut files);
@@ -545,20 +579,28 @@ fn pref_type_sources(root: &Path, prefs_rs: &str) -> (String, BTreeMap<String, S
         model.push('\n');
         model.push_str(s);
     }
-    let crates: BTreeSet<String> = structs(&model)
-        .values()
-        .flatten()
-        .filter_map(|(_, ty)| elem_type(ty).split_once("::").map(|(k, _)| k.to_string()))
-        .filter(|k| k.starts_with("photocraft_") && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-        .collect();
     let mut external = BTreeMap::new();
-    for krate in crates {
-        let dir = root.join("crates").join(krate.trim_start_matches("photocraft_").replace('_', "-")).join("src");
-        let mut files = Vec::new();
-        model_sources(&dir, &mut files);
-        if !files.is_empty() {
-            external.insert(krate, files.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n"));
+    let mut visited = BTreeSet::new();
+    let mut pending = crates_named(&model);
+    for _ in 0..MAX_PREF_DEPTH {
+        let mut next = BTreeSet::new();
+        for krate in pending {
+            if !visited.insert(krate.clone()) {
+                continue;
+            }
+            let dir = root.join("crates").join(krate.trim_start_matches("photocraft_").replace('_', "-")).join("src");
+            let mut files = Vec::new();
+            model_sources(&dir, &mut files);
+            if !files.is_empty() {
+                let src = files.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n");
+                next.extend(crates_named(&src).into_iter().filter(|k| !visited.contains(k)));
+                external.insert(krate, src);
+            }
         }
+        if next.is_empty() {
+            break;
+        }
+        pending = next;
     }
     (model, external)
 }
@@ -946,6 +988,8 @@ pub struct Preferences {
 
     /// A section whose fields are settings structs, a `Vec` of one, and a top-level struct field.
     const NESTED: &str = r#"
+mod formats;
+
 pub struct Disk {
     pub path: String,
     pub enabled: bool,
@@ -1029,6 +1073,35 @@ pub struct Preferences {
         // A model struct of the same name doesn't stand in for the crate's.
         let model = format!("{model}\npub struct Direction {{\n    pub x: u8,\n}}\n");
         let f: Vec<String> = pref_fields_with(&model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
+    }
+
+    /// #26257: a qualified type from outside the workspace is one setting, never a same-named struct of the model; a
+    /// type in a module the model declares still resolves.
+    #[test]
+    fn a_type_from_outside_the_workspace_is_one_setting() {
+        let model = "mod timing;\n\npub struct Duration {\n    pub seconds: u32,\n}\n\npub struct Preferences {\n    pub timeout: std::time::Duration,\n    pub delay: timing::Duration,\n    pub wait: ::core::time::Duration,\n}\n";
+        let f: Vec<String> = pref_fields(model).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["timeout", "delay.seconds", "wait"]);
+    }
+
+    /// #26257: a workspace type named by another workspace crate's struct is loaded too, so its leaves are counted.
+    #[test]
+    fn workspace_types_named_by_another_workspace_crate_are_loaded() {
+        let root = std::env::temp_dir().join(format!("scorecard-nested-crates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let prefs = "pub struct Preferences {\n    pub light: photocraft_doc::LightSettings,\n}\n";
+        write(PREFS_RS, prefs);
+        write("crates/doc/src/lib.rs", "pub struct LightSettings {\n    pub direction: photocraft_geom::Direction,\n}\n");
+        write("crates/geom/src/lib.rs", "pub struct Direction {\n    pub angle: f32,\n    pub altitude: f32,\n}\n");
+        let (model, external) = pref_type_sources(&root, prefs);
+        let f: Vec<String> = pref_fields_with(&model, &external).iter().map(PrefField::path).collect();
+        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
     }
 
