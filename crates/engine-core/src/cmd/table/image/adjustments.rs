@@ -1,4 +1,4 @@
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
@@ -105,6 +105,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "hueSaturation" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        // 32-bit Grayscale keeps today's behaviour (not measured), as Image > Adjustments > Hue/Saturation does.
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth != SampleType::F32) => Err("not available in Grayscale mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
