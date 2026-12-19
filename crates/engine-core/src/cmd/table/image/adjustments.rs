@@ -118,6 +118,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                "exposure" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
@@ -334,6 +345,10 @@ mod brightness_contrast_layer_bitmap_tests;
 #[cfg(test)]
 #[path = "../../curves_layer_bitmap_tests.rs"]
 mod curves_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../exposure_layer_mode_refusal_tests.rs"]
+mod exposure_layer_mode_refusal_tests;
 
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
