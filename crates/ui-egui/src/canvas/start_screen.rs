@@ -24,14 +24,18 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let thumbs = crate::home_recent_ui::thumbnails(&ctx);
     // The source reads the app, so the page binds copies of the view and the sort and they are written back after.
     let (mut view, mut sort) = (app.ui.chrome.home_recent_view, app.ui.chrome.home_recent_sort);
+    let show_project_links = app.session.prefs().interface.show_project_links;
     let links = links();
     let footer = footer_links();
+    // Home is the first rail entry and stays available even when the external links are hidden.
+    let links = if show_project_links { &links[..] } else { &links[..1] };
+    let footer = if show_project_links { &footer[..] } else { &[] };
     let actions = {
         let source = crate::home_recent_ui::source(app, &ctx);
         StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &recent)
             .thumbnails(&thumbs, &source)
-            .links(&links[..])
-            .home_layout(Label::from(crate::native_menu::APP_NAME), &footer[..])
+            .links(links)
+            .home_layout(Label::from(crate::native_menu::APP_NAME), footer)
             .max_recent(cap.max(1))
             .card_zoom(HOME_CARD_ZOOM)
             // The list is a table of Name, Type, Recent and Size; a card shows its extension as a badge (#19553).

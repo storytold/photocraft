@@ -43,6 +43,20 @@ fn home_and_the_links_sit_in_a_rail_left_of_the_content_at_desktop_width() {
     assert!(title.bottom() <= hint.top(), "the title is above the page");
 }
 
+#[test]
+fn project_links_preference_hides_only_the_external_home_links() {
+    let mut h = harness();
+    for on in [true, false, true] {
+        h.state_mut().run("prefs.set", serde_json::json!({"path": "interface.showProjectLinks", "value": on})).unwrap();
+        h.run_steps(4);
+        for label in ["Learn", "Website", "Discord", "GitHub"] {
+            assert_eq!(h.query_all_by_label(label).next().is_some(), on, "{label}");
+        }
+        assert!(h.query_all_by_label("Home").next().is_some());
+        assert!(h.query_all_by_label(DROP_HINT).next().is_some());
+    }
+}
+
 /// The width of the first recent card on a Home screen `width` points wide, with six recent files.
 fn card_width(width: f32) -> f32 {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
