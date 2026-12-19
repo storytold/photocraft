@@ -679,6 +679,13 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     if let Some(swatch) = swatch {
         dialog.answer_eyedropper("color", Srgba::from_rgb_array(swatch));
     }
+    // The plain eyedropper also changes the foreground, independently of OK or Cancel.
+    // The first Add sets the dialog swatch too, but never changes the foreground.
+    if effective == SampleTool::Sample
+        && let Err(err) = app.run("tools.setColors", json!({"foreground": rgb}))
+    {
+        crate::notices::error(app, err);
+    }
     true
 }
 
