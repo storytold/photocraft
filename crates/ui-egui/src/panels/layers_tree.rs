@@ -352,6 +352,20 @@ fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
     }
 }
 
+/// What the Background's lock means, after its "Unlock Background": it keeps the layer in place and opaque, and its
+/// pixels still take paint unless the user also locked them (#6740). In a Multichannel document whose image is only
+/// in the ink channels, the row takes no paint at all (`ink_background_refusal`): the hint sends the user to a channel.
+fn background_lock_hint(locks: &photocraft_doc::Locks, inks_only: bool) -> String {
+    let words = if inks_only {
+        tl!("position and transparency are locked; the image is in the channels, so target a channel to edit it. Unlocking makes it a normal layer.")
+    } else if locks.pixels || locks.all {
+        tl!("position, transparency and pixels are locked. Unlocking makes it a normal layer.")
+    } else {
+        tl!("position and transparency are locked; its pixels can still be painted. Unlocking makes it a normal layer.")
+    };
+    words.to_string()
+}
+
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
     match doc.layer(*id).map(|l| &l.content) {
         Some(LayerContent::Smart(sm)) => sm.smart_filters.len(),
@@ -429,6 +443,9 @@ impl LayerTree for PhotoLayers {
         info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
         info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
+        // The Background's lock is partial and a click on it makes a normal layer: its lock says so, so the icon does
+        // not read as a full lock while the brush still paints (#6740).
+        info.lock_hint = info.background.then(|| background_lock_hint(&l.locks, doc.is_multichannel_inks_only()));
         info.renamable = !info.background;
         info.clipped = l.clipped;
         // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
