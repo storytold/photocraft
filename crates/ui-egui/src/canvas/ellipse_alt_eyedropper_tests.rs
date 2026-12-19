@@ -108,6 +108,7 @@ fn an_alt_drag_keeps_the_colour_under_the_release_point() {
 #[test]
 fn a_gradient_or_no_fill_becomes_the_sampled_solid_fill() {
     let gradient = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::BLACK), (1.0, Color::WHITE)],
         angle: 90.0,
         scale: 1.0,

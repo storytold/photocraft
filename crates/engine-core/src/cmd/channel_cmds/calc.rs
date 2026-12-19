@@ -3,8 +3,8 @@ use photocraft_color::SampleType;
 use super::manage::multichannel_document;
 use super::planes::{channel_format, next_alpha_name, plane_surface, read_plane, tone};
 use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
-use super::targeting::{Target, is_channel_target, is_spot_target, target_of, target_surface};
-use super::view::{keep_view_for_undo, view_before_step};
+use super::targeting::{Target, is_channel_target, is_spot_target, target, target_of, target_surface};
+use super::view::{ChannelTarget, keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
 use photocraft_color::blend::blend_rgb;
 
@@ -219,6 +219,12 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
             // Undo targets and shows what was before, as after New Channel (#14683).
             keep_view_for_undo(s, before);
+            // The new channel is targeted like New Channel does, and shown on its own: unlike New
+            // Channel, a layer mask shown on the canvas goes away too.
+            target(s, ChannelTarget::Alpha(i));
+            if let Some(st) = s.active_mut() {
+                st.channel_view.layer_mask = None;
+            }
             Ok(json!({ "channel": i }))
         }
         "newDocument" => {

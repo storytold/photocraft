@@ -72,7 +72,8 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 /// (hidden handles take no press).
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && !crate::blur_pins::gallery_open(app)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
@@ -224,6 +225,8 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         .rotate_zone(RotateZone::Band)
         .reference_point(false)
         .inside_moves(false)
+        // The arrows stay the tool's: Path Selection nudges the selected components with them (#10920).
+        .session_arrows(false)
         .centre_mark(app.ui.tool == Tool::EllipseShape)
         .id_salt((BOX_LABEL, salt));
     if let Some(line) = line {
@@ -300,6 +303,8 @@ fn bez_path(path: &Path) -> BezPath {
 /// Do the widgets show with the current tool?
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
+        && !crate::blur_pins::gallery_open(app)
         && match app.ui.tool {
             Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
             Tool::Move => app.ui.tool_options.move_show_transform,
