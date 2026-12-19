@@ -109,13 +109,20 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
 }
 
 /// Import a native `.abr` path from the picker or an open-file route.
-/// Check readability before asking about an existing group. The engine reads the file within its byte cap.
+/// Check readability and size before asking about an existing group. The engine also bounds the read.
 pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<(), String>> {
+    use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
+
     if ext(name) != "abr" {
         return None;
     }
-    let readable = photocraft_format::read::open_regular_file(std::path::Path::new(name)).map(drop).map_err(|error| format!("{name}: {error}"));
-    Some(readable.and_then(|()| open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name}))))
+    let preflight = photocraft_format::read::open_regular_file(std::path::Path::new(name)).map_err(|error| format!("{name}: {error}")).and_then(|(_, len)| {
+        if len > MAX_ABR_FILE_BYTES {
+            return Err(format!("{name}: file too large ({len} bytes, limit {MAX_ABR_FILE_BYTES} bytes)"));
+        }
+        Ok(())
+    });
+    Some(preflight.and_then(|()| open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name}))))
 }
 
 fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
@@ -335,6 +342,24 @@ mod tests {
         assert!(prompt(&app).is_none(), "the missing source cannot ask to replace the existing group");
         assert!(app.session.active_job().is_none(), "the picker does not schedule an import");
         assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit" && preset.name == "Existing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_native_abr_is_rejected_before_an_import_job() {
+        use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Oversized.abr");
+        // Extending a new file leaves a hole, so the test only needs its reported length.
+        std::fs::File::create(&path).unwrap().set_len(MAX_ABR_FILE_BYTES + 1).unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+
+        let error = app.open_path(&path.to_string_lossy()).expect_err("File Open reports the size error immediately");
+        assert!(error.starts_with(&format!("{}: file too large", path.display())), "{error}");
+        assert!(app.session.active_job().is_none());
+        assert!(prompt(&app).is_none());
     }
 
     /// The same prompt guards a gradient group: `Fire.grd` again asks, Cancel imports nothing,
