@@ -18,6 +18,10 @@ AddType text/javascript .js
   <FilesMatch "^(photocraft-web\.js|parts\.txt)$">
     Header set Cache-Control "no-cache"
   </FilesMatch>
+  # wasm-bindgen snippets: their directory name hashes the crate and version, not the contents.
+  <If "%{REQUEST_URI} =~ m#/app/snippets/#">
+    Header set Cache-Control "no-cache"
+  </If>
   <FilesMatch "\.part-[a-z]+$">
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>

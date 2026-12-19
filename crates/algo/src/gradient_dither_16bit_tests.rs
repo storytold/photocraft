@@ -5,7 +5,7 @@
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
-use super::{BlendMode, GradientShape, Rect, paint_gradient};
+use super::{BlendMode, FillMode, GradientShape, Rect, paint_gradient};
 
 /// A black → white Linear gradient over 800 × 600, from (100, 300) to (700, 300), in `fmt`.
 fn painted(fmt: PixelFormat, dither: bool) -> Surface {
@@ -20,7 +20,7 @@ fn painted(fmt: PixelFormat, dither: bool) -> Surface {
         &stops,
         false,
         1.0,
-        BlendMode::Normal,
+        FillMode::Blend(BlendMode::Normal),
         dither,
         None,
         false,

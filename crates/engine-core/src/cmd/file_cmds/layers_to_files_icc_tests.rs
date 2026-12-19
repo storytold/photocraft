@@ -169,8 +169,15 @@ fn an_indexed_documents_files_follow_the_setting() {
     let mut s = session("rgb", 8);
     s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
-    // The conversion flattens: a normal layer again (#13968).
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    // The conversion flattens: a normal layer again (#13968). Layer from Background is greyed in
+    // Indexed Color (#16762), so the Background is unlocked as an implicit conversion does.
+    s.edit("Make Layer", |doc, _| {
+        if let Some(id) = doc.background().map(|l| l.id) {
+            crate::extra_cmds::background_to_layer(doc, id);
+        }
+        Ok(())
+    })
+    .unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.mode, ColorMode::Indexed);
     assert!(doc.icc_profile.is_some(), "the document keeps its profile");

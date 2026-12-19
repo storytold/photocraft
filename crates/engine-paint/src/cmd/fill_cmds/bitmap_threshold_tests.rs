@@ -53,9 +53,8 @@ fn colours_become_black_or_white() {
     for (params, want) in cases {
         assert_eq!(fill(params.clone()), (want, want), "{params}");
     }
-    // 50% Gray was not measured: it only has to land on one side.
-    let (b, w) = fill(json!({"contents": "gray"}));
-    assert_eq!(b, w);
+    // 50% Gray is greyed in a Bitmap document and refused when scripted (#17476).
+    assert!(half_black("bitmap").execute(CMD, json!({"contents": "gray"})).is_err());
 }
 
 #[test]

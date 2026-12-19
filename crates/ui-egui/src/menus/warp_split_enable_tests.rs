@@ -7,6 +7,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "group_warp_menu_greyed_tests.rs"]
+mod group_warp_menu_greyed_tests;
+
 const SPLITS: [&str; 3] = ["edit.transform.splitWarpCrosswise", "edit.transform.splitWarpHorizontally", "edit.transform.splitWarpVertically"];
 const REMOVE: &str = "edit.transform.removeWarpSplit";
 
@@ -76,6 +79,25 @@ fn the_split_entries_are_greyed_until_warp_opens() {
     for id in four() {
         assert!(!enabled(&app, id), "{id} is greyed again once Warp closes");
     }
+}
+
+#[test]
+fn warp_is_checked_only_while_editing_the_stored_smart_object_warp() {
+    let (mut app, _) = app();
+    warped_smart_object(&mut app);
+    let original = stored_warp(&app);
+    let id = "edit.transform.warp";
+    let checked = |app: &PhotocraftApp| {
+        let rows = crate::menus::menu_rows(app);
+        crate::menus::items::row(&rows, id).and_then(|row| row.kind.checked())
+    };
+
+    assert_eq!(checked(&app), Some(false));
+    choose(&mut app, id).unwrap();
+    assert_eq!(checked(&app), Some(true));
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(checked(&app), Some(false));
+    assert_eq!(stored_warp(&app), original);
 }
 
 /// Only the menu greys: the commands with the warp passed inline still run without a Warp box.

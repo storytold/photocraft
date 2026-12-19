@@ -56,7 +56,7 @@ fn sample_all_layers_keeps_its_cut_on_a_transparent_composite() {
     let on = s.execute("select.quick", json!({"points": [[120.0, 400.0]], "size": 30, "mode": "new", "sampleAllLayers": true})).unwrap();
     // The ramp is cut at its 5-level steps as before: the 100 block alone, as with the plain pixels
     // (the layer path's cut, with transparency as an edge, takes the whole ramp: bounds 100,350,400,100).
-    assert_eq!(bounds(&on), [99, 349, 42, 102], "a click on the 100 block selects that block");
+    assert_eq!(bounds(&on), [100, 350, 40, 100], "a click on the 100 block selects that block");
     s.execute("select.deselect", json!({})).unwrap();
     let off = s.execute("select.quick", json!({"points": [[120.0, 400.0]], "size": 30, "mode": "new", "sampleAllLayers": false})).unwrap();
     let whole = bounds(&off);
@@ -72,7 +72,7 @@ fn an_active_adjustment_layer_keeps_the_composite_cut() {
     let active = s.active().unwrap().active_layer.and_then(|id| s.active().unwrap().doc.layer(id).map(|l| l.surface().is_none())).unwrap_or(false);
     assert!(active, "the adjustment layer is active and has no pixels");
     let r = s.execute("select.quick", json!({"points": [[120.0, 400.0]], "size": 30, "mode": "new", "sampleAllLayers": false})).unwrap();
-    assert_eq!(bounds(&r), [99, 349, 42, 102], "the composite is cut as before: the 100 block alone");
+    assert_eq!(bounds(&r), [100, 350, 40, 100], "the composite is cut as before: the 100 block alone");
 }
 
 /// CodeRabbit on #14824: 16-bit documents were not measured and keep their cut.
@@ -90,5 +90,7 @@ fn a_16_bit_layer_keeps_its_cut() {
         [0.0, 0.0, 0.0, 0.0]
     });
     let r = s.execute("select.quick", json!({"points": [[120.0, 400.0]], "size": 30, "mode": "new", "sampleAllLayers": false})).unwrap();
-    assert_eq!(bounds(&r), [99, 349, 42, 102], "the 100 block alone, as before this change");
+    // The cut is the 100 block alone, as before this change; the selection ends at the block's edge
+    // (#12920) and drops the layer's transparent pixels (#12918).
+    assert_eq!(bounds(&r), [100, 350, 40, 100], "the 100 block alone, as before this change");
 }
