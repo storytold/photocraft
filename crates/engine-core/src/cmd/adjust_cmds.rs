@@ -422,14 +422,15 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
     })
 }
 
-/// Replace Color's destructive edit step: extends opaque-default raster layers over the canvas so
-/// an untouched tile-free Background or alpha-less surface matches [`has_visible_pixels`] instead
-/// of recording a no-op, while leaving other [`rgba_edit`] callers untouched.
+/// Replace Color's destructive edit step: extends composite opaque-default raster layers over the
+/// canvas so an untouched tile-free Background or alpha-less surface matches [`has_visible_pixels`]
+/// instead of recording a no-op, while delegating non-pixel and single-colour-channel targets to
+/// [`rgba_edit`] unchanged.
 fn replace_color_rgba_edit(s: &mut Session, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
-    let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || is_single_color_channel_target(s, p) {
         return rgba_edit(s, "Replace Color", p, f);
     }
+    let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     s.edit("Replace Color", |doc, _| {
         let canvas = doc.bounds();

@@ -314,6 +314,34 @@ fn alpha_less_tile_free_surface_agrees_between_visibility_check_and_edit() {
         assert!(surf.content_bounds().is_empty(), "{cmd} must not expand a tile-free opaque-default surface over the canvas");
         assert_eq!(pixel(&other, 4, 4), before_px, "{cmd} keeps its prior output on a tile-free alpha-less layer");
     }
+
+    // Single-colour-channel Replace Color targets (explicit and Channels-panel) also keep the
+    // unchanged `rgba_edit` path without expanding tile-free opaque-default surfaces over canvas.
+    for via_panel in [false, true] {
+        let mut single = crate::session();
+        single.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+        single.execute("layer.new.layer", json!({})).unwrap();
+        single
+            .edit("alpha-less tile-free red layer", |doc, active| {
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let fmt = photocraft_color::PixelFormat { alpha: false, ..surf.format() };
+                *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap();
+        let before_px = pixel(&single, 4, 4);
+        let mut p = params();
+        if via_panel {
+            single.execute("channel.target", json!({"channel": "red"})).unwrap();
+        } else {
+            p["target"] = json!({"color": 0});
+        }
+        single.execute(REPLACE_COLOR_ID, p).unwrap();
+        let active_id = single.active().unwrap().active_layer.unwrap();
+        let surf = single.active().unwrap().doc.layer(active_id).unwrap().surface().unwrap();
+        assert!(surf.content_bounds().is_empty(), "via_panel={via_panel}: single-channel Replace Color must not expand tile-free surface over canvas");
+        assert_eq!(pixel(&single, 4, 4), before_px, "via_panel={via_panel}: single-channel Replace Color keeps prior tile-free output");
+    }
 }
 
 #[test]
