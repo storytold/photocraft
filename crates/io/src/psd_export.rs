@@ -116,6 +116,9 @@ pub struct PsdExportOptions {
     /// planes of its own (the layered TIFF) turns this off. It takes precedence over
     /// `merged_matte` and `merged_compression`: the stored image is written as it is.
     pub keep_opened_merged: bool,
+    /// Write layer and mask channels raw, with no compression (Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files). The merged image follows `merged_compression`.
+    pub uncompressed_channels: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -131,6 +134,7 @@ impl Default for PsdExportOptions {
             stage_on_scratch_from: None,
             embed_icc: true,
             keep_opened_merged: true,
+            uncompressed_channels: false,
         }
     }
 }
@@ -152,6 +156,8 @@ struct Ex<'c> {
     cc: usize,
     cmyk: bool,
     version: Version,
+    /// Layer and mask channels are written raw ([`PsdExportOptions::uncompressed_channels`]).
+    uncompressed: bool,
     next_id: u32,
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
@@ -253,6 +259,9 @@ fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
 
 impl Ex<'_> {
     fn compression(&self) -> Compression {
+        if self.uncompressed {
+            return Compression::Raw;
+        }
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
     }
 

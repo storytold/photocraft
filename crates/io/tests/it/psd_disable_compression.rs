@@ -1,0 +1,50 @@
+//! #25917: Preferences › File Handling › Disable Compression of PSD and PSB Files writes every
+//! layer, mask and merged-image channel raw (compression 0), and the file opens again with the
+//! same pixels at 8, 16 and 32 bits.
+
+use crate::common;
+use craft_psd::{Compression, PsdFile};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
+use photocraft_geom::Size;
+use photocraft_io::{ExportOptions, export, import};
+
+/// Two pattern layers, the top one with a mask, so layer, mask and merged channels are all written.
+fn document(depth: SampleType) -> Document {
+    let mut doc = Document::new("uncompressed", Size::new(61, 37), ColorMode::Rgb, depth);
+    doc.layers.push(Layer::new("base", LayerContent::Raster(common::pattern(doc.pixel_format(), doc.bounds(), 3, false))));
+    let mut top = Layer::new("top", LayerContent::Raster(common::pattern(doc.pixel_format(), doc.bounds(), 7, true)));
+    top.mask =
+        Some(LayerMask { surface: common::pattern(PixelFormat::new(ColorMode::Grayscale, depth, false), doc.bounds(), 5, false), ..LayerMask::reveal_all() });
+    doc.layers.push(top);
+    doc
+}
+
+fn save(doc: &Document, disable: bool) -> Vec<u8> {
+    export(doc, "uncompressed.psd", &ExportOptions { psd_disable_compression: disable, ..Default::default() }).unwrap().bytes
+}
+
+#[test]
+fn on_every_channel_is_written_raw_and_reopens_with_the_same_pixels() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let doc = document(depth);
+        let bytes = save(&doc, true);
+        let file = PsdFile::from_bytes(&bytes).unwrap();
+        assert_eq!(file.image_data.compression, Compression::Raw, "{depth:?}: merged image");
+        let mut channels = 0;
+        for record in file.layers() {
+            for ch in &record.channels {
+                assert_eq!(ch.compression.unwrap_or(Compression::Raw), Compression::Raw, "{depth:?}: layer {:?} channel {}", record.name, ch.id);
+                channels += 1;
+            }
+        }
+        assert!(channels >= 2 * 4 + 1, "{depth:?}: the layers' and the mask's channels were checked ({channels})");
+
+        let compressed = import("uncompressed.psd", &save(&doc, false)).unwrap().document;
+        let raw = import("uncompressed.psd", &bytes).unwrap().document;
+        for (a, b) in compressed.layers.iter().zip(&raw.layers) {
+            assert_eq!(a.surface().unwrap().read_region(doc.bounds()), b.surface().unwrap().read_region(doc.bounds()), "{depth:?}: {}", a.name);
+        }
+        assert!(bytes.len() > save(&doc, false).len(), "{depth:?}: the raw file is the bigger one");
+    }
+}

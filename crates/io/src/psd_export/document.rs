@@ -114,6 +114,7 @@ fn export_supported_document(
         cc,
         cmyk: fmt.mode == ColorMode::Cmyk,
         version,
+        uncompressed: opts.uncompressed_channels,
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),

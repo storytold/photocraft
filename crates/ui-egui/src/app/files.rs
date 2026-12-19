@@ -597,6 +597,7 @@ impl PhotocraftApp {
         let mut settings = ExportSettings {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
+            psd_disable_compression: file_handling.disable_psd_compression,
             pcraft_full_composite: file_handling.pcraft_full_composite,
             ..ExportSettings::default()
         };
