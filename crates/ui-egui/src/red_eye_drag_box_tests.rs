@@ -256,15 +256,16 @@ fn the_box_corrects_every_red_region_inside_it() {
 }
 
 /// Red farther from the box centre than the Pupil Size window still changes: the kernel runs at the
-/// red itself, not only within reach of the centre.
+/// red itself, not only within reach of the centre. The disc stays whole inside the canvas: since
+/// #25049 the kernel refuses a region the canvas edge cuts, and the box does the same there.
 #[test]
 fn a_box_fixes_red_farther_from_its_centre_than_the_pupil_window() {
-    let mut app = one_dot(5, 5);
-    let before = rgba(&app, 5, 5);
+    let mut app = one_dot(110, 90);
+    let before = rgba(&app, 110, 90);
     assert!(before[0] > 0.8 && before[1] < 0.4, "setup: {before:?}");
     app.run("paint.redEye", json!({"rect": [0, 0, W, H]})).unwrap();
-    let after = rgba(&app, 5, 5);
-    assert!(after[0] < before[0] - 0.1, "the corner disc, 66 px from the centre, is corrected: {before:?} -> {after:?}");
+    let after = rgba(&app, 110, 90);
+    assert!(after[0] < before[0] - 0.1, "the corner disc, 64 px from the centre, is corrected: {before:?} -> {after:?}");
 }
 
 /// Anchor pin (#12569 review L3): red at (90, 80) inside the box [20, 30, 80, 60] changes. A
