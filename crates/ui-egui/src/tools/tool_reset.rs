@@ -480,13 +480,20 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         // The Custom Shape tool's gear settings are its own (#13465): Reset Tool gives Unconstrained
-        // with From Center off and W and H empty again.
+        // with From Center off and W and H empty again. The shared shape keys are the ones the
+        // Ellipse, Polygon and Star arm lists, so Reset Tool gives back everything the bar holds.
         Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
                 shape_fill,
+                shape_fill_color,
+                shape_fill_cmyk,
                 stroke_width,
+                shape_stroke_width_unit,
+                shape_radius_unit,
+                shape_stroke_color,
+                shape_stroke_cmyk,
                 shape_stroke,
                 shape_fill_gradient,
                 shape_stroke_gradient,
