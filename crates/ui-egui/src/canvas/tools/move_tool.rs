@@ -618,7 +618,8 @@ impl CanvasTool for MoveRun<'_> {
                     return false;
                 }
                 let ctx = app.ctx().clone();
-                crate::type_tool::edit_at(app, &ctx, at.x, at.y)
+                let pick = self.host.pick(app, pointer.pos, at, space.view.zoom);
+                crate::type_tool::edit_at(app, &ctx, &pick)
             });
             if edited {
                 self.state.run = None;

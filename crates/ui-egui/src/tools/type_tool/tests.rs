@@ -534,8 +534,13 @@ fn empty_new_layer_is_deleted_on_commit() {
 fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
     let (mut app, _) = variants();
     let ctx = app.ctx().clone();
+    let pick = crate::canvas::document_display::CanvasPick {
+        at: craft::behavior::kurbo::Point::new(ON_TEXT.0, ON_TEXT.1),
+        zoom: f64::from(app.point_zoom()),
+        sampling: crate::canvas::document_display::PictureSampling::Exact,
+    };
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     commit(&mut app);
@@ -544,7 +549,7 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
 
     // Also test cancel
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     cancel(&mut app);
     assert_eq!(app.ui.tool, crate::state::Tool::Move, "cancel restores the Move tool");
@@ -552,7 +557,7 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
 
     // Switching tools mid-edit commits without overriding the newly chosen tool
     app.ui.tool = crate::state::Tool::Move;
-    assert!(edit_at(&mut app, &ctx, ON_TEXT.0, ON_TEXT.1));
+    assert!(edit_at(&mut app, &ctx, &pick));
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
     assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     app.ui.tool = crate::state::Tool::Brush;
@@ -661,4 +666,25 @@ fn a_crlf_paste_counts_and_places_the_caret_as_stored() {
     assert_eq!(added.range, 0..5, "five characters were stored");
     assert_eq!(added.selection.caret, 5, "the caret goes after them");
     assert_eq!(app.ui.text_edit.as_ref().expect("editing").caret, 5, "the caret ends after the C");
+}
+
+#[test]
+fn stationary_hover_follows_scratch_recovery_without_an_edit() {
+    use super::layout::{HoverLayouts, hover_hit_layer};
+    use crate::canvas::document_display::{CanvasPick, PictureSampling};
+
+    let mut app = app();
+    let id = stacked_variant(&mut app, "Ink");
+    let pick = CanvasPick { at: craft::behavior::kurbo::Point::new(350.5, 180.5), zoom: 1.0, sampling: PictureSampling::Exact };
+    let mut hover = HoverLayouts::default();
+    assert_eq!(hover_hit_layer(&mut app, &mut hover, &pick), None);
+
+    // Model a recovered tile outside the layout, leaving the document revision unchanged.
+    let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("expected type layer") };
+    let mut cache = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    cache.fill_rect(photocraft_geom::Rect::new(350, 180, 351, 181), &[1.0; 4]);
+    t.cache = Some(cache);
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    assert_eq!(hover_hit_layer(&mut app, &mut hover, &pick), Some(id));
 }

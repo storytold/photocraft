@@ -587,7 +587,19 @@ fn take_type_background_release(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
 /// image; the pasteboard menu; the view menu of the Zoom and Hand tools; the Brush Preset picker of
 /// the painting tools; and the tool's own menu, the type edit menu or the type layer menu. Guide
 /// menus come from the guides' own output and transform menus from the transform box.
+#[cfg(test)]
 pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc: [f64; 2], source: ContextSource) -> Option<ContextPopup> {
+    context_popup_at(app, tool, mods, doc, source, None)
+}
+
+pub(crate) fn context_popup_at(
+    app: &mut PhotocraftApp,
+    tool: Tool,
+    mods: Mods,
+    doc: [f64; 2],
+    source: ContextSource,
+    pick: Option<&super::document_display::CanvasPick>,
+) -> Option<ContextPopup> {
     use crate::canvas_tool_menu as menu;
     // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
     if crate::puppet_ui::menu_open(app) {
@@ -690,7 +702,7 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         return Some(ContextPopup::Menu(MenuKind::TypeEdit { spelling: None }));
     }
-    if menu::type_layer_at(app, tool, doc).is_some() {
+    if menu::type_layer_at(app, tool, doc, pick).is_some() {
         return Some(ContextPopup::Menu(MenuKind::TypeLayer { shape: menu::TypeShape::Other }));
     }
     menu::applies(tool).then_some(ContextPopup::Menu(MenuKind::Tool))

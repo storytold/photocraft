@@ -45,13 +45,13 @@ use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
 pub(crate) use editing::commit_before_locking;
-pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     active_edit, commit_before_reading, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing,
     name_edit_history, paste_from_menu, step_bare_caret_size, typing_mask_rows,
 };
-pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
+pub use editing::{cancel, commit, commit_with, edit_active, end_if_left};
+pub(crate) use editing::{edit_at, remember_history_step};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -62,7 +62,7 @@ pub(crate) use fonts::{finish_font_state, font_state, selected_style};
 pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
 pub(crate) use host::LayerHost;
 pub use layout::layout;
-pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
+pub(crate) use layout::{hit_layer, hit_pick, offset_at, shows_own_layout};
 pub use options_bar::options_bar;
 pub(crate) use options_bar::styles_at;
 #[cfg(test)]

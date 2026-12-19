@@ -7,6 +7,13 @@ use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIE
 pub(super) struct CanvasCallback {
     pub(super) rect: egui::Rect,
     pub(super) params: ViewParams,
+    pub(super) capture: Option<Capture>,
+}
+
+pub(in crate::canvas) struct Capture {
+    pub(in crate::canvas) target: crate::canvas::document_display::PictureTarget,
+    pub(in crate::canvas) factor: u32,
+    pub(in crate::canvas) growth: [f32; 2],
 }
 
 /// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest.
@@ -17,6 +24,196 @@ pub(super) fn filter_mode(scale: f32) -> (f32, f32) {
         (2.0, 0.0)
     } else {
         (1.0, 0.0)
+    }
+}
+
+/// Source-pixel support for an unbounded, full-resolution texture. The sharp branch uses
+/// exactly the shader's positive weights; reduced views include the contributing mip blocks.
+/// `scale` is device pixels per document pixel.
+#[cfg(test)]
+pub(crate) fn sampled_doc_rect(x: f64, y: f64, scale: f32) -> photocraft_geom::Rect {
+    if !valid_sample(x, y, scale) {
+        return photocraft_geom::Rect::EMPTY;
+    }
+    let (mode, lod) = filter_mode(scale);
+    let axis = |v| {
+        if mode != 0.0 {
+            return weighted_axis(v, mode, f64::from(scale));
+        }
+        let level = f64::from(lod).ceil().min(31.0) as i32;
+        let block = 2.0_f64.powi(level);
+        let (lo, hi) = weighted_axis(v / block, 1.0, 1.0);
+        (lo * block, hi * block)
+    };
+    let (x0, x1) = axis(x);
+    let (y0, y1) = axis(y);
+    pixel_rect([x0, y0, x1, y1])
+}
+
+fn valid_sample(x: f64, y: f64, scale: f32) -> bool {
+    x.is_finite() && y.is_finite() && scale.is_finite() && scale > 0.0
+}
+
+/// Half-open texel indices whose bilinear weights are strictly positive. In sharp mode
+/// the shader compresses the ramp to one device pixel, leaving most neighbours at zero.
+fn weighted_axis(v: f64, mode: f32, scale: f64) -> (f64, f64) {
+    let t = v - 0.5;
+    let i = t.floor();
+    let f = if mode == 2.0 { ((t - i - 0.5) * scale + 0.5).clamp(0.0, 1.0) } else { t - i };
+    (i + if f == 1.0 { 1.0 } else { 0.0 }, i + if f > 0.0 { 2.0 } else { 1.0 })
+}
+
+fn pixel_rect([x0, y0, x1, y1]: [f64; 4]) -> photocraft_geom::Rect {
+    let bounded = |v: f64| v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    photocraft_geom::Rect::new(bounded(x0.floor()), bounded(y0.floor()), bounded(x1.ceil()), bounded(y1.ceil()))
+}
+
+/// The source grid and drawn core of an actual resident texture, in picture coordinates.
+#[derive(Clone)]
+pub(super) struct SamplingGrid {
+    pub(super) rect: [u32; 4],
+    pub(super) core: photocraft_geom::Rect,
+    pub(super) texels: [u32; 2],
+    pub(super) levels: u32,
+    pub(super) opaque: Option<OpaqueTexels>,
+}
+
+/// Bounded per-texel opacity bits for overlapping GPU pages.
+/// Copy-on-write patches preserve the opacity of the picture the user actually pressed.
+#[derive(Clone)]
+pub(crate) struct OpaqueTexels {
+    bits: std::sync::Arc<Vec<u64>>,
+    width: u32,
+    height: u32,
+}
+
+impl OpaqueTexels {
+    pub(crate) fn new(width: u32, height: u32, samples: impl IntoIterator<Item = bool>) -> Option<Self> {
+        let count = u64::from(width) * u64::from(height);
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            return None;
+        }
+        let words = usize::try_from(count.div_ceil(64)).ok()?;
+        let mut out = Self { bits: std::sync::Arc::new(vec![0; words]), width, height };
+        out.update([0, 0], width, samples);
+        Some(out)
+    }
+
+    pub(crate) fn update(&mut self, [x, y]: [u32; 2], width: u32, samples: impl IntoIterator<Item = bool>) {
+        if width == 0 || x >= self.width || width > self.width - x {
+            return;
+        }
+        let bits = std::sync::Arc::make_mut(&mut self.bits);
+        let capacity = u64::from(self.width) * u64::from(self.height);
+        for (i, opaque) in samples.into_iter().enumerate() {
+            let index = (u64::from(y) + i as u64 / u64::from(width)) * u64::from(self.width) + u64::from(x) + i as u64 % u64::from(width);
+            if index >= capacity {
+                break;
+            }
+            if let Some(word) = bits.get_mut((index / 64) as usize) {
+                let mask = 1u64 << (index % 64);
+                if opaque {
+                    *word |= mask;
+                } else {
+                    *word &= !mask;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn all(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        if x0 >= x1 || y0 >= y1 || x1 > self.width || y1 > self.height {
+            return false;
+        }
+        (y0..y1).all(|y| {
+            (x0..x1).all(|x| {
+                let index = u64::from(y) * u64::from(self.width) + u64::from(x);
+                self.bits.get((index / 64) as usize).is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+            })
+        })
+    }
+}
+
+/// Cheap snapshot of the source grids that a GPU picture actually draws. Page metadata is
+/// shared until residency changes; pointer queries never allocate or consult a later frame.
+#[derive(Clone)]
+pub(crate) struct GpuSampling {
+    pub(super) grids: std::sync::Arc<[SamplingGrid]>,
+    pub(super) scale: f32,
+    pub(super) factor: u32,
+    pub(super) growth: [f32; 2],
+    pub(super) size: [u32; 2],
+    /// Exact camera point → shader sample, in picture texels before page reduction.
+    pub(super) snap: [f64; 2],
+}
+
+impl GpuSampling {
+    pub(crate) fn any_region(&self, x: f64, y: f64, mut test: impl FnMut(photocraft_geom::Rect) -> bool) -> bool {
+        if !valid_sample(x, y, self.scale) || self.factor == 0 {
+            return false;
+        }
+        let factor = f64::from(self.factor);
+        let exact = [x / factor + f64::from(self.growth[0]), y / factor + f64::from(self.growth[1])];
+        let size = self.size.map(f64::from);
+        // Only the outer vertices are shifted back to the exact document boundary
+        // (vs_tile). The fragment shader still samples from the snapped origin there.
+        if exact[0] < 0.0 || exact[1] < 0.0 || exact[0] >= size[0] || exact[1] >= size[1] {
+            return false;
+        }
+        let p = [exact[0] + self.snap[0], exact[1] + self.snap[1]];
+        let covers = |i: usize, lo: f64, hi: f64| (lo <= 0.0 || p[i] >= lo) && (hi >= size[i] || p[i] < hi);
+        let (mode, lod) = filter_mode(self.scale);
+        // Reverse the callback's paint order: opaque finer pages hide earlier grids.
+        for grid in self.grids.iter().rev() {
+            let [tx, ty, w, h] = grid.rect.map(f64::from);
+            let core = grid.core;
+            if !covers(0, tx.max(f64::from(core.x0)), (tx + w).min(f64::from(core.x1)))
+                || !covers(1, ty.max(f64::from(core.y0)), (ty + h).min(f64::from(core.y1)))
+            {
+                continue;
+            }
+            let last = grid.levels.saturating_sub(1).min(31);
+            let lod = if mode == 0.0 { lod.clamp(0.0, last as f32) } else { 0.0 };
+            let mut all_levels_opaque = true;
+            for level in lod.floor() as u32..=lod.ceil() as u32 {
+                let axis = |v: f64, origin: f64, span: f64, n: u32| {
+                    let reduced = (n >> level).max(1);
+                    let q = (v - origin) / span * f64::from(reduced);
+                    let (lo, hi) = weighted_axis(q, mode, f64::from(self.scale) * span / f64::from(n));
+                    let clamp = |i: f64| i.clamp(0.0, f64::from(reduced - 1));
+                    let mut lo = clamp(lo);
+                    let mut hi = clamp(hi - 1.0) + 1.0;
+                    // Reverse MIP_WGSL's area average one level at a time. On odd sides,
+                    // adjacent child texels share a partially covered parent texel.
+                    for child in (1..=level).rev() {
+                        let child_n = f64::from((n >> child).max(1));
+                        let parent_n = f64::from((n >> (child - 1)).max(1));
+                        lo = (lo * parent_n / child_n).floor();
+                        hi = (hi * parent_n / child_n).ceil();
+                    }
+                    (lo, hi)
+                };
+                let (x0, x1) = axis(p[0], tx, w, grid.texels[0]);
+                let (y0, y1) = axis(p[1], ty, h, grid.texels[1]);
+                all_levels_opaque &= grid.opaque.as_ref().is_some_and(|bits| bits.all(x0 as u32, y0 as u32, x1 as u32, y1 as u32));
+                let to_doc = |v: f64, origin: f64, span: f64, n: u32, growth: f32| (origin + v * span / f64::from(n) - f64::from(growth)) * factor;
+                let region = pixel_rect([
+                    to_doc(x0, tx, w, grid.texels[0], self.growth[0]),
+                    to_doc(y0, ty, h, grid.texels[1], self.growth[1]),
+                    to_doc(x1, tx, w, grid.texels[0], self.growth[0]),
+                    to_doc(y1, ty, h, grid.texels[1], self.growth[1]),
+                ]);
+                if !region.is_empty() && test(region) {
+                    return true;
+                }
+            }
+            // Every positive-weight mip of this grid is visible before it can occlude
+            // an earlier grid. One opaque mip alone does not make a trilinear sample opaque.
+            if all_levels_opaque {
+                return false;
+            }
+        }
+        false
     }
 }
 
@@ -55,27 +252,20 @@ pub(super) fn tile_screen_aabb(origin: [f32; 2], scale: f32, center: [f32; 2], c
 }
 
 impl CanvasCallback {
-    /// Screen-pixel origin of document (0, 0) (snapped to whole pixels) and device px per doc px.
-    fn placement(&self, ppp: f32) -> ([f32; 2], f32) {
-        let ([ox, oy], scale) = self.exact_placement(ppp);
-        ([ox.round(), oy.round()], scale)
-    }
-
-    /// The origin before snapping: where the canvas draws the checkerboard under the picture and the edge around it.
-    fn exact_placement(&self, ppp: f32) -> ([f32; 2], f32) {
+    /// Snapped device origin, device pixels per picture texel, and exact minus snapped origin.
+    fn placement(&self, ppp: f32) -> ([f32; 2], f32, [f32; 2]) {
         let p = &self.params;
         let scale = p.zoom * ppp;
         let c = self.rect.center();
-        ([c.x * ppp - p.center[0] * scale, c.y * ppp - p.center[1] * scale], scale)
+        let exact = [c.x * ppp - p.center[0] * scale, c.y * ppp - p.center[1] * scale];
+        let origin = exact.map(f32::round);
+        let shift = [exact[0] - origin[0], exact[1] - origin[1]].map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0.0 });
+        (origin, scale, shift)
     }
 
     fn uniforms(&self, screen: [u32; 2], ppp: f32, out_linear: bool, style: &CanvasStyle) -> [f32; VIEW_FLOATS] {
         let p = &self.params;
-        let (origin, scale) = self.placement(ppp);
-        // How far the exact place is from the snapped texels, at most half a pixel each way: the picture's outer edge
-        // goes there, so it covers just the pixels the checkerboard does (#17099).
-        let (exact, _) = self.exact_placement(ppp);
-        let shift = [exact[0] - origin[0], exact[1] - origin[1]].map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0.0 });
+        let (origin, scale, shift) = self.placement(ppp);
         let (mode, lod) = filter_mode(scale);
         let g = style.gamut_color;
         // 32-bit preview: linear-light gain 2^exposure (0 = off) and 1 / gamma.
@@ -189,7 +379,7 @@ impl CallbackTrait for CanvasCallback {
         if doc.size != self.params.doc_size {
             return;
         }
-        let (origin, scale) = self.placement(info.pixels_per_point);
+        let (origin, scale, shift) = self.placement(info.pixels_per_point);
         let (cx0, cy0) = (clip.left_px as f32, clip.top_px as f32);
         let (cx1, cy1) = (cx0 + clip.width_px as f32, cy0 + clip.height_px as f32);
         let rot = if self.params.rotation.is_finite() { self.params.rotation } else { 0.0 };
@@ -205,6 +395,17 @@ impl CallbackTrait for CanvasCallback {
             }
             pass.set_bind_group(1, &t.bind_group, &[0]);
             pass.draw(0..6, 0..1);
+        }
+        // Another view can change the shared pages between scheduling and drawing.
+        // Capture the same resources as the draw, not the set at enqueue time.
+        if let Some(capture) = &self.capture {
+            // Invert the screen-space translation in the shader's rotated picture axes
+            // (px_to_doc). Do not shift the camera used for layout or caret placement.
+            let [dx, dy] = shift.map(|v| f64::from(v) / f64::from(scale));
+            let (c, s) = (f64::from(cos), f64::from(sin));
+            let snap = [dx * c + dy * s, dy * c - dx * s];
+            let sampling = GpuSampling { grids: doc.sampling.clone(), scale, factor: capture.factor, growth: capture.growth, size: doc.size, snap };
+            capture.target.publish(crate::canvas::document_display::PictureSampling::Gpu(sampling));
         }
     }
 }

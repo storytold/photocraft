@@ -793,7 +793,7 @@ fn with_rig<R>(
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Vector => dynamic(boxed.insert(crate::vector_ui::host::tool(&scope, vector, host))),
-                Family::Type => dynamic(boxed.insert(crate::type_tool::tool(&scope, type_tool, type_snap))),
+                Family::Type => dynamic(boxed.insert(crate::type_tool::tool(&scope, type_tool, host, type_snap))),
                 Family::Gradient => dynamic(boxed.insert(crate::gradient_ui::tool::tool(&scope, gradient, host))),
                 Family::Analysis => dynamic(boxed.insert(crate::analysis::canvas::tool(&scope, analysis, host))),
                 Family::Artboard => dynamic(boxed.insert(crate::artboard_tool::tool(&scope, artboard, host))),

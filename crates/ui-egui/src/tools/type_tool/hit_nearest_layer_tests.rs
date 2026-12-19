@@ -78,7 +78,7 @@ fn with_the_lower_text_open_a_press_on_it_inside_the_upper_layers_slop_keeps_the
 
     click(&mut app, x, (top + bottom) / 2.0, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
     let on_upper = ((upper_box[0] + upper_box[2]) / 2.0, (upper_box[1] + upper_box[3]) / 2.0);
     assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text's own line still does");
@@ -121,7 +121,7 @@ fn with_the_upper_text_open_a_press_on_lower_text_in_its_bounds_commits_the_edit
 
     click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(upper));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(regions.iter().any(|r| inside(r, x, y)), "the lower line commits the edit");
     let off = ((short_end + lx0) / 2.0, y);
     assert!(!regions.iter().any(|r| inside(r, off.0, off.1)), "the upper bounds off that line stay the edit's");
@@ -146,7 +146,7 @@ fn with_the_lower_text_open_a_press_in_its_empty_bounds_inside_an_upper_slop_kee
 
     click(&mut app, wide_end - 2.0, first_top + 2.0, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
     let on_upper = ((ux0 + ux1) / 2.0, y);
     assert!(regions.iter().any(|r| inside(r, on_upper.0, on_upper.1)), "the upper text itself still does");
@@ -295,7 +295,7 @@ fn with_the_lower_text_open_a_press_on_it_between_warped_glyphs_keeps_the_edit()
 
     click(&mut app, x, y, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
     click(&mut app, x, y, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
@@ -334,7 +334,7 @@ fn with_warped_text_open_a_press_on_its_glyph_inside_an_upper_layers_empty_bound
     click(&mut app, x, y, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
     assert_eq!(hit_layer(&mut app, x, y), Some(lower), "still the edited text with the edit open");
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, x, y)), "the press does not commit the edit");
     click(&mut app, x, y, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower), "the edit stays open");
@@ -377,7 +377,7 @@ fn with_an_edit_open_a_press_near_scaled_down_text_still_reaches_it() {
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
     assert_eq!(hit_layer(&mut app, x, y), Some(small));
 
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for the scaled text, not the edit's move");
 }
 
@@ -406,7 +406,7 @@ fn with_an_edit_open_a_press_past_a_text_box_corner_goes_where_hit_layer_finds()
     assert!(ey0 - y > slop, "the point is off the edited text");
 
     assert_eq!(hit_layer(&mut app, x, y), Some(near), "the slop reaches the box's corner square");
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(regions.iter().any(|r| inside(r, x, y)), "the press commits the edit for that text");
 }
 
@@ -437,7 +437,7 @@ fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
     assert_eq!(hit_layer(&mut app, x, near_upper), Some(upper));
     assert_eq!(hit_layer(&mut app, x, near_lower), Some(lower));
 
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, x, near_upper)), "nearer the edited text the press stays the edit's");
     assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
 }
@@ -501,7 +501,7 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     app.ui.panels.context_task_bar = false;
     click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the upper pixels on the edited line commit the edit");
     let clear_pt = ((f64::from(ink_rect.x1) + lx1) / 2.0, gap_pt.1);
     let reach = app.tool_reach().ceil();
@@ -520,7 +520,7 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     // With `under_layout` open for editing, `upper`'s invisible shifted layout does not commit it.
     click(&mut app, shifted_pt.0, shifted_pt.1, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(under_layout));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, shifted_pt.0, shifted_pt.1)), "shifted layout does not claim the edited lower line");
     super::commit(&mut app);
 
@@ -617,7 +617,7 @@ fn the_empty_layout_box_of_imported_type_shown_elsewhere_takes_no_click() {
 
     click(&mut app, (ex0 + ex1) / 2.0, (top + bottom) / 2.0, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, empty.0, empty.1)), "the empty layout box does not commit the edit");
     super::commit(&mut app);
 }

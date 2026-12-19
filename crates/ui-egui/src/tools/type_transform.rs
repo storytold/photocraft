@@ -18,6 +18,7 @@ use photocraft_geom::{Affine, Point, Rect};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::state::TypeTransform;
 
 const PREVIEW_BASE: u64 = 1 << 37;
@@ -330,7 +331,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
 /// Called twice per pass: with `drawn` false before the text editor (the move reach sits under it, so a press on the
 /// text is the editor's) and with `drawn` true after it (the whole box is above the editor). Each call does its own
 /// half; both show the one box, under one id, so a press it holds carries over.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, drawn: bool) {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, host: CanvasHost, drawn: bool) {
     cancel_stale(app);
     if !app.ui.tool.is_type() || app.ui.text_edit.is_none() {
         return;
@@ -360,6 +361,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         .show_at(ui, canvas);
     // The press that went down on the box in this pass, or the box's first edit, starts the capture.
     let pressed = out.held.is_some() && press.is_some();
+    if app.ui.type_transform.is_none()
+        && !drawn
+        && pressed
+        && let Some(press) = press.filter(|press| press.button == craft::behavior::PointerButton::Primary)
+        && let Some(view) = view_of(ui)
+    {
+        let pick = host.pick(app, press.origin, view.to_doc(press.origin), view.zoom);
+        if crate::type_tool::hit_pick(app, &pick).is_some_and(|id| id != frame.layer) {
+            app.canvas_tools.type_tool.ended_edit_on_press();
+            let mods = egui::Modifiers { alt: mods.alt, ctrl: mods.ctrl, shift: mods.shift, mac_cmd: false, command: mods.cmd };
+            crate::type_tool::commit_with(app, mods);
+            return;
+        }
+    }
     if app.ui.type_transform.is_none() && !pressed && out.edits.is_empty() && out.apply.is_none() && !out.discard {
         return;
     }

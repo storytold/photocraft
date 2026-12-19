@@ -9,7 +9,7 @@
 
 use craft::behavior::geometry::SnapLine;
 use craft::behavior::kurbo;
-use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Axis, CancelReason, CanvasView, Cursor, CursorIcon, PaintedCursor};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, GestureSnap, Snap, ToolAction, ToolContext, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
@@ -17,9 +17,10 @@ use craft::ui::style::DataColor;
 
 use super::defaults::{default_style_params, mask_style_from_active_layer, type_style_from_active_layer};
 use super::editing::begin_edit;
-use super::layout::{HoverLayouts, hit_layer, hover_hit_layer, offset_at};
+use super::layout::{HoverLayouts, hit_pick, hover_hit_layer, offset_at};
 
 use super::{LayerId, MaskSelectionMode, PARAGRAPH_PLACEHOLDER, PLACEHOLDER, PhotocraftApp, Point, TextEdit, active_doc_id, json, session_key, text_layer};
+use crate::canvas::document_display::{CanvasHost, CanvasPick};
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
 #[cfg(test)]
@@ -36,9 +37,8 @@ pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f
 /// The Type family's state between passes, kept in `CanvasTools::type_tool`.
 #[derive(Debug, Default)]
 pub(crate) struct TypeState {
-    /// Where the running press began, in document units: the corner of the box a drag makes, or the point of a
-    /// click. Set by a press that starts new text, taken by its release.
-    pub(super) press: Option<kurbo::Point>,
+    /// Clicks use the painted point. Box geometry stays anchored to the live press through autoscroll.
+    press: Option<TypePress>,
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
     pub(super) press_alt: bool,
@@ -62,10 +62,7 @@ pub(crate) struct TypeState {
     /// Where a secondary press on the text editor was released and the modifiers held then, taken once by the canvas
     /// body for the canvas menu (the editor's part takes the press, so the host never reports it).
     pub(super) context: Option<(egui::Pos2, Mods)>,
-    /// The last hover type hit test ([`hover_hit`]): its key and the layer it found. The cursor asks every frame, and
-    /// a miss lays out each type layer; this keeps a still pointer over an unchanged document from doing it again.
-    hover_hit: std::cell::Cell<Option<(HoverKey, Option<LayerId>)>>,
-    /// The layout of each type layer for the hover, so a moving pointer lays out no layer twice per revision.
+    /// Cache the last hover hit and its type layouts across canvas passes.
     hover_layouts: std::cell::RefCell<HoverLayouts>,
     /// The glyph alternates flyout of a one-character mouse selection (`glyph_alternates`), from the drag that made
     /// the selection until the selection changes or the flyout closes.
@@ -78,19 +75,54 @@ pub(crate) struct TypeState {
     pub(super) spell: super::spell_underline::SpellState,
 }
 
-/// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
-/// whether the font scan is done (the hover lays out no text before), and the shared font generation.
-type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TypePress {
+    host: CanvasHost,
+    screen: egui::Pos2,
+    anchor: kurbo::Point,
+    point: kurbo::Point,
+    zoom: f64,
+}
+
+struct Gesture {
+    start: kurbo::Point,
+    end: kurbo::Point,
+    motion: kurbo::Vec2,
+    min: f64,
+}
+
+impl TypePress {
+    fn gesture(self, view: &CanvasView, pos: egui::Pos2) -> Gesture {
+        let end = view.to_doc(pos);
+        // Measure only pointer motion in the current axes. A camera change alone is not a drag.
+        Gesture { start: self.anchor, end, motion: end - view.to_doc(self.screen), min: 4.0 / view.zoom.max(0.01) }
+    }
+}
+
+impl Gesture {
+    fn makes_box(&self) -> bool {
+        self.motion.x.abs() >= self.min && self.motion.y.abs() >= self.min && self.end.x != self.start.x && self.end.y != self.start.y
+    }
+
+    fn moved(&self) -> bool {
+        self.motion.x.abs() >= self.min || self.motion.y.abs() >= self.min
+    }
+}
 
 impl TypeState {
+    /// The press ended the current edit and must not create or select new text in the same pass.
+    pub(crate) fn ended_edit_on_press(&mut self) {
+        self.began_with_session = true;
+    }
+
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
         self.context.take()
     }
 }
 
 /// The Type tool for a pass (`tools::run`), for the four type tools.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, snap: Option<Snap>) -> FamilyTool<'a> {
-    Box::new(TypeTool { scope, state, snap })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut TypeState, host: CanvasHost, snap: Option<Snap>) -> FamilyTool<'a> {
+    Box::new(TypeTool { scope, state, host, snap })
 }
 
 /// Clears what no gesture is left to take: the press of a gesture that ended some other way, and the flag of a
@@ -111,6 +143,7 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
 pub(crate) struct TypeTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut TypeState,
+    host: CanvasHost,
     snap: Option<Snap>,
 }
 
@@ -165,7 +198,12 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 /// while the canvas draws it (selected in the Paths panel, #6551): a hidden Work Path left after
 /// Load as Selection must not turn a plain click into type on or in it (#12704). None while
 /// View › Show › Target Path (or Extras) hides paths.
+#[cfg(test)]
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
+    path_at(app, x, y, f64::from(app.point_zoom()))
+}
+
+fn path_at(app: &PhotocraftApp, x: f64, y: f64, zoom: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
     if !app.ui.view.shows(app.active_show().target_path) {
         return None;
@@ -189,7 +227,7 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
     // it is the most `type.fillPath` accepts, so every area click target can be filled.
     const MAX_TARGET_KNOTS: usize = photocraft_text::area::MAX_AREA_KNOTS;
     let small = |path: &photocraft_doc::vector::Path| path.subpaths.iter().map(|s| s.knots.len()).fold(0usize, usize::saturating_add) <= MAX_TARGET_KNOTS;
-    let tol = 6.0 / app.point_zoom().max(0.01) as f64;
+    let tol = 6.0 / zoom.max(0.01);
     let outline = |path: &photocraft_doc::vector::Path, source: &PathSource| {
         let on_path = |sp: usize, k: usize, t: f64| {
             // Type on a path needs a segment to run along (`type.attachToPath` rejects one anchor).
@@ -215,56 +253,26 @@ pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathCli
     None
 }
 
-/// What the Type tool's pointer over document `(x, y)` shows (#218): the path click a press there
-/// would make, unless the press edits the type layer under it instead (an unshifted press on shown
-/// type), where Photoshop keeps the plain I-beam. The type hit is only tested over a path, so a
-/// hover elsewhere lays out nothing. Nothing while a type edit is open (a click then commits rather
-/// than starting new type). While the button is held (`press` is where it went down) it is what the
-/// release makes: nothing once the drag is a text box, else the path click at the press. The type hit is the
-/// remembered [`hover_hit`], so a still pointer over a path lays out nothing again.
-pub(crate) fn hover_path_target(
-    app: &mut PhotocraftApp,
-    state: &TypeState,
-    x: f64,
-    y: f64,
-    shift: bool,
-    press: Option<[f64; 2]>,
-    point_zoom: f64,
-) -> Option<PathClick> {
-    if app.ui.text_edit.is_some() {
-        return None;
+impl TypeTool<'_> {
+    /// A held press has already passed the edit check. Preview the path release would
+    /// use until the gesture grows into a paragraph box.
+    fn hover_cursor(&self, app: &mut PhotocraftApp, view: &CanvasView, pos: egui::Pos2, shift: bool, pressing: bool) -> (Option<PathClick>, bool) {
+        if app.ui.text_edit.is_some() {
+            return (None, false);
+        }
+        if let Some(press) = self.state.press.filter(|_| pressing) {
+            let target =
+                (press.host == self.host && !press.gesture(view, pos).makes_box()).then(|| path_at(app, press.point.x, press.point.y, press.zoom)).flatten();
+            return (target, true);
+        }
+        let pick = self.host.pick(app, pos, view.to_doc(pos), view.zoom);
+        let target = path_at(app, pick.at.x, pick.at.y, pick.zoom);
+        let checks_text = target.is_some() || app.ui.tool == crate::state::Tool::Type;
+        if checks_text && !shift && hover_hit_layer(app, &mut self.state.hover_layouts.borrow_mut(), &pick).is_some() {
+            return (None, false);
+        }
+        (target, true)
     }
-    if let Some(start) = press {
-        // The press already passed over editing type (`press_at`), so no type hit test.
-        return if makes_box(point_zoom, start, [x, y]) { None } else { path_target(app, start[0], start[1]) };
-    }
-    let target = path_target(app, x, y)?;
-    (shift || hover_hit(app, state, x, y).is_none()).then_some(target)
-}
-
-/// The type layer a plain press at document `(x, y)` would edit ([`hit_layer`]), remembered in `state` for the same
-/// document revision, point, zoom and shared font generation.
-fn hover_hit(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64) -> Option<LayerId> {
-    let fonts = photocraft_text::try_shared().is_some();
-    let generation = photocraft_text::fonts::shared_generation();
-    let key = app.session.active().map(|st| (st.doc.id.0, st.revision, [x.to_bits(), y.to_bits()], app.point_zoom().to_bits(), fonts, generation));
-    if let Some((k, hit)) = state.hover_hit.get()
-        && Some(k) == key
-    {
-        return hit;
-    }
-    let hit = hover_hit_layer(app, &mut state.hover_layouts.borrow_mut(), x, y);
-    if let Some(key) = key {
-        state.hover_hit.set(Some((key, hit)));
-    }
-    hit
-}
-
-/// Whether a Horizontal Type press at document `(x, y)` (or the running press) starts new text rather than editing
-/// the type under it (#12060): no edit open, and a running new-text press, ⇧ (it starts new text over old, as
-/// `press_at` does), or no type layer a plain press would edit.
-fn starts_new_text(app: &mut PhotocraftApp, state: &TypeState, x: f64, y: f64, shift: bool, pressing: bool) -> bool {
-    app.ui.text_edit.is_none() && (pressing || shift || hover_hit(app, state, x, y).is_none())
 }
 
 /// The Horizontal Type tool's new-text pointer (#12060): an upright I-beam with a tick across its stem at the
@@ -296,25 +304,6 @@ pub(crate) fn new_text_rings() -> Vec<Vec<egui::Pos2>> {
     rings
 }
 
-/// Whether a press at `start` released at `end` drags out a paragraph box rather than clicking
-/// (at least 4 screen points both ways).
-fn makes_box(point_zoom: f64, start: [f64; 2], end: [f64; 2]) -> bool {
-    let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
-    let min = box_min(point_zoom);
-    w >= min && h >= min
-}
-
-/// The least drag on each axis, in document units: 4 points on the receiving canvas.
-fn box_min(point_zoom: f64) -> f64 {
-    4.0 / point_zoom.max(0.01)
-}
-
-/// Whether the pointer moved from `start` to `end` by a box's least size on either axis: a drag, flat or thin too.
-fn moved(point_zoom: f64, start: [f64; 2], end: [f64; 2]) -> bool {
-    let min = box_min(point_zoom);
-    (end[0] - start[0]).abs() >= min || (end[1] - start[1]).abs() >= min
-}
-
 struct BoxDrag {
     corners: [kurbo::Point; 2],
     params: [f64; 4],
@@ -325,10 +314,11 @@ struct BoxDrag {
 /// modifiers (Control suspends snapping while held). The preview keeps the raw press point. A
 /// snapped axis saves both corners exactly. Round an unsnapped axis unless that would collapse its
 /// span to zero.
-fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>, point_zoom: f64) -> Option<BoxDrag> {
-    if !makes_box(point_zoom, [start.x, start.y], [end.x, end.y]) {
+fn box_drag(app: &PhotocraftApp, gesture: &Gesture, alt: bool, mods: Mods, snap: Option<&Snap>) -> Option<BoxDrag> {
+    if !gesture.makes_box() {
         return None;
     }
+    let Gesture { start, end, .. } = *gesture;
     let (target, mut lines) = snap
         .filter(|_| !alt && app.ui.tool == crate::state::Tool::Type)
         .map_or_else(|| (end, Vec::new()), |snap| snap.point(end, mods, GestureSnap::default()));
@@ -352,11 +342,10 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
     Some(BoxDrag { corners: [start, end], params, lines })
 }
 
-/// A press at document `(x, y)`: edits the type under it, or answers `Claimed` for a press that makes new text on
-/// release. Type set in a font that is not installed is not edited at once: the press opens the missing-font question
-/// and answers `Done`, and the answer starts the edit or not. With a session open the press is not the tool's (the editor, the frame or the move zone had it first).
-/// With no session open a ⌘ press is the Move stand-in's (`Ignored`): ⌘ is the Move tool once the text is committed.
-fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: Mods) -> ToolAction {
+/// A press on the painted picture edits the type under it, or claims a press that makes new text on release.
+/// With no session open a ⌘ press belongs to the Move stand-in.
+fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, pick: &CanvasPick, mods: Mods) -> ToolAction {
+    let (x, y) = (pick.at.x, pick.at.y);
     if app.ui.text_edit.is_some() {
         return ToolAction::Done;
     }
@@ -367,7 +356,7 @@ fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: 
     // A ⇧-click starts new text over old, as in Photoshop. A Type Mask click on a text layer's
     // glyphs edits it as the Type tool does (#12075), unless ⇧ is held or the layer is only partly
     // locked: neither is measured, so those keep starting a new mask.
-    let hit = hit_layer(app, x, y);
+    let hit = hit_pick(app, pick);
     let partly_locked = |id| app.session.active().map(|st| st.doc.effective_locks(id)).is_some_and(|l| l.any() && !l.all);
     if mods.shift || (app.ui.tool.is_type_mask() && hit.is_some_and(partly_locked)) {
         return ToolAction::Claimed;
@@ -592,10 +581,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     Ok(id)
 }
 
-/// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen points both
-/// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
-/// `keys` are the modifiers held at the press of the gesture; `zoom` is the device-pixel zoom of the view it ran in.
-fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, keys: PressKeys, zoom: f32) {
+/// Release uses the painted point for clicks and the live gesture for snapped boxes.
+fn create_text(app: &mut PhotocraftApp, press: TypePress, gesture: Gesture, bounds: Option<[f64; 4]>, keys: PressKeys, zoom: f32) {
+    let origin = if bounds.is_some() { gesture.start } else { press.point };
+    let (start, end) = ([origin.x, origin.y], [gesture.end.x, gesture.end.y]);
     let PressKeys { alt: alt_at_press, shift: shift_at_press, shift_alt: shift_alt_at_press } = keys;
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let is_box = bounds.is_some();
@@ -629,7 +618,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     let mask = app.ui.tool.is_type_mask();
     // A click (not a drag) with the Type tool on a path: area type inside a closed path, type
     // on the path on its outline. The Type Mask tools ignore paths.
-    let target = if !mask && !is_box { path_target(app, start[0], start[1]) } else { None };
+    let target = if !mask && !is_box { path_at(app, start[0], start[1], press.zoom) } else { None };
     let mut p = create_params(app, is_box, &snapshot);
     if let Some(bounds) = bounds {
         p["box"] = json!(bounds);
@@ -646,12 +635,12 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
 impl TypeTool<'_> {
     fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
         cx.gesture_id()?;
-        let start = self.state.press?;
+        let press = self.state.press.filter(|press| press.host == self.host)?;
         let space = cx.space()?;
-        let end = space.view.to_doc(cx.pointer?.pos);
+        let gesture = press.gesture(&space.view, cx.pointer?.pos);
         // Shift drags after committing text keep the ordinary outline.
         let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
-        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, cx.mods, snap, space.view.zoom))
+        self.scope.with_app(|app| box_drag(app, &gesture, self.state.press_alt, cx.mods, snap))
     }
 }
 
@@ -666,12 +655,16 @@ impl CanvasTool for TypeTool<'_> {
         if ended && !shift_new {
             return ToolAction::Done;
         }
-        let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
-        let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        let (action, press) = self.scope.with_app(|app| {
+            let anchor = space.view.to_doc(pointer.pos);
+            let pick = self.host.pick(app, pointer.pos, anchor, space.view.zoom);
+            let action = press_at(app, &ctx, &pick, pointer.mods);
+            (action, TypePress { host: self.host, screen: pointer.pos, anchor, point: pick.at, zoom: pick.zoom })
+        });
         self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
         self.state.shift_after_commit_moved = false;
-        self.state.press = (action == ToolAction::Claimed).then_some(at);
+        self.state.press = (action == ToolAction::Claimed).then_some(press);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
         self.state.press_shift_alt = action == ToolAction::Claimed && pointer.mods.shift && pointer.mods.alt;
@@ -687,7 +680,7 @@ impl CanvasTool for TypeTool<'_> {
             if crate::type_transform::active(app) || box_shown {
                 return Vec::new();
             }
-            super::layout::claimed_regions(app)
+            super::layout::claimed_regions(app, self.host)
         });
         regions.into_iter().map(ToolRegion::polygon).collect()
     }
@@ -712,8 +705,7 @@ impl CanvasTool for TypeTool<'_> {
         if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
             return;
         }
-        let at = space.view.to_doc(pointer.pos);
-        self.state.shift_after_commit_moved = moved(space.view.zoom, [start.x, start.y], [at.x, at.y]);
+        self.state.shift_after_commit_moved = start.gesture(&space.view, pointer.pos).moved();
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -724,17 +716,17 @@ impl CanvasTool for TypeTool<'_> {
         let shift_alt = std::mem::take(&mut self.state.press_shift_alt);
         let shift = std::mem::take(&mut self.state.press_shift);
         let Some(space) = cx.space() else { return };
-        let end = space.view.to_doc(pointer.pos);
+        let gesture = start.gesture(&space.view, pointer.pos);
         let ctx = self.scope.ctx().clone();
         let zoom = (space.view.zoom * f64::from(ctx.pixels_per_point())) as f32;
         self.scope.with_app(|app| {
             // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
             // is big enough for a box, and also when it comes back near its start before release.
-            if after_commit && (dragged || moved(space.view.zoom, [start.x, start.y], [end.x, end.y])) {
+            if after_commit && (dragged || gesture.moved()) {
                 return;
             }
-            let bounds = box_drag(app, start, end, alt, pointer.mods, self.snap.as_ref(), space.view.zoom).map(|drag| drag.params);
-            create_text(app, [start.x, start.y], [end.x, end.y], bounds, PressKeys { alt, shift, shift_alt }, zoom);
+            let bounds = box_drag(app, &gesture, alt, pointer.mods, self.snap.as_ref()).map(|drag| drag.params);
+            create_text(app, start, gesture, bounds, PressKeys { alt, shift, shift_alt }, zoom);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
                 super::editing::focus_editor(&ctx);
@@ -771,19 +763,17 @@ impl CanvasTool for TypeTool<'_> {
     /// production swaps for the precise cursor (cw.C9).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         let (Some(pointer), Some(space)) = (cx.pointer, cx.space()) else { return Cursor::System(CursorIcon::Text) };
-        let at = space.view.to_doc(pointer.pos);
-        let press = self.state.press.filter(|_| cx.gesture_id().is_some()).map(|p| [p.x, p.y]);
-        self.scope.with_app(|app| match hover_path_target(app, self.state, at.x, at.y, cx.mods.shift, press, space.view.zoom) {
-            Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
-            Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
-            // The Vertical Type tool's I-beam lies on its side inside a dotted box, over text too; the
-            // Vertical Type Mask tool's has no box (#12063).
-            None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
-            None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
-            None if app.ui.tool == crate::state::Tool::Type && starts_new_text(app, self.state, at.x, at.y, cx.mods.shift, press.is_some()) => {
-                Cursor::from(PaintedCursor::strokes(new_text_rings()))
+        self.scope.with_app(|app| {
+            let (path, new_text) = self.hover_cursor(app, &space.view, pointer.pos, cx.mods.shift, cx.gesture_id().is_some());
+            match path {
+                Some(PathClick::Area { .. }) => Cursor::from(PaintedCursor::type_on(false)),
+                Some(PathClick::OnPath { .. }) => Cursor::from(PaintedCursor::type_on(true)),
+                // Only the Vertical Type tool has a dotted box over existing type (#12063).
+                None if app.ui.tool == crate::state::Tool::VerticalType => Cursor::from(PaintedCursor::strokes(super::vertical_cursor::rings())),
+                None if app.ui.tool.is_vertical_type() => Cursor::System(CursorIcon::VerticalText),
+                None if app.ui.tool == crate::state::Tool::Type && new_text => Cursor::from(PaintedCursor::strokes(new_text_rings())),
+                None => Cursor::System(CursorIcon::Text),
             }
-            None => Cursor::System(CursorIcon::Text),
         })
     }
 

@@ -2,6 +2,7 @@ use craft::behavior::kurbo;
 use photocraft_text::warp::Warp;
 
 use super::{Affine, Arc, Document, LayerContent, LayerId, PhotocraftApp, Point, PoisonError, TextLayer, TextLayout, text_layer};
+use crate::canvas::document_display::CanvasPick;
 
 /// Layout of a type layer (cached per document revision and shared font generation, every layer's: the hit test and an open edit's claimed regions
 /// visit all of them each frame, #5400) and its text → document transform.
@@ -36,13 +37,19 @@ pub(super) fn to_text(aff: &Affine, x: f64, y: f64) -> (f32, f32) {
     (p.x as f32, p.y as f32)
 }
 
-/// The shown type layer (it and every group around it visible, #4320) the document point lands on.
-/// The press and the canvas hover (`hover_path_target`) share it, so the pointer never promises a
-/// path click that the press would turn into editing this layer. The text under the point wins
-/// over a layer it is only near (#16612): the topmost layer with a laid-out line there, else the
-/// topmost whose text or shown pixels' bounds hold the point, else the nearest within the slop.
+/// The shown type layer at an exact document point, without a painted canvas.
 pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<LayerId> {
-    hit_layer_by(app, x, y, |app, id| layout(app, id).map(|(l, aff, _)| (l, aff)))
+    let pick = CanvasPick { at: kurbo::Point::new(x, y), zoom: f64::from(app.point_zoom()), sampling: crate::canvas::document_display::PictureSampling::Exact };
+    hit_pick(app, &pick)
+}
+
+pub(crate) fn hit_pick(app: &mut PhotocraftApp, pick: &CanvasPick) -> Option<LayerId> {
+    hit_layer_by(
+        app,
+        pick,
+        |doc, id| pick.sampling.any_region(pick.at.x, pick.at.y, |area| photocraft_engine::type_caret_cmds::cached_ink_in_rect(doc, id, area)),
+        |app, id| layout(app, id).map(|(l, aff, _)| (l, aff)),
+    )
 }
 
 /// The layouts the canvas hover keeps, one per type layer, for one document revision and shared font generation (an
@@ -52,22 +59,62 @@ pub(crate) fn hit_layer(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<Layer
 pub(super) struct HoverLayouts {
     key: Option<(u64, u64, u64)>,
     layouts: std::collections::HashMap<LayerId, Arc<TextLayout>>,
+    regions: Vec<photocraft_geom::Rect>,
+    last: Option<HoverHit>,
+}
+
+#[derive(Debug)]
+struct HoverHit {
+    at: kurbo::Point,
+    zoom: f64,
+    fonts: bool,
+    scratch: u64,
+    layer: Option<LayerId>,
 }
 
 /// [`hit_layer`] for the canvas hover: each type layer's layout is kept in `cache` for the document revision, and none is
 /// laid out while the font scan still runs (`try_shared`, so the hover never waits for it): the shown pixels answer then.
-pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts, x: f64, y: f64) -> Option<LayerId> {
+pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts, pick: &CanvasPick) -> Option<LayerId> {
     let key = app.session.active().map(|st| (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()));
     if cache.key != key {
         cache.key = key;
         cache.layouts.clear();
+        cache.last = None;
     }
-    hit_layer_by(app, x, y, |app, id| {
+    // A still pointer can gain or lose ink as detail pages arrive without a document edit.
+    // Remember just the visible texel regions, not the potentially large GPU page snapshot.
+    let mut count = 0;
+    pick.sampling.any_region(pick.at.x, pick.at.y, |area| {
+        if cache.regions.get(count) != Some(&area) {
+            cache.last = None;
+            cache.regions.truncate(count);
+            cache.regions.push(area);
+        }
+        count += 1;
+        false
+    });
+    let fonts = photocraft_text::try_shared().is_some();
+    // A tile can fail or recover during the hit test without a document edit.
+    let scratch = crate::scratch_reads::generation();
+    if count == cache.regions.len()
+        && let Some(last) = &cache.last
+        && last.at == pick.at
+        && last.zoom == pick.zoom
+        && last.fonts == fonts
+        && last.scratch == scratch
+    {
+        return last.layer;
+    }
+    cache.regions.truncate(count);
+    let ink = |doc: &Document, id| cache.regions.iter().any(|&area| photocraft_engine::type_caret_cmds::cached_ink_in_rect(doc, id, area));
+    let layer = hit_layer_by(app, pick, ink, |app, id| {
         let kept = cache.layouts.get(&id).cloned();
         let l = match kept {
             Some(l) => l,
             None => {
-                photocraft_text::try_shared()?;
+                if !fonts {
+                    return None;
+                }
                 let (l, _, _) = layout(app, id)?;
                 cache.layouts.insert(id, l.clone());
                 l
@@ -76,19 +123,26 @@ pub(super) fn hover_hit_layer(app: &mut PhotocraftApp, cache: &mut HoverLayouts,
         let t = text_layer(&app.session.active()?.doc, id)?;
         let aff = crate::type_transform::current_transform(app, id).unwrap_or(t.transform);
         Some((l, aff))
-    })
+    });
+    cache.last = Some(HoverHit { at: pick.at, zoom: pick.zoom, fonts, scratch, layer });
+    layer
 }
 
-/// [`hit_layer`] with the layout of a layer, and its text → document transform, from `lay`.
+/// Press and hover prefer visible ink or a laid-out line, then bounds, then the nearest layer within the slop.
 fn hit_layer_by(
     app: &mut PhotocraftApp,
-    x: f64,
-    y: f64,
+    pick: &CanvasPick,
+    ink: impl Fn(&Document, LayerId) -> bool,
     mut lay: impl FnMut(&mut PhotocraftApp, LayerId) -> Option<(Arc<TextLayout>, Affine)>,
 ) -> Option<LayerId> {
-    let slop = hit_slop(app);
+    let kurbo::Point { x, y } = pick.at;
+    let slop = hit_slop(pick.zoom);
     let mut best: Option<(Hit, LayerId)> = None;
     for id in hit_candidates(app)? {
+        // Retained PSD pixels can sit off our layout when fonts are substituted (#123).
+        if ink(&app.session.active()?.doc, id) {
+            return Some(id);
+        }
         let Some(hit) = hit_of(app, &mut lay, id, x, y, slop) else { continue };
         if hit == Hit::Line {
             return Some(id);
@@ -106,9 +160,9 @@ fn hit_layer_by(
 enum Hit {
     /// On one of its laid-out lines.
     Line,
-    /// In the bounds of its text or of the pixels it shows, off its lines.
+    /// In the layout bounds, off its lines.
     Bounds,
-    /// Outside both, this far from the nearer, in document units.
+    /// Outside the layout, this far from it in document units.
     Near(f64),
 }
 
@@ -121,22 +175,13 @@ fn hit_of(
     y: f64,
     slop: f32,
 ) -> Option<Hit> {
-    // The pixels shown count too: a PSD's type keeps Photoshop's rendering until edited,
-    // which can sit off our layout when fonts are substituted (#123).
-    let shown_area = shown_bounds(app, id, 0.0);
-    let shown = shown_area.map(|r| rect_distance(r, x, y));
-    // In reach within the slop around each area, square at its corners: the areas `hit_quads` draws.
-    let s = f64::from(slop);
-    let mut reached = shown_area.is_some_and(|r| x >= r.x0 - s && x <= r.x1 + s && y >= r.y0 - s && y <= r.y1 + s);
+    let mut reached = false;
     let layed = lay(app, id);
-    let (by_pixels, off_layout, covered) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false, false), |t| {
+    let (by_pixels, off_layout) = app.session.active().and_then(|st| text_layer(&st.doc, id)).map_or((false, false), |t| {
         let laid = layed.as_ref().map(|(l, aff)| (&**l, aff));
         let by_pixels = photocraft_text::warp::hits_by_pixels(t, laid);
-        (by_pixels, photocraft_text::warp::shown_off_layout(t, laid), by_pixels && photocraft_text::warp::covers(t, x, y))
+        (by_pixels, photocraft_text::warp::shown_off_layout(t, laid))
     });
-    if covered {
-        return Some(Hit::Line);
-    }
     // Imported type whose pixels sit off its layout draws nothing there: only the pixels it shows are its areas.
     let mut laid = None;
     if let Some((l, aff)) = layed.filter(|_| !off_layout) {
@@ -160,7 +205,7 @@ fn hit_of(
             Some((0..4).map(|k| segment_distance(p, quad[k], quad[(k + 1) % 4])).fold(f64::INFINITY, f64::min))
         });
     }
-    let d = [shown, laid].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let d = laid?;
     if d == 0.0 { Some(Hit::Bounds) } else { reached.then_some(Hit::Near(d)) }
 }
 
@@ -174,8 +219,8 @@ fn text_slop(aff: &Affine, slop: f32) -> (f64, f64) {
 }
 
 /// How far from a type layer's text a press still lands on it, in document units: 6 screen points.
-fn hit_slop(app: &PhotocraftApp) -> f32 {
-    6.0 / app.point_zoom().max(0.01)
+fn hit_slop(zoom: f64) -> f32 {
+    (6.0 / zoom.max(0.01)) as f32
 }
 
 /// The type layers a press can land on, topmost first: the shown ones, and a Type Mask session's text, a hidden layer
@@ -193,20 +238,6 @@ fn hit_candidates(app: &PhotocraftApp) -> Option<Vec<LayerId>> {
     Some(ids)
 }
 
-/// The bounds of the pixels `id` shows, grown by `slop`, in document units; `None` with nothing shown.
-fn shown_bounds(app: &PhotocraftApp, id: LayerId, slop: f32) -> Option<kurbo::Rect> {
-    let r = text_layer(&app.session.active()?.doc, id)?.cache.as_ref()?.content_bounds();
-    let s = f64::from(slop);
-    (!r.is_empty()).then(|| kurbo::Rect::new(f64::from(r.x0) - s, f64::from(r.y0) - s, f64::from(r.x1) + s, f64::from(r.y1) + s))
-}
-
-/// How far (`x`, `y`) lies outside `r`; zero inside or on its edge.
-fn rect_distance(r: kurbo::Rect, x: f64, y: f64) -> f64 {
-    let dx = (r.x0 - x).max(x - r.x1).max(0.0);
-    let dy = (r.y0 - y).max(y - r.y1).max(0.0);
-    dx.hypot(dy)
-}
-
 /// How far `p` lies from the segment `a`-`b`.
 fn segment_distance(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
     p.distance(nearest_on_segment(p, a, b))
@@ -220,14 +251,11 @@ fn nearest_on_segment(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> kurb
     a + ab * t
 }
 
-/// The two areas [`hit_layer`] finds `id` in, as document quads: its shown pixels' bounds and its layout's bounds
-/// through its transform (`text_point_inside`), each grown by `slop` document units. Imported type shown off its layout
-/// ([`photocraft_text::warp::shown_off_layout`]) has only the first.
+/// Layout reach for next-pass canvas ownership. Cached ink is deliberately not a bounding quad: imported caches
+/// can have empty padding anywhere inside their bounds. The editor and move reach check their actual presses
+/// against `hit_layer` instead, preserving alpha-aware ownership without scanning cache pixels into polygons.
 fn hit_quads(app: &mut PhotocraftApp, id: LayerId, slop: f32) -> Vec<[kurbo::Point; 4]> {
     let mut quads = Vec::new();
-    if let Some(r) = shown_bounds(app, id, slop) {
-        quads.push([kurbo::Point::new(r.x0, r.y0), kurbo::Point::new(r.x1, r.y0), kurbo::Point::new(r.x1, r.y1), kurbo::Point::new(r.x0, r.y1)]);
-    }
     let laid = layout(app, id);
     let off_layout = app
         .session
@@ -352,7 +380,7 @@ fn glyph_quads(app: &PhotocraftApp, id: LayerId, within: kurbo::Rect, cell: i32)
 /// bounds, its slop where it is nearer), less the edited box and its handle squares. They are kept to the edited frame
 /// (for warped type, with the area it is drawn in) grown by the move reach:
 /// further out nothing of the edit takes a press, which is the tool's anyway.
-pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>> {
+pub(super) fn claimed_regions(app: &mut PhotocraftApp, host: crate::canvas::CanvasHost) -> Vec<Vec<kurbo::Point>> {
     let Some(ed) = app.ui.text_edit.clone() else { return Vec::new() };
     if super::editing::edit_home(app, &ed) != app.session.active_index() {
         return Vec::new();
@@ -360,11 +388,12 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
     let id = LayerId(ed.layer);
     let Some((frame, aff)) = crate::type_transform::source_rect(app, id) else { return Vec::new() };
     let Some(edited_frame) = crate::type_transform::quad_of(frame, &aff) else { return Vec::new() };
+    let Some(space) = craft::ui::canvas::ToolHost::shown_space(app.ctx(), host.canvas_id()) else { return Vec::new() };
+    let zoom = space.view.zoom.max(0.01);
     // Where the edit can take a press, before the move reach: warped type's editor reaches past its frame.
     let Some(edit_area) = drawn_frame(app, id).and_then(|(rect, aff)| crate::type_transform::quad_of(rect, &aff)) else { return Vec::new() };
-    let zoom = f64::from(app.point_zoom().max(0.01));
     let reach_out = crate::type_transform::MOVE_REACH_PT / zoom;
-    let slop = hit_slop(app);
+    let slop = hit_slop(zoom);
     let Some(ids) = hit_candidates(app) else { return Vec::new() };
     // Where the edited layer stacks among them; a hidden one is no hit.
     let edited_at = ids.iter().position(|&other| other == id);
@@ -426,6 +455,12 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp) -> Vec<Vec<kurbo::Point>>
             let mut near = vec![grown.to_vec()];
             for (cut, cut_grown) in edited.iter().zip(&edited_grown) {
                 near = near.iter().flat_map(|piece| nearer(piece, area, cut, cut_grown, above_edited)).collect();
+            }
+            // Bent glyphs can extend outside the edited layout, into another layer's slop.
+            if edited_by_pixels && above_edited {
+                for cut in &edited_cover {
+                    near = near.iter().flat_map(|piece| minus(piece, cut)).collect();
+                }
             }
             pieces.extend(near);
         }

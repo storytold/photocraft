@@ -47,9 +47,9 @@ fn a_second_pass_over_unchanged_type_lays_out_no_layer_again() {
     // measure a window in which the shared font set stayed the same.
     for _ in 0..20 {
         let fonts = photocraft_text::fonts::shared_generation();
-        let _ = claimed_regions(&mut app);
+        let _ = claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
         let first: Vec<_> = ids.iter().map(|&id| layout(&mut app, id).unwrap().0).collect();
-        let _ = claimed_regions(&mut app);
+        let _ = claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
         let _ = hit_layer(&mut app, 700.0, 380.0);
         let after: Vec<_> = ids.iter().map(|&id| layout(&mut app, id).unwrap().0).collect();
         if photocraft_text::fonts::shared_generation() != fonts {

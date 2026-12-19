@@ -29,6 +29,9 @@ use super::{Document, PhotocraftApp, View, tools};
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
+mod cpu_sampling;
+use cpu_sampling::CpuSampling;
+
 #[cfg(test)]
 #[path = "checkerboard_screen_pixels_tests.rs"]
 mod checkerboard_screen_pixels_tests;
@@ -193,6 +196,135 @@ pub(crate) fn shown_camera(ctx: &egui::Context, host: CanvasHost, view: &View, p
 pub fn active_view(app: &PhotocraftApp) -> Option<CanvasView> {
     let idx = app.session.active_index()?;
     ToolHost::shown_space(app.ctx(), CanvasHost::primary(app, idx).canvas_id()).map(|space| space.view)
+}
+
+/// Sampling of a painted picture, including the source grids that can still contribute through finer textures.
+#[derive(Clone)]
+pub(crate) enum PictureSampling {
+    Gpu(super::gpu_picture::GpuSampling),
+    Cpu(CpuSampling),
+    Exact,
+}
+
+impl PictureSampling {
+    /// Tests each visible grid; fully opaque finer samples hide earlier grids.
+    pub(crate) fn any_region(&self, x: f64, y: f64, test: impl FnMut(DRect) -> bool) -> bool {
+        match self {
+            Self::Gpu(sampling) => sampling.any_region(x, y, test),
+            Self::Cpu(sampling) => sampling.any_region(x, y, test),
+            Self::Exact => {
+                let mut test = test;
+                test(cpu_sampled_rect(x, y, PixelRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX), 1, false))
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PaintedPicture {
+    document: photocraft_doc::DocId,
+    view: CanvasView,
+    sampling: PictureSampling,
+}
+
+/// Keep the last completed picture until the renderer replaces both camera and grids.
+type PictureSlot = std::sync::Arc<std::sync::Mutex<Option<PaintedPicture>>>;
+
+pub(super) struct PictureTarget {
+    slot: PictureSlot,
+    document: photocraft_doc::DocId,
+    view: CanvasView,
+}
+
+impl PictureTarget {
+    pub(super) fn publish(&self, sampling: PictureSampling) {
+        let mut picture = self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *picture = Some(PaintedPicture { document: self.document, view: self.view, sampling });
+    }
+}
+
+/// A pointer's position, hit tolerance scale and texture footprint must come from one picture.
+pub(crate) struct CanvasPick {
+    pub at: Point,
+    pub zoom: f64,
+    pub sampling: PictureSampling,
+}
+
+impl CanvasHost {
+    pub(crate) fn pick(self, app: &PhotocraftApp, screen: Pos2, fallback: Point, zoom: f64) -> CanvasPick {
+        match painted_picture(app, self) {
+            Some(picture) => CanvasPick { at: picture.view.to_doc(screen), zoom: picture.view.zoom, sampling: picture.sampling },
+            None => CanvasPick { at: fallback, zoom, sampling: PictureSampling::Exact },
+        }
+    }
+}
+
+fn painted_picture(app: &PhotocraftApp, host: CanvasHost) -> Option<PaintedPicture> {
+    let document = app.session.documents().get(host.idx)?.doc.id;
+    let slot = app.ctx().data(|data| data.get_temp::<PictureSlot>(host.canvas_id().with("sampling")))?;
+    let picture = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    picture.as_ref().filter(|picture| picture.document == document).cloned()
+}
+
+#[cfg(test)]
+/// Source sampling paired with that same painted camera; before the first picture, document picks stay exact.
+pub(crate) fn picture_sampling(app: &PhotocraftApp) -> PictureSampling {
+    app.session.active_index().and_then(|idx| painted_picture(app, CanvasHost::primary(app, idx))).map_or(PictureSampling::Exact, |picture| picture.sampling)
+}
+
+/// Follow the existing document-area visibility policy so hidden tabs cannot retain old image-sized metadata.
+fn picture_visible(app: &PhotocraftApp, host: CanvasHost) -> bool {
+    let Some(state) = app.session.documents().get(host.idx) else { return false };
+    let windows = &app.ui.document_windows;
+    let key = crate::state::ViewKey { doc: state.doc.id, view: host.view };
+    let shown = |selected: Option<crate::state::ViewKey>, first| selected.or(first) == Some(key);
+    if let Some(id) = host.window {
+        windows.floating.iter().any(|(group, _)| group.id == id && shown(group.shown, group.documents.first().copied()))
+    } else if windows.arrangement.is_some() && windows.docked.len() >= 2 {
+        windows.docked.iter().any(|group| shown(group.shown, group.documents.first().copied()))
+    } else {
+        super::tabs::main_canvas_key(app) == Some(key)
+    }
+}
+
+/// Reserve the destination without publishing an unpainted view.
+pub(super) fn picture_target(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, view: CanvasView) -> PictureTarget {
+    // One slot per host, not per historical document. Closed/reindexed hosts cannot retain old opacity masks/pages.
+    let registry = egui::Id::unique("pc-picture-sampling-hosts");
+    let slot = ctx.data_mut(|data| {
+        let mut hosts = std::mem::take(data.get_temp_mut_or_default::<Vec<CanvasHost>>(registry));
+        hosts.retain(|old| {
+            let exists = picture_visible(app, *old);
+            if !exists {
+                data.remove::<PictureSlot>(old.canvas_id().with("sampling"));
+            }
+            exists
+        });
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+        *data.get_temp_mut_or_default::<Vec<CanvasHost>>(registry) = hosts;
+        data.get_temp_mut_or_default::<PictureSlot>(host.canvas_id().with("sampling")).clone()
+    });
+    PictureTarget { slot, document: app.session.documents()[host.idx].doc.id, view }
+}
+
+/// A reduced texel averages its whole factor-sized cell, counted from the texture region's own origin.
+fn cpu_sampled_rect(x: f64, y: f64, bounds: PixelRect, factor: u32, linear: bool) -> DRect {
+    if !x.is_finite() || !y.is_finite() || x < f64::from(bounds.x0) || x >= f64::from(bounds.x1) || y < f64::from(bounds.y0) || y >= f64::from(bounds.y1) {
+        return DRect::EMPTY;
+    }
+    let f = f64::from(factor.max(1));
+    let axis = |v: f64, start: i32, end: i32| {
+        let t = (v - f64::from(start)) / f;
+        let (lo, hi) = if linear { ((t - 0.5).floor(), (t - 0.5).ceil() + 1.0) } else { (t.floor(), t.floor() + 1.0) };
+        let lo = (f64::from(start) + lo * f).clamp(f64::from(start), f64::from(end));
+        let hi = (f64::from(start) + hi * f).clamp(f64::from(start), f64::from(end));
+        (lo as i32, hi as i32)
+    };
+    let (x0, x1) = axis(x, bounds.x0, bounds.x1);
+    let (y0, y1) = axis(y, bounds.y0, bounds.y1);
+    DRect::new(x0, y0, x1, y1)
 }
 
 /// The document point under the screen point `pos` of the active document's main canvas; `None` when `pos` is outside
@@ -640,12 +772,21 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
+        let capture = !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass();
         if let Some(picture) = &gpu {
-            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
+            let target = capture.then(|| picture_target(app, ctx, host, space.view));
+            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint(target))).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
+            let bounds = region.map_or(PixelRect::of_size(size), |region| region.union(&PixelRect::of_size(size)));
+            let side = craft::ui::primitives::texture_side(ctx);
+            let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
             let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
+            if capture {
+                let sampling = CpuSampling::new(bounds, factor, out.detail, &space.view, ppp, mapping.is_some());
+                picture_target(app, ctx, host, space.view).publish(PictureSampling::Cpu(sampling));
+            }
             picture_cost(ctx, &mut picture_ms, "cpu display", started);
         }
         if let Some(overlay) = &overlay {
@@ -939,7 +1080,7 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect, output);
+    crate::type_tool::canvas_controls(app, ui, rect, host, output);
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.

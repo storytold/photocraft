@@ -20,6 +20,7 @@ use photocraft_engine::prefs::{self, CanvasColor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::canvas::document_display::{CanvasHost, CanvasPick};
 use crate::direct_select::PathRef;
 use crate::{PhotocraftApp, state::Tool};
 use craft::draw::ui::BezierHit;
@@ -1622,14 +1623,21 @@ pub fn editing_text(app: &PhotocraftApp, tool: Tool) -> bool {
     tool.is_type() && app.ui.text_edit.is_some()
 }
 
+fn can_pick_type_layer(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool.is_type() && !tool.is_type_mask() && app.ui.text_edit.is_none()
+}
+
 /// The committed type layer under document point `doc` when a right-click there with a Type tool
 /// opens the type layer menu (#7324). The Type Mask tools are left out: to them existing type is
 /// just pixels.
-pub fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2]) -> Option<photocraft_doc::LayerId> {
-    if !tool.is_type() || tool.is_type_mask() || app.ui.text_edit.is_some() || !doc.iter().all(|v| v.is_finite()) {
+pub(crate) fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2], pick: Option<&CanvasPick>) -> Option<photocraft_doc::LayerId> {
+    if !can_pick_type_layer(app, tool) || !doc.iter().all(|v| v.is_finite()) {
         return None;
     }
-    crate::type_tool::hit_layer(app, doc[0], doc[1])
+    match pick {
+        Some(pick) => crate::type_tool::hit_pick(app, pick),
+        None => crate::type_tool::hit_layer(app, doc[0], doc[1]),
+    }
 }
 
 /// Make the right-clicked type layer `id` the active layer, which the structural rows (Rasterize
@@ -2043,11 +2051,27 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
 /// canvas's router (`paint_mouse::context_popup`) what opens, then opens it. `false` when nothing
 /// opens.
 pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
-    open_at_from(app, tool, mods, at, doc, point, ContextSource::Pointer)
+    let host = app.session.active_index().map(|idx| CanvasHost::primary(app, idx));
+    open_at_from(app, tool, mods, at, doc, point, (ContextSource::Pointer, host, f64::from(app.point_zoom())))
 }
 
-fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
+fn open_at_from(
+    app: &mut PhotocraftApp,
+    tool: Tool,
+    mods: Mods,
+    at: Pos2,
+    doc: [f64; 2],
+    point: Option<(PathRef, BezierHit)>,
+    input: (ContextSource, Option<CanvasHost>, f64),
+) -> bool {
     use crate::paint_mouse::ContextPopup;
+    let (source, host, zoom) = input;
+    // Only committed type needs the painted picture. The edit menu looks up spelling at
+    // the supplied document point, which can differ from the popup anchor.
+    let pick = host
+        .filter(|_| source == ContextSource::Pointer && can_pick_type_layer(app, tool) && !crate::layer_pick_ui::is_gesture(tool, mods))
+        .map(|host| host.pick(app, at, craft::behavior::kurbo::Point::new(doc[0], doc[1]), zoom));
+    let doc = pick.as_ref().map_or(doc, |pick| [pick.at.x, pick.at.y]);
     // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
     // Command / Ctrl keep the layer picker, as for every tool. Outside the image it was not measured,
     // so it keeps the pasteboard colour menu.
@@ -2055,9 +2079,9 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
         crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
         return true;
     }
-    match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
+    match crate::paint_mouse::context_popup_at(app, tool, mods, doc, source, pick.as_ref()) {
         Some(ContextPopup::Menu(kind)) => {
-            let opened = open(app, tool, kind, at, doc, point);
+            let opened = open_picked(app, tool, kind, at, doc, point, pick.as_ref());
             if opened
                 && crate::layer_pick_ui::selection_isolate(tool, mods)
                 && let Some(CanvasToolMenu { kind: MenuKind::Layers { isolate, .. }, .. }) = &mut app.ui.canvas_tool_menu
@@ -2089,6 +2113,18 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
 /// open) when the menu has nothing to show: a non-finite point, a crop that isn't pending, no layers,
 /// a tool without the menu, Content-Aware Move outside RGB, Gray and Lab, or an unmeasured Red Eye.
 pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
+    open_picked(app, tool, kind, at, doc, point, None)
+}
+
+fn open_picked(
+    app: &mut PhotocraftApp,
+    tool: Tool,
+    kind: MenuKind,
+    at: Pos2,
+    doc: [f64; 2],
+    point: Option<(PathRef, BezierHit)>,
+    pick: Option<&CanvasPick>,
+) -> bool {
     if !at.x.is_finite() || !at.y.is_finite() || !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
@@ -2178,7 +2214,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             capture(app, &mut menu, doc, None);
         }
         MenuKind::TypeLayer { .. } => {
-            let Some(id) = type_layer_at(app, tool, doc) else { return false };
+            let Some(id) = type_layer_at(app, tool, doc, pick) else { return false };
             if !target_type_layer(app, id) {
                 return false;
             }
@@ -2799,7 +2835,15 @@ pub(crate) fn run(
             && let Some(view) = canvas.space.as_ref().map(|space| space.view).or_else(|| crate::canvas::document_display::active_view(app))
         {
             let doc = view.to_doc(request.at);
-            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source)
+            let receiver = tool
+                .is_type()
+                .then(|| {
+                    other_view_of_active(app, canvas.response.id)
+                        .and_then(|key| crate::canvas::document_windows::host_of(app, key))
+                        .or_else(|| app.session.active_index().map(|idx| CanvasHost::primary(app, idx)))
+                })
+                .flatten();
+            if open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, (request.source, receiver, view.zoom))
                 && let Some(key) = other_view_of_active(app, canvas.response.id)
                 && let Some(menu) = app.ui.canvas_tool_menu.as_ref()
                 && menu.tool == Tool::Eyedropper

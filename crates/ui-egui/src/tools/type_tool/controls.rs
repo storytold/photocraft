@@ -28,6 +28,7 @@ use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
 use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
+use crate::canvas::document_display::CanvasHost;
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
 /// start paths request the editor's focus by it.
@@ -77,7 +78,7 @@ impl MaskSource for GlyphMask<'_> {
 
 /// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
 /// nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, host: CanvasHost, output: Option<u32>) {
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -108,9 +109,9 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
-    crate::type_transform::show(app, ui, canvas, false);
+    crate::type_transform::show(app, ui, canvas, host, false);
     crate::paint_mouse::note_type_background_release(app, ui);
-    editor(app, ui, &view, id);
+    editor(app, ui, &view, id, host);
     // The editor may have ended the session.
     if app.ui.text_edit.is_none() {
         return;
@@ -119,7 +120,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
-    crate::type_transform::show(app, ui, canvas, true);
+    crate::type_transform::show(app, ui, canvas, host, true);
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
@@ -242,7 +243,7 @@ fn smart_quote_style(app: &PhotocraftApp) -> QuoteStyle {
 
 /// The text editor over the open edit: typing, the caret and selection, clicks and the input method. Its commit and
 /// cancel end the session; its selection is written back to `TextEdit` in the same pass.
-fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId) {
+fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, canvas: CanvasHost) {
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let mut selection = TextSelection::new(ed.anchor, ed.caret);
     let Some(rect) = editor_rect(app, view, id) else { return };
@@ -252,8 +253,9 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     };
     let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
-    let out = {
+    let (out, other_type_press) = {
         let mut host = LayerHost::new(app, id);
+        host.canvas = Some((canvas, view.zoom));
         let mut editor = TextEditor::new(Label::from(&*tl!("Type editor")), &mut host, Bind::bound(&mut selection))
             // A Type Mask commits on Escape whatever "Use ESC to commit" says; the options bar's Cancel still throws it away (#12070).
             .esc_commits(mask || esc_commits)
@@ -261,12 +263,21 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        let output = editor.show_at(ui, rect);
+        let out = editor.show_at(ui, rect);
         host.finish_copy(ui.ctx());
-        output
+        (out, host.other_type_press)
     };
     app.canvas_tools.type_tool.editor = Some(out.response.id);
     super::editing::take_editor_focus(ui.ctx());
+    if other_type_press && !matches!(out.ended, Some(EditorEnd::Cancel)) {
+        // The arena's geometric caret/move regions cannot describe imported alpha. Check only a press the editor
+        // actually received, so a paragraph handle or another canvas control still has its normal priority.
+        let held = craft::ui::runtime::pointer::frame(ui.ctx()).mods;
+        let mods = egui::Modifiers { alt: held.alt, ctrl: held.ctrl, shift: held.shift, mac_cmd: false, command: held.cmd };
+        app.canvas_tools.type_tool.ended_edit_on_press();
+        commit_with(app, mods);
+        return;
+    }
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
@@ -294,7 +305,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         // A Type Mask replaces the selection with ⇧ or ⌥ on the press that commits (#12073).
         Some(EditorEnd::Commit) => {
             if background_press {
-                app.canvas_tools.type_tool.began_with_session = true;
+                app.canvas_tools.type_tool.ended_edit_on_press();
             }
             commit_with(app, mods);
         }
