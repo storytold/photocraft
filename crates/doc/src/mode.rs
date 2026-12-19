@@ -36,6 +36,14 @@ impl ColorTable {
         best.1
     }
 
+    /// Nearest entry to an 8-bit colour that is not the transparent one: plain squared RGB
+    /// distance in whole levels, so exact ties go to the lower index. `None` when no entry is
+    /// opaque.
+    pub fn nearest_opaque(&self, c: [u8; 3]) -> Option<usize> {
+        let dist = |e: &[u8; 3]| (0..3).map(|k| (i32::from(c[k]) - i32::from(e[k])).pow(2)).sum::<i32>();
+        self.colors.iter().enumerate().filter(|&(i, _)| self.transparent.map(usize::from) != Some(i)).min_by_key(|&(_, e)| dist(e)).map(|(i, _)| i)
+    }
+
     /// Entry `i` as RGB in 0..=1 (black past the end).
     pub fn rgb(&self, i: usize) -> [f32; 3] {
         self.colors.get(i).map_or([0.0; 3], |e| e.map(|v| f32::from(v) / 255.0))

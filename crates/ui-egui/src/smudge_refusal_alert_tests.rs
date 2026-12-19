@@ -72,12 +72,12 @@ fn the_brush_and_the_other_tools_keep_todays_behaviour() {
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
-    // The History Brush uses the status bar for a hidden target.
-    let mut app = self::app(Tool::HistoryBrush);
+    // The Pencil uses the status bar for a hidden target (the History Brush has its alert now, #12850).
+    let mut app = self::app(Tool::Pencil);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
     assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::HistoryBrush), None);
+    assert_eq!(tool_name(&app, Tool::Pencil), None);
 }

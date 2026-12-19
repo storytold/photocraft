@@ -115,3 +115,35 @@ fn folder_mode_and_statistics_keep_their_rules() {
     assert!(!disabled(&h, "OK"), "Statistics with one file");
     assert!(!disabled(&h, ALIGN));
 }
+
+#[test]
+fn files_that_are_not_images_leave_the_list_once_it_holds_an_image() {
+    let (_, paths) = pngs("non-image", &["a.png", "b.png"]);
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    let picked = vec![paths[0].clone(), "/stack-src/readme.txt".to_string(), paths[1].clone()];
+    source(&mut h, id, &picked, None);
+    let listed: Vec<String> =
+        fields(&h, id).list("files").unwrap().iter().filter_map(|v| if let FieldValue::Text(t) = v { Some(t.clone()) } else { None }).collect();
+    assert_eq!(listed, paths, "the text file is dropped, the images keep their order");
+    // A pick with no image at all is kept as it is.
+    source(&mut h, id, &["/stack-src/readme.txt".to_string()], None);
+    assert_eq!(fields(&h, id).list("files").unwrap().len(), 1);
+}
+
+#[test]
+fn the_window_is_load_layers_with_the_hint_and_statistics_keeps_its_title() {
+    const HINT: &str = "Choose two or more files to load into an image stack.";
+    let mut h = harness();
+    open(h.state_mut());
+    h.run_steps(3);
+    // The dialog node and its title both carry the label.
+    assert!(h.query_all_by_label("Load Layers").next().is_some(), "the window is titled Load Layers");
+    assert!(h.query_by_label(HINT).is_some(), "the hint is shown");
+    let mut h = harness();
+    open_statistics(h.state_mut());
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Image Statistics").next().is_some());
+    assert!(h.query_by_label(HINT).is_none(), "Statistics has no hint");
+}

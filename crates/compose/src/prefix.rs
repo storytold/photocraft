@@ -168,8 +168,16 @@ impl PrefixCache {
             inner.clear();
             inner.scratch = scratch;
         }
-        // Keeping every non-layer field makes any other change to the document clear the cache.
+        // Every non-layer field the compositor reads stays in the comparison, so any other change
+        // to the document clears the cache. The marquee, guides, paths, notes, measurements and
+        // name never reach a composite: editing them leaves the cached tiles valid.
         let mut context = doc.clone();
+        context.selection = None;
+        context.guides = Default::default();
+        context.paths = Vec::new();
+        context.notes = Vec::new();
+        context.measurement = Default::default();
+        context.name = String::new();
         let layers: Vec<Layer> = std::mem::take(&mut context.layers).into_iter().collect();
         let same = inner.context.as_ref() == Some(&context);
         // The lowest root layer changed since the last render (a layer added or removed changes
