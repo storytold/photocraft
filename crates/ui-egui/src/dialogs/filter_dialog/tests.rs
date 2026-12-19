@@ -1976,6 +1976,30 @@ fn artboard_from_layers_opens_at_the_selected_layers_size() {
     assert_eq!((boards[0].1, boards[0].2.rect), ("Artboard 1", photocraft_geom::Rect::new(10, 5, 30, 35)));
 }
 
+#[test]
+fn replace_color_only_a_plain_sample_changes_the_foreground_even_after_cancel() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let original = app.session.tools.foreground;
+    let before = history(&app);
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
+    assert_eq!(app.session.tools.foreground, original);
+    for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, modifier));
+        assert_eq!(app.session.tools.foreground, original);
+    }
+    assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
+    let picked = app.session.tools.foreground;
+    assert_ne!(picked, original);
+    assert_eq!(fields_of(&app, id).color("color"), Some([picked[0], picked[1], picked[2]]));
+    cancel(&mut app, id);
+    assert_eq!(app.session.tools.foreground, picked);
+    assert_eq!(history(&app), before);
+}
+
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
 /// eyedropper samples the merged image into the dialog.
 #[test]
