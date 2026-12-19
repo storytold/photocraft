@@ -1,0 +1,173 @@
+//! #13895: Image Processor destination routing for folder inputs.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+const COMMAND: &str = "file.scripts.imageProcessor";
+const PIXELS: &[u8] = b"P6\n2 1\n255\n\xff\0\0\0\xff\0";
+
+fn source(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let file = root.join(name);
+    let parent = file.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "fixture path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    fs::write(&file, PIXELS)?;
+    Ok(file)
+}
+
+fn run(p: Value) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let result = crate::session().execute(COMMAND, p)?;
+    assert_eq!(result["errors"], json!([]), "{result}");
+    let files: Vec<PathBuf> = serde_json::from_value(result["files"].clone())?;
+    assert!(files.iter().all(|path| path.is_file()), "{result}");
+    Ok(files)
+}
+
+#[test]
+fn same_location_routes_each_source_into_its_own_format_folders_without_an_output_argument() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let a = source(root.path(), "a.ppm")?;
+    let b = source(root.path(), "sub/b.ppm")?;
+    let params = json!({"input":root.path(),"includeSubfolders":true,"saveInSameLocation":true,"keepFolderStructure":true,"jpeg":{},"psd":{}});
+    let files = run(params.clone())?;
+    assert_eq!(files, ["JPEG/a.jpg", "sub/JPEG/b.jpg", "PSD/a.psd", "sub/PSD/b.psd"].map(|name| root.path().join(name)));
+    let next = run(params)?;
+    assert_eq!(next, ["JPEG/a_1.jpg", "sub/JPEG/b_1.jpg", "PSD/a_1.psd", "sub/PSD/b_1.psd"].map(|name| root.path().join(name)));
+    for file in [a, b] {
+        assert_eq!(fs::read(file).unwrap(), PIXELS);
+    }
+    Ok(())
+}
+
+#[test]
+fn flat_destination_groups_by_format_and_keeps_duplicate_basenames_separate() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("src");
+    source(&input, "tile.ppm")?;
+    source(&input, "sub/tile.ppm")?;
+    let output = root.path().join("out");
+    fs::create_dir(&output)?;
+    let files = run(json!({
+        "input":input,"includeSubfolders":true,"output":output,"saveInSameLocation":false,"jpeg":{},"psd":{},"tiff":{}
+    }))?;
+    assert_eq!(files, ["JPEG/tile.jpg", "JPEG/tile_1.jpg", "PSD/tile.psd", "PSD/tile_1.psd", "TIFF/tile.tif", "TIFF/tile_1.tif"].map(|name| output.join(name)));
+    Ok(())
+}
+
+#[test]
+fn keep_structure_routes_by_source_subfolder_without_format_folders() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("src");
+    let output = root.path().join("out");
+    source(&input, "a.ppm")?;
+    source(&input, "sub/deeper/b.ppm")?;
+    fs::create_dir(&output)?;
+    let files = run(json!({"input":input,"includeSubfolders":true,"output":output,"keepFolderStructure":true,"format":"tiff"}))?;
+    assert_eq!(files, ["a.tif", "sub/deeper/b.tif"].map(|name| output.join(name)));
+    assert!(!output.join("TIFF").exists());
+    Ok(())
+}
+
+#[test]
+fn existing_callers_keep_their_paths_for_folder_sources_and_open_documents() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("src");
+    let output = root.path().join("legacy");
+    source(&input, "sub/a.ppm")?;
+    assert_eq!(run(json!({"input":input,"includeSubfolders":true,"output":output,"format":"png"}))?, [output.join("sub/a.png")]);
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name":"Open Image","width":2,"height":1})).unwrap();
+    let saved = session.execute(COMMAND, json!({"source":"current","output":output,"saveInSameLocation":true,"format":"png"})).unwrap();
+    assert_eq!(serde_json::from_value::<Vec<PathBuf>>(saved["files"].clone()).unwrap(), [output.join("Open Image.png")]);
+    Ok(())
+}
+
+#[test]
+fn explicit_destination_must_exist_before_processing() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let input = source(root.path(), "tile.ppm")?;
+    let output = root.path().join("missing");
+    let mut session = crate::session();
+
+    let result = session.execute(COMMAND, json!({"input":[input],"output":output,"saveInSameLocation":false,"jpeg":{}}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("Please specify a destination folder.")), "{result:?}");
+    assert!(!output.exists());
+
+    let input = root.path().join("missing-source");
+    let result = session.execute(COMMAND, json!({"input":input,"output":output,"keepFolderStructure":true,"format":"jpg"}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("Please specify a destination folder.")), "{result:?}");
+
+    let result = session.execute(COMMAND, json!({"input":input,"output":output,"keepFolderStructure":true,"jpeg":false}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("You must save to at least one file type.")), "{result:?}");
+    assert!(!output.exists());
+    Ok(())
+}
+
+#[test]
+fn malformed_location_flags_are_rejected_before_creating_any_output() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = source(root.path(), "tile.ppm")?;
+    let output = root.path().join("out");
+    for flag in ["saveInSameLocation", "keepFolderStructure"] {
+        let mut p = json!({"input":[input],"output":output,"format":"jpg"});
+        p[flag] = json!("true");
+        let error = crate::session().execute(COMMAND, p).unwrap_err();
+        assert!(error.to_string().contains(&format!("{flag} must be true or false")), "{error}");
+    }
+    assert!(!output.exists());
+    Ok(())
+}
+
+#[test]
+fn keeping_folders_never_replaces_a_source_in_the_selected_output_folder() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = source(root.path(), "tile.ppm")?;
+    let output = root.path().join("out");
+    let first = run(json!({"input":[input],"output":output,"format":"psd"}))?;
+    let original = &first[0];
+    let before = fs::read(original).unwrap();
+    let files = run(json!({"input":[original],"output":output,"keepFolderStructure":true,"format":"psd"}))?;
+    assert_eq!(files, [output.join("tile_1.psd")]);
+    assert_eq!(fs::read(original).unwrap(), before);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_routes_do_not_follow_subdirectories_outside_the_selected_roots() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("src");
+    let outside = root.path().join("outside");
+    let output = root.path().join("out");
+    source(&input, "a.ppm")?;
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&output).unwrap();
+    std::os::unix::fs::symlink(&outside, output.join("JPEG")).unwrap();
+    let p = json!({"input":input,"output":output,"saveInSameLocation":false,"format":"jpg"});
+    assert!(crate::session().execute(COMMAND, p).unwrap_err().to_string().contains("directory inside the selected folder"));
+    source(&outside, "b.ppm")?;
+    std::os::unix::fs::symlink(&outside, input.join("other")).unwrap();
+    let p = json!({"input":input,"includeSubfolders":true,"saveInSameLocation":true,"format":"jpg"});
+    assert!(crate::session().execute(COMMAND, p).unwrap_err().to_string().contains("directory inside the selected folder"));
+    assert!(!outside.join("JPEG").exists());
+    Ok(())
+}
+
+#[test]
+fn invalid_later_destination_does_not_write_an_earlier_format() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let input = root.path().join("src");
+    source(&input, "tile.ppm")?;
+    let output = root.path().join("out");
+    fs::create_dir(&output)?;
+    fs::write(output.join("PSD"), b"existing file")?;
+
+    let result = crate::session().execute(COMMAND, json!({"input":input,"output":output,"saveInSameLocation":false,"jpeg":{},"psd":{}}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("not a directory")), "{result:?}");
+    assert!(!output.join("JPEG/tile.jpg").exists(), "all destinations must be checked before writing");
+    assert_eq!(fs::read(output.join("PSD"))?, b"existing file");
+    Ok(())
+}
