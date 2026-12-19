@@ -171,7 +171,7 @@ pub(crate) fn blend_adjusted_with<A: BufferAlloc>(
             for x in rect.x0..rect.x1 {
                 let i = ((y - rect.y0) as usize) * rect.width() as usize + (x - rect.x0) as usize;
                 let k = opacity * mask_k(&mv, i);
-                if k > 0.0 && dissolve_noise(x, y) < k {
+                if adjustment_dissolves(k, x, y) {
                     let a = adjusted.px[i];
                     backdrop.px[i] = [a[0], a[1], a[2], if with_alpha { a[3] } else { backdrop.px[i][3] }];
                 }
@@ -198,6 +198,12 @@ pub(crate) fn dissolve_noise(x: i32, y: i32) -> f32 {
     h = h.wrapping_mul(0x2c1b_3c6d);
     h ^= h >> 12;
     (h & 0xffff) as f32 / 65536.0
+}
+
+/// Whether Dissolve applies an adjustment with this effective coverage at a document pixel.
+#[inline]
+pub fn adjustment_dissolves(coverage: f32, x: i32, y: i32) -> bool {
+    coverage > 0.0 && dissolve_noise(x, y) < coverage
 }
 
 /// Whether `layer` replaces everything beneath it in its stack: a visible, unclipped fill layer
