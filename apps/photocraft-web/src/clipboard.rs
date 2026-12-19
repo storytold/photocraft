@@ -40,6 +40,9 @@ struct State {
     /// The image the last paste event carried; `None` when it carried none (text, nothing) or
     /// before the first paste.
     shown: Option<Shown>,
+    /// The last image known to be on the system clipboard: the baseline a copy is newer than.
+    /// A failed read leaves it alone rather than making the baseline unknown.
+    known: Option<Rc<Pixels>>,
     /// In-flight image reads: the paste number and the focus generation when it was captured.
     pending: BTreeMap<u64, u64>,
     /// Counts focus losses and hides; a read captured before one is stale when it lands.
@@ -54,6 +57,10 @@ struct State {
     /// Keys held down on the page (`KeyboardEvent.code`): a paste while none is held came from a
     /// menu, not from Ctrl+V.
     keys: BTreeSet<String>,
+    /// How many input events the shell was holding when the newest paste arrived.
+    held_len: usize,
+    /// Where in that held input a menu paste's synthetic ⌘V belongs.
+    press_at: usize,
     /// A paste from a menu is waiting for its image, which is to be pasted once read.
     press: bool,
 }
@@ -81,6 +88,7 @@ impl WebClipboard {
         // eframe turns a paste's text into a paste, and Ctrl+V's key press is one already:
         // only an image-only menu paste needs the shortcut the shell presses for it.
         s.press = image && !text && s.keys.is_empty();
+        s.press_at = s.held_len;
         if image {
             let focus = s.focus;
             s.pending.insert(number, focus);
@@ -114,6 +122,7 @@ impl WebClipboard {
         let mut s = self.0.borrow_mut();
         s.pastes += 1;
         s.press = !text && s.keys.is_empty();
+        s.press_at = s.held_len;
         let why = i18n::fmt(i18n::t("{type} isn't supported"), &[("type", mime)]);
         s.show(Some(Shown { pixels: Err(unreadable(&why)) }), true);
     }
@@ -138,20 +147,28 @@ impl WebClipboard {
         }
     }
 
-    /// The newest paste is still waiting for its image. Superseded reads don't hold the page up.
-    pub fn reading(&self) -> bool {
+    /// The newest paste whose image is still being read, if any. Superseded reads don't hold the
+    /// page up.
+    pub fn waiting(&self) -> Option<u64> {
         let s = self.0.borrow();
-        s.pending.contains_key(&s.pastes)
+        s.pending.contains_key(&s.pastes).then_some(s.pastes)
     }
 
-    /// A paste from a menu has read its image: true once, when the shell is to press ⌘V for it.
-    pub fn take_press(&self) -> bool {
+    /// A paste from a menu has read its image: returns, once, the held-input position at which
+    /// its synthetic ⌘V belongs.
+    pub fn take_press(&self) -> Option<usize> {
         let mut s = self.0.borrow_mut();
-        let press = s.press && !s.pending.contains_key(&s.pastes);
-        if press {
-            s.press = false;
+        if !s.press || s.pending.contains_key(&s.pastes) {
+            return None;
         }
-        press
+        s.press = false;
+        Some(s.press_at)
+    }
+
+    /// The shell's held-input count. A menu paste remembers it at arrival so its synthetic ⌘V
+    /// goes after the input that came before it, not at the start of the hold.
+    pub fn set_held_len(&self, len: usize) {
+        self.0.borrow_mut().held_len = len;
     }
 
     /// The hold limit expired before the newest image was read: don't press a menu paste for it
@@ -164,7 +181,7 @@ impl WebClipboard {
     /// the image on the system clipboard.
     pub fn copied(&self) {
         let mut s = self.0.borrow_mut();
-        let under = s.shown.as_ref().and_then(Shown::image);
+        let under = s.known.clone();
         s.copied = Some(Copied { under, left: false });
     }
 
@@ -226,6 +243,7 @@ impl State {
     fn show(&mut self, shown: Option<Shown>, fresh: bool) {
         if fresh && !matches!(&shown, Some(Shown { pixels: Err(_) })) {
             let image = shown.as_ref().and_then(Shown::image);
+            self.known = image.clone();
             let clear = if let Some(copied) = &mut self.copied {
                 if !copied.left {
                     // Nothing else could copy since PhotoCraft did: this was already there.
@@ -317,38 +335,59 @@ pub fn offer<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Offer {
 /// gives the page back its input then, and the queue holds at most this long's input.
 pub const HOLD_SECONDS: f64 = 3.0;
 
-/// Input held back while a pasted image is read: all of it, so the Ctrl+V among it pastes the new
-/// image rather than what the clipboard held before, into the document that was active when it
-/// was pressed (a click on another tab waits behind it). Typing and IME input wait too.
+/// Input held back while a pasted image is read: all of it except Copy and Cut, which must stay
+/// inside the browser's active copy dispatch, so the Ctrl+V among it pastes the new image rather
+/// than what the clipboard held before, into the document that was active when it was pressed
+/// (a click on another tab waits behind it). Typing and IME input wait too.
 #[derive(Default)]
 pub struct Held {
     events: Vec<egui::Event>,
-    /// When the input started waiting (`RawInput::time`).
+    /// The paste whose image the current wait holds input for.
+    waiting: Option<u64>,
+    /// When the wait for that paste started (`RawInput::time`).
     since: Option<f64>,
-    /// The read took longer than [`HOLD_SECONDS`]: input goes on until it is done.
-    gave_up: bool,
+    /// The paste whose hold limit expired: its input goes on until its read is done.
+    gave_up: Option<u64>,
     /// The hold limit released this frame; the shell can cancel a menu paste waiting for it.
     timed_out: bool,
 }
 
 impl Held {
-    /// While `reading`, takes this frame's `events`, for up to [`HOLD_SECONDS`] from `now`; once
-    /// the read is done (or that time is up), puts every held event back in front of them, in the
-    /// order they came. With `press`, a ⌘V press for a paste from a menu goes first
-    /// ([`WebClipboard::take_press`]). Returns whether the events are still held this frame.
-    pub fn hold_or_release(&mut self, reading: bool, press: bool, now: f64, events: &mut Vec<egui::Event>) -> bool {
+    /// While `waiting` names the newest paste whose image is being read, takes this frame's
+    /// `events`, except Copy and Cut, for up to [`HOLD_SECONDS`] from the first call for that paste;
+    /// once its read is done (or that time is up), puts every held event back in front of them, in
+    /// the order they came. A newer paste waits on its own. With `press`, a ⌘V press for a paste
+    /// from a menu goes at that held-input position ([`WebClipboard::take_press`]). Returns whether
+    /// the events are still held this frame.
+    pub fn hold_or_release(&mut self, waiting: Option<u64>, press: Option<usize>, now: f64, events: &mut Vec<egui::Event>) -> bool {
         self.timed_out = false;
-        if press {
+        if let Some(at) = press {
+            let at = at.min(self.events.len());
             let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
-            self.events.splice(0..0, [key(true), key(false)]);
+            self.events.splice(at..at, [key(true), key(false)]);
         }
-        self.gave_up &= reading;
-        if reading && !self.gave_up {
-            if now - *self.since.get_or_insert(now) < HOLD_SECONDS {
-                self.events.append(events);
+        if waiting != self.waiting {
+            self.waiting = waiting;
+            self.since = None;
+            self.gave_up = None;
+        }
+        if let Some(number) = waiting
+            && self.gave_up != Some(number)
+        {
+            let since = *self.since.get_or_insert(now);
+            if now - since < HOLD_SECONDS {
+                let mut held = Vec::with_capacity(events.len());
+                for event in std::mem::take(events) {
+                    if matches!(&event, egui::Event::Copy | egui::Event::Cut) {
+                        events.push(event);
+                    } else {
+                        held.push(event);
+                    }
+                }
+                self.events.append(&mut held);
                 return true;
             }
-            self.gave_up = true;
+            self.gave_up = Some(number);
             self.timed_out = true;
         }
         self.since = None;
@@ -360,9 +399,14 @@ impl Held {
         false
     }
 
+    /// The number of events currently waiting for the read.
+    pub fn held_count(&self) -> usize {
+        self.events.len()
+    }
+
     /// How long until the hold limit, while the input is being held.
     pub fn remaining(&self, now: f64) -> Option<f64> {
-        if self.gave_up {
+        if self.gave_up.is_some() {
             return None;
         }
         self.since.map(|since| (since + HOLD_SECONDS - now).max(0.0))

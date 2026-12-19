@@ -148,6 +148,52 @@ fn an_actions_copy_is_not_exported_to_the_os_clipboard() {
     assert_eq!(*exports.lock().unwrap(), 0, "recorded action playback never wrote the OS clipboard");
 }
 
+/// A recorded copy that stays in the app cancels an OS export of an older copy that is still
+/// converting; otherwise that older copy lands and makes the action copy look mirrored.
+#[test]
+fn an_action_copy_cancels_an_older_in_flight_export() {
+    let os: OsClip = Arc::default();
+    let exports = Arc::new(Mutex::new(0));
+    let (get, set, exported) = (os.clone(), os.clone(), exports.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(get.lock().unwrap().clone()))),
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *set.lock().unwrap() = Some((w, h, px.to_vec()));
+            *exported.lock().unwrap() += 1;
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": false}})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": true}})).unwrap();
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some(), "the earlier copy's OS export is converting");
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert!(app.os_clip_export.is_none(), "the action copy cancels the older export");
+    let ctx = egui::Context::default();
+    for _ in 0..20 {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(*exports.lock().unwrap(), 0, "the older copy never reached the OS clipboard");
+    assert!(app.clip_unmirrored && !app.clip_external, "the action copy is still unexported");
+    // A later empty OS read keeps the action copy rather than treating it as mirrored.
+    *os.lock().unwrap() = None;
+    let _ = app.import_os_clipboard().unwrap();
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds.width()), Some(8));
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;

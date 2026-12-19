@@ -126,9 +126,10 @@ impl PhotocraftApp {
 
     /// A recorded action's copy step is newer than the OS clipboard's image too, but action
     /// playback keeps the copy in the app, as it did before, instead of writing it to the OS
-    /// clipboard.
+    /// clipboard. An older copy still converting for the OS clipboard must not land later.
     pub(crate) fn copied_by_action(&mut self) {
         self.note_clipboard_copy();
+        self.drop_os_clipboard_export();
     }
 
     /// Mirror the session clipboard onto the OS clipboard (RGBA8).

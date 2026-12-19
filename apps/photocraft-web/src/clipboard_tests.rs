@@ -36,9 +36,9 @@ fn a_pasted_image_is_what_the_clipboard_holds_once_it_has_been_read() {
     let clipboard = WebClipboard::default();
     assert_eq!(clipboard.image(), Ok(None), "nothing is known before the first paste");
     let number = clipboard.paste(true, false);
-    assert!(clipboard.reading());
+    assert!(clipboard.waiting().is_some());
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(!clipboard.reading());
+    assert!(clipboard.waiting().is_none());
     assert_eq!(clipboard.image(), Ok(Some((3, 2, RED.repeat(6)))));
     // Text copied since: the clipboard holds no image any more.
     clipboard.paste(false, true);
@@ -53,12 +53,12 @@ fn a_slower_read_does_not_replace_a_newer_paste() {
     assert!(!clipboard.newest(older), "its bytes aren't worth copying");
     clipboard.read(older, Ok(png(3, 2, RED)));
     assert_eq!(clipboard.image(), Ok(None));
-    assert!(!clipboard.reading());
+    assert!(clipboard.waiting().is_none());
 
     let older = clipboard.paste(true, false);
     let newer = clipboard.paste(true, false);
     clipboard.read(newer, Ok(png(4, 4, BLUE)));
-    assert!(!clipboard.reading(), "only the newest paste's read holds the page up");
+    assert!(clipboard.waiting().is_none(), "only the newest paste's read holds the page up");
     clipboard.read(older, Ok(png(3, 2, RED)));
     assert_eq!(size(&clipboard), Some((4, 4)));
 }
@@ -68,9 +68,10 @@ fn a_newer_ready_image_does_not_wait_for_an_older_read() {
     let clipboard = WebClipboard::default();
     let older = clipboard.paste(true, false);
     let newer = clipboard.paste(true, false);
+    assert_eq!(clipboard.waiting(), Some(newer), "the newest paste is the one waiting");
     clipboard.read(newer, Ok(png(4, 4, BLUE)));
-    assert!(!clipboard.reading(), "the superseded read no longer blocks");
-    assert!(clipboard.take_press(), "the newer menu paste can go on");
+    assert!(clipboard.waiting().is_none(), "the superseded read no longer blocks");
+    assert!(clipboard.take_press().is_some(), "the newer menu paste can go on");
     clipboard.read(older, Ok(png(3, 2, RED)));
     assert_eq!(size(&clipboard), Some((4, 4)));
 }
@@ -81,8 +82,21 @@ fn a_newer_paste_cancels_a_superseded_menu_press() {
     let number = clipboard.paste(true, false);
     clipboard.paste(false, true);
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(!clipboard.take_press(), "the text paste replaced the pending menu image paste");
+    assert!(clipboard.take_press().is_none(), "the text paste replaced the pending menu image paste");
     assert_eq!(clipboard.image(), Ok(None));
+}
+
+#[test]
+fn a_menu_press_remembers_the_held_input_before_it() {
+    let clipboard = WebClipboard::default();
+    clipboard.set_held_len(2);
+    let number = clipboard.paste(true, false);
+    clipboard.set_held_len(3);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.take_press(), Some(2), "the paste event's position, not the read's");
+    clipboard.set_held_len(1);
+    clipboard.unsupported("image/svg+xml", false);
+    assert_eq!(clipboard.take_press(), Some(1), "an unsupported image remembers it too");
 }
 
 #[test]
@@ -92,7 +106,7 @@ fn a_read_that_lands_after_focus_loss_stays_stale() {
     clipboard.left();
     clipboard.read(number, Ok(png(3, 2, RED)));
     assert_eq!(clipboard.image(), Err("Press Ctrl+V (⌘V on a Mac) to paste from the system clipboard".into()));
-    assert!(!clipboard.take_press(), "a menu press does not survive focus loss");
+    assert!(clipboard.take_press().is_none(), "a menu press does not survive focus loss");
 }
 
 /// A failed read is not evidence that the clipboard image changed: a copy made here stays newer.
@@ -108,6 +122,22 @@ fn an_unreadable_reread_keeps_a_copy_made_here() {
     let number = clipboard.paste(true, false);
     clipboard.read(number, Ok(png(3, 2, RED)));
     assert_eq!(clipboard.image(), Ok(None), "the same image is still under the copy");
+}
+
+/// The failed reread must not lose the known image for a copy made afterwards.
+#[test]
+fn an_unreadable_reread_keeps_the_baseline_for_a_new_copy() {
+    let clipboard = WebClipboard::default();
+    paste_image(&clipboard, png(3, 2, RED));
+    clipboard.copied();
+    clipboard.left();
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Err("NotReadableError".into()));
+    clipboard.copied();
+    clipboard.left();
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None), "the newer copy still sees the unchanged image beneath it");
 }
 
 /// While the newest image is being read, a paste must not fall back to the image shown before it,
@@ -134,7 +164,7 @@ fn a_timed_out_hold_cancels_its_menu_press() {
     let number = clipboard.paste(true, false);
     clipboard.hold_timed_out();
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(!clipboard.take_press());
+    assert!(clipboard.take_press().is_none());
     assert_eq!(size(&clipboard), Some((3, 2)));
 }
 
@@ -177,23 +207,23 @@ fn after_leaving_the_page_the_last_pasted_image_is_unknown() {
 fn a_paste_from_a_menu_is_pressed_once_its_image_is_read() {
     let clipboard = WebClipboard::default();
     let number = clipboard.paste(true, false);
-    assert!(!clipboard.take_press(), "not before the image is read");
+    assert!(clipboard.take_press().is_none(), "not before the image is read");
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(clipboard.take_press());
-    assert!(!clipboard.take_press(), "once");
+    assert!(clipboard.take_press().is_some());
+    assert!(clipboard.take_press().is_none(), "once");
 
     paste_image(&clipboard, png(3, 2, RED));
-    assert!(!clipboard.take_press(), "Ctrl+V");
+    assert!(clipboard.take_press().is_none(), "Ctrl+V");
     let number = clipboard.paste(true, true);
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(!clipboard.take_press(), "an image with text");
+    assert!(clipboard.take_press().is_none(), "an image with text");
 
     // A key held when the page lost focus is let go elsewhere.
     clipboard.key("ShiftLeft", true);
     clipboard.left();
     let number = clipboard.paste(true, false);
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(clipboard.take_press());
+    assert!(clipboard.take_press().is_some());
 }
 
 /// macOS can omit the keyup of a key released while Command is held. Releasing Command clears
@@ -205,12 +235,12 @@ fn releasing_meta_clears_keys_left_held_across_cmd_v() {
     clipboard.key("KeyV", true);
     let number = clipboard.paste(true, false);
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(!clipboard.take_press(), "Command+V has its own press");
+    assert!(clipboard.take_press().is_none(), "Command+V has its own press");
     // KeyV's keyup never arrives; Command's does.
     clipboard.key("MetaLeft", false);
     let number = clipboard.paste(true, false);
     clipboard.read(number, Ok(png(3, 2, RED)));
-    assert!(clipboard.take_press(), "a menu paste after Command was released");
+    assert!(clipboard.take_press().is_some(), "a menu paste after Command was released");
 }
 
 /// A text copy replaces the system clipboard's image. The old image is gone, and an image
@@ -222,7 +252,7 @@ fn a_text_copy_clears_the_image_and_ignores_an_older_read() {
     clipboard.text_copied();
     clipboard.read(number, Ok(png(3, 2, RED)));
     assert_eq!(clipboard.image(), Ok(None), "the text copy replaced the image");
-    assert!(!clipboard.take_press(), "the copy cancels a pending menu paste");
+    assert!(clipboard.take_press().is_none(), "the copy cancels a pending menu paste");
     paste_image(&clipboard, png(4, 4, BLUE));
     assert_eq!(size(&clipboard), Some((4, 4)), "a later image is pasted again");
 }
@@ -268,21 +298,50 @@ fn input_waits_for_the_pasted_image_and_keeps_its_order() {
         |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     let mut held = Held::default();
     let mut events = vec![key(true), key(false), click(true)];
-    assert!(held.hold_or_release(true, false, 10.0, &mut events));
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
     assert!(events.is_empty());
     let mut events = vec![click(false)];
-    assert!(held.hold_or_release(true, false, 10.1, &mut events));
+    assert!(held.hold_or_release(Some(1), None, 10.1, &mut events));
     assert!(events.is_empty());
     let mut events = vec![egui::Event::Text("a".into())];
-    assert!(!held.hold_or_release(false, false, 10.2, &mut events));
+    assert!(!held.hold_or_release(None, None, 10.2, &mut events));
     assert_eq!(events, vec![key(true), key(false), click(true), click(false), egui::Event::Text("a".into())]);
     let mut events = vec![click(true)];
-    assert!(!held.hold_or_release(false, false, 10.3, &mut events));
+    assert!(!held.hold_or_release(None, None, 10.3, &mut events));
     assert_eq!(events, vec![click(true)], "released once");
     // A paste from a menu: its ⌘V goes ahead of what came after it.
     let mut events = vec![click(false)];
-    assert!(!held.hold_or_release(false, true, 10.4, &mut events));
+    assert!(!held.hold_or_release(None, Some(0), 10.4, &mut events));
     assert_eq!(events, vec![key(true), key(false), click(false)]);
+}
+
+#[test]
+fn a_menu_press_goes_at_its_place_among_the_held_input() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    // A click on another document's tab is held when the menu paste arrives, and another one
+    // before its image is read.
+    let mut events = vec![click(true)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    let mut events = vec![click(false)];
+    assert!(held.hold_or_release(Some(1), None, 10.1, &mut events));
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, Some(1), 10.2, &mut events));
+    assert_eq!(events, vec![click(true), key(true), key(false), click(false)]);
+}
+
+#[test]
+fn copy_and_cut_are_not_held_behind_an_image_read() {
+    let mut held = Held::default();
+    let mut events = vec![egui::Event::Copy, egui::Event::Cut, egui::Event::Text("x".into())];
+    assert!(held.hold_or_release(Some(1), None, 1.0, &mut events));
+    assert_eq!(events, vec![egui::Event::Copy, egui::Event::Cut], "they stay in their browser dispatch");
+    assert_eq!(held.held_count(), 1, "only the other event waits");
+    let mut events = vec![egui::Event::Text("y".into())];
+    assert!(!held.hold_or_release(None, None, 1.1, &mut events));
+    assert_eq!(events, vec![egui::Event::Text("x".into()), egui::Event::Text("y".into())]);
 }
 
 /// A read that never finishes gives the input back after [`HOLD_SECONDS`], and input goes on
@@ -292,24 +351,45 @@ fn input_waits_no_longer_than_the_hold_limit() {
     let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let mut held = Held::default();
     let mut events = vec![key(egui::Key::A)];
-    assert!(held.hold_or_release(true, false, 1.0, &mut events));
+    assert!(held.hold_or_release(Some(1), None, 1.0, &mut events));
     assert!(events.is_empty());
     assert_eq!(held.remaining(1.0), Some(HOLD_SECONDS));
     assert!(!held.timed_out());
     let mut events = vec![key(egui::Key::B)];
-    assert!(!held.hold_or_release(true, false, 1.0 + HOLD_SECONDS, &mut events));
+    assert!(!held.hold_or_release(Some(1), None, 1.0 + HOLD_SECONDS, &mut events));
     assert_eq!(events, vec![key(egui::Key::A), key(egui::Key::B)], "time is up");
     assert!(held.timed_out());
     let mut events = vec![key(egui::Key::C)];
-    assert!(!held.hold_or_release(true, false, 9.0, &mut events));
+    assert!(!held.hold_or_release(Some(1), None, 9.0, &mut events));
     assert_eq!(events, vec![key(egui::Key::C)], "the same read: input goes on");
     assert!(!held.timed_out(), "the timeout is reported once");
     let mut events = vec![];
-    assert!(!held.hold_or_release(false, false, 9.5, &mut events));
+    assert!(!held.hold_or_release(None, None, 9.5, &mut events));
     let mut events = vec![key(egui::Key::D)];
-    assert!(held.hold_or_release(true, false, 10.0, &mut events));
+    assert!(held.hold_or_release(Some(2), None, 10.0, &mut events));
     assert!(events.is_empty(), "a new read waits again");
     assert_eq!(held.remaining(10.0), Some(HOLD_SECONDS));
+}
+
+/// Once a paste's wait has timed out, a newer paste is a new read and holds input on its own,
+/// even while the timed-out read is still pending.
+#[test]
+fn a_newer_paste_holds_input_again_after_an_older_read_gave_up() {
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![key(egui::Key::A)];
+    assert!(held.hold_or_release(Some(1), None, 0.0, &mut events));
+    let mut events = vec![key(egui::Key::B)];
+    assert!(!held.hold_or_release(Some(1), None, HOLD_SECONDS, &mut events));
+    assert!(held.timed_out());
+    assert_eq!(events, vec![key(egui::Key::A), key(egui::Key::B)]);
+    let mut events = vec![key(egui::Key::C)];
+    assert!(held.hold_or_release(Some(2), None, HOLD_SECONDS + 0.1, &mut events), "the newer paste waits on its own");
+    assert!(events.is_empty());
+    assert!(!held.timed_out());
+    let mut events = vec![key(egui::Key::D)];
+    assert!(!held.hold_or_release(None, None, HOLD_SECONDS + 0.2, &mut events));
+    assert_eq!(events, vec![key(egui::Key::C), key(egui::Key::D)]);
 }
 
 #[test]
@@ -340,7 +420,7 @@ fn an_unsupported_image_says_so_and_a_menu_paste_of_it_is_pressed() {
     paste_image(&clipboard, png(3, 2, RED));
     clipboard.unsupported("image/svg+xml", false);
     assert_eq!(clipboard.image(), Err("Couldn't read the pasted image: image/svg+xml isn't supported".into()));
-    assert!(clipboard.take_press(), "no key held, no text: the paste is pressed so its message shows");
+    assert!(clipboard.take_press().is_some(), "no key held, no text: the paste is pressed so its message shows");
 }
 
 /// The browser may encode the same clipboard image differently each time: the pixels decide.

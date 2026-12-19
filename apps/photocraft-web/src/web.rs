@@ -554,10 +554,11 @@ impl eframe::App for WebShell {
             self.dropped.append(&mut raw_input.dropped_files);
         }
         // Ctrl+V reaches us before the image it pastes has been read: hold the input until it has.
-        // A paste from the browser's Edit menu has no Ctrl+V, so one is pressed for it then.
+        // A paste from the browser's Edit menu has no Ctrl+V, so one is inserted at its place among
+        // the held input then.
         let press = self.clipboard.take_press();
         let now = raw_input.time.unwrap_or_default();
-        let held = self.held.hold_or_release(self.clipboard.reading(), press, now, &mut raw_input.events);
+        let held = self.held.hold_or_release(self.clipboard.waiting(), press, now, &mut raw_input.events);
         // While input is held no paste is delivered: the markers captured for it stay pending
         // until the frame that releases them.
         if held {
@@ -574,6 +575,9 @@ impl eframe::App for WebShell {
             }
             self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         }
+        // A menu paste remembers where the input it came after stood, so its synthetic ⌘V lands
+        // there rather than in front of a click that already selected another document.
+        self.clipboard.set_held_len(self.held.held_count());
         // The browser build has no TCP control server, so `inject_synthetic` finds an empty
         // queue, but the clipboard key mapping (`Event::PasteImage`), legacy pinch, pen-hold and
         // titlebar normalization live in the app hook and must run here too.
