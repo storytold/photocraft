@@ -10,7 +10,11 @@ mod git_checkout;
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
-/// Embeds the Windows resources and delay-loads the print-only system DLLs (#5884, #8272).
+/// The stack the Windows linker reserves for the main thread, in bytes: what Linux and macOS give theirs.
+const MAIN_STACK: u32 = 8 * 1024 * 1024;
+
+/// Embeds the Windows resources, delay-loads the print-only system DLLs (#5884, #8272) and reserves the main thread's
+/// stack (#26308).
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PHOTOCRAFT_BUILD_CHANNEL");
@@ -60,6 +64,15 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:windows.data.pdf.dll");
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:prntvpt.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+    // The UI runs on the main thread, which Windows gives 1 MiB of stack by default, against 8 MiB on Linux and macOS.
+    // Every container nested in a layer measures its content in a run of its own, so an open Brush Preset picker under
+    // the options bar is about ten measuring runs deep and overflowed the 1 MiB (#26308). Reserve what the other
+    // platforms give; only the pages a frame touches are committed.
+    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+        Ok("msvc") => println!("cargo:rustc-link-arg-bins=/STACK:{MAIN_STACK}"),
+        Ok("gnu") => println!("cargo:rustc-link-arg-bins=-Wl,--stack,{MAIN_STACK}"),
+        _ => {}
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
