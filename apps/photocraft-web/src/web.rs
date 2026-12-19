@@ -149,6 +149,10 @@ pub fn start() {
                         dropped: Vec::new(),
                         clipboard,
                         held,
+                        paste_destination: None,
+                        destination_changed: false,
+                        deferred_opens: crate::clipboard::DeferredOpens::default(),
+                        defer_drops_once: false,
                         unsaved,
                         served,
                         database,
@@ -455,6 +459,16 @@ struct WebShell {
     clipboard: crate::clipboard::WebClipboard,
     /// Input waiting while a pasted image is read.
     held: crate::clipboard::Held,
+    /// The paste whose read holds input, with the document that was active when it came in. A
+    /// different active document cancels its paste instead of letting it land in the wrong one.
+    paste_destination: Option<(u64, Option<photocraft_doc::DocId>)>,
+    /// The active document changed while that paste was held.
+    destination_changed: bool,
+    /// Browser document opens waiting while a paste must keep its active document.
+    deferred_opens: crate::clipboard::DeferredOpens,
+    /// Dropped files wait through the frame that runs a pasted image's command; a drop can
+    /// activate the document it lands on.
+    defer_drops_once: bool,
     /// Read by the `beforeunload` listener ([`guard_unload`]).
     unsaved: Arc<AtomicBool>,
     served: Served,
@@ -547,6 +561,8 @@ impl eframe::App for WebShell {
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
+        // Input behind a paste that already had its command frame goes back now, ahead of this frame's events.
+        self.held.release_tail(&mut raw_input.events);
         // The shell opens or places the frame's dropped files itself (`logic`). The framework reads them when the pass
         // begins, so they leave the input before it does. Files dropped on the tab strip stay: only the strip knows the
         // slot between two tabs they open in, and as the one target that takes them, it opens them once.
@@ -556,9 +572,39 @@ impl eframe::App for WebShell {
         // Ctrl+V reaches us before the image it pastes has been read: hold the input until it has.
         // A paste from the browser's Edit menu has no Ctrl+V, so one is inserted at its place among
         // the held input then.
+        let waiting = self.clipboard.waiting();
+        let latest = self.clipboard.latest_paste();
+        let active = self.app.session.active().map(|st| st.doc.id);
+        if let Some((number, target)) = self.paste_destination {
+            if latest == number {
+                if active != target {
+                    self.destination_changed = true;
+                }
+                if self.destination_changed {
+                    // Cancel before the trigger is handed over; a document that became active while
+                    // the read was held must not receive the image.
+                    self.clipboard.cancel_press();
+                    self.held.cancel_paste();
+                }
+            } else {
+                // A newer paste has its own press and destination; don't cancel it for the old read.
+                self.destination_changed = false;
+            }
+        }
         let press = self.clipboard.take_press();
         let now = raw_input.time.unwrap_or_default();
-        let held = self.held.hold_or_release(self.clipboard.waiting(), press, now, &mut raw_input.events);
+        let held = self.held.hold_or_release(waiting, press, now, &mut raw_input.events);
+        if held {
+            if let Some(number) = waiting
+                && self.paste_destination.map(|(tracked, _)| tracked) != Some(number)
+            {
+                self.paste_destination = Some((number, active));
+                self.destination_changed = false;
+            }
+        } else {
+            self.paste_destination = None;
+            self.destination_changed = false;
+        }
         // While input is held no paste is delivered: the markers captured for it stay pending
         // until the frame that releases them.
         if held {
@@ -575,6 +621,10 @@ impl eframe::App for WebShell {
             }
             self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         }
+        if self.held.just_released() {
+            // The input behind the trigger needs the next frame, and so do document opens held back with it.
+            ctx.request_repaint();
+        }
         // A menu paste remembers where the input it came after stood, so its synthetic ⌘V lands
         // there rather than in front of a click that already selected another document.
         self.clipboard.set_held_len(self.held.held_count());
@@ -585,7 +635,14 @@ impl eframe::App for WebShell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let dropped = std::mem::take(&mut self.dropped);
+        // A drop can activate the document under the pointer (`dropped_on_canvas`). Keep it back
+        // while a pasted image holds input and through the frame that runs its command.
+        let defer_drops = self.held.holding() || self.held.just_released() || self.defer_drops_once;
+        self.defer_drops_once = self.held.just_released();
+        if defer_drops && !self.dropped.is_empty() {
+            ctx.request_repaint();
+        }
+        let dropped = if defer_drops { Vec::new() } else { std::mem::take(&mut self.dropped) };
         if !dropped.is_empty() {
             let names: Vec<String> =
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
@@ -629,6 +686,14 @@ impl eframe::App for WebShell {
             });
         }
         self.serve_fonts(ctx);
+        // A browser open would activate its document. While a pasted image holds the input, and on
+        // the frame that hands its paste trigger to the app, keep the queued opens back; the next
+        // app pass runs the paste command before it drains the inbox.
+        if self.held.holding() || self.held.just_released() {
+            self.deferred_opens.hold(self.inbox.as_ref());
+        } else {
+            self.deferred_opens.release(self.inbox.as_ref());
+        }
         self.app.logic_frame(ctx, frame);
         self.save_presets(ctx);
     }

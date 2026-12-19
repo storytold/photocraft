@@ -200,6 +200,28 @@ fn a_timed_out_hold_cancels_its_menu_press() {
 }
 
 #[test]
+fn a_changed_destination_cancels_its_menu_press() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.cancel_press();
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert!(clipboard.take_press().is_none());
+    assert_eq!(size(&clipboard), Some((3, 2)));
+}
+
+#[test]
+fn a_finished_read_keeps_its_paste_number_until_a_newer_paste() {
+    let clipboard = WebClipboard::default();
+    assert_eq!(clipboard.latest_paste(), 0);
+    let number = clipboard.paste(true, false);
+    assert_eq!(clipboard.latest_paste(), number);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.latest_paste(), number);
+    clipboard.paste(false, true);
+    assert_eq!(clipboard.latest_paste(), number + 1);
+}
+
+#[test]
 fn an_image_that_cannot_be_read_says_why() {
     let clipboard = WebClipboard::default();
     paste_image(&clipboard, b"not an image".to_vec());
@@ -320,8 +342,8 @@ fn an_image_first_seen_after_the_copy_is_older_while_the_page_kept_focus() {
     assert_eq!(size(&clipboard), Some((3, 2)), "text came in between: the image was copied again");
 }
 
-/// Ctrl+V waits for its image, and so does a click after it (on another document's tab, say),
-/// so the image goes to the document that was active when Ctrl+V was pressed.
+/// Ctrl+V waits for its image, and the input behind it waits for the paste command, so the image
+/// goes to the document that was active when Ctrl+V was pressed.
 #[test]
 fn input_waits_for_the_pasted_image_and_keeps_its_order() {
     let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
@@ -334,16 +356,66 @@ fn input_waits_for_the_pasted_image_and_keeps_its_order() {
     let mut events = vec![click(false)];
     assert!(held.hold_or_release(Some(1), None, 10.1, &mut events));
     assert!(events.is_empty());
-    let mut events = vec![egui::Event::Text("a".into())];
+    // The image is read: the press goes now, while the release and the clicks wait for its command.
+    let mut events = vec![];
     assert!(!held.hold_or_release(None, None, 10.2, &mut events));
-    assert_eq!(events, vec![key(true), key(false), click(true), click(false), egui::Event::Text("a".into())]);
+    assert_eq!(events, vec![key(true)]);
+    assert!(held.just_released());
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![key(false), click(true), click(false)], "the input behind the trigger waits a frame");
     let mut events = vec![click(true)];
     assert!(!held.hold_or_release(None, None, 10.3, &mut events));
     assert_eq!(events, vec![click(true)], "released once");
-    // A paste from a menu: its ⌘V goes ahead of what came after it.
-    let mut events = vec![click(false)];
-    assert!(!held.hold_or_release(None, Some(0), 10.4, &mut events));
-    assert_eq!(events, vec![key(true), key(false), click(false)]);
+}
+
+#[test]
+fn a_paste_trigger_inside_a_frame_leaves_the_input_behind_it() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![click(true), key(true), click(false)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    assert!(events.is_empty());
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, None, 10.1, &mut events));
+    assert_eq!(events, vec![click(true), key(true)], "the click before the paste goes with it");
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![click(false)], "the click after the paste waits for its command");
+}
+
+#[test]
+fn a_browser_paste_event_is_a_trigger_like_the_key_press() {
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![egui::Event::Paste("text".into()), click(true)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    assert!(events.is_empty());
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, None, 10.1, &mut events));
+    assert_eq!(events, vec![egui::Event::Paste("text".into())]);
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![click(true)]);
+}
+
+#[test]
+fn input_that_arrives_with_the_finished_read_waits_for_the_command() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![key(true)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    let mut events = vec![click(true)];
+    assert!(!held.hold_or_release(None, None, 10.1, &mut events));
+    assert_eq!(events, vec![key(true)], "the paste goes first");
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![click(true)], "input arriving with the finished read waits a frame");
 }
 
 #[test]
@@ -360,7 +432,10 @@ fn a_menu_press_goes_at_its_place_among_the_held_input() {
     assert!(held.hold_or_release(Some(1), None, 10.1, &mut events));
     let mut events = vec![];
     assert!(!held.hold_or_release(None, Some(1), 10.2, &mut events));
-    assert_eq!(events, vec![click(true), key(true), key(false), click(false)]);
+    assert_eq!(events, vec![click(true), key(true), key(false)]);
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![click(false)], "the click after the menu paste waits for its command");
 }
 
 #[test]
@@ -373,6 +448,79 @@ fn copy_and_cut_are_not_held_behind_an_image_read() {
     let mut events = vec![egui::Event::Text("y".into())];
     assert!(!held.hold_or_release(None, None, 1.1, &mut events));
     assert_eq!(events, vec![egui::Event::Text("x".into()), egui::Event::Text("y".into())]);
+}
+
+#[test]
+fn document_opens_wait_through_the_trigger_frame_only() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let mut held = Held::default();
+    let mut events = vec![key(true)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    assert!(held.holding());
+    assert!(!held.just_released());
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, None, 10.1, &mut events));
+    assert!(!held.holding());
+    assert!(held.just_released(), "the trigger goes to the app this frame");
+    let mut events = vec![];
+    assert!(!held.release_tail(&mut events));
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, None, 10.2, &mut events));
+    assert!(!held.just_released(), "the next frame lets document opens through again");
+}
+
+#[test]
+fn a_changed_destination_drops_the_held_paste_trigger() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![key(true), click(true)];
+    assert!(held.hold_or_release(Some(1), None, 10.0, &mut events));
+    held.cancel_paste();
+    let mut events = vec![];
+    assert!(!held.hold_or_release(None, None, 10.1, &mut events));
+    assert_eq!(events, vec![click(true)], "the paste no longer runs, the other input goes on");
+    assert!(!held.just_released(), "no paste command is handed over");
+}
+
+#[test]
+fn the_hold_limit_hands_over_through_the_paste_trigger() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    let click =
+        |pressed| egui::Event::PointerButton { pos: egui::pos2(1.0, 0.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut held = Held::default();
+    let mut events = vec![key(true)];
+    assert!(held.hold_or_release(Some(1), None, 0.0, &mut events));
+    let mut events = vec![click(true)];
+    assert!(!held.hold_or_release(Some(1), None, HOLD_SECONDS, &mut events));
+    assert!(held.timed_out());
+    assert_eq!(events, vec![key(true)], "the trigger goes at the limit");
+    assert!(held.just_released());
+    assert!(!held.holding(), "input goes on after the limit");
+    let mut events = vec![];
+    assert!(held.release_tail(&mut events));
+    assert_eq!(events, vec![click(true)], "input behind the trigger waits one frame");
+}
+
+#[test]
+fn document_opens_wait_while_a_paste_keeps_its_document() {
+    type Queue = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+    let inbox: Queue = Default::default();
+    let mut opens = DeferredOpens::default();
+    inbox.lock().unwrap().push(("first.psd".into(), vec![1]));
+    opens.hold(inbox.as_ref());
+    assert!(inbox.lock().unwrap().is_empty(), "the file does not open while the paste is held");
+    inbox.lock().unwrap().push(("second.psd".into(), vec![2]));
+    opens.hold(inbox.as_ref());
+    inbox.lock().unwrap().push(("third.psd".into(), vec![3]));
+    opens.release(inbox.as_ref());
+    let queue = inbox.lock().unwrap();
+    assert_eq!(
+        queue.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        vec!["first.psd", "second.psd", "third.psd"],
+        "held files open before those that arrived since, in their own order"
+    );
 }
 
 /// A read that never finishes gives the input back after [`HOLD_SECONDS`], and input goes on

@@ -6,7 +6,9 @@
 //! empty clipboard. Here each paste event's image is read, decoded and kept as what the system
 //! clipboard holds: `Services::clipboard_get_image` hands it to the app as the desktop's
 //! clipboard read does, and the page's input waits while it is read, so the Ctrl+V among it
-//! pastes it ([`Held`]).
+//! pastes it ([`Held`]). Input behind that paste waits one more frame so the paste command runs
+//! before it, and browser document opens and dropped files wait while the paste keeps its
+//! destination.
 //!
 //! A paste from the browser's own Edit menu comes with no key press, so once its image has been
 //! read the shell presses ⌘V for it ([`WebClipboard::take_press`]).
@@ -157,6 +159,12 @@ impl WebClipboard {
         s.pending.contains_key(&s.pastes).then_some(s.pastes)
     }
 
+    /// The number of the newest paste event, also after its image has been read. A destination
+    /// tracked for an older number belongs to a paste that a newer one has superseded.
+    pub fn latest_paste(&self) -> u64 {
+        self.0.borrow().pastes
+    }
+
     /// A paste from a menu has read its image: returns, once, the held-input position at which
     /// its synthetic ⌘V belongs.
     pub fn take_press(&self) -> Option<usize> {
@@ -177,6 +185,11 @@ impl WebClipboard {
     /// The hold limit expired before the newest image was read: don't press a menu paste for it
     /// later, after the user may have moved to another document.
     pub fn hold_timed_out(&self) {
+        self.cancel_press();
+    }
+
+    /// The active document changed while this paste's image was read: don't press its menu paste.
+    pub fn cancel_press(&self) {
         self.0.borrow_mut().press = false;
     }
 
@@ -365,8 +378,10 @@ pub const HOLD_SECONDS: f64 = 3.0;
 
 /// Input held back while a pasted image is read: all of it except Copy and Cut, which must stay
 /// inside the browser's active copy dispatch, so the Ctrl+V among it pastes the new image rather
-/// than what the clipboard held before, into the document that was active when it was pressed
-/// (a click on another tab waits behind it). Typing and IME input wait too.
+/// than what the clipboard held before, into the document that was active when it was pressed.
+/// When the read ends, only the input through that paste's trigger is handed over; input that came
+/// after it waits one more frame, so the paste command runs before a later click or key does. Typing
+/// and IME input wait too.
 #[derive(Default)]
 pub struct Held {
     events: Vec<egui::Event>,
@@ -378,32 +393,42 @@ pub struct Held {
     gave_up: Option<u64>,
     /// The hold limit released this frame; the shell can cancel a menu paste waiting for it.
     timed_out: bool,
+    /// The number of `events` from the front that are input through the current paste's trigger.
+    /// Handing them over lets the paste command run before the input behind the trigger.
+    trigger: Option<usize>,
+    /// The wait ended and its trigger was released this frame. The shell keeps document opens back
+    /// through this frame, so none can make another document active before the command runs.
+    just_released: bool,
+    /// The input behind the trigger is due at the start of the next raw-input frame.
+    tail: bool,
 }
 
 impl Held {
     /// While `waiting` names the newest paste whose image is being read, takes this frame's
-    /// `events`, except Copy and Cut, for up to [`HOLD_SECONDS`] from the first call for that paste;
-    /// once its read is done (or that time is up), puts every held event back in front of them, in
-    /// the order they came. A newer paste waits on its own. With `press`, a ⌘V press for a paste
-    /// from a menu goes at that held-input position ([`WebClipboard::take_press`]). Returns whether
-    /// the events are still held this frame.
+    /// `events`, except Copy and Cut, for up to [`HOLD_SECONDS`] from the first call for that paste.
+    /// Once its read is done (or that time is up), hands the app the input through the paste's
+    /// trigger and keeps the input behind it back for the next frame. A newer paste waits on its
+    /// own. With `press`, a ⌘V press for a paste from a menu goes at that held-input position
+    /// ([`WebClipboard::take_press`]). Returns whether the events are still held this frame.
     pub fn hold_or_release(&mut self, waiting: Option<u64>, press: Option<usize>, now: f64, events: &mut Vec<egui::Event>) -> bool {
         self.timed_out = false;
-        if let Some(at) = press {
-            let at = at.min(self.events.len());
-            let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
-            self.events.splice(at..at, [key(true), key(false)]);
-        }
+        self.just_released = false;
         if waiting != self.waiting {
             self.waiting = waiting;
             self.since = None;
             self.gave_up = None;
+            if waiting.is_some() {
+                // A newer paste starts its own trigger; the read that just ended keeps the one
+                // this frame has to hand over.
+                self.trigger = None;
+            }
         }
         if let Some(number) = waiting
             && self.gave_up != Some(number)
         {
             let since = *self.since.get_or_insert(now);
             if now - since < HOLD_SECONDS {
+                let first = self.events.len();
                 let mut held = Vec::with_capacity(events.len());
                 for event in std::mem::take(events) {
                     if matches!(&event, egui::Event::Copy | egui::Event::Cut) {
@@ -413,18 +438,81 @@ impl Held {
                     }
                 }
                 self.events.append(&mut held);
+                if self.trigger.is_none()
+                    && let Some(at) = self.events[first..].iter().rposition(paste_press)
+                {
+                    self.trigger = Some(first + at + 1);
+                }
                 return true;
             }
             self.gave_up = Some(number);
             self.timed_out = true;
         }
         self.since = None;
+        if let Some(at) = press {
+            let at = at.min(self.events.len());
+            let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            self.events.splice(at..at, [key(true), key(false)]);
+            self.trigger = Some(at + 2);
+        }
+        if let Some(split) = self.trigger.take() {
+            let split = split.min(self.events.len());
+            let mut released: Vec<egui::Event> = self.events.drain(..split).collect();
+            let mut tail = Vec::new();
+            for event in std::mem::take(events) {
+                if matches!(&event, egui::Event::Copy | egui::Event::Cut) {
+                    released.push(event);
+                } else {
+                    tail.push(event);
+                }
+            }
+            self.events.append(&mut tail);
+            self.tail = !self.events.is_empty();
+            self.just_released = true;
+            *events = released;
+            return false;
+        }
+        self.tail = false;
         if !self.events.is_empty() {
             let mut all = std::mem::take(&mut self.events);
             all.append(events);
             *events = all;
         }
         false
+    }
+
+    /// Hands the input that came after a released paste trigger back to the shell, before the new
+    /// frame's events. The paste command from the trigger has had its frame by now.
+    pub fn release_tail(&mut self, events: &mut Vec<egui::Event>) -> bool {
+        if !self.tail {
+            return false;
+        }
+        self.tail = false;
+        let mut all = std::mem::take(&mut self.events);
+        all.append(events);
+        *events = all;
+        true
+    }
+
+    /// The active document changed while the paste was held: drop the held input that would run
+    /// the paste command, so the image cannot land in the document that became active instead.
+    pub fn cancel_paste(&mut self) {
+        if self.trigger.is_none() {
+            return;
+        }
+        self.events.retain(|event| !paste_press(event));
+        self.trigger = None;
+    }
+
+    /// Input is still held for a read that has not reached the hold limit.
+    pub fn holding(&self) -> bool {
+        self.waiting.is_some() && self.gave_up != self.waiting
+    }
+
+    /// The wait ended this frame and handed its paste trigger to the app: document opens stay back
+    /// through this frame so the command finds the document that was active when the paste came in.
+    pub fn just_released(&self) -> bool {
+        self.just_released
     }
 
     /// The number of events currently waiting for the read.
@@ -443,6 +531,41 @@ impl Held {
     /// The hold limit released the input this frame because its image was still being read.
     pub fn timed_out(&self) -> bool {
         self.timed_out
+    }
+}
+
+/// A key press or paste event that asks the app to run a paste command.
+fn paste_press(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))
+        || matches!(
+            event,
+            egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command
+        )
+}
+
+/// Browser document opens held back while a pasted image must not land in another document.
+#[derive(Default)]
+pub struct DeferredOpens {
+    waiting: Vec<(String, Vec<u8>)>,
+}
+
+impl DeferredOpens {
+    /// Takes the files queued to open out of `inbox`; they wait for the paste command to run.
+    pub fn hold(&mut self, inbox: &std::sync::Mutex<Vec<(String, Vec<u8>)>>) {
+        let mut queue = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.waiting.append(&mut queue);
+    }
+
+    /// Queues the files held back before those that arrived since, so every file opens in the order
+    /// it came.
+    pub fn release(&mut self, inbox: &std::sync::Mutex<Vec<(String, Vec<u8>)>>) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let mut queue = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.append(&mut queue);
+        *queue = waiting;
     }
 }
 
