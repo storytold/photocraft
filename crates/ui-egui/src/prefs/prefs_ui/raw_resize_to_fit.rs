@@ -41,13 +41,25 @@ fn pixels_per(unit: RawResizeUnit, resolution: f64) -> f64 {
 /// What a size field takes in `unit`, and its decimals: whole pixels from 1, or 0.001 of an inch or a centimetre up to
 /// the largest pixel size at the resolution. At a low resolution 0.001 of a centimetre is less than the smallest pixel
 /// size the setting keeps, so the lower end is never below that: a value the field takes is the value shown next.
+/// The field reads and shows 3 decimals and the range alert prints the ends with them, so the ends are whole thousandths
+/// too: the lower end rounded up (never below the smallest size kept), the upper end to the nearest, which is what the
+/// field shows for the largest pixel size, so the value just shown is a value the field takes ([`to_pixels`] holds the
+/// result within what the setting keeps).
 fn size_range(unit: RawResizeUnit, resolution: f64) -> ((f64, f64), usize) {
     let (least, hi) = RawDefaults::RESIZE_PIXELS.into_inner();
     let per = pixels_per(unit, resolution);
     match unit {
         RawResizeUnit::Pixels => ((1.0, hi), 0),
-        _ => ((0.001_f64.max(least / per), hi / per), 3),
+        _ => (((0.001_f64.max(least / per) * 1000.0).ceil() / 1000.0, (hi / per * 1000.0).round() / 1000.0), 3),
     }
+}
+
+/// The pixels to write for a size field that landed on `shown` (in a unit worth `per` pixels), or `None` to leave the
+/// stored `pixels` alone: a cancelled edit lands on the value it started from, and `pixels / per * per` is not always
+/// `pixels` to the last bit, which would put a changed size into the draft that Apply writes.
+fn size_to_write(shown: f64, pixels: f64, per: f64) -> Option<f64> {
+    let stored = pixels / per;
+    ((shown - stored).abs() > 1e-9 * shown.abs().max(1.0)).then(|| to_pixels(shown, per))
 }
 
 /// The pixels a size shown in a unit worth `per` pixels stands for, within what the setting keeps.
@@ -130,11 +142,11 @@ pub(in super::super) fn row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if dont_enlarge != raw.dont_enlarge {
         draft.set("rawDefaults.dontEnlarge", &dont_enlarge);
     }
-    if let Some(shown) = width {
-        draft.set("rawDefaults.resizeWidth", &to_pixels(shown, per));
+    if let Some(pixels) = width.and_then(|shown| size_to_write(shown, raw.resize_width, per)) {
+        draft.set("rawDefaults.resizeWidth", &pixels);
     }
-    if let Some(shown) = height {
-        draft.set("rawDefaults.resizeHeight", &to_pixels(shown, per));
+    if let Some(pixels) = height.and_then(|shown| size_to_write(shown, raw.resize_height, per)) {
+        draft.set("rawDefaults.resizeHeight", &pixels);
     }
     if let Some(value) = megapixels {
         draft.set("rawDefaults.resizeMegapixels", &value);

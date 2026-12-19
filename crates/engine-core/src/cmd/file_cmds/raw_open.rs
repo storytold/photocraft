@@ -190,15 +190,31 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
     let notice = apply_raw_color_space(s, &defaults.color_space)?;
     // A refused resize is the error of the open, but the bit depth and Smart Object do not depend on the
     // size, so they still apply, as in the interactive open.
-    let resized = apply_raw_resize(s, &defaults);
+    // None of the three stops the others, so the open reports every one that failed.
+    let mut failed = Vec::new();
+    failed.extend(apply_raw_resize(s, &defaults).err());
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
-        s.execute("image.mode.bits8", json!({}))?;
+        failed.extend(s.execute("image.mode.bits8", json!({})).err());
     }
     if defaults.open_as_smart_object {
-        s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
+        failed.extend(s.execute("layer.smartObjects.convertToSmartObject", json!({})).err());
     }
-    resized?;
+    joined_errors(failed)?;
     Ok(notice)
+}
+
+/// `Ok` for no errors, the error itself for one, and for several the first with the messages of the others after it, so a
+/// step that failed is not hidden by another that failed too.
+pub fn joined_errors(mut errors: Vec<EngineError>) -> Result<()> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let first = errors.remove(0);
+    if errors.is_empty() {
+        return Err(first);
+    }
+    let others: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    Err(EngineError::Other(format!("{first}; {}", others.join("; "))))
 }
 
 #[cfg(test)]

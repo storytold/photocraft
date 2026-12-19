@@ -42,8 +42,8 @@ pub(super) fn raw_conversions(d: &photocraft_engine::prefs::RawDefaults) -> Vec<
 /// the developed document opens in, and Open as Smart Object.
 pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &photocraft_engine::prefs::RawDefaults) -> Result<(), String> {
     app.session.set_active(index);
-    // A resize the engine refuses is reported at the end: the bit depth and Smart Object do not depend on the size.
-    let mut resize_error = None;
+    // A step the engine refuses is reported at the end, with any other that failed: the later steps do not depend on it.
+    let mut failed = Vec::new();
     for step in raw_conversions(d) {
         if step == "colorSpace" {
             let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
@@ -59,18 +59,16 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
             continue;
         }
         if step == "resizeToFit" {
-            resize_error = photocraft_engine::file_cmds::apply_raw_resize(&mut app.session, d).err().map(|e| e.to_string());
+            failed.extend(photocraft_engine::file_cmds::apply_raw_resize(&mut app.session, d).err());
             continue;
         }
         let (id, params) = match step {
             "bitDepth" => ("image.mode.bits8", json!({})),
             _ => ("layer.smartObjects.convertToSmartObject", json!({})),
         };
-        if let Err(e) = app.session.execute(id, params) {
-            return Err(resize_error.unwrap_or_else(|| e.to_string()));
-        }
+        failed.extend(app.session.execute(id, params).err());
     }
-    resize_error.map_or(Ok(()), Err)
+    photocraft_engine::file_cmds::joined_errors(failed).map_err(|e| e.to_string())
 }
 
 /// `area` of `surf` averaged over `k`×`k` blocks, row-major (`ceil(w/k)` × `ceil(h/k)`). A block

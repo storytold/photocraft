@@ -125,3 +125,36 @@ fn a_refused_resize_still_converts_the_bit_depth_and_smart_object_and_is_reporte
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     assert!(matches!(layer.content, photocraft_doc::LayerContent::Smart(_)), "Open as Smart Object still applies");
 }
+
+/// A settings file holds whatever it holds, and reads as the nearest value the field takes, as Resolution does, so `prefs.get`, the Preferences row and the open all see the same number (#23703 review).
+#[test]
+fn saved_resize_sizes_outside_their_ranges_load_as_the_nearest_end() {
+    let saved = json!({"rawDefaults": {"resizeToFit": true, "resizeWidth": 0, "resizeHeight": 1e9, "resizeMegapixels": 0, "resizePercent": 5000}});
+    let mut s = crate::session();
+    assert!(s.load_prefs_json(&saved.to_string()).unwrap().is_empty());
+    let d = s.prefs().raw_defaults.clone();
+    assert_eq!((d.resize_width, d.resize_height), (*RawDefaults::RESIZE_PIXELS.start(), *RawDefaults::RESIZE_PIXELS.end()));
+    assert_eq!(d.resize_megapixels, *RawDefaults::RESIZE_MEGAPIXELS.start());
+    assert_eq!(d.resize_percent, *RawDefaults::RESIZE_PERCENT.end());
+    // `prefs.set` already refuses such a value in the whole section, and keeps the last one.
+    let mut s = crate::session();
+    let section = json!({"resizeToFit": true, "resizeWidth": -5, "resizeHeight": 70000, "resizeMegapixels": 600, "resizePercent": 0});
+    let error = s.execute("prefs.set", json!({"path": "rawDefaults", "value": section})).unwrap_err().to_string();
+    assert!(error.contains("rawDefaults.resize"), "{error}");
+    assert_eq!(s.prefs().raw_defaults, RawDefaults::default());
+    // One key out of range is still refused, not clamped.
+    assert!(s.execute("prefs.set", json!({"path": "rawDefaults.resizePercent", "value": 5000})).is_err());
+}
+
+/// More than one step of the open can fail: the error names every one, the first failure first.
+#[test]
+fn several_failed_open_steps_are_all_reported() {
+    use crate::EngineError;
+    assert!(file_cmds::joined_errors(Vec::new()).is_ok());
+    let one = file_cmds::joined_errors(vec![EngineError::NoDocument]).unwrap_err();
+    assert!(matches!(one, EngineError::NoDocument), "a single error is returned as it is");
+    let two =
+        file_cmds::joined_errors(vec![EngineError::Other("resize refused".into()), EngineError::Other("bit depth refused".into())]).unwrap_err().to_string();
+    assert!(two.contains("resize refused") && two.contains("bit depth refused"), "{two}");
+    assert!(two.find("resize refused") < two.find("bit depth refused"), "{two}");
+}

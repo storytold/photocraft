@@ -1307,21 +1307,22 @@ pub struct RawDefaults {
     /// What Resize to Fit bounds; it applies only while `resize_to_fit` is on.
     #[serde(default)]
     pub resize_mode: RawResize,
-    /// Width & Height's W and Dimensions' first number, in pixels, within [`Self::RESIZE_PIXELS`].
-    #[serde(default = "raw_resize_side")]
+    /// Width & Height's W and Dimensions' first number, in pixels, within [`Self::RESIZE_PIXELS`]; a saved value
+    /// outside it loads as the nearest end.
+    #[serde(default = "raw_resize_side", deserialize_with = "raw_resize_pixels")]
     pub resize_width: f64,
     /// Width & Height's H, Dimensions' second number and Long Side's and Short Side's number, in pixels: the modes
     /// share their numbers, as in the reference application.
-    #[serde(default = "raw_resize_side")]
+    #[serde(default = "raw_resize_side", deserialize_with = "raw_resize_pixels")]
     pub resize_height: f64,
     /// The unit the sizes are shown in.
     #[serde(default)]
     pub resize_unit: RawResizeUnit,
-    /// Megapixels' number, within [`Self::RESIZE_MEGAPIXELS`].
-    #[serde(default = "raw_resize_megapixels")]
+    /// Megapixels' number, within [`Self::RESIZE_MEGAPIXELS`] (loaded as the nearest end).
+    #[serde(default = "raw_resize_megapixels", deserialize_with = "raw_resize_megapixels_in_range")]
     pub resize_megapixels: f64,
-    /// Percentage's number, within [`Self::RESIZE_PERCENT`].
-    #[serde(default = "raw_resize_percent")]
+    /// Percentage's number, within [`Self::RESIZE_PERCENT`] (loaded as the nearest end).
+    #[serde(default = "raw_resize_percent", deserialize_with = "raw_resize_percent_in_range")]
     pub resize_percent: f64,
     /// Don't Enlarge: a raw smaller than the size set opens at its own size.
     #[serde(default)]
@@ -1353,6 +1354,29 @@ fn raw_resize_megapixels() -> f64 {
 
 fn raw_resize_percent() -> f64 {
     100.0
+}
+
+/// A saved Resize to Fit number as the field takes it: the nearest end of `range` when it lies outside, as Resolution
+/// does. `prefs.set` of a single key refuses such a value before it gets here; a settings file or a whole-section
+/// `prefs.set` holds whatever it holds. A NaN (TOML can hold one) has no nearest end: unreadable, so the default stays.
+fn raw_resize_within<'de, D: serde::Deserializer<'de>>(d: D, range: std::ops::RangeInclusive<f64>) -> std::result::Result<f64, D::Error> {
+    let saved = f64::deserialize(d)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the Resize to Fit size is not a number"));
+    }
+    Ok(saved.clamp(*range.start(), *range.end()))
+}
+
+fn raw_resize_pixels<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    raw_resize_within(d, RawDefaults::RESIZE_PIXELS)
+}
+
+fn raw_resize_megapixels_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    raw_resize_within(d, RawDefaults::RESIZE_MEGAPIXELS)
+}
+
+fn raw_resize_percent_in_range<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    raw_resize_within(d, RawDefaults::RESIZE_PERCENT)
 }
 
 impl RawDefaults {
