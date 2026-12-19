@@ -1785,6 +1785,7 @@ mod multi_layer_formatting {
 
     fn fixture() -> (Box<PhotocraftApp>, [LayerId; 3]) {
         let mut app = new_app();
+        app.use_en_us_number_region();
         let ids = std::array::from_fn(|i| {
             LayerId(
                 app.run("type.create", json!({"text": "AéBCD", "font": "Inter", "size": 12 + i * 4, "color": "#000000"})).unwrap()["layer"].as_u64().unwrap(),

@@ -19,6 +19,7 @@ use crate::state::Tool;
 /// The options bar of a new document with `tool`, and the dialog host for its alerts.
 fn bar(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
     crate::theme::install_fonts(app.ctx());

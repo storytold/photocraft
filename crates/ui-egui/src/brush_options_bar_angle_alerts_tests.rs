@@ -5,7 +5,7 @@
 
 use serde_json::json;
 
-use super::brush_angle_field_tests::{alerts, bar, dismiss, local, shown_angle, type_angle};
+use super::brush_angle_field_tests::{alerts, bar, dismiss, shown_angle, type_angle};
 use crate::Tool;
 
 const RANGE: &str = "An integer between";
@@ -28,8 +28,8 @@ fn each_entry_keeps_the_reference_value_with_its_alert() {
         (12.0, String::new(), 12.0, Some(RANGE)),
         (12.0, "abc".into(), 12.0, Some(INVALID)),
         (12.0, "a3b".into(), 12.0, Some(INVALID)),
-        (45.0, local("45.5"), 45.0, Some(INVALID)),
-        (45.0, local("12.5"), 12.0, Some(INVALID)),
+        (45.0, "45.5".into(), 45.0, Some(INVALID)),
+        (45.0, "12.5".into(), 12.0, Some(INVALID)),
         (-180.0, "90".into(), 90.0, None),
         (0.0, "-45".into(), -45.0, None),
     ];
@@ -60,7 +60,7 @@ fn each_entry_keeps_the_reference_value_with_its_alert() {
 fn the_pencil_keeps_its_own_entry_rules() {
     // The Pencil's decimals and words are not measured (#11965): a fraction rounds there, with no alert.
     let mut h = bar(Tool::Pencil);
-    type_angle(&mut h, &local("45.5"));
+    type_angle(&mut h, "45.5");
     assert_eq!(h.state().session.tools.brush.angle, 46.0);
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
 }

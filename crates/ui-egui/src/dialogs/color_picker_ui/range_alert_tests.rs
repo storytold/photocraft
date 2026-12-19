@@ -17,7 +17,8 @@ const TITLE: &str = "Color Picker (Foreground Color)";
 
 /// A harness running the app's dialog pass, so keys reach the hosted dialogs.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.use_en_us_number_region_in_raw_ui();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(900.0, 640.0))

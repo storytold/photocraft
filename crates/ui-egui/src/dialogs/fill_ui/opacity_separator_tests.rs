@@ -1,8 +1,8 @@
 //! #17484: the Opacity row that Edit › Fill and Edit › Stroke share drops every typed character that is neither a digit
 //! nor the region's decimal symbol, so the other separator is ignored ("12.3" on a comma region reads 123), and a second
 //! decimal symbol ends the number, dropping the fraction read so far ("1,5,3" is 1, with the integer alert). Letters
-//! alone bring the previous value back without an alert. The dialog cases type the decimal symbol the app reads and
-//! the other one, so they pass on any machine region; the reading itself is checked with both symbols set here.
+//! alone bring the previous value back without an alert. The dialog cases run in a point and in a comma region of their
+//! own, so they pass on any machine region; the reading itself is checked with both symbols set here.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -15,9 +15,10 @@ use crate::dialogs::blend_options::opacity_typed;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A white document with a selection and the dialog `open` opens, hosted with its alerts.
-fn dialog(open: fn(&mut PhotocraftApp)) -> H {
+/// A white document with a selection and the dialog `open` opens, hosted with its alerts, in the number region `locale`.
+fn dialog(open: fn(&mut PhotocraftApp), locale: &str) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_number_region_in_raw_ui(locale);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
     crate::theme::install_fonts(app.ctx());
@@ -44,8 +45,8 @@ fn stroke(app: &mut PhotocraftApp) {
 }
 
 /// The decimal symbol the app's number fields read, and the other of `,` and `.`.
-fn symbols() -> (char, char) {
-    let format = crate::i18n::framework_i18n().format();
+fn symbols(h: &H) -> (char, char) {
+    let format = h.state().framework.host().i18n_shared().expect("the app's number format").format();
     let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or('.');
     (decimal, if decimal == ',' { '.' } else { ',' })
 }
@@ -90,9 +91,10 @@ fn dismiss(h: &mut H, command: &str) {
 }
 
 fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str) {
-    let (d, o) = symbols();
     let title = &format!("{title} ({locale})");
-    let mut h = dialog(open);
+    let mut h = dialog(open, locale);
+    let (d, o) = symbols(&h);
+    assert_eq!(d, if locale == "de-DE" { ',' } else { '.' }, "{title}");
     // (typed, kept, alerts)
     let rows = [
         (format!("12{o}3"), 100.0, true),
@@ -120,23 +122,11 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str)
     assert_eq!((value(&h), alert(&h)), (Some(40.0), None), "{title}: letters alone bring the value back");
 }
 
-/// Puts the app's number format back to the machine's when a test ends, also by panic.
-struct ResetFormat;
-
-impl Drop for ResetFormat {
-    fn drop(&mut self) {
-        crate::i18n::framework_i18n().reset_format();
-    }
-}
-
-/// One test for both dialogs and both regions: the number format is the app's shared one, set before each dialog opens
-/// (its codec takes the decimal symbol then) with the other symbol as the thousands mark.
+/// Both dialogs in both regions, each with the other symbol as the thousands mark. The region is each app's own, not the
+/// shared catalog's, which the other tests of this binary read at the same time.
 #[test]
 fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
-    let _reset = ResetFormat;
     for locale in ["en-US", "de-DE"] {
-        crate::i18n::framework_i18n().set_format(craft::i18n::Format::from_tag(locale));
-        assert_eq!(symbols().0, if locale == "de-DE" { ',' } else { '.' }, "{locale}");
         check(fill, super::COMMAND, "Fill", locale);
         check(stroke, crate::dialogs::stroke_ui::COMMAND, "Stroke", locale);
     }

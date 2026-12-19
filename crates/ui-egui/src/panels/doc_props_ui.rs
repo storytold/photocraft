@@ -275,6 +275,8 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 580, "height": 175, "resolution": 72, "background": "white"})).unwrap();
         let mut h = egui_kittest::Harness::builder()
+            // The localized values are Chinese; no font of the build is guaranteed to draw them.
+            .allow_missing_glyphs()
             .with_context(app.ctx().clone())
             .with_size(vec2(width, 700.0))
             .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| properties(app, ui), app);
