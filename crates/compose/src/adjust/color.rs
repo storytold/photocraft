@@ -3,13 +3,47 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 
 /// Hue/Saturation's range edits as three hue-indexed tables (hue shift in degrees, saturation and
 /// lightness as fractions), sampled at hue `k / (len - 1)` turns. Ranges add up where they overlap.
-pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
+/// Saturations add as the changes they make to the saturation's factor, not as amounts: two
+/// ranges over the same hues at +89 and -92 scale a dull blue's saturation about 8 times in
+/// Photoshop's merged image of psd-tools' huesaturation_saturation_rgb.psd, where adding the
+/// amounts gave -3. The sum is stored as the one saturation with that factor.
+///
+/// With `hdr` (a 32-bit document) the saturations add as amounts, as before: that depth scales
+/// a range's saturation in its own steps ([`hdr_saturation_factor`]), and no reference image
+/// shows how overlapping ranges combine there.
+pub fn hue_range_tables(ranges: &[HueRange; 6], hdr: bool) -> [Vec<f32>; 3] {
+    // A range's saturation factor, and its inverse, which the compositor reads back. Each range's
+    // factor depends only on its own setting and coverage, so raising one range never lowers
+    // another's. Where it covers the hue fully it is the compositor's own (up to 512, as a master
+    // of the same value); in its fade +100 counts as 128 times: a +100 range fading in over a -61
+    // one raises a pale green only slightly in huesaturation_rgb.psd's merged image, where a
+    // larger factor saturated it fully. No reference image shows whether +99.3 and up step there
+    // or not. In f64, so the fades stay smooth.
+    const FULL_MAX: f64 = 512.0;
+    const FADE_MAX: f64 = 128.0;
+    let factor = |s: f64, w: f32| {
+        let max = if w >= 1.0 { FULL_MAX } else { FADE_MAX };
+        if s > 0.0 { 1.0 / (1.0 - s).max(1.0 / max) } else { 1.0 + s }
+    };
+    let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
-        ranges.iter().filter(|r| !r.is_neutral()).fold([0.0f32; 3], |acc, r| {
-            let w = r.weight(deg);
-            [acc[0] + w * r.hue, acc[1] + w * r.saturation / 100.0, acc[2] + w * r.lightness / 100.0]
-        })
+        let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, r.weight(deg))).filter(|&(_, w)| w > 0.0);
+        let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
+            let change = factor(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), w) - 1.0;
+            (acc.0 + w * r.hue, acc.1 + f64::from(w) * change, acc.2 + w * r.lightness / 100.0)
+        });
+        // Only ranges that change saturation count here: a hue or lightness edit leaves it alone.
+        let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);
+        // A hue one range covers fully, and no other that changes saturation, keeps that range's
+        // saturation exactly as set, bit for bit what a master of the same value gives.
+        let mut it = saturating();
+        let saturation = match (it.next(), it.next()) {
+            _ if hdr => saturating().map(|(r, w)| w * r.saturation / 100.0).sum(),
+            (Some((r, w)), None) if w >= 1.0 => (r.saturation / 100.0).clamp(-1.0, 1.0),
+            _ => amount(1.0 + factor_change) as f32,
+        };
+        [hue, saturation, lightness]
     };
     let rows: Vec<[f32; 3]> = (0..LUT_SIZE).map(at).collect();
     std::array::from_fn(|i| rows.iter().map(|r| r[i]).collect())
