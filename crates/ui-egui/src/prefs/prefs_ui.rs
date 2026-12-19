@@ -153,6 +153,9 @@ mod export_page_tests;
 mod grid_unit_conversion_tests;
 
 #[cfg(test)]
+mod presentation_labels_tests;
+
+#[cfg(test)]
 mod prev_next_search_tests;
 
 #[cfg(test)]

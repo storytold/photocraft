@@ -1,6 +1,8 @@
 use craft::behavior::dock::PanelPlace;
+use egui::accesskit::Toggled;
 use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -75,6 +77,33 @@ fn the_notes_toggle_in_the_options_bar_tracks_its_flyout() {
     invoke(&mut app, "window.panel.notes", json!({}));
     assert!(is_shown(&app, "notes"), "dismissing the flyout keeps Notes in the dock");
     assert!(!crate::tools::analysis::bars::notes_toggle_pressed(&app), "a hidden Notes panel reads unpressed");
+}
+
+#[test]
+fn a_dock_flyout_change_invalidates_the_memoized_notes_toggle() {
+    let mut app = app();
+    app.run("file.new", json!({ "width": 400, "height": 300 })).unwrap();
+    app.ui.tool = Tool::Note;
+    invoke(&mut app, "window.panel.notes", json!({}));
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_context(ctx).with_max_steps(64).build_eframe(move |_| app);
+    h.run_steps(4);
+    let pressed = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_label("Show or hide the Notes panel").accesskit_node().toggled();
+    assert_eq!(pressed(&h), Some(Toggled::True));
+
+    let open = crate::panels::region_versions::options_bar(h.state());
+    // The dock's FlyoutChanged event assigns this field without dispatching a window command.
+    h.state_mut().ui.flyout = None;
+    assert!(is_shown(h.state(), "notes"), "the collapsed panel remains in the workspace");
+    let closed = crate::panels::region_versions::options_bar(h.state());
+    assert_ne!(closed, open, "the memoized toggle must redraw when the dock dismisses the flyout");
+    h.run_steps(4);
+    assert_eq!(pressed(&h), Some(Toggled::False));
+
+    h.state_mut().ui.flyout = Some("notes".to_owned());
+    assert_ne!(crate::panels::region_versions::options_bar(h.state()), closed);
+    h.run_steps(4);
+    assert_eq!(pressed(&h), Some(Toggled::True));
 }
 
 #[test]

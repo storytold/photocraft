@@ -27,7 +27,7 @@ fn groups(s: &Session) -> Vec<(u64, u32)> {
         .into_iter()
         .map(|id| {
             let g = d.layer(id).unwrap();
-            let bar = g.children().unwrap().iter().find(|l| l.name == "Scale Bar").unwrap();
+            let bar = g.children().unwrap().iter().find(|l| l.name == "Marker Graphic").unwrap();
             (id.0, bar.surface().unwrap().content_bounds().width())
         })
         .collect()
