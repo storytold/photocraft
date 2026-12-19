@@ -9,7 +9,7 @@ use photocraft_engine::prefs::PasteboardSlot;
 pub fn canvas_style(app: &PhotocraftApp) -> crate::gpu_canvas::CanvasStyle {
     let t = &app.session.prefs().transparency_and_gamut;
     let f = |c: [u8; 3]| c.map(|v| v as f32 / 255.0);
-    let g = prefs::parse_hex(&t.gamut_warning_color).unwrap_or([128; 3]);
+    let g = t.gamut_color();
     crate::gpu_canvas::CanvasStyle { gamut_color: f(g), gamut_opacity: t.gamut_warning_opacity as f32 / 100.0 }
 }
 
@@ -41,9 +41,9 @@ pub fn slot_color(app: &PhotocraftApp, slot: PasteboardSlot) -> Option<Color32> 
     Some(match color {
         CanvasColor::Default => return None,
         CanvasColor::Black => Color32::BLACK,
-        CanvasColor::DarkGray => Color32::from_gray(40),
-        CanvasColor::MediumGray => Color32::from_gray(83),
-        CanvasColor::LightGray => Color32::from_gray(184),
+        CanvasColor::DarkGray => Color32::from_gray(51),
+        CanvasColor::MediumGray => Color32::from_gray(98),
+        CanvasColor::LightGray => Color32::from_gray(191),
         CanvasColor::Custom => prefs::parse_hex(custom).map_or(Color32::GRAY, |c| Color32::from_rgb(c[0], c[1], c[2])),
     })
 }
@@ -193,3 +193,7 @@ pub(crate) fn show_selected_theme(app: &mut PhotocraftApp, ctx: &egui::Context) 
         app.apply_theme(ctx, selected);
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_gray_entries_tests.rs"]
+mod canvas_gray_entries_tests;

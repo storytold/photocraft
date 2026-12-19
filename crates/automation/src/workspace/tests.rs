@@ -190,6 +190,25 @@ fn open_pcraft_rejects_non_regular_entries_and_escaping_symlinks() {
     assert!(workspace2.open_pcraft("native.pcraft").is_err(), "an escaping symlink entry is refused");
 }
 
+/// #25472: a FIFO named by the bundle is refused before it is opened. Opening it first blocked
+/// until a writer appeared, and the UI thread and control channel with it.
+#[cfg(unix)]
+#[test]
+fn open_pcraft_refuses_a_fifo_entry_without_blocking() {
+    let (inside, _, workspace) = roots("pcraft-fifo");
+    let bundle = inside.join("native.pcraft");
+    std::fs::create_dir(&bundle).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(bundle.join("manifest.json")).status().expect("mkfifo");
+    assert!(made.success());
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(workspace.open_pcraft("native.pcraft").map(|_| ()).map_err(|e| e.to_string()));
+    });
+    let result = result.recv_timeout(std::time::Duration::from_secs(10)).expect("the open does not block on a FIFO");
+    let error = result.expect_err("a FIFO entry is refused");
+    assert!(error.contains("not a regular file"), "{error}");
+}
+
 fn temp_files(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect()
 }
@@ -2186,6 +2205,12 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
     assert_eq!(result["count"], 1, "{result}");
     assert_eq!(result["names"], serde_json::json!(["Inline"]), "{result}");
     assert_eq!(result["group"], "Inline Set", "{result}");
+}
+
+#[test]
+fn only_a_person_agrees_to_a_models_terms() {
+    let id = photocraft_engine::subject_model_cmds::INSTALL_CMD;
+    assert!(authorize_desktop_engine_command(id, &serde_json::json!({"acceptTerms": true})).is_err());
 }
 
 // LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still

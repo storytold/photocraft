@@ -1274,3 +1274,21 @@ fn digits_take_the_arabic_script_styles_and_keep_the_typed_text() {
         assert!(s.execute("type.setStyle", json!({"layer": id, "digits": bad})).is_err(), "{bad}");
     }
 }
+
+/// Decrease at the smallest size and Increase at the largest change nothing, so they add no history step (#26176).
+#[test]
+fn size_keys_at_the_limits_add_no_history_step() {
+    let mut s = session();
+    for (size, key) in [
+        (TYPE_SIZE_MIN_PT, "type.decreaseSize"),
+        (TYPE_SIZE_MIN_PT, "type.decreaseSizeMore"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSize"),
+        (TYPE_SIZE_MAX_PT, "type.increaseSizeMore"),
+    ] {
+        let id = s.execute("type.create", json!({"x": 0, "y": 40, "text": "Tiny", "size": size})).unwrap()["layer"].as_u64().unwrap();
+        let before = s.active().unwrap().history.entries().len();
+        s.execute(key, json!({"layer": id})).unwrap();
+        assert_eq!(s.active().unwrap().history.entries().len(), before, "{key} at {size}");
+        assert_eq!(text_layer(&s, id).char_runs()[0].style.size_pt, size as f32);
+    }
+}

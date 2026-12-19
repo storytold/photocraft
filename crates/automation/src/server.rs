@@ -765,7 +765,13 @@ impl PhotocraftMcp {
     }
 
     fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
-        let message = if matches!(&*self.backend, Backend::Live(_)) {
+        let message = if let Backend::Live(live) = &*self.backend
+            && live.confined()
+        {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps                  agents to folders outside this session's automation roots. Save any headless work you want to keep before                  restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold                  them, then restart this MCP session."
+            )
+        } else if matches!(&*self.backend, Backend::Live(_)) {
             format!(
                 "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
                  Save any headless work you want to keep before restarting. \

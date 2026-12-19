@@ -25,6 +25,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "select.subjectModel.offer",
     "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
@@ -234,7 +235,7 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
+/// groups), the older flat `hidden` list, and the five Show flags. `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
@@ -308,14 +309,16 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             pr.toolbar.show_colors = preset.show_colors;
             pr.toolbar.show_quick_mask = preset.show_quick_mask;
             pr.toolbar.show_screen_mode = preset.show_screen_mode;
+            pr.toolbar.show_add_images = preset.show_add_images;
         }
-        // The four Show flags (#14622): each one given is stored as given, after `reset` has put
+        // The five Show flags (#14622, #25470): each one given is stored as given, after `reset` has put
         // every one back on.
         for (key, shown) in [
             ("showMore", &mut pr.toolbar.show_more),
             ("showColors", &mut pr.toolbar.show_colors),
             ("showQuickMask", &mut pr.toolbar.show_quick_mask),
             ("showScreenMode", &mut pr.toolbar.show_screen_mode),
+            ("showAddImages", &mut pr.toolbar.show_add_images),
         ] {
             if let Some(on) = p.get(key).and_then(Value::as_bool) {
                 *shown = on;
@@ -350,6 +353,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         "showColors": custom.show_colors,
         "showQuickMask": custom.show_quick_mask,
         "showScreenMode": custom.show_screen_mode,
+        "showAddImages": custom.show_add_images,
     });
     // Written before the change is kept, so a target that can't be written changes nothing.
     if let Some(target) = save {
@@ -489,7 +493,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),
