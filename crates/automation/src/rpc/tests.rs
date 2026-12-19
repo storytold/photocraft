@@ -746,6 +746,14 @@ fn layer_export_channel_writes_raw_pixels_beneath_the_write_root() {
     std::fs::write(root.join("old.png"), b"old bytes").unwrap();
     h.handle("layer.exportChannel", json!({"layer": badge, "path": "old.png"})).unwrap();
     assert!(std::fs::read(root.join("old.png")).unwrap().starts_with(b"\x89PNG"), "an existing image is replaced");
+
+    // The path's extension picks the encoder: a .jpg destination holds JPEG bytes, not PNG.
+    h.handle("layer.exportChannel", json!({"layer": badge, "path": "shot.jpg"})).unwrap();
+    assert!(std::fs::read(root.join("shot.jpg")).unwrap().starts_with(b"\xff\xd8\xff"), "a .jpg path writes JPEG");
+    // A stated format that disagrees with the path is refused, and nothing is written.
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "mismatch.png", "format": "jpg"})).unwrap_err().to_string();
+    assert!(refused.contains("disagree") || refused.contains("ends in"), "{refused}");
+    assert!(!root.join("mismatch.png").exists());
     drop(h);
     std::fs::remove_dir_all(base).unwrap();
 }

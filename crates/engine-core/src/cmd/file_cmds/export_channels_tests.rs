@@ -185,38 +185,40 @@ fn indexed_document_exports_the_mask_and_pixels_without_its_palette() {
     assert!((pixels[0] - 0.5).abs() < 0.02 && (pixels[1] - 0.5).abs() < 0.02, "layer gray kept, not palette-mapped: {pixels:?}");
 }
 
-/// #23913 review: the mask export's peak memory is bounded before any tile is allocated. A dense
-/// 4096 x 4096 mask with the headroom simulated to a fraction of its output refuses and writes
-/// nothing; the same mask exports when the room is enough.
+/// #23913 review: a mask export's peak memory is bounded before any tile is allocated; the
+/// serialized global-state test `layer_mask_export_that_does_not_fit_the_memory_gate_is_refused`
+/// in `crates/engine/tests/global_state/memory_gate.rs` sets the process-wide memory simulation
+/// inside its lock and checks the refusal there.
+/// #23913 review: only raster image formats can be written, and the path's extension chooses the
+/// encoder unless `format` names the same format.
 #[test]
-fn a_mask_export_that_does_not_fit_the_memory_gate_is_refused() {
-    let mut s = session();
-    s.execute("file.new", json!({"width": 4096, "height": 4096, "background": "white"})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Big"})).unwrap();
-    s.edit("channels", |doc, _| {
-        let big = doc.layers.iter_mut().find(|l| l.name == "Big").expect("Big");
-        let mut mask = photocraft_doc::LayerMask::reveal_all();
-        // A dense 4K mask: 4096 / 256 = 16 x 16 held tiles, about 16 MiB of output surface at U8.
-        mask.surface.write_region(Rect::new(0, 0, 4096, 4096), &vec![1.0f32; 4096 * 4096]);
-        big.mask = Some(mask);
+fn channel_export_format_follows_the_path_extension() {
+    let s = session();
+    let art = layer_id(&s, "Art");
+    // `path` is the automation argument; the engine core sees the format the caller resolved.
+    let jpg = layer_channel_format("x.jpg", None).unwrap();
+    assert_eq!(jpg, "jpg");
+    let mut written = Vec::new();
+    export_layer_channels_with(&s, &json!({"layer": art, "format": jpg}), |_name, bytes| {
+        written.push(bytes.to_vec());
         Ok(())
     })
     .unwrap();
-    let id = layer_id(&s, "Big");
-    let room = 1 << 20; // 1 MiB simulated room: far below the 16 MiB output + reserve.
-    photocraft_raster::headroom::simulate_available(Some(room));
-    let outcome = export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, _| Ok(()));
-    photocraft_raster::headroom::simulate_available(None);
-    let error = outcome.expect_err("the gate refuses a mask that cannot fit").to_string();
-    assert!(error.contains("Not enough memory"), "{error}");
-    // Without the simulation the same mask exports.
-    let mut written = 0;
-    export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, bytes| {
-        written = bytes.len();
-        Ok(())
-    })
-    .unwrap();
-    assert!(written > 0);
+    assert!(written[0].starts_with(b"\xff\xd8\xff"), "a .jpg path writes JPEG bytes, not PNG");
+
+    // A stated format must agree with the path's extension.
+    assert!(layer_channel_format("x.png", Some("jpg")).is_err(), "png and jpg disagree");
+    assert_eq!(layer_channel_format("x.jpeg", Some("jpg")).unwrap(), "jpg", "jpeg and jpg name one format");
+    assert_eq!(layer_channel_format("x", None).unwrap(), "png", "no extension falls back to png");
+
+    // Layered and document formats are refused, never written under an image name.
+    for bad in ["psd", "psb", "pcraft", "ora", "pdf", "svg", "txt"] {
+        let refused = export_layer_channels_with(&s, &json!({"layer": art, "format": bad}), |_, _| Ok(()));
+        assert!(refused.is_err(), "{bad} must not be written by the channel export");
+    }
+    // The refusal names the method clients can call.
+    let error = export_layer_channels_with(&s, &json!({"layer": art, "kind": "nope"}), |_, _| Ok(())).unwrap_err().to_string();
+    assert!(error.contains("layer.exportChannel"), "the error names the RPC method: {error}");
 }
 
 /// #23913 review: the memory bound holds on native targets too, where the web headroom probe

@@ -896,6 +896,20 @@ impl PhotocraftApp {
     /// headless mode writes.
     pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
         let doc = self.session.active().ok_or("no document")?.doc.id;
+        // The file's bytes follow its name: the path's extension unless `format` names it, and the
+        // two must agree (#23913 review).
+        let mut params = params;
+        {
+            let format = match params.get("format") {
+                None => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("`format` must be a string".into()),
+            };
+            let resolved = photocraft_engine::file_cmds::layer_channel_format(path, format).map_err(|e| e.to_string())?;
+            if let Some(object) = params.as_object_mut() {
+                object.insert("format".into(), json!(resolved));
+            }
+        }
         // A pending Free Transform preview holds the layer's committed pixels at their old
         // position: exporting now would write stale pixels. Refuse until it is committed or
         // canceled (same rule as the other document exports).

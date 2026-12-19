@@ -320,7 +320,8 @@ impl Headless {
     /// Export one layer's own channel (`kind: "pixels"` raw, mask/blend/effects stripped, or
     /// `kind: "mask"` as grayscale) to `path`: beneath the write root in a workspace session,
     /// as given in a trusted-local one (#23913). The bytes come from the engine's export core,
-    /// so headless and the app's bridge method write the same file.
+    /// so headless and the app's bridge method write the same file. The format is the path's
+    /// extension unless `format` names it, and the two must agree.
     pub fn export_layer_channel(&mut self, index: Option<usize>, params: &Value) -> Result<Value, AutomationError> {
         let path = params
             .get("path")
@@ -328,6 +329,19 @@ impl Headless {
             .filter(|p| !p.is_empty())
             .ok_or_else(|| AutomationError::BadRequest("`path` is required".into()))?
             .to_string();
+        // One format for the name and the bytes: the path's extension, the stated `format`, or png.
+        let mut params = params.clone();
+        {
+            let format = match params.get("format") {
+                None => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err(AutomationError::BadRequest("`format` must be a string".into())),
+            };
+            let resolved = file_cmds::layer_channel_format(&path, format)?;
+            if let Some(object) = params.as_object_mut() {
+                object.insert("format".into(), json!(resolved));
+            }
+        }
         self.on_doc(index, |this| {
             // Refuse before encoding when no write authority exists at all.
             match &this.filesystem {
@@ -338,7 +352,7 @@ impl Headless {
             }
             this.sync_jobs();
             let mut captured: Option<Vec<u8>> = None;
-            file_cmds::export_layer_channels_with(&this.session, params, |_name, bytes| {
+            file_cmds::export_layer_channels_with(&this.session, &params, |_name, bytes| {
                 captured = Some(bytes.to_vec());
                 Ok(())
             })?;
@@ -383,7 +397,8 @@ impl Headless {
         })
     }
 
-    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the    /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
+    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
+    /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
     /// directory itself is created before that, so a refused batch can leave it empty behind.
     pub fn export_data_sets(&mut self, index: Option<usize>, dir: &str, params: &Value) -> Result<Value, AutomationError> {

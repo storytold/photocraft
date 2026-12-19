@@ -257,3 +257,43 @@ fn the_save_wording_leads_with_freeing_memory_and_keeps_the_document() {
     assert!(err.contains("still open"), "{err}");
     drop(room);
 }
+
+/// #23913 review: the layer channel mask export's peak memory is bounded before any tile is
+/// allocated. A dense 4096 x 4096 mask with the headroom simulated to a fraction of its output
+/// refuses and writes nothing; the same mask exports when the room is enough. The simulation is
+/// process-wide, so this lives in the serialized global-state binary behind [`Room`].
+#[test]
+fn layer_mask_export_that_does_not_fit_the_memory_gate_is_refused() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 4096, "height": 4096, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Big"})).unwrap();
+    let id = {
+        let st = s.active().unwrap();
+        let big = st.doc.layers.iter().find(|l| l.name == "Big").expect("Big").id;
+        s.edit("channels", |doc, _| {
+            let big = doc.layers.iter_mut().find(|l| l.name == "Big").expect("Big");
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            // A dense 4K mask: 4096 / 256 = 16 x 16 held tiles, about 16 MiB of output surface at U8.
+            mask.surface.write_region(photocraft_geom::Rect::new(0, 0, 4096, 4096), &vec![1.0f32; 4096 * 4096]);
+            big.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        big.0
+    };
+    room.set(Some(1 << 20)); // 1 MiB simulated room: far below the 16 MiB output + reserve.
+    let outcome = photocraft_engine::file_cmds::export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, _| Ok(()));
+    let error = outcome.expect_err("the gate refuses a mask that cannot fit").to_string();
+    assert!(error.contains("Not enough memory"), "{error}");
+    room.set(None);
+    // Without the simulation the same mask exports.
+    let mut written = 0;
+    photocraft_engine::file_cmds::export_layer_channels_with(&s, &json!({"layer": id, "kind": "mask"}), |_, bytes| {
+        written = bytes.len();
+        Ok(())
+    })
+    .unwrap();
+    assert!(written > 0);
+    drop(room);
+}

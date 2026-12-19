@@ -45,7 +45,7 @@ pub(crate) use batch_run::{MAX_SUBFOLDER_DEPTH, list_files_tree};
 pub(crate) use batch_run::{batch_action, batch_inputs, batch_keeps_step, batch_save_point, process_files};
 pub(crate) use export::bare_format;
 pub use export::{
-    LayerExportReport, SkippedExportLayer, bake_cube, export_layer_channels_with, export_layers_report_with, export_layers_with,
+    LayerExportReport, SkippedExportLayer, bake_cube, export_layer_channels_with, export_layers_report_with, export_layers_with, layer_channel_format,
     layers_to_files_needs_more_layers,
 };
 use export::{color_lookup_tables, layers_to_files, push_unique};

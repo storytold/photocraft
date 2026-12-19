@@ -2488,10 +2488,11 @@ fn layer_export_over_a_bound_file_marks_the_document_unsaved_and_detaches_others
     let active = app.session.active().unwrap().doc.id;
     let layer = app.session.active().unwrap().doc.layers[0].id.0;
     app.services.automation_write_image = Some(Box::new(|_path: &str, _bytes: &[u8]| Ok(())));
-    app.session.active_mut().unwrap().path = Some("shared.psd".into());
+    // A document opened from an image file: a channel export to that same file replaces it.
+    app.session.active_mut().unwrap().path = Some("shared.png".into());
     // A second tab opened from the same file (clean, bound to it).
     let other_doc = app.session.active().unwrap().doc.clone();
-    app.session.add_document((*other_doc).clone(), Some("shared.psd".into()));
+    app.session.add_document((*other_doc).clone(), Some("shared.png".into()));
     let other = app.session.active().unwrap().doc.id;
     app.session.set_active(0);
     assert_ne!(active, other);
@@ -2500,13 +2501,13 @@ fn layer_export_over_a_bound_file_marks_the_document_unsaved_and_detaches_others
     // Exporting to another file leaves both saved states and paths alone.
     app.layer_export_automation("other.png", json!({"layer": layer})).unwrap();
     assert!(!app.session.document_mut(active).unwrap().is_dirty(), "the document was not saved or changed");
-    assert_eq!(app.session.document_mut(other).unwrap().path.as_deref(), Some("shared.psd"), "the other tab still has its file");
+    assert_eq!(app.session.document_mut(other).unwrap().path.as_deref(), Some("shared.png"), "the other tab still has its file");
 
     // Exporting over the bound file: the active document reads unsaved, the other tab is detached.
-    app.layer_export_automation("shared.psd", json!({"layer": layer})).unwrap();
+    app.layer_export_automation("shared.png", json!({"layer": layer})).unwrap();
     let st = app.session.document_mut(active).unwrap();
     assert!(st.is_dirty(), "the active document must read unsaved after its file was replaced");
-    assert_eq!(st.path.as_deref(), Some("shared.psd"), "it keeps the path for the next save prompt");
+    assert_eq!(st.path.as_deref(), Some("shared.png"), "it keeps the path for the next save prompt");
     let other_st = app.session.document_mut(other).unwrap();
     assert_eq!(other_st.path, None, "the other tab loses the file");
     assert!(other_st.is_dirty(), "the other tab is marked unsaved");
@@ -2533,6 +2534,11 @@ fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination()
         assert_eq!(r["ok"], false, "{bad}: {r}");
         assert!(r["error"].as_str().unwrap().contains("must be a string"), "{bad}: {r}");
     }
+
+    // A stated format that disagrees with the path's extension is refused before encoding.
+    let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "bad.png", "format": "jpg"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("ends in"), "{r}");
 
     // A background save recorded with the raw relative request path is the same destination as
     // the absolute export path under the write root.
