@@ -672,8 +672,9 @@ fn parse_black_white(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let mut weights = BW_DEFAULT;
     for (w, k) in weights.iter_mut().zip(BW_KEYS) {
-        if let Some(v) = desc_num(&desc, k) {
-            *w = v.clamp(-200.0, 300.0);
+        // Kept as stored, outside the panel's -200..300 too (#25567).
+        if let Some(v) = desc_num(&desc, k).filter(|v| v.is_finite()) {
+            *w = v;
         }
     }
     let tint = desc_bool(&desc, "useTint").unwrap_or(false).then(|| crate::blocks::get_desc(&desc, "tintColor").and_then(desc_rgb).unwrap_or(BW_TINT));

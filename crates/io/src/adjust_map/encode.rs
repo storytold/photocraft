@@ -225,7 +225,8 @@ pub(super) fn color_balance(tones: [&[f32; 3]; 3], preserve_luminosity: bool) ->
 pub(super) fn black_white(weights: &[f32; 6], tint: Option<[f32; 3]>) -> Vec<u8> {
     let mut d = Descriptor::new("null");
     for (w, k) in weights.iter().zip(BW_KEYS) {
-        d = d.with(k, percent(*w, -200.0, 300.0));
+        // Written as the layer holds it, outside -200..300 too (#25567).
+        d = d.with(k, Value::Integer(i32::from(clamp_i16(*w))));
     }
     let d = d
         .with("useTint", Value::Boolean(tint.is_some()))
