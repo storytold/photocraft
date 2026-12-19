@@ -71,6 +71,12 @@ fn a_slice_drag_preview_belongs_to_its_document() {
     assert!(items(&app, 1).iter().all(|item| item.rect != proposed), "the new active document shows its own slices");
     each_pass(&mut app);
     assert_eq!(app.ui.slices.preview, None, "the preview of the no longer active document is dropped");
+    assert!(app.ui.status.contains("slice drag"), "the interrupted drag is reported: {:?}", app.ui.status);
+    assert!(!app.ui.status_error, "a cancel is not an error");
+    // The slice was not moved by the dropped preview.
+    let after = app.session.documents()[0].doc.clone();
+    let piece = slices::resolve(&after).into_iter().find(|r| r.number == number).expect("the stored slice resolves");
+    assert_eq!(to_doc_rect(piece.rect), before, "the cancelled drag leaves the slice where it was");
 }
 
 /// #23977 review: only the document's own canvas runs the Slice tool. A click or drag in a

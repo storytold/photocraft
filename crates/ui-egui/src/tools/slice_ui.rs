@@ -105,11 +105,16 @@ fn items(app: &PhotocraftApp, idx: usize) -> Vec<SliceItem> {
 }
 
 /// Drops a drag preview whose document is no longer active, so another document's same-numbered
-/// slice never shows the stale proposal (#23875 review).
+/// slice never shows the stale proposal (#23875 review). The interrupted Move or Resize is
+/// cancelled with a status message instead of vanishing silently (#23977 review): its overlay
+/// no longer picks while the pane displays, so the release that would have committed it never
+/// arrives.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| st.doc.id);
     if app.ui.slices.preview.is_some_and(|(doc, _, _)| Some(doc) != active) {
         app.ui.slices.preview = None;
+        app.ui.status = tl!("Canceled the slice drag: another document became active").to_string();
+        app.ui.status_error = false;
     }
 }
 
