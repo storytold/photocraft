@@ -1799,10 +1799,10 @@ fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
     }
 }
 
-/// #14910 measured Align with Layer on only: an overlay with Align off keeps the box of every
-/// visible pixel, on the GPU as on the CPU, also next to an aligned overlay on the same layer.
+/// An overlay with Align with Layer off spans the canvas, on the GPU as on the CPU, also next to an
+/// aligned overlay on the same layer.
 #[test]
-fn gradient_overlay_not_aligned_keeps_the_layer_box_gpu_matches_cpu() {
+fn gradient_overlay_not_aligned_spans_the_canvas_gpu_matches_cpu() {
     let Some(mut g) = gpu() else { return };
     let gradient = |align: bool| Effect::GradientOverlay {
         common: FxCommon::new(BlendMode::Normal, 1.0),
@@ -1820,8 +1820,8 @@ fn gradient_overlay_not_aligned_keeps_the_layer_box_gpu_matches_cpu() {
         interpolation: None,
     };
     for (what, items, want) in [
-        ("align off", vec![gradient(false)], [0u8, 26, 50]),
-        ("unaligned on top", vec![gradient(false), gradient(true)], [0, 26, 50]),
+        ("align off", vec![gradient(false)], [21u8, 43, 63]),
+        ("unaligned on top", vec![gradient(false), gradient(true)], [21, 43, 63]),
         ("aligned on top", vec![gradient(true), gradient(false)], [0, 128, 249]),
     ] {
         let mut doc = Document::new("Gradient overlay box", Size::new(240, 120), ColorMode::Rgb, SampleType::U8);
@@ -1838,6 +1838,24 @@ fn gradient_overlay_not_aligned_keeps_the_layer_box_gpu_matches_cpu() {
         let got = [20usize, 40, 59].map(|x| (out[x][0] * 255.0).round() as u8);
         assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2), "{what}: GPU {got:?}, want {want:?}");
     }
+}
+
+/// A group's shadow follows its child's alpha, which a gradient stroke spanning the canvas (Align
+/// with Layer off) changes when only the canvas is resized: the kept group maps must be rebuilt.
+#[test]
+fn group_shadow_follows_a_canvas_wide_child_stroke_after_a_canvas_resize() {
+    let Some(mut g) = gpu() else { return };
+    let gradient = Gradient { opacity_stops: vec![(0.0, 1.0), (1.0, 0.0)], angle: 0.0, align: false, ..gradient() };
+    let mut child = Layer::raster("child", PixelFormat::RGBA8);
+    child.surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Gradient(gradient)))];
+    let mut group = Layer::group("group", vec![child]);
+    group.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 4.0, 3.0, 0.2))];
+    let mut doc = Document::with_background("t", Size::new(60, 60), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers.push(group);
+    fx_check(&mut g, &doc, "before the resize");
+    doc.size = Size::new(240, 60);
+    fx_check(&mut g, &doc, "after the resize");
 }
 
 /// An anti-aliased blob (disc plus a soft-edged bar and a hole) with partially transparent parts,
