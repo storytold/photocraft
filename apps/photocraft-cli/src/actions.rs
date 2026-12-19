@@ -76,12 +76,10 @@ pub enum CommandsError {
     /// A JSON Lines entry that isn't JSON.
     #[error("line {line}: {source}")]
     Line { line: usize, source: serde_json::Error },
-    /// A whole-file array over the limit; its length is known.
-    #[error("{count} steps, more than the {COMMANDS_MAX_STEPS} one run takes")]
-    TooManySteps { count: usize },
-    /// JSON Lines over the limit: reading stops at the first entry past it, so the total isn't known.
+    /// Over the limit, as a whole-file array or as JSON Lines: counting or reading stops at the
+    /// first entry past it, so the total isn't known (and the rest of the file isn't checked).
     #[error("more than the {COMMANDS_MAX_STEPS} steps one run takes")]
-    TooManyLines,
+    TooManySteps,
     /// No entries at all: an empty file, only blank lines, or `[]`. Usually a generator that failed
     /// before writing, so a run of nothing must not look like a success.
     #[error("holds no steps")]
@@ -117,13 +115,11 @@ pub fn read_commands(path: &Path) -> Result<Steps, ActionsError> {
 
 /// [`read_commands`] after reading: a whole-file JSON array is the list, anything else is JSON Lines.
 /// Either way the step limit is checked before the entries are collected or parsed further: an
-/// array's length is counted in a streaming pass that builds no values, so a 64 MiB `[0,0,0,…]`
-/// is refused without allocating its tree.
+/// array's length is counted in a streaming pass that builds no values and stops at the first item
+/// past the limit, so a 64 MiB `[0,0,0,…]` is refused without allocating its tree, closed or not.
 fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
-    if let Some(count) = count_array_items(text)
-        && count > COMMANDS_MAX_STEPS
-    {
-        return Err(CommandsError::TooManySteps { count });
+    if count_array_items(text).is_some_and(|count| count > COMMANDS_MAX_STEPS) {
+        return Err(CommandsError::TooManySteps);
     }
     let whole = serde_json::from_str::<Value>(text);
     let entries: Vec<(String, Value)> = match whole {
@@ -133,7 +129,7 @@ fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
             let mut entries = Vec::new();
             for (i, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
                 if entries.len() == COMMANDS_MAX_STEPS {
-                    return Err(CommandsError::TooManyLines);
+                    return Err(CommandsError::TooManySteps);
                 }
                 let value = match serde_json::from_str(line) {
                     Ok(value) => value,
@@ -165,27 +161,37 @@ fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
     Ok(steps)
 }
 
-/// The number of items of a text that is one JSON array, counted without building any of them;
-/// `None` for anything else (JSON Lines, an object, a syntax error), which the caller then reads on.
+/// The number of items of a text that is one JSON array, counted without building any of them, but
+/// never past [`COMMANDS_MAX_STEPS`] + 1: the count stops at the first item over the limit and the
+/// text after it is not read, so an array that never closes is refused as soon as it is over.
+/// `None` for anything else (JSON Lines, an object, a syntax error, an array that ends within the
+/// limit but isn't closed), which the caller then reads on.
 fn count_array_items(text: &str) -> Option<usize> {
-    struct Count;
-    impl<'de> serde::de::Visitor<'de> for Count {
-        type Value = usize;
+    struct Count<'a>(&'a std::cell::Cell<usize>);
+    impl<'de> serde::de::Visitor<'de> for Count<'_> {
+        type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("an array")
         }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
-            let mut count = 0;
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
             while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                count += 1;
+                self.0.set(self.0.get() + 1);
+                if self.0.get() > COMMANDS_MAX_STEPS {
+                    return Err(serde::de::Error::custom("over the step limit"));
+                }
             }
-            Ok(count)
+            Ok(())
         }
     }
+    let count = std::cell::Cell::new(0);
     let mut de = serde_json::Deserializer::from_str(text);
-    let count = serde::Deserializer::deserialize_seq(&mut de, Count).ok()?;
+    let counted = serde::Deserializer::deserialize_seq(&mut de, Count(&count));
+    if count.get() > COMMANDS_MAX_STEPS {
+        return Some(count.get());
+    }
+    counted.ok()?;
     de.end().ok()?;
-    Some(count)
+    Some(count.get())
 }
 
 /// A one-line file that is a single `[id, params]` step: as a whole-file array it would read as the
@@ -270,7 +276,7 @@ mod tests {
         let steps = Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS]);
         assert_eq!(parse_commands(&steps.to_string()).unwrap().len(), COMMANDS_MAX_STEPS);
         let error = parse_commands(&Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS + 1]).to_string()).unwrap_err();
-        assert!(matches!(error, CommandsError::TooManySteps { count } if count > COMMANDS_MAX_STEPS), "{error}");
+        assert!(matches!(error, CommandsError::TooManySteps), "{error}");
         let folder = std::env::temp_dir().join(format!("photocraft-cli-commands-limit-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let big = folder.join("big.json");
@@ -289,7 +295,7 @@ mod tests {
         text.push_str("not json at all\n");
         let error = parse_commands(&text).unwrap_err();
         // The invalid line after the limit is never reached, so the limit is what the error reports.
-        assert!(matches!(error, CommandsError::TooManyLines), "{error}");
+        assert!(matches!(error, CommandsError::TooManySteps), "{error}");
         // Blank lines don't count toward the limit.
         let mut text = "\n\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS);
         text.push_str("\r\n");
@@ -338,7 +344,16 @@ mod tests {
         assert_eq!(count_array_items("[1, 2"), None);
         let huge = format!("[{}0]", "0,".repeat(COMMANDS_MAX_STEPS));
         assert_eq!(count_array_items(&huge), Some(COMMANDS_MAX_STEPS + 1));
-        assert!(matches!(parse_commands(&huge), Err(CommandsError::TooManySteps { count }) if count == COMMANDS_MAX_STEPS + 1));
+        assert!(matches!(parse_commands(&huge), Err(CommandsError::TooManySteps)));
+        // Counting stops at the first item past the limit: more items than that, or an array that
+        // never closes, still end in the limit error and not in a tree built to find the syntax error.
+        let more = format!("[{}0]", "0,".repeat(COMMANDS_MAX_STEPS * 3));
+        assert_eq!(count_array_items(&more), Some(COMMANDS_MAX_STEPS + 1));
+        let unclosed = format!("[{}0", "0,".repeat(COMMANDS_MAX_STEPS + 5));
+        assert_eq!(count_array_items(&unclosed), Some(COMMANDS_MAX_STEPS + 1));
+        assert!(matches!(parse_commands(&unclosed), Err(CommandsError::TooManySteps)), "{:?}", parse_commands(&unclosed).err());
+        // Within the limit an unclosed array is a syntax error as before, not counted.
+        assert_eq!(count_array_items("[1, 2"), None);
     }
 
     #[test]
