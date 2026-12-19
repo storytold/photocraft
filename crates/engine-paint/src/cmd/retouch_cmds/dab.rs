@@ -170,6 +170,9 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
 /// new stroke builds on the last.
 ///
+/// `dab_k(original, tip coverage)` is how much of the way to `toned` one dab goes; Dodge and Burn
+/// pass the coverage itself, Sponge the share of its limit that one dab reaches (#12974).
+///
 /// `airbrush` is the brush's Airbrush build-up, which the Dodge bar offers (#12682). With it on a
 /// dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds
 /// the pixel already at the stroke's full coverage still deposits: it tones the pixel as it now
@@ -181,7 +184,12 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as before - so
 /// the only dabs that get a second pass are timed ones the cap would otherwise have thrown away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
 /// `airbrush` at all (its toggle is #12665), so its path is the untouched one.
-fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
+fn tone_stroke(
+    fmt: PixelFormat,
+    airbrush: bool,
+    toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static,
+    dab_k: impl Fn([f32; 3], f32) -> f32 + Send + 'static,
+) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
     /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
     /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
@@ -227,7 +235,8 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
                         // to full coverage; the tone is applied once, from the original. `add` stays
                         // the dab's own coverage: a soft edge that lands on a pixel the stroke has
                         // already filled is still only a soft edge.
-                        let k = *prev + add * (1.0 - *prev);
+                        let o = to_rgba(&fmt, src);
+                        let k = *prev + dab_k([o[0], o[1], o[2]], add) * (1.0 - *prev);
                         if k <= *prev {
                             // The stroke already has this pixel at full coverage, so this dab adds
                             // nothing - unless the brush's Airbrush is on and its clock laid this
@@ -255,7 +264,6 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
                             continue;
                         }
                         *prev = k;
-                        let o = to_rgba(&fmt, src);
                         let t = toned([o[0], o[1], o[2]]);
                         let m = [o[0] + (t[0] - o[0]) * k, o[1] + (t[1] - o[1]) * k, o[2] + (t[2] - o[2]) * k];
                         from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
@@ -270,6 +278,18 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
             }
         }
     })
+}
+
+/// How far one Sponge stroke can move a pixel in the integer RGB response, in reference dab
+/// steps (a quarter of a brush diameter along the stroke): [`sponge_rgb`] at full Flow over this
+/// many steps is the limit colour. Fitted to the one measured limit, red 200,40,40 -> R 166 with
+/// Desaturate and Vibrance (#12974); other colours and modes follow the same response and are
+/// not measured.
+const SPONGE_LIMIT_STEPS: f32 = 2.8;
+
+/// Euclidean distance between two colours.
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
 /// Strength of [`linear_midtones`] per unit of Exposure.
@@ -489,7 +509,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)), |_, k| k)
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
@@ -498,12 +518,12 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)), |_, k| k)
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect), |_, k| k)
             }
-            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect), |_, k| k),
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
             // depths, flows, Vibrance off and the other single-channel targets weren't measured
@@ -524,6 +544,18 @@ impl DabTool {
             }
             Self::Sponge { saturate: false, vibrance: true, flow, .. } if fmt.mode == ColorMode::Lab && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 => {
                 Box::new(move |work, fp| lab_chroma_dab(work, fp, sp))
+            }
+            // One stroke stops at a limit in the reference (#12974), measured for Desaturate with
+            // Vibrance on only. Saturate and Vibrance off weren't measured and keep compounding
+            // dab by dab, like the other models and 32-bit below.
+            Self::Sponge { saturate: false, vibrance: true, .. } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
+                let limit = move |c| sponge_rgb(c, 1.0, SPONGE_LIMIT_STEPS / 4.0, false, true);
+                // One dab goes the share of the way to the limit that its own step covers.
+                let share = move |c: [f32; 3], k: f32| {
+                    let (to_dab, to_limit) = (distance(c, sponge_rgb(c, k, sp, false, true)), distance(c, limit(c)));
+                    if to_limit > 1e-6 { (to_dab / to_limit).clamp(0.0, 1.0) } else { 0.0 }
+                };
+                tone_stroke(fmt, false, limit, share)
             }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
@@ -1307,6 +1339,10 @@ mod burn_grayscale_tests;
 #[cfg(test)]
 #[path = "sponge_grayscale_tests.rs"]
 mod sponge_grayscale_tests;
+
+#[cfg(test)]
+#[path = "sponge_build_up_tests.rs"]
+mod sponge_build_up_tests;
 
 #[cfg(test)]
 #[path = "sponge_32bit_lab_tests.rs"]
