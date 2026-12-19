@@ -554,7 +554,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let layer = st.doc.layer(layer_id)?.clone();
     let (light, mode, doc) = (st.doc.global_light.angle, st.doc.mode, st.doc.id);
     let keys = blend_keys();
-    let mut specs = dialog_specs(app, light);
+    let specs = dialog_specs(app, light);
     let mut draft = LayerStyleDraft::new(draft_of(&layer, light, mode));
     let loaded = loaded_instances(&draft.style);
     match select {
@@ -576,9 +576,6 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
             }
         }
     }
-    // The Stroke page shows the rows of the shown stroke's Fill Type (#16766); `stroke_fill::refresh` follows it.
-    let fill = stroke_fill::shown(&draft).unwrap_or(stroke_fill::COLOR);
-    stroke_fill::configure_all(&mut specs, fill);
     app.opened_on_satin = matches!(draft.page, LayerStylePage::Effect(id) if draft.style.effect(id).is_some_and(|effect| effect.kind == EffectKind::Satin));
     let channels = channel_names(mode).into_iter().map(String::from).collect();
     let ctx = app.ctx().clone();
@@ -597,7 +594,6 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .preview_thumb(preview_thumb(app))
         .canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(hosted);
-    stroke_fill::opened(&ctx, id, fill);
     app.layer_style_target = Some((id, doc, layer_id));
     app.layer_style_loaded = loaded;
     Some(id)
@@ -817,6 +813,10 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                 if let Some(FieldKind::Slider { min, .. }) = spec.fields.iter_mut().find(|f| f.key == "distance").map(|f| &mut f.kind) {
                     *min = 1.0;
                 }
+            }
+            if kind == EffectKind::Stroke {
+                // #16766, #21742: Fill Type, then the rows of every type, each shown only while Fill Type holds it.
+                spec = stroke_fill::configure(spec);
             }
             if kind == EffectKind::GradientOverlay {
                 // #14901: the reference application's Dither check sits by Blend Mode; the hosted
@@ -1315,7 +1315,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                             // these defaults would convert the phase, already converted above, a second time.
                             params.0.remove("fx");
                         }
-                        stroke_fill::made_default(app.ctx(), id, kind, &params);
                         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) {
                             dialog.set_defaults(kind, params);
                         }
@@ -1332,7 +1331,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     pattern_field::answer(app, ctx, gear, id);
     color_picker::answered(app, id);
     contour::answered(app, id);
-    stroke_fill::refresh(app, id);
 }
 
 /// OK: replaces the layer's effects with the style's, as one history step.
