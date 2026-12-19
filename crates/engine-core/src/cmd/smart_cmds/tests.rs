@@ -1486,6 +1486,130 @@ fn reopened_edit_contents_preserves_scale_after_parent_undo() {
 }
 
 #[test]
+fn action_with_net_unchanged_document_records_resample_scale_step() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.4, 0.7, 0.2, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before_bounds = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let before_doc = s.active().unwrap().doc.clone();
+    let before_past = s.active().unwrap().history.past_len();
+
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    crate::action_history::begin_document_history(&mut s, "ResampleAndCropBack");
+    s.execute("image.imageSize", json!({"percent": 200, "resample": "nearest"})).unwrap();
+    s.execute("image.crop", json!({"x": 0, "y": 0, "width": 20, "height": 20, "deleteCroppedPixels": true})).unwrap();
+    assert_eq!(s.active().unwrap().doc.as_ref(), before_doc.as_ref(), "net document state matches before action");
+    crate::action_history::finish_document_history(&mut s);
+
+    assert_eq!(
+        s.active().unwrap().history.past_len(),
+        before_past + 1,
+        "an action that changes resample_scale with an unchanged document must still record a history row"
+    );
+    assert_eq!(s.active().unwrap().resample_scale, [2.0, 0.0, 0.0, 2.0]);
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().resample_scale, crate::doc_state::IDENTITY_SCALE_MATRIX);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(
+        smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(),
+        before_bounds,
+        "saving after undoing the action must keep the original 20x20 frame"
+    );
+}
+
+#[test]
+fn reopened_edit_contents_on_filesystem_link_preserves_scale_after_parent_undo() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.2, 0.6, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let mut linked_doc = Document::new("linked", Size::new(20, 20), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut surf = Surface::new(linked_doc.pixel_format());
+    surf.fill_rect(Rect::new(0, 0, 20, 20), &[0.9, 0.3, 0.2, 1.0]);
+    linked_doc.layers.push(Layer::new("Art", LayerContent::Raster(surf)));
+    let dir = tempfile::tempdir().unwrap();
+    let link_path = dir.path().join("linked-20x20.pcraft");
+    std::fs::write(&link_path, encode_source(&linked_doc).unwrap()).unwrap();
+    s.execute("layer.smartObjects.relinkToFile", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
+    assert!(matches!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().source, SmartSource::Linked { .. }));
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    // Canvas Size 20x20 -> 40x40 (no resampling), save, then close and reopen the 40x40 child.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 40, "height": 40})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().transform, Affine::translate(30.0, 30.0));
+    s.execute("file.close", json!({})).unwrap();
+
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    assert!(matches!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().source, SmartSource::Linked { .. }));
+    s.set_active(child);
+    // Deny filesystem reads during commit_child: provenance must resolve without reading disk.
+    s.authorize = Some(deny_contents_paths);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), before, "reopened child after Undo to filesystem link must keep 20x20 artwork");
+    assert_eq!(sm.transform, Affine::translate(30.0, 30.0));
+}
+
+#[test]
+fn saving_replaced_edit_contents_after_parent_undo_ignores_prior_lineage_scale() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.7, 0.3, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    // Lineage 1: resample 20x20 -> 40x40 and save, recording the 40x40 source at 2x scale.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
+    s.execute("file.close", json!({})).unwrap();
+
+    // Replace Contents with a different 40x40 image, open it in Edit Contents (Lineage 2),
+    // then Undo Replace Contents in the parent back to the recorded Lineage-1 40x40 source.
+    let replacement = Document::with_background(
+        "replacement",
+        Size::new(40, 40),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(0.1, 0.6, 0.8, 1.0),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("replacement-other-40x40.png");
+    std::fs::write(&png_path, photocraft_io::export(&replacement, "png", &Default::default()).unwrap().bytes).unwrap();
+    s.execute("layer.smartObjects.replaceContents", json!({"layer": id, "path": png_path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo());
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(
+        smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(),
+        before,
+        "saving from a replacement editor after parent Undo to a recorded prior lineage must preserve the 20x20 frame"
+    );
+}
+
+#[test]
 fn perspective_crop_in_edit_contents_tracks_resampling_only_when_resampling() {
     // Resampling Perspective Crop (20x20 quad -> 40x40 output) keeps the 20x20 parent frame.
     let mut s = sized_session(100, 100);

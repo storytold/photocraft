@@ -212,9 +212,24 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
-/// Resample transform and decoded pixel size recorded per embedded source hash for one
+/// Identity of a smart object source recorded in [`SmartSourceScaleMap`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SmartSourceKey {
+    Bytes(u64),
+    Linked { path: String, size: Option<photocraft_geom::Size> },
+}
+
+/// Resample lineage, transform, and decoded pixel size recorded for a smart object source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SmartSourceScaleRecord {
+    pub lineage: u64,
+    pub scale: [f64; 4],
+    pub size: photocraft_geom::Size,
+}
+
+/// Resample transform and decoded pixel size recorded per source identity for one
 /// `(parent_doc, smart_contents_id)` pair.
-pub(crate) type SmartSourceScaleMap = std::collections::HashMap<u64, ([f64; 4], photocraft_geom::Size)>;
+pub(crate) type SmartSourceScaleMap = std::collections::HashMap<SmartSourceKey, SmartSourceScaleRecord>;
 
 #[derive(Default)]
 pub struct Session {
@@ -296,10 +311,16 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
-    /// Resample transform and decoded pixel size recorded per embedded source hash for each
+    /// Resample transform and decoded pixel size recorded per source identity for each
     /// `(parent_doc, smart_contents_id)` so closing and reopening Edit Contents preserves the
     /// scale baseline across parent Undo and repeated saves. Dropped when the parent closes.
     pub(crate) smart_source_scales: std::collections::HashMap<(photocraft_doc::DocId, photocraft_doc::SmartContentsId), SmartSourceScaleMap>,
+    /// Monotonic lineage id separating independent Edit Contents / Replace Contents / Relink
+    /// histories under the same `(parent_doc, smart_contents_id)`.
+    pub(crate) next_smart_lineage: u64,
+    /// Lineage id for each open Edit Contents child document in [`Self::smart_links`], kept
+    /// off [`state::SmartLink`] so its public struct layout stays unchanged.
+    pub(crate) smart_link_lineages: std::collections::HashMap<photocraft_doc::DocId, u64>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// The font store `type.resolveMissingFonts` with `download` installs missing families from

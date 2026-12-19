@@ -161,7 +161,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step {
+        let scale_step = st.resample_scale != before.resample_scale;
+        if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !scale_step {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {

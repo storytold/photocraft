@@ -113,6 +113,8 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
     // document open, but the next Edit Contents opens the replacement source.
     s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    clear_layer_source_scale(s, id);
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
@@ -200,6 +202,10 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
         Ok((doc.id, warnings))
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    for (layer, _) in &changed {
+        clear_layer_source_scale(s, *layer);
+    }
     Ok(json!({"layer": first.0, "instances": changed.iter().map(|(l, _)| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
@@ -545,10 +551,11 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_active(index);
         return Ok(json!({"document": index, "parentLayer": id.0}));
     }
-    let source = &smart(&st.doc, id)?.source;
+    let sm = smart(&st.doc, id)?;
+    let opened_key = source_key(&st.doc.metadata, sm);
+    let source = &sm.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
-    let opened_hash = bytes_hash(&bytes);
     let mut child = decode_source(&name, &bytes)?;
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
@@ -557,12 +564,17 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let index = s.add_document(child, None);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
-    let entry = s.smart_source_scales.entry((parent, contents_id)).or_default();
-    let initial_scale = match entry.get(&opened_hash).copied() {
-        Some((scale, _)) => scale,
+    let existing = s.smart_source_scales.get(&(parent, contents_id)).and_then(|map| map.get(&opened_key).copied());
+    let (lineage, initial_scale) = match existing {
+        Some(rec) => (rec.lineage, rec.scale),
         None => {
-            entry.insert(opened_hash, (crate::doc_state::IDENTITY_SCALE_MATRIX, opened_size));
-            crate::doc_state::IDENTITY_SCALE_MATRIX
+            s.next_smart_lineage = s.next_smart_lineage.saturating_add(1);
+            let lineage = s.next_smart_lineage;
+            s.smart_source_scales
+                .entry((parent, contents_id))
+                .or_default()
+                .insert(opened_key, crate::SmartSourceScaleRecord { lineage, scale: crate::doc_state::IDENTITY_SCALE_MATRIX, size: opened_size });
+            (lineage, crate::doc_state::IDENTITY_SCALE_MATRIX)
         }
     };
     if let Some(child_st) = s.docs.get_mut(index) {
@@ -570,6 +582,8 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.smart_links.retain(|l| l.child != child_id);
     s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    s.smart_link_lineages.insert(child_id, lineage);
     Ok(json!({"document": index, "parentLayer": id.0}))
 }
 
@@ -595,6 +609,31 @@ fn bytes_hash(bytes: &[u8]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     h.write(bytes);
     h.finish()
+}
+
+/// Source identity used in [`Session::smart_source_scales`]: embedded and PSD `lnk2` sources key
+/// by content hash; filesystem links key by `(path, source_size)` so [`commit_child`] never
+/// performs an unguarded filesystem read.
+fn source_key(meta: &Metadata, sm: &SmartObject) -> crate::SmartSourceKey {
+    match &sm.source {
+        SmartSource::Embedded { bytes, .. } => crate::SmartSourceKey::Bytes(bytes_hash(bytes)),
+        SmartSource::Linked { path } => match photocraft_io::linked::find_linked_file(meta, path) {
+            Some(f) => crate::SmartSourceKey::Bytes(bytes_hash(&f.bytes)),
+            None => crate::SmartSourceKey::Linked { path: path.clone(), size: sm.source_size },
+        },
+    }
+}
+
+/// Drops any cached scale provenance for the smart object's newly installed source so a fresh
+/// replacement, relink, or external link update starts a new Edit Contents lineage when next
+/// opened, while keeping earlier lineage entries intact for parent Undo.
+pub(crate) fn clear_layer_source_scale(s: &mut Session, id: LayerId) {
+    let Some(doc) = s.active().map(|st| &st.doc) else { return };
+    let Ok(sm) = smart(doc, id) else { return };
+    let key = source_key(&doc.metadata, sm);
+    if let Some(map) = s.smart_source_scales.get_mut(&(doc.id, sm.contents_id)) {
+        map.remove(&key);
+    }
 }
 
 /// Converts `ref_size` pixel units into `frame` source-box units. For a known source this is
@@ -643,6 +682,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let child_scale = crate::doc_state::DocState::axis_scale(child_matrix);
     let child_open_scale = crate::doc_state::DocState::axis_scale(st.initial_resample_scale);
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
+    let link_lineage = s.smart_link_lineages.get(&link.child).copied().unwrap_or(0);
     let provenance = s.smart_source_scales.get(&(link.parent, link.contents_id)).cloned();
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
@@ -661,13 +701,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             warnings.extend(unreadable_warp_note(doc, id)?);
             let cur = smart(doc, id)?;
             let old = parent_frame(doc, cur, link.opened_size);
-            let source_hash = match &cur.source {
-                SmartSource::Embedded { bytes, .. } => Some(bytes_hash(bytes)),
-                SmartSource::Linked { path } => photocraft_io::linked::find_linked_file(&doc.metadata, path).map(|f| bytes_hash(&f.bytes)),
-            };
-            let base = source_hash.and_then(|hash| provenance.as_ref().and_then(|map| map.get(&hash).copied()));
+            let cur_key = source_key(&doc.metadata, cur);
+            let base = provenance.as_ref().and_then(|map| map.get(&cur_key).copied()).filter(|rec| link_lineage != 0 && rec.lineage == link_lineage);
             let (base_scale, ref_size) = match base {
-                Some((m, size)) => (crate::doc_state::DocState::axis_scale(m), size),
+                Some(rec) => (crate::doc_state::DocState::axis_scale(rec.scale), rec.size),
                 None => (child_open_scale, link.opened_size),
             };
             let resample = [child_scale[0] / base_scale[0], child_scale[1] / base_scale[1]];
@@ -696,7 +733,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
-    s.smart_source_scales.entry((link.parent, link.contents_id)).or_default().insert(saved_hash, (child_matrix, child.size));
+    if link_lineage != 0 {
+        s.smart_source_scales
+            .entry((link.parent, link.contents_id))
+            .or_default()
+            .insert(crate::SmartSourceKey::Bytes(saved_hash), crate::SmartSourceScaleRecord { lineage: link_lineage, scale: child_matrix, size: child.size });
+    }
     Ok(Some(warnings))
 }
 
@@ -707,6 +749,7 @@ pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
     s.smart_links.retain(|l| l.child != id && l.parent != id);
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
     s.smart_source_scales.retain(|(parent, _), _| *parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
@@ -743,6 +786,9 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
         }
         Ok(())
     })?;
+    for &id in &updated {
+        clear_layer_source_scale(s, LayerId(id));
+    }
     Ok(json!({"updated": updated, "warnings": warnings}))
 }
 
