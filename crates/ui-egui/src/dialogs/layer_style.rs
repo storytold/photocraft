@@ -56,6 +56,8 @@ mod contour;
 #[cfg(test)]
 mod drop_shadow_last_values_tests;
 #[cfg(test)]
+mod drop_shadow_max_ten_tests;
+#[cfg(test)]
 mod drop_shadow_ranges_tests;
 #[cfg(test)]
 mod effect_blend_separators_tests;
