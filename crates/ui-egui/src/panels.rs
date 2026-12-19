@@ -170,6 +170,8 @@ mod unsupported_marker_tests;
 #[cfg(test)]
 mod adjustment_row_glyph_tests;
 #[cfg(test)]
+mod layers_footer_gradient_map_tests;
+#[cfg(test)]
 mod layers_footer_new_layer_tests;
 
 #[cfg(test)]

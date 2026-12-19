@@ -184,6 +184,11 @@ fn every_adjustment_layer_edits_through_engine_commands() {
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
         for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+            // Gradient Map is greyed in 32-bit RGB (#25658).
+            if kind == "gradientMap" && mode == "rgb" && depth == 32 {
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}@{depth}: refused");
+                continue;
+            }
             if i > 0 {
                 let prev = s.active().unwrap().active_layer.unwrap();
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
@@ -254,6 +259,11 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
         for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+            // Gradient Map is greyed in 32-bit RGB (#25658).
+            if kind == "gradientMap" && mode == "rgb" && depth == 32 {
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}@{depth}: refused");
+                continue;
+            }
             if i > 0 {
                 let previous = s.active().unwrap().active_layer.unwrap();
                 s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
