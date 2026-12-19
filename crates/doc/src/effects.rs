@@ -210,13 +210,13 @@ pub struct StrokeFx {
     /// Overprint (PSD `overprint`).
     #[serde(default)]
     pub overprint: bool,
-    /// Dither and Method of a gradient fill, Link with Layer and phase of a pattern fill (#16766).
+    /// Dither and Method of a gradient fill, Link with Layer, phase and angle of a pattern fill (#16766, #14998).
     #[serde(default, skip_serializing_if = "StrokeFill::is_default")]
     pub fill: StrokeFill,
 }
 
 /// A stroke's fill settings beyond its paint (Layer Style › Stroke, #16766): Dither and the
-/// recorded Method of a gradient fill, Link with Layer and the phase of a pattern fill. They stay
+/// recorded Method of a gradient fill, Link with Layer, the phase and the angle of a pattern fill. They stay
 /// whatever the Fill Type, as the dialog keeps a page's values while the type changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
@@ -233,11 +233,14 @@ pub struct StrokeFill {
     pub link: bool,
     /// Pattern phase (origin offset) in pixels.
     pub phase: (f32, f32),
+    /// Pattern › Angle (PSD `Angl`): the pattern's rotation in degrees, counter-clockwise, as a
+    /// Pattern Overlay's (#14998).
+    pub angle: f32,
 }
 
 impl Default for StrokeFill {
     fn default() -> Self {
-        StrokeFill { dither: false, interpolation: None, link: true, phase: (0.0, 0.0) }
+        StrokeFill { dither: false, interpolation: None, link: true, phase: (0.0, 0.0), angle: 0.0 }
     }
 }
 
