@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use craft::behavior::IconId;
 use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
@@ -96,7 +97,7 @@ fn red_eye_click(app: &mut PhotocraftApp, at: [f64; 2]) {
             "x": at[0].floor(),
             "y": at[1].floor(),
             "pupilSize": o.red_eye_pupil_size.clamp(1.0, 100.0),
-            "darken": o.red_eye_darken.clamp(0.0, 100.0),
+            "darken": o.red_eye_darken.clamp(1.0, 100.0),
             "target": crate::canvas::strokes::paint_target(app),
         }),
     );
@@ -297,6 +298,19 @@ impl CanvasTool for RetouchTool<'_> {
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         if self.lassos() {
             self.state.borrow_mut().lasso.pass(&self.probe).paint(draw, cx);
+        } else if self.tool == Tool::ObjectSelection {
+            let state = self.state.borrow();
+            let Some(press) = state.press().filter(|press| press.tool == Tool::ObjectSelection) else { return };
+            let [x, y] = press.start;
+            let [last_x, last_y] = state.last_point();
+            let rect = craft::behavior::kurbo::Rect::from_points(Point::new(x, y), Point::new(last_x, last_y));
+            let minimum = retouch_ui::OBJECT_SELECTION_MIN_RECT_SIDE;
+            if rect.width() < minimum || rect.height() < minimum {
+                return;
+            }
+            let Some(space) = cx.space() else { return };
+            let points = [(rect.x0, rect.y0), (rect.x1, rect.y0), (rect.x1, rect.y1), (rect.x0, rect.y1)].map(|(x, y)| space.view.to_screen(Point::new(x, y)));
+            cx.marching_ants(&points, true);
         }
     }
 
@@ -314,6 +328,14 @@ impl CanvasTool for RetouchTool<'_> {
             if state.drag.active() || over {
                 return state.drag.cursor(&self.probe, cx);
             }
+        }
+        // Red Eye: a small crosshair with an eye to its lower right, hotspot on the cross, no
+        // pupil search circle (#12578). Precise Other Cursors and Caps Lock keep the crosshair.
+        if self.tool == Tool::RedEye {
+            if cx.precise() {
+                return Cursor::Painted(PaintedCursor::Crosshair);
+            }
+            return PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("eye")).into();
         }
         let state = self.state.borrow();
         let press = state.press.as_ref().map(|p| (p.start, p.modifiers));

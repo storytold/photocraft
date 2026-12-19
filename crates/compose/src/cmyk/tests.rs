@@ -1259,6 +1259,43 @@ fn fill_is_part_of_the_blend_for_the_special_eight() {
     assert!((want[0] - as_coverage).abs() > 0.2, "the two readings differ");
 }
 
+fn check_ink_alpha_as_fill(clipped: bool, group: bool) {
+    let rect = Rect::new(0, 0, 3, 1);
+    for mode in ALL_MODES.into_iter().filter(|&mode| crate::psblend::fill_is_special(mode)) {
+        for fill in [1.0, 0.6] {
+            let mut d = doc(3, 1);
+            d.layers.push(layer(&[(rect, [0.7, 0.2, 0.5, 0.8, 0.6])]));
+            let pixels = layer(&[(rect, [0.1, 0.4, 0.7, 0.2, 0.5])]);
+            let mut top = if group { Layer::group("iso", vec![pixels]) } else { pixels };
+            top.blend = mode;
+            top.clipped = clipped;
+            top.advanced.transparency_shapes = false;
+            top.opacity = 0.8;
+            top.fill_opacity = fill;
+            top.mask = Some(mask(&[(Rect::new(1, 0, 2, 1), 0.4), (Rect::new(2, 0, 3, 1), 0.0)], 1.0, 1.0, true));
+            d.layers.push(top);
+            assert_routes_agree(&d);
+            let whole = render_cmyk(&d, rect).expect("native inks");
+            let result = render_cmyk_bands(&d, rect, 1, |band| {
+                assert_eq!(band.px, whole.px);
+                Ok::<(), ()>(())
+            });
+            assert_eq!(result, Some(Ok(())));
+        }
+    }
+}
+
+#[test]
+fn transparency_shapes_off_moves_ink_alpha_into_fill() {
+    check_ink_alpha_as_fill(false, false);
+    check_ink_alpha_as_fill(false, true);
+}
+
+#[test]
+fn transparency_shapes_off_moves_clipped_ink_alpha_into_fill() {
+    check_ink_alpha_as_fill(true, false);
+}
+
 // ---- stage 4: adjustment layers on ink values --------------------------------------------------
 
 fn rgb_levels() -> Adjustment {
@@ -1586,6 +1623,7 @@ fn make_effect(f: &FxSpec) -> Effect {
             position: [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center][usize::from(*position) % 3],
             paint: paint(color, gradient),
             overprint: false,
+            fill: Default::default(),
         }),
         FxSpec::Overlay { color, blend, opacity } => Effect::ColorOverlay { common: FxCommon::new(*blend, *opacity), color: ink_color(*color) },
         FxSpec::GradientOverlay { from, to, blend, opacity } => Effect::GradientOverlay {
@@ -1753,6 +1791,7 @@ fn overlays_and_strokes_paint_exact_inks() {
         position: StrokePosition::Outside,
         paint: FxPaint::Color(ink_color([0.0, 1.0, 0.0, 0.0])),
         overprint: false,
+        fill: Default::default(),
     }));
     d.layers.push(l);
     let got = render_cmyk(&d, d.bounds()).unwrap_or_else(|| panic!("supported"));
@@ -1984,11 +2023,7 @@ fn flattening_keeps_exact_inks() {
     assert_eq!(stamp.pixel(2, 0), vec![0.0, 0.0, 0.0, 1.0, q(0.4)]);
 }
 
-/// A colour given in RGB becomes ink through the document's own CMYK profile, not the built-in
-/// coated one, on both ink paths: a solid fill on the exact path (its tiles render on worker
-/// threads) and a Color Overlay on the split path (its stand-ins).
-#[test]
-fn rgb_colours_become_ink_through_the_document_profile() {
+fn uncoated_profile() -> Arc<Vec<u8>> {
     let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
         description: "Test Uncoated".into(),
         tvi: [0.26, 0.26, 0.26, 0.3],
@@ -1997,7 +2032,15 @@ fn rgb_colours_become_ink_through_the_document_profile() {
         ..Default::default()
     })
     .unwrap();
-    let bytes = profile.to_bytes();
+    profile.to_bytes()
+}
+
+/// A colour given in RGB becomes ink through the document's own CMYK profile, not the built-in
+/// coated one, on both ink paths: a solid fill on the exact path (its tiles render on worker
+/// threads) and a Color Overlay on the split path (its stand-ins).
+#[test]
+fn rgb_colours_become_ink_through_the_document_profile() {
+    let bytes = uncoated_profile();
     let space = photocraft_color::convert::CmykSpace::for_profile(Some(&bytes));
     assert!(space.is_some(), "a profile other than the built-in one");
     let rgb = photocraft_color::Color { mode: ColorMode::Rgb, c: [0.2, 0.5, 0.8, 0.0], alpha: 1.0 };
@@ -2228,4 +2271,64 @@ fn adjustment_zero_fill_preserves_colliding_brightness() {
     assert_eq!(1.0 - base[0], 1.0 - source[0]);
     let d = special_fill_doc(base, BlendMode::Difference, 0.0, Some(source));
     assert_eq!(render1(&d, 0, 0), base);
+}
+
+/// A Screen layer's neutral is full ink in every channel. Through a CMYK profile that ink
+/// need not display as RGB black, so blending the displayed colours can lighten the picture.
+#[test]
+fn cmyk_viewport_keeps_a_neutral_screen_layer_invisible() {
+    let mut d = doc(4, 2);
+    d.layers.push(paper(4, 2, [0.8, 0.4, 0.1, 0.2]));
+    // A partially transparent Normal layer also needs to mix on inks before the Screen
+    // layer is added, or adding it would change the underlying composite.
+    d.layers.push(layer(&[(Rect::new(2, 0, 4, 2), [0.1, 0.5, 0.7, 0.3, 0.5])]));
+    let viewport = |d: &Document| crate::viewport::render_page(d, d.bounds(), 1, photocraft_raster::Interrupt::NONE).unwrap();
+    let before = viewport(&d);
+    let mut top = layer(&[(d.bounds(), [1.0; 5])]);
+    top.blend = BlendMode::Screen;
+    d.layers.push(top);
+    let after = viewport(&d);
+    for (p, q) in before.px.iter().zip(&after.px) {
+        assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-5), "neutral Screen moved {p:?} to {q:?}");
+    }
+}
+
+/// Compare viewport pixels against the inks used by export, including coverage and the
+/// document's own profile. An empty pixel should stay transparent black.
+#[test]
+fn cmyk_viewport_shows_the_exported_blend_through_the_profile() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut d = doc_at(depth, 7, 260);
+        if depth == SampleType::U16 {
+            d.icc_profile = Some(uncoated_profile());
+        }
+        let mut base = Layer::raster("Base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(Rect::new(1, 0, 6, 260), &[0.8, 0.4, 0.2, 0.1, 0.7]);
+        let mut top = Layer::raster("Blend", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &[0.1, 0.6, 0.5, 0.3, 1.0]);
+        top.blend = BlendMode::Multiply;
+        top.opacity = 0.65;
+        top.clipped = true;
+        top.mask = Some(mask(&[(Rect::new(3, 0, 5, 4), 0.3)], 1.0, 1.0, true));
+        d.layers.push(Layer::group("Group", vec![base, top]));
+        let rect = Rect::new(1, 1, 7, 260);
+        let inks = render_cmyk(&d, rect).unwrap();
+        let space = crate::cmyk_space(&d);
+        let expected: Vec<_> = photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+            inks.px.iter().map(|p| if p[4] == 0.0 { [0.0; 4] } else { photocraft_raster::to_rgba(&d.pixel_format(), p) }).collect()
+        });
+        let cached = crate::render_cached(&d, rect, &crate::PrefixCache::with_budget(4096));
+        let mut bands = Vec::new();
+        crate::try_render_bands(&d, rect, 1, |band| {
+            bands.extend_from_slice(&band.px);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        for pixels in [&crate::render_tiled(&d, rect, 5).px, &cached.px, &bands] {
+            assert_eq!(pixels.len(), expected.len());
+            for (got, want) in pixels.iter().zip(&expected) {
+                assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{depth:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
 }

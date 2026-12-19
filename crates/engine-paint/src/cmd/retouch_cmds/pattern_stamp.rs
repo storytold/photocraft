@@ -100,10 +100,7 @@ impl Setup {
         let phase = stamp_phase(p, CMD, aligned, first, (pat.width, pat.height))?;
         let tile = std::sync::Arc::new(Tile::new(&pat).ok_or_else(|| bad(CMD, "the pattern is empty or too large to paint"))?);
         reject_huge_stroke(CMD, &stroke)?;
-        let seed = p.get("seed").and_then(Value::as_u64).unwrap_or_else(|| {
-            let bytes = p.get("points").map(std::string::ToString::to_string).unwrap_or_default();
-            photocraft_paint::rng::seed_from_bytes(bytes.as_bytes())
-        });
+        let seed = super::stroke_seed(p);
         stroke.brush.seed = seed;
         Ok(Self { stroke, id, mode, behind, aligned, impressionist, pat, tile, phase, scale, angle })
     }
