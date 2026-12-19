@@ -148,9 +148,11 @@ struct LastRecord {
     /// The states it (and the [`History::trim`] after it) dropped for the state limit or the
     /// byte budget, in the order they were taken off, each with its index in the undo list at
     /// that moment (not always the front: the History Brush's source is never dropped).
-    /// Their tiles are no longer counted; they are only held until the next change to the
-    /// list, so a rollback can put them back where they were.
-    evicted: Vec<(usize, HistoryState)>,
+    /// Their tiles are no longer counted against the byte budget; they are only held until
+    /// the next change to the list, so a rollback can put them back where they were. Each
+    /// also carries its successor's visibility before the evicted state's was merged into
+    /// it, so a rollback restores that too.
+    evicted: Vec<(usize, HistoryState, Vec<LayerId>)>,
     /// [`History::kept_source`] before it: a non-linear record releases the kept source, and a
     /// rollback that moves that state back to the later side marks it again (#12844).
     kept_source_before: Option<u64>,
@@ -283,7 +285,15 @@ impl History {
             if let Some(tiles) = &mut self.tiles {
                 tiles.remove(&state.doc);
             }
-            evicted.push((at, state));
+            // The successor now spans the evicted step, as in `remove`: its visibility
+            // changes must still be applied when stepping back over it.
+            let successor = match self.undo.get_mut(at) {
+                Some(next) => &mut next.visibility,
+                None => &mut self.current_visibility,
+            };
+            let prior = successor.clone();
+            merge_ids(successor, &state.visibility);
+            evicted.push((at, state, prior));
         }
         self.last_record = Some(LastRecord { before, moved, evicted, visibility_capture_before: self.visibility_capture.clone(), kept_source_before });
     }
@@ -637,7 +647,7 @@ impl History {
     /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
-        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state)| state));
+        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state, _)| state));
         self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
     }
 
@@ -826,11 +836,17 @@ impl History {
         self.end_legacy();
         self.visibility_capture = visibility_capture_before;
         // Put each back where it was taken off, the last one taken off first.
-        for (at, state) in evicted.into_iter().rev() {
+        for (at, state, prior) in evicted.into_iter().rev() {
             if let Some(tiles) = &mut self.tiles {
                 tiles.add(&state.doc);
             }
-            self.undo.insert(at.min(self.undo.len()), state);
+            let at = at.min(self.undo.len());
+            self.undo.insert(at, state);
+            // Undo the merge into the successor, restoring its visibility exactly.
+            match self.undo.get_mut(at + 1) {
+                Some(next) => next.visibility = prior,
+                None => self.current_visibility = prior,
+            }
         }
         for _ in 0..moved {
             // Tiles stay counted: they only move back to the redo side.
@@ -1033,7 +1049,28 @@ impl History {
         for d in keep {
             tile_bytes(d, &mut seen);
         }
-        self.held_states().fold(0, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
+        self.held_states().chain(self.evicted_states()).fold(0, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
+    }
+
+    /// The states the latest record evicted, held only so a rollback can put them back.
+    fn evicted_states(&self) -> impl Iterator<Item = &HistoryState> {
+        self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state, _)| state))
+    }
+
+    /// Bytes of the tiles only the evicted states retained for a rollback hold: not
+    /// `current`'s, not any held state's and not any `extra` document's. They are outside
+    /// the byte budget [`History::trim`] enforces, but the memory is really held until the
+    /// record is replaced, so memory figures must count it.
+    pub fn retained_bytes(&self, current: &Document, extra: &[&Document]) -> usize {
+        let mut seen = HashSet::new();
+        tile_bytes(current, &mut seen);
+        for s in self.held_states() {
+            tile_bytes(&s.doc, &mut seen);
+        }
+        for d in extra {
+            tile_bytes(d, &mut seen);
+        }
+        self.evicted_states().fold(0, |n, s| n.saturating_add(tile_bytes(&s.doc, &mut seen)))
     }
 
     /// Keep pixel memory within [`History::max_bytes`]: the current document's tiles plus the
@@ -1053,6 +1090,9 @@ impl History {
     pub fn trim_with(&mut self, current: &Document, pinned: &[&Document]) -> usize {
         let dropped = self.drop_over_budget(current, pinned);
         if dropped > 0 {
+            // A trim that removes states changes the list like any other change: the state
+            // legacy Undo holds and any step run end with it. A no-op trim changes nothing.
+            self.end_legacy();
             self.changed();
         }
         dropped
@@ -1061,12 +1101,51 @@ impl History {
     fn drop_over_budget(&mut self, current: &Document, pinned: &[&Document]) -> usize {
         // While Clear History can be undone, the cleared states are what history holds: the
         // oldest of them go first, as the list's would. The source set before it stays pinned.
-        let (undo, redo, brush_source) = match &mut self.cleared {
+        // Destructured so the successor merge can reach `current_visibility` while the
+        // undo list is borrowed.
+        let Self {
+            undo: own_undo,
+            redo: own_redo,
+            cleared,
+            tiles: own_tiles,
+            max_states,
+            max_bytes,
+            brush_source: own_source,
+            current_visibility,
+            held_undone,
+            last_record,
+            ..
+        } = self;
+        let (max_states, max_bytes) = (*max_states, *max_bytes);
+        let (undo, redo, brush_source) = match cleared {
             Some(c) => (&mut c.undo, &c.redo, c.brush_source),
-            None => (&mut self.undo, &self.redo, self.brush_source),
+            None => (own_undo, &*own_redo, *own_source),
         };
-        if self.max_bytes == 0 || undo.len() <= 1 {
-            return 0;
+        // A lowered state limit applies now, not at the next recorded step: `record` is the
+        // only other place the count is enforced, and applying preferences trims immediately.
+        // The brush source is pinned exactly as there.
+        let mut dropped = 0;
+        while undo.len() > max_states {
+            let pinned = max_states > 1 && undo.front().is_some_and(|s| Some(s.id) == brush_source);
+            let at = usize::from(pinned);
+            let Some(state) = undo.remove(at) else { break };
+            if let Some(tiles) = own_tiles {
+                tiles.remove(&state.doc);
+            }
+            // The successor spans the evicted step, as in `remove`.
+            let successor = match undo.get_mut(at) {
+                Some(next) => &mut next.visibility,
+                None => current_visibility,
+            };
+            let prior = successor.clone();
+            merge_ids(successor, &state.visibility);
+            if let Some(held) = last_record {
+                held.evicted.push((at, state, prior));
+            }
+            dropped += 1;
+        }
+        if max_bytes == 0 || undo.len() <= 1 {
+            return dropped;
         }
         // An upper bound of what only `pinned` holds (some of it may be in states too): if the
         // states fit beside it, they fit.
@@ -1077,16 +1156,15 @@ impl History {
             tile_bytes(current, &mut seen);
             pinned.iter().fold(0usize, |n, d| n.saturating_add(tile_bytes(d, &mut seen)))
         };
-        let held_undone = &self.held_undone;
-        let tiles = self.tiles.get_or_insert_with(|| {
+        let tiles = own_tiles.get_or_insert_with(|| {
             let mut tiles = tiles::Tiles::default();
             for state in undo.iter().chain(redo).chain(held_undone.iter()) {
                 tiles.add(&state.doc);
             }
             tiles
         });
-        if tiles.fits(current, self.max_bytes.saturating_sub(pinned_bytes)) {
-            return 0;
+        if tiles.fits(current, max_bytes.saturating_sub(pinned_bytes)) {
+            return dropped;
         }
         let mut seen = HashSet::new();
         let mut total = tile_bytes(current, &mut seen);
@@ -1108,23 +1186,31 @@ impl History {
                 continue;
             }
             total = total.saturating_add(tile_bytes(&s.doc, &mut seen));
-            if total > self.max_bytes && (keep >= 1 || source == Some(undo.len() - 1)) {
+            if total > max_bytes && (keep >= 1 || source == Some(undo.len() - 1)) {
                 break;
             }
             keep += 1;
         }
         let mut kept = VecDeque::with_capacity(keep + 1);
-        let mut dropped = 0;
         for (i, state) in std::mem::take(undo).into_iter().enumerate().rev() {
             if Some(i) == source || kept.len() < keep + usize::from(source.is_some_and(|j| j > i)) {
                 kept.push_front(state);
             } else {
                 tiles.remove(&state.doc);
                 dropped += 1;
+                // The next kept state above spans the dropped step, as in `remove` (the
+                // front of `kept` is the lowest kept state above it); with none, the
+                // current step does.
+                let successor = match kept.front_mut() {
+                    Some(next) => &mut next.visibility,
+                    None => current_visibility,
+                };
+                let prior = successor.clone();
+                merge_ids(successor, &state.visibility);
                 // Held for a rollback of the step that pushed them out. Taking them off from the
                 // highest index down keeps each index valid, so a rollback can insert them back.
-                if let Some(held) = &mut self.last_record {
-                    held.evicted.push((i, state));
+                if let Some(held) = last_record {
+                    held.evicted.push((i, state, prior));
                 }
             }
         }
