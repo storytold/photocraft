@@ -749,12 +749,17 @@ impl PhotocraftApp {
     /// write-location service the request path is the file. With one that names no location (the
     /// file's path isn't lossless text), the document records no file and keeps none it held: the
     /// request path could name another file to a later File › Save, so that Save asks where to save.
+    /// The request path names no file then either, so the save is reported without matching it to
+    /// other tabs, stamps or thumbnails.
     pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
         let file = match location {
             Some(location) => location,
             None if self.services.automation_write_location.is_none() => path,
             None => {
-                self.saved_inner(doc, revision, path, warnings, true, SaveKind::Automation);
+                self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+                self.ui.status_error = false;
+                let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
+                notices::io_warnings(self, &what, warnings);
                 if !copy {
                     let _ = self.with_document(doc, |app| {
                         let st = app.session.active_mut().ok_or("no document")?;
@@ -765,6 +770,7 @@ impl PhotocraftApp {
                     });
                     self.disk_stamps.remove(&doc);
                 }
+                self.sync_views();
                 return;
             }
         };
@@ -1167,7 +1173,8 @@ mod tests {
     /// A layered automation save that writes its file but whose location below the write root has no
     /// lossless path leaves the document with no file, not with the root-relative request path (which
     /// File › Save would resolve against the working directory) nor with the file it held before. File ›
-    /// Save then writes nowhere by itself (#21863).
+    /// Save then writes nowhere by itself, and a tab holding another file of the request's name keeps
+    /// it (#21863).
     #[test]
     fn file_save_after_an_automation_save_with_no_recordable_location_writes_no_file() {
         use std::sync::{Arc, Mutex};
@@ -1195,6 +1202,11 @@ mod tests {
             let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
             app.background_jobs = background;
             let ctx = app.ctx().clone();
+            // Another tab holds a file with the request's name, which isn't the file written.
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("t.psd".to_string());
+            let local = app.session.active().unwrap().doc.id;
+            let local_saved = app.session.active().unwrap().saved_revision;
             app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
             app.session.saved_to("/write-root/old.psd".to_string());
             app.session.execute("layer.new.layer", json!({})).unwrap();
@@ -1210,6 +1222,9 @@ mod tests {
             assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}: the file was written");
             assert!(!app.ui.status_error, "background={background}: the save is reported as done: {}", app.ui.status);
             assert_eq!(app.session.active().unwrap().path, None, "background={background}: the document records no file");
+            let other = app.session.documents().iter().find(|st| st.doc.id == local).unwrap();
+            assert_eq!(other.path.as_deref(), Some("t.psd"), "background={background}: the tab with a file of the request's name keeps it");
+            assert_eq!(other.saved_revision, local_saved, "background={background}: and still reads as saved");
 
             let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
             assert!(user.lock().unwrap().is_empty(), "background={background}: File › Save wrote {:?} by itself", user.lock().unwrap());
