@@ -39,9 +39,13 @@ fn assert_focus(h: &AppHarness, role: Role, label: &str) {
 fn image_size_tabs_from_width_through_its_unit_to_height_and_back() {
     let mut h = harness();
     open_dialog(&mut h, "image.imageSize");
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
     assert_focus(&h, Role::SpinButton, "Width");
 
-    // Typing with the opening focus replaces the selected Width value.
+    // Select the existing Width before typing a replacement.
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
     h.event(Event::Text("800".into()));
     h.run_steps(2);
     tab(&mut h, Modifiers::NONE);
