@@ -45,10 +45,10 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
     // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
     let exposure =
         number(tl!("Exposure"), exposure, 1.0..=100.0).whole().unit("%").popup_slider().tooltip(tl!("Set exposure for stroke")).show(ui).out_of_range;
-    // Dodge's Airbrush toggle, right after Exposure (#12682): the Build-up of the tool's own brush,
-    // as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest of that
-    // brush. Burn's toggle is #12665.
-    if app.ui.tool == Tool::Dodge {
+    // The Airbrush toggle, right after Exposure (#12682, #12665): the Build-up of the tool's own
+    // brush, as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest
+    // of that brush.
+    if matches!(app.ui.tool, Tool::Dodge | Tool::Burn) {
         brush_toggle(ui, app, BrushToggle::Airbrush);
     }
     let before = (*app.session.tools.brush).clone();
