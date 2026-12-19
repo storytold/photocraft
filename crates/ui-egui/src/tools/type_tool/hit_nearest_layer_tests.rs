@@ -501,7 +501,7 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     app.ui.panels.context_task_bar = false;
     click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the upper pixels on the edited line commit the edit");
     let clear_pt = ((f64::from(ink_rect.x1) + lx1) / 2.0, gap_pt.1);
     let reach = app.tool_reach().ceil();
@@ -520,7 +520,7 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     // With `under_layout` open for editing, `upper`'s invisible shifted layout does not commit it.
     click(&mut app, shifted_pt.0, shifted_pt.1, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(under_layout));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, shifted_pt.0, shifted_pt.1)), "shifted layout does not claim the edited lower line");
     super::commit(&mut app);
 
@@ -617,7 +617,7 @@ fn the_empty_layout_box_of_imported_type_shown_elsewhere_takes_no_click() {
 
     click(&mut app, (ex0 + ex1) / 2.0, (top + bottom) / 2.0, Modifiers::NONE);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
-    let regions = super::layout::claimed_regions(&mut app);
+    let regions = super::layout::claimed_regions(&mut app, crate::canvas::CanvasHost::main(0));
     assert!(!regions.iter().any(|r| inside(r, empty.0, empty.1)), "the empty layout box does not commit the edit");
     super::commit(&mut app);
 }
