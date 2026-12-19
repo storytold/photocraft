@@ -30,8 +30,8 @@ fn shell_commands_and_tools_are_bindable_without_the_ui() {
         r["conflicts"]
     );
     // No allowUnknown needed any more.
-    let r = ks(&mut s, json!({"set": {"tools.select.pencil": "F6", "view.zoomIn": "Cmd+Shift+Z"}}));
-    assert_eq!((r["overrides"]["tools.select.pencil"].clone(), r["overrides"]["view.zoomIn"].clone()), (json!("F6"), json!("Cmd+Shift+Z")));
+    let r = ks(&mut s, json!({"set": {"tools.select.pencil": "K", "view.zoomIn": "Cmd+Shift+Z"}}));
+    assert_eq!((r["overrides"]["tools.select.pencil"].clone(), r["overrides"]["view.zoomIn"].clone()), (json!("K"), json!("Cmd+Shift+Z")));
 }
 
 #[test]
@@ -77,16 +77,16 @@ fn sets_read_and_write_files_and_export_everything() {
     let kys = dir.join("mine.kys");
     let html = dir.join("mine.html");
     let mut s = Session::new();
-    ks(&mut s, json!({"set": {"tools.select.pencil": "F6", "edit.copy": "F9"}, "saveSet": "Mine"}));
+    ks(&mut s, json!({"set": {"tools.select.pencil": "N", "edit.copy": "F9"}, "saveSet": "Mine"}));
     let r = ks(&mut s, json!({"exportKys": {"path": kys.to_str().unwrap()}, "summarize": {"path": html.to_str().unwrap(), "mac": false}}));
     assert!(r.get("kys").is_none() && r["kysPath"].is_string() && r["htmlPath"].is_string(), "{r}");
     let text = std::fs::read_to_string(&kys).unwrap();
-    assert!(text.contains("craft-id=\"tools.select.pencil\">F6</tool>") && text.contains("craft-id=\"view.zoomIn\""), "the whole set: {text}");
+    assert!(text.contains("craft-id=\"tools.select.pencil\">N</tool>") && text.contains("craft-id=\"view.zoomIn\""), "the whole set: {text}");
     assert!(std::fs::read_to_string(&html).unwrap().contains("<h2>Tools</h2>"));
     // Back to the defaults, then the file restores the set, tools included.
     ks(&mut s, json!({"useSet": ""}));
     let r = ks(&mut s, json!({"reset": true, "importKys": {"path": kys.to_str().unwrap()}}));
-    assert_eq!((r["overrides"]["tools.select.pencil"].clone(), r["overrides"]["edit.copy"].clone()), (json!("F6"), json!("F9")));
+    assert_eq!((r["overrides"]["tools.select.pencil"].clone(), r["overrides"]["edit.copy"].clone()), (json!("N"), json!("F9")));
     // Bad paths and shapes are errors, not panics.
     for p in [
         json!({"importKys": {"path": dir.join("missing.kys").to_str().unwrap()}}),

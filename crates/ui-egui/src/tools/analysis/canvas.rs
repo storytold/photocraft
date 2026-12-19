@@ -5,16 +5,17 @@
 //! commands after the host ran, once each, so a second pass in a frame (which gets no new pointer input) edits nothing.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor};
+use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, PaintedCursor, PointerButton};
 use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerPass, ColorSamplerTool, ColorSamplers, SamplerEvent};
-use craft::draw::ui::{RulerLine, RulerTool};
+use craft::draw::ui::{RulerLine, RulerPass, RulerTool};
+use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
 use craft::ui::fonts::FontRef;
 use craft::ui::primitives::{DocRun, DocText, Draw, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 use serde_json::json;
 
 use super::{create_note, show_note_options, status_on_err};
@@ -26,11 +27,15 @@ use crate::state::Tool;
 /// The family's state between passes, kept in `CanvasTools::analysis`.
 pub(crate) struct AnalysisTools {
     ruler: RulerTool,
+    /// The live Ruler line while a drag is in progress (`RulerTool` does not store it between passes).
+    ruler_draft: Option<Option<RulerLine>>,
     scale: ScaleRuler,
     sampler: ColorSamplerTool,
     /// The document's points as the framework's collection, which the sampler pass borrows. It is rebuilt from the
     /// document at every pass (`tool`); it is storage for that borrow, not state.
     samplers: ColorSamplers,
+    /// Where a Color Sampler drag began, for its Shift axis lock (#11730).
+    shift: SamplerShift,
     count: CountTool,
     note: NoteTool,
 }
@@ -39,9 +44,11 @@ impl Default for AnalysisTools {
     fn default() -> Self {
         Self {
             ruler: RulerTool::new(),
+            ruler_draft: None,
             scale: ScaleRuler::default(),
             sampler: ColorSamplerTool::new(),
             samplers: ColorSamplers::new(),
+            shift: SamplerShift::default(),
             count: CountTool::default(),
             note: NoteTool::default(),
         }
@@ -144,15 +151,25 @@ fn ruler_line(app: &PhotocraftApp) -> Option<RulerLine> {
     })
 }
 
+/// The active document's Ruler line, or the live draft while a Ruler drag is in progress.
+pub(crate) fn live_ruler(app: &PhotocraftApp) -> Option<photocraft_doc::Ruler> {
+    if app.ui.tool == Tool::Ruler
+        && let Some(draft) = app.canvas_tools.analysis.ruler_draft
+    {
+        return draft.map(|l| photocraft_doc::Ruler { start: [l.start.x, l.start.y], end: [l.end.x, l.end.y], protractor: l.protractor.map(|p| [p.x, p.y]) });
+    }
+    app.session.active()?.doc.measurement.ruler
+}
+
 /// The tool of `Tool::{Ruler, ColorSampler, Count, Note}` for one pass.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, host: CanvasHost) -> FamilyTool<'a> {
     let tool = scope.with_app(|app| app.ui.tool);
-    let AnalysisTools { ruler, scale, sampler, samplers, count, note } = state;
+    let AnalysisTools { ruler, ruler_draft, scale, sampler, samplers, shift, count, note } = state;
     match tool {
         Tool::Ruler if scope.with_app(|app| scale_ruler_on(app, host)) => Box::new(scale.tool.pass(scale.line)),
         Tool::Ruler => {
-            let line = scope.with_app(|app| ruler_line(app));
-            Box::new(ruler.pass(line))
+            let line = ruler_draft.unwrap_or_else(|| scope.with_app(|app| ruler_line(app)));
+            Box::new(CommandMoves(ruler.pass(line)))
         }
         // PLAN: with no document the old tool said "No document open" in the status line on a press; the host runs no
         // tool pass without a document, so the message has no caller here.
@@ -160,7 +177,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             Some((built, size)) => {
                 *samplers = built;
                 let samplers: &'a ColorSamplers = samplers;
-                Box::new(sampler.pass(samplers, size))
+                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, shift })
             }
             None => Box::new(NoTool),
         },
@@ -173,17 +190,247 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
     }
 }
 
+/// A Color Sampler drag's start, for the Shift axis lock (#11730).
+#[derive(Default)]
+pub(crate) struct SamplerShift {
+    /// Where the press of the running drag was, in document units.
+    press: Option<[f64; 2]>,
+    /// The point whose row or column the Shift drag keeps: the dragged sampler's own stored position, or for a new
+    /// point the press.
+    anchor: [f64; 2],
+}
+
+/// Where a Color Sampler drag at `p` puts its point. With Shift the drag keeps to its dominant axis, the larger of
+/// its horizontal and vertical distance from `press`: the point keeps the `anchor`'s row or column. Equal distances
+/// stay free, as without Shift.
+fn shift_target(press: [f64; 2], anchor: [f64; 2], p: [f64; 2]) -> [f64; 2] {
+    let (dx, dy) = ((p[0] - press[0]).abs(), (p[1] - press[1]).abs());
+    if dx > dy {
+        [p[0], anchor[1]]
+    } else if dy > dx {
+        [anchor[0], p[1]]
+    } else {
+        p
+    }
+}
+
+/// The framework's Color Sampler pass with the reference application's modifiers.
+///
+/// ⌘ (Ctrl off the Mac, #11731): a plain ⌘ press on a point carries the point as a plain press does, and off a point
+/// the press, the hover and the cursor are the temporary Move tool's (the layer moves). ⌘ with Alt or Shift is not
+/// measured and stays the Move tool's, as the Eyedropper's ⌘ press does (#11749).
+///
+/// Shift (#11730): a drag with Shift reaches the pass at the point held to a horizontal or vertical line, for an
+/// existing point and for a new one. Whether the drag ends on or off the document is decided by that constrained
+/// point, the one the marker shows: a sideways Shift drag whose pointer drifts past the edge keeps the point on
+/// its row inside the document, and a Shift drag whose constrained point is off the document removes the point
+/// and places none, as without Shift (#23965).
+struct SamplerTool<'a> {
+    inner: ColorSamplerPass<'a>,
+    samplers: &'a ColorSamplers,
+    shift: &'a mut SamplerShift,
+}
+
+impl SamplerTool<'_> {
+    /// Whether `mods` is the plain ⌘ that carries a point it lands on.
+    fn command(mods: Mods) -> bool {
+        mods == Mods::CMD
+    }
+
+    /// The point under the pointer of `cx`, within the tool's reach.
+    fn point_under(&self, cx: &ToolContext<'_>) -> Option<usize> {
+        let pointer = cx.pointer.as_ref()?;
+        self.inner.hit(cx, pointer.pos)
+    }
+
+    /// `pointer` moved to the constrained point when Shift is held and a drag is running. The constraint
+    /// applies off the document too: the release decides on or off by the constrained point, so what the
+    /// marker showed during the drag is what lands (#23965).
+    fn constrained(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> ToolPointer {
+        let (Some(press), true) = (self.shift.press, pointer.mods.shift) else { return *pointer };
+        let (Some(space), Some(raw)) = (cx.space(), doc_at(cx, pointer.pos)) else { return *pointer };
+        let to = shift_target(press, self.shift.anchor, raw);
+        let mut moved = *pointer;
+        // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
+        // it falls in: the stored point is a pixel's top-left corner (a whole number), which the screen round trip can
+        // bring out just under itself, into the pixel before.
+        if to != raw {
+            let [x, y] = pixel_centre(to);
+            moved.pos = space.view.to_screen(Point::new(x, y));
+        }
+        moved
+    }
+}
+
+impl CanvasTool for SamplerTool<'_> {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let hit_index = self.inner.hit(cx, pointer.pos);
+        // Off a point a ⌘ press is the Move stand-in's.
+        if Self::command(pointer.mods) && hit_index.is_none() {
+            self.shift.press = None;
+            return ToolAction::Ignored;
+        }
+        let at = doc_at(cx, pointer.pos);
+        let hit = hit_index.and_then(|i| self.samplers.points().get(i).copied());
+        let action = self.inner.press(pointer, cx);
+        self.shift.press = at.filter(|_| action == ToolAction::Claimed);
+        self.shift.anchor = hit.or(at).unwrap_or_default();
+        action
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let pointer = self.constrained(pointer, cx);
+        self.inner.drag(&pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let pointer = self.constrained(pointer, cx);
+        self.shift.press = None;
+        self.inner.release(&pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.shift.press = None;
+        self.inner.cancel(reason, cx);
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.inner.paint(draw, cx);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.inner.cursor(cx)
+    }
+
+    /// ⌘ is the Move stand-in's but for a plain ⌘ press, which carries a point it lands on and hands any other to the
+    /// stand-in (`Ignored`).
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        button == PointerButton::Primary && (!mods.cmd || Self::command(mods))
+    }
+
+    /// Off a point a plain ⌘ press is the Move stand-in's, so hover and cursor are too.
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        Self::command(cx.mods) && self.point_under(cx).is_none()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.inner.autoscrolls()
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.inner.command_form()
+    }
+}
+
+/// The point the Color Sampler tool is carrying, as the marks draw it.
+#[cfg(test)]
+pub(super) fn carried_sampler(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    app.canvas_tools.analysis.sampler.carried().map(|c| c.at)
+}
+
+/// Whether the Ruler, Count or Note tool takes a press of `button` with `mods`: the primary button, except with ⌘
+/// (Ctrl off the Mac) held, which is the Move stand-in's as with the painting tools and the Eyedropper (#12038). The
+/// host then lends the press to the stand-in, so the drag moves the layer and the tool stays selected.
+fn takes_without_command(button: PointerButton, mods: Mods) -> bool {
+    button == PointerButton::Primary && !mods.cmd
+}
+
+/// The framework's Ruler pass with ⌘ left to the Move stand-in ([`takes_without_command`]); every other call is the
+/// Ruler's own.
+struct CommandMoves<'a>(RulerPass<'a>);
+
+impl CanvasTool for CommandMoves<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.0.each_pass(cx);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.0.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.release(pointer, cx);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.0.hover(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.0.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.0.claims()
+    }
+
+    fn regions(&self) -> Vec<craft::ui::canvas::ToolRegion> {
+        self.0.regions()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.0.key(key, cx)
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.0.paint(draw, cx);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.0.cursor(cx)
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        takes_without_command(button, mods) && self.0.takes(button, mods)
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.0.autoscrolls()
+    }
+
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.0.autoscrolls_on_hover()
+    }
+
+    fn view_only(&self) -> bool {
+        self.0.view_only()
+    }
+
+    fn takes_every_move(&self) -> bool {
+        self.0.takes_every_move()
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<craft::ui::canvas::ToolAccess> {
+        self.0.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.0.command_form()
+    }
+}
+
 /// Turns the events the tools reported into engine commands, in order.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _response: &ToolHostResponse) {
+    if app.ui.tool != Tool::Ruler {
+        state.ruler_draft = None;
+    }
     state.scale.drain(app);
     for event in state.ruler.take_events() {
         match event {
-            // A drag's updates are not applied: the pass shows the running line from the tool's own proposal, and the
-            // document takes the line once, at the commit.
-            EditEvent::Commit { after, .. } => set_ruler(app, after),
-            EditEvent::Set { after, .. } => set_ruler(app, after),
-            // Escape: the line from before the press comes back.
-            EditEvent::Cancel { before: Some(Mixed::Same(line)), .. } => set_ruler(app, line),
+            // `RulerTool` does not store the running line between passes; keep the drag's proposal
+            // here so subsequent frames can drag and paint it, and commit to the document once.
+            EditEvent::Update { value, .. } => state.ruler_draft = Some(value),
+            EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
+                state.ruler_draft = None;
+                set_ruler(app, after);
+            }
+            // Escape or a tool/document switch: the draft is never saved to the document during a drag, so
+            // dropping it is all a cancel needs.
+            EditEvent::Cancel { .. } => state.ruler_draft = None,
             _ => {}
         }
     }
@@ -196,6 +443,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
+                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
+                    // adding one shows Color Samplers again. It is view state, not a history step.
+                    app.ui.analysis.hide_color_samplers = false;
                     reveal_info_panel(app);
                 }
                 r
@@ -303,7 +553,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host:
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
     let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
-    let line = ruler_line(app).filter(|_| extras);
+    let line =
+        if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
     let samplers = if extras && !app.ui.analysis.hide_color_samplers { samplers_of(app).map(|(samplers, _)| samplers) } else { None };
     let groups: Vec<CountGroupMarks> = if show_count {
         app.session.active().map_or_else(Vec::new, |d| {
@@ -462,6 +713,10 @@ impl CanvasTool for CountPass<'_> {
         }
     }
 
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        takes_without_command(button, mods)
+    }
+
     fn autoscrolls(&self) -> bool {
         false
     }
@@ -501,11 +756,12 @@ struct NotePass<'a> {
 impl CanvasTool for NotePass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let (Some(at), Some(space)) = (doc_at(cx, pointer.pos), cx.space()) else { return ToolAction::Ignored };
-        // The icon is 16 by 20 screen points, with its top left at the note's position.
-        let (w, h) = (space.view.doc_len(16.0), space.view.doc_len(20.0));
+        // The hit test runs in screen space, on the icon as `NoteCards` draws it: flipped, rotated or stretched views
+        // keep it a screen square at the note's screen position (#11794).
+        let view = &space.view;
         let hit = self.scope.with_app(|app| {
             let notes = &app.session.active()?.doc.notes;
-            let i = notes.iter().rposition(|n| at[0] >= n.position[0] && at[0] <= n.position[0] + w && at[1] >= n.position[1] && at[1] <= n.position[1] + h)?;
+            let i = note_at(notes.iter().map(|n| view.to_screen(Point::new(n.position[0], n.position[1]))), pointer.pos)?;
             Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]]))
         });
         match hit {
@@ -554,6 +810,15 @@ impl CanvasTool for NotePass<'_> {
 
     fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
 
+    /// The note sheet (#11794); the plain crosshair with Precise Other Cursors or Caps Lock (not measured).
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if cx.precise() { Cursor::Painted(PaintedCursor::Crosshair) } else { Cursor::Painted(PaintedCursor::strokes(note_sheet_strokes())) }
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        takes_without_command(button, mods)
+    }
+
     fn autoscrolls(&self) -> bool {
         false
     }
@@ -561,6 +826,31 @@ impl CanvasTool for NotePass<'_> {
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the notes.add command")
     }
+}
+
+/// The side of a note's icon in screen points (#11794): the reference draws it about 20 × 20 at every zoom, its top
+/// left on the note's position.
+pub(crate) const NOTE_ICON: f32 = 20.0;
+
+/// The icon of a note whose position shows at `top_left` on screen.
+pub(crate) fn note_icon_rect(top_left: Pos2) -> Rect {
+    Rect::from_min_size(top_left, Vec2::splat(NOTE_ICON))
+}
+
+/// The topmost note whose icon, its top left at the note's screen position (`icons`, in note order), holds the screen
+/// point `at`, edges included, so a press anywhere on the drawn icon picks it (#11794).
+pub(crate) fn note_at(icons: impl Iterator<Item = Pos2>, at: Pos2) -> Option<usize> {
+    icons.enumerate().filter(|(_, p)| note_icon_rect(*p).contains(at)).map(|(i, _)| i).last()
+}
+
+/// The Note tool's pointer (#11794): a note sheet with its top-right corner folded and three text lines, in points
+/// right of and below the hotspot on its top-left corner, where a click puts the new note's icon. Our own drawing.
+pub(crate) fn note_sheet_strokes() -> Vec<Vec<Pos2>> {
+    let (w, h, fold) = (12.0, 15.0, 4.0);
+    let p = Pos2::new;
+    let mut strokes = vec![vec![p(0.0, 0.0), p(w - fold, 0.0), p(w, fold), p(w, h), p(0.0, h)], vec![p(w - fold, 0.0), p(w - fold, fold), p(w, fold)]];
+    strokes.extend([6.5, 9.5, 12.5].map(|y| vec![p(2.5, y), p(w - 2.5, y)]));
+    strokes
 }
 
 // ------------------------------------------------------------------ paint
@@ -663,7 +953,7 @@ struct NoteCard {
     color: Color32,
 }
 
-/// The note icons, the selected one outlined heavier. Paint only.
+/// The note icons, the one the Notes panel shows with text lines and a pencil. Paint only.
 #[derive(craft::ui::contract::Component, craft::ui::contract::Props)]
 #[component(canvas_control)]
 pub(crate) struct NoteCards {
@@ -703,19 +993,37 @@ impl Component for NoteCards {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
         let style = &cx.style;
-        let corner = CornerRadius::same(2);
+        // A sheet in the note colour with a drop shadow and its bottom-right corner folded over (#11794). The open
+        // note's icon also shows text lines and a pencil, as the reference's does. Our own drawing; the shadow's offset
+        // and the pencil's exact shape were not measured.
+        let fold = 6.0;
+        let sheet =
+            |r: Rect| vec![r.left_top(), r.right_top(), Pos2::new(r.right(), r.bottom() - fold), Pos2::new(r.right() - fold, r.bottom()), r.left_bottom()];
         for (i, card) in self.cards.iter().enumerate() {
-            let p = space.view.to_screen(Point::new(card.at[0], card.at[1]));
-            let r = Rect::from_min_size(p, vec2(16.0, 20.0));
-            draw.data_fill(&PaintShape::Rect(r, corner), DataColor::new(card.color));
-            let selected = self.selected == Some(i);
-            let (width, color) = if selected { (StrokeWidth::Medium, style.ink) } else { (StrokeWidth::Hairline, style.halo) };
-            draw.stroke(&PaintShape::Rect(r, corner), width, color);
-            // Folded corner and text lines.
-            draw.stroke(&PaintShape::Path(vec![r.right_top() + vec2(-5.0, 0.0), r.right_top() + vec2(0.0, 5.0)]), StrokeWidth::Hairline, style.halo);
-            for k in 0..3 {
-                let y = r.top() + 7.0 + 4.0 * k as f32;
-                draw.stroke(&PaintShape::Path(vec![Pos2::new(r.left() + 3.0, y), Pos2::new(r.right() - 3.0, y)]), StrokeWidth::Hairline, style.halo);
+            let r = note_icon_rect(space.view.to_screen(Point::new(card.at[0], card.at[1])));
+            draw.data_fill(&PaintShape::Polygon(sheet(r.translate(vec2(1.0, 2.0)))), DataColor::new(Color32::from_black_alpha(70)));
+            draw.data_fill(&PaintShape::Polygon(sheet(r)), DataColor::new(card.color));
+            draw.stroke(&PaintShape::Polygon(sheet(r)), StrokeWidth::Hairline, style.halo);
+            let shade = |c: u8| (u16::from(c) * 3 / 4) as u8;
+            let flap = vec![Pos2::new(r.right() - fold, r.bottom()), Pos2::new(r.right() - fold, r.bottom() - fold), Pos2::new(r.right(), r.bottom() - fold)];
+            draw.data_fill(
+                &PaintShape::Polygon(flap.clone()),
+                DataColor::new(Color32::from_rgb(shade(card.color.r()), shade(card.color.g()), shade(card.color.b()))),
+            );
+            draw.stroke(&PaintShape::Polygon(flap), StrokeWidth::Hairline, style.halo);
+            if self.selected == Some(i) {
+                for (k, len) in [9.0, 7.0, 5.0].into_iter().enumerate() {
+                    let y = r.top() + 6.0 + 3.5 * k as f32;
+                    draw.stroke(&PaintShape::Path(vec![Pos2::new(r.left() + 4.0, y), Pos2::new(r.left() + 4.0 + len, y)]), StrokeWidth::Hairline, style.halo);
+                }
+                // The pencil: its point inside the sheet, its end past the top-right corner.
+                let d = std::f32::consts::FRAC_1_SQRT_2;
+                let (along, side) = (vec2(d, -d), vec2(d, d) * 2.0);
+                let tip = r.left_top() + vec2(9.0, 14.0);
+                let (wood, end) = (tip + along * 4.5, tip + along * 20.0);
+                let pencil = PaintShape::Polygon(vec![tip, wood - side, end - side, end + side, wood + side]);
+                draw.fill(&pencil, style.halo);
+                draw.stroke(&pencil, StrokeWidth::Hairline, style.ink);
             }
         }
     }
@@ -729,6 +1037,9 @@ impl Component for NoteCards {
     }
 }
 
+#[cfg(test)]
+#[path = "note_icon_cursor_tests.rs"]
+mod note_icon_cursor_tests;
 #[cfg(test)]
 #[path = "scale_ruler_while_open_tests.rs"]
 mod scale_ruler_while_open_tests;

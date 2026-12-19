@@ -37,6 +37,14 @@ use crate::theme::Tokens;
 pub(crate) enum BrushKey {
     /// A preset, by name.
     Preset(String),
+    /// A later preset with the name of one before it (Define Brush Preset can append one): `nth` counts the earlier
+    /// ones, as `tools.setBrush`'s `presetOccurrence` does. Its own key, so two rows never share an id.
+    Duplicate {
+        /// The shared name.
+        name: String,
+        /// How many presets of that name come before it in the engine's order (1 or more).
+        nth: usize,
+    },
     /// A group or a folder inside one.
     Folder {
         /// The group.
@@ -46,8 +54,100 @@ pub(crate) enum BrushKey {
     },
 }
 
+impl BrushKey {
+    /// The key of the `nth` preset called `name` (0: the first).
+    pub(crate) fn preset(name: &str, nth: usize) -> Self {
+        if nth == 0 { Self::Preset(name.to_string()) } else { Self::Duplicate { name: name.to_string(), nth } }
+    }
+
+    /// A preset key's name and occurrence; `None` for a group or folder.
+    pub(crate) fn preset_name(&self) -> Option<(&str, usize)> {
+        match self {
+            Self::Preset(name) => Some((name, 0)),
+            Self::Duplicate { name, nth } => Some((name, *nth)),
+            Self::Folder { .. } => None,
+        }
+    }
+}
+
 fn group_label(p: &BrushPreset) -> &str {
     if p.group.is_empty() { UNGROUPED } else { &p.group }
+}
+
+/// The display name of a built-in brush preset: its English name through the translation system.
+/// `None` for any other name (a user's preset). Only what is shown is translated: a preset is
+/// found, stored and exported by its English name (`BrushKey::Preset`, the `.abr` and preset files),
+/// so files stay portable between languages.
+pub(super) fn builtin_name(name: &str) -> Option<&str> {
+    Some(match name {
+        "Hard Round" => tl!("Hard Round"),
+        "Soft Round" => tl!("Soft Round"),
+        "Hard Round Fine" => tl!("Hard Round Fine"),
+        "Soft Round Large" => tl!("Soft Round Large"),
+        "Hard Round Pressure Size" => tl!("Hard Round Pressure Size"),
+        "Soft Round Pressure Size" => tl!("Soft Round Pressure Size"),
+        "Hard Round Pressure Opacity" => tl!("Hard Round Pressure Opacity"),
+        "Soft Round Pressure Opacity" => tl!("Soft Round Pressure Opacity"),
+        "Hard Round Pressure Opacity and Flow" => tl!("Hard Round Pressure Opacity and Flow"),
+        "Soft Round Pressure Opacity and Flow" => tl!("Soft Round Pressure Opacity and Flow"),
+        "Airbrush Soft" => tl!("Airbrush Soft"),
+        "Airbrush Pressure Flow" => tl!("Airbrush Pressure Flow"),
+        "Calligraphy Flat" => tl!("Calligraphy Flat"),
+        "Hard Pencil" => tl!("Hard Pencil"),
+        "Soft Pencil" => tl!("Soft Pencil"),
+        "Chalk" => tl!("Chalk"),
+        "Charcoal" => tl!("Charcoal"),
+        "Pastel" => tl!("Pastel"),
+        "Wax Crayon" => tl!("Wax Crayon"),
+        "Dry Bristle" => tl!("Dry Bristle"),
+        "Rake" => tl!("Rake"),
+        "Watercolor Wet Edges" => tl!("Watercolor Wet Edges"),
+        "Watercolor Wash" => tl!("Watercolor Wash"),
+        "Watercolor Salt" => tl!("Watercolor Salt"),
+        "Watercolor Detail" => tl!("Watercolor Detail"),
+        "Ink Pen" => tl!("Ink Pen"),
+        "Oil Bristle" => tl!("Oil Bristle"),
+        "Gouache Flat" => tl!("Gouache Flat"),
+        "Ink Wash Sponge" => tl!("Ink Wash Sponge"),
+        "Spatter" => tl!("Spatter"),
+        "Stipple" => tl!("Stipple"),
+        "Confetti" => tl!("Confetti"),
+        "Foliage" => tl!("Foliage"),
+        "Grass" => tl!("Grass"),
+        "Sparkle" => tl!("Sparkle"),
+        "Sponge Texture" => tl!("Sponge Texture"),
+        "Canvas Texture" => tl!("Canvas Texture"),
+        "Halftone Dots" => tl!("Halftone Dots"),
+        "Dual Grain" => tl!("Dual Grain"),
+        _ => return None,
+    })
+}
+
+/// The display name of a built-in preset group, as [`builtin_name`]; `None` for a user's group.
+pub(super) fn builtin_group(name: &str) -> Option<&str> {
+    Some(match name {
+        "General Brushes" => tl!("General Brushes"),
+        "Dry Media Brushes" => tl!("Dry Media Brushes"),
+        "Wet Media Brushes" => tl!("Wet Media Brushes"),
+        "Special Effects Brushes" => tl!("Special Effects Brushes"),
+        _ => return None,
+    })
+}
+
+/// What the panel shows for a preset: a built-in's translated name, any other name as it is.
+fn preset_label(p: &BrushPreset) -> &str {
+    if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
+}
+
+/// Does the group `label` hold a built-in preset? Only such a group is a built-in group; a user's
+/// group that happens to share a built-in group's name is shown as typed.
+pub(super) fn group_holds_builtin(presets: &[BrushPreset], label: &str) -> bool {
+    presets.iter().any(|p| p.builtin && group_label(p) == label)
+}
+
+/// What the panel shows for a group: a built-in group's translated name, any other as it is.
+fn group_display<'a>(presets: &[BrushPreset], label: &'a str) -> &'a str {
+    if group_holds_builtin(presets, label) { builtin_group(label).unwrap_or(label) } else { label }
 }
 
 /// The folder path of `p`, cut at the depth the engine keeps.
@@ -133,18 +233,20 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             *counts.entry((group_label(p), &path[..k])).or_default() += 1;
         }
     }
+    // Which of the presets sharing a name each one is, in the engine's order (as `presetOccurrence` counts).
+    let nth: Vec<usize> = presets.iter().enumerate().map(|(i, p)| presets[..i].iter().filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count()).collect();
     let mut rows = Vec::with_capacity(presets.len());
     let mut group: Option<&str> = None;
     let mut raw = "";
     let mut open: Vec<&String> = Vec::new();
-    for p in panel_layout(presets).into_iter().filter_map(|i| presets.get(i)) {
+    for (i, p) in panel_layout(presets).into_iter().filter_map(|i| presets.get(i).map(|p| (i, p))) {
         let label = group_label(p);
         if group != Some(label) {
             group = Some(label);
             raw = group_raw(presets, p);
             open.clear();
             let count = counts.get(&(label, &[][..])).copied().unwrap_or(0);
-            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, label, 0).count(count));
+            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, group_display(presets, label), 0).count(count));
         }
         let path = path_of(p);
         let common = open.iter().zip(path).take_while(|(a, b)| ***a == **b).count();
@@ -154,7 +256,15 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(BrushKey::Preset(p.name.clone()), p.name.clone(), path.len() + 1, f64::from(p.brush.size), parts, env, &paint_of(&p.brush)));
+        rows.push(brush_row(
+            BrushKey::preset(&p.name, nth.get(i).copied().unwrap_or(0)),
+            preset_label(p).to_string(),
+            path.len() + 1,
+            f64::from(p.brush.size),
+            parts,
+            env,
+            &paint_of(&p.brush),
+        ));
     }
     rows
 }
@@ -162,7 +272,8 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
 pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
     let name = tools.current_preset.as_deref()?;
-    tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| BrushKey::Preset(p.name.clone()))
+    let nth = tools.current_preset_occurrence;
+    tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(nth).map(|p| BrushKey::preset(&p.name, nth))
 }
 
 /// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
@@ -192,6 +303,7 @@ enum BrushesEvent {
 /// The `brushes` registry body: the Size field over the presets, in a list or a grid. A memoized view: it runs when the
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let revision = app.ui.brushes_panel.revision();
     let mut sent = Vec::new();
     let props = BrushesProps {
         presets: &app.session.tools.presets,
@@ -202,6 +314,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brushes", props, show_panel).show(ui);
+    if app.ui.brushes_panel.revision() != revision {
+        persist_view(app);
+    }
     for event in sent {
         match event {
             BrushesEvent::Size(events) => {
@@ -215,6 +330,32 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let _ = crate::dialogs::alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("The value entered is not a valid number.")));
             }
         }
+    }
+}
+
+/// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
+/// move it into the framework's memory, where [`restore_view`] would not find it.
+pub(crate) const VIEW_PREF: &str = "brushesPanel";
+
+/// Remembers the Brushes panel's view across launches (#23603): list or grid, the zoom and the groups opened or closed.
+/// The search text is not kept.
+pub(crate) fn persist_view(app: &mut PhotocraftApp) {
+    let mut kept = (*app.ui.brushes_panel).clone();
+    kept.filter.clear();
+    let Ok(value) = serde_json::to_value(&kept) else { return };
+    if app.session.prefs().dialogs.get(VIEW_PREF) != Some(&value) {
+        app.session.prefs.remember(|p| {
+            p.dialogs.insert(VIEW_PREF.into(), value);
+        });
+    }
+}
+
+/// Restores the Brushes panel's remembered view at launch; a missing or unreadable one keeps the default.
+pub(crate) fn restore_view(app: &mut PhotocraftApp) {
+    let Some(saved) = app.session.prefs().dialogs.get(VIEW_PREF).cloned() else { return };
+    match crate::state::brushes_saved(saved) {
+        Ok(state) => app.ui.brushes_panel = state,
+        Err(err) => log::warn!("Preferences: ignoring the remembered Brushes panel view: {err}"),
     }
 }
 
@@ -249,8 +390,10 @@ fn show_panel(props: &mut BrushesProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Size slider's track as the reference application measures it: (track fraction, pixels), close to linear up to
-/// about 200 px at three quarters and steep only in the last quarter (#17651).
-const SIZE_TRACK: [(f64, f64); 6] = [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.875, 437.0), (1.0, 5000.0)];
+/// about 200 px at three quarters and steep only in the last quarter (#17651). The Brush Preset picker's slider has
+/// the same track; its points at 80, 90 and 95 % (#25069) place the steep end.
+const SIZE_TRACK: [(f64, f64); 9] =
+    [(0.0, 1.0), (0.25, 51.0), (0.5, 100.0), (0.75, 197.0), (0.8, 275.0), (0.875, 437.0), (0.9, 480.0), (0.95, 2165.0), (1.0, 5000.0)];
 
 /// Whether the measured track fits `min..=max`; another range keeps a log track.
 fn measured_track(min: f64, max: f64) -> bool {
@@ -259,7 +402,7 @@ fn measured_track(min: f64, max: f64) -> bool {
 
 /// The size at `t` along the measured track: linear between its points, and evenly growing ratios in the last span so
 /// its steep end does not jump by hundreds of pixels per step.
-fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
     if !measured_track(min, max) {
         return min * (max / min).powf(t);
     }
@@ -275,7 +418,7 @@ fn size_at_track(t: f64, min: f64, max: f64) -> f64 {
 }
 
 /// Where `size` sits along the measured track: the inverse of [`size_at_track`].
-fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn size_track_position(size: f64, min: f64, max: f64) -> f64 {
     if !measured_track(min, max) {
         return (size / min).ln() / (max / min).ln();
     }
@@ -330,21 +473,30 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
-        if let Some((id, params)) = command_of(app, event, rows) {
-            if id == "tools.setBrush"
-                && let Some(name) = params.get("preset").and_then(Value::as_str)
-            {
-                brush_tool_for_pick(app, name);
+        let _ = apply_event(app, event, rows);
+    }
+}
+
+/// Runs one preset event's command, as [`apply_events`] does, and says whether it failed (the error is on the status
+/// line too), for a caller whose next step needs the pick to have landed.
+pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
+    let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
+    if id == "tools.setBrush"
+        && let Some(name) = params.get("preset").and_then(Value::as_str)
+    {
+        brush_tool_for_pick(app, name);
+    }
+    let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
+    match app.run(id, params) {
+        Ok(_) => {
+            if let Some(name) = moved {
+                announce_move(app, &name);
             }
-            let moved = (id == "brush.presets.move").then(|| params["name"].as_str().map(str::to_string)).flatten();
-            match app.run(id, params) {
-                Ok(_) => {
-                    if let Some(name) = moved {
-                        announce_move(app, &name);
-                    }
-                }
-                Err(e) => app.ui.status = e,
-            }
+            Ok(())
+        }
+        Err(e) => {
+            app.ui.status = e.clone();
+            Err(e)
         }
     }
 }
@@ -391,19 +543,35 @@ fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
     crate::paint_mouse::sync_tool_brush(app);
 }
 
+/// `tools.setBrush`'s params picking the `nth` preset called `name`; the occurrence only for a later one of a name.
+fn set_brush_preset(name: &str, nth: usize) -> Value {
+    let mut p = json!({ "preset": name });
+    if nth > 0 {
+        p["presetOccurrence"] = json!(nth);
+    }
+    p
+}
+
 fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Option<(&'static str, Value)> {
     let presets = app.session.tools.presets.as_ref();
     match event {
-        PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(("tools.setBrush", json!({ "preset": name }))),
+        PresetEvent::Select { key, .. } if key.preset_name().is_some() => {
+            let (name, nth) = key.preset_name()?;
+            Some(("tools.setBrush", set_brush_preset(name, nth)))
+        }
         // The double click's first click already picked it.
-        PresetEvent::Activate { key: BrushKey::Preset(name), .. } => {
-            let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name));
-            (!current).then(|| ("tools.setBrush", json!({ "preset": name })))
+        PresetEvent::Activate { key, .. } if key.preset_name().is_some() => {
+            let (name, nth) = key.preset_name()?;
+            let tools = &app.session.tools;
+            let current = tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)) && tools.current_preset_occurrence == nth;
+            (!current).then(|| ("tools.setBrush", set_brush_preset(name, nth)))
         }
         PresetEvent::Rename { key, text, .. } => {
             let text = text.trim().to_string();
             match key {
                 BrushKey::Preset(name) => (!text.is_empty() && text != name).then(|| ("brush.presets.rename", json!({ "name": name, "newName": text }))),
+                // The preset commands find a preset by name, which would reach the first of the name: not offered.
+                BrushKey::Duplicate { .. } => None,
                 BrushKey::Folder { group, folder } => {
                     let old = folder.last().unwrap_or(&group);
                     if text.is_empty() || text == *old {
@@ -445,7 +613,7 @@ fn inside(presets: &[BrushPreset], k: &BrushKey, root: &BrushKey) -> bool {
     let BrushKey::Folder { group: g, folder: f } = root else { return false };
     let at = match k {
         BrushKey::Folder { .. } => Some(k.clone()),
-        BrushKey::Preset(name) => parent_of(presets, name),
+        BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => parent_of(presets, name),
     };
     matches!(at, Some(BrushKey::Folder { group, folder }) if group == *g && folder.starts_with(f))
 }
@@ -479,16 +647,13 @@ pub(super) fn drop_place(
     let dest = match (parent, remaining[shown_before], next) {
         (Some(parent), _, _) => parent.clone(),
         (None, folder @ BrushKey::Folder { .. }, _) => folder.clone(),
-        (None, BrushKey::Preset(_), Some(BrushKey::Preset(after))) => parent_of(presets, after)?,
-        (None, BrushKey::Preset(before), _) => parent_of(presets, before)?,
+        (None, _, Some(after)) if after.preset_name().is_some() => parent_of(presets, after.preset_name()?.0)?,
+        (None, before, _) => parent_of(presets, before.preset_name()?.0)?,
     };
     let header = remaining[..to].iter().rposition(|k| **k == dest)?;
     // Right after the destination's own header the preset goes first, even past the hidden rows of a closed one.
     let from = if header == shown_before { header + 1 } else { to };
-    let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| match k {
-        BrushKey::Preset(n) => Some(n),
-        BrushKey::Folder { .. } => None,
-    });
+    let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| k.preset_name().map(|(n, _)| n));
     // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
     // the index in one of them: the anchor's, which the moved preset joins. An append joins the group of the folder's
     // last preset in the engine's order, subfolders included (the panel can show a subfolder above a preset stored after
@@ -500,7 +665,7 @@ pub(super) fn drop_place(
         return Some((BrushKey::Folder { group: last.unwrap_or(header_group).clone(), folder: folder.clone() }, None));
     };
     let group = stored(anchor)?;
-    let index = presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == *anchor)?;
+    let index = presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == anchor)?;
     Some((BrushKey::Folder { group: group.clone(), folder: folder.clone() }, Some(index)))
 }
 
@@ -520,6 +685,8 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
             }
             Some(("brush.presets.move", p))
         }
+        // `brush.presets.move` finds a preset by name, which would move the first of the name.
+        BrushKey::Duplicate { .. } => None,
         BrushKey::Folder { group, folder } => {
             let tail = &remaining[to..];
             let mut p = json!({ "group": group });
@@ -557,7 +724,7 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
                         }
                     }
                 }
-                Some(BrushKey::Preset(_)) => return None,
+                Some(_) => return None,
             }
             Some(("brush.presets.moveGroup", p))
         }

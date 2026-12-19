@@ -4,15 +4,16 @@ use super::params::{
     BUTTONS, POINTER_MODIFIERS, UI_SET_FIELDS, bool_field, err, f32_field, f32_range, input_choice, input_modifiers, input_number, input_object, merged_object,
     modifiers_from, num_field, ok, uint_field,
 };
-use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, json, run_waiting};
+use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting_command};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
-use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PointerButton, PointerSample};
 use craft::keymap::{CommandRef, Key, Mods};
 use craft::ui::canvas::{ToolHost, ToolInput};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use photocraft_engine::EngineError;
+use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::jobs::{CancelReport, JobId};
 
 /// A domain handler: `Some` when it owns the request's method, `None` to let the next one try.
@@ -23,7 +24,12 @@ type Write = Box<dyn FnOnce(&mut PhotocraftApp)>;
 
 pub(super) fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     const HANDLERS: [Handler; 5] = [engine_methods, shell_methods, dialog_methods, input_methods, app_methods];
-    HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| err(photocraft_engine::command_hints::unknown_method(&req.method, METHODS)))
+    HANDLERS.iter().find_map(|handler| handler(app, ctx, req)).unwrap_or_else(|| {
+        control_error(EngineError::Automation {
+            code: AutomationErrorCode::UnknownCommand,
+            message: photocraft_engine::command_hints::unknown_method(&req.method, METHODS),
+        })
+    })
 }
 
 fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
@@ -103,6 +109,10 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
                 if let Some(color) = color {
                     item["color"] = json!(color);
                 }
+                // The dash a row draws in place of its check (#18536): `checked` stays true, `mixed` tells it apart.
+                if row.kind == craft::menu::ItemKind::Mixed {
+                    item["mixed"] = json!(true);
+                }
                 item
             })
             .collect(),
@@ -134,7 +144,7 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(&command, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     crate::canvas_tool_menu::choose(app, ctx, id);
     ok(json!({"command": id, "dialog": top_dialog(app)}))
@@ -150,7 +160,7 @@ fn mode_menu_choose(app: &mut PhotocraftApp, label: &str) -> Reply {
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(command, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     crate::brush_mode_menu::choose(app, item);
     ok(json!({"choice": label, "brushPicker": app.ui.brush_picker.is_some()}))
@@ -159,9 +169,12 @@ fn mode_menu_choose(app: &mut PhotocraftApp, label: &str) -> Reply {
 /// `engine.execute` and `ui.menu.invoke`: run command `command` (or `id`) with `params`, as the menu would or, for `engine.execute`, directly.
 fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let p = &req.params;
-    let Some(id) = str_param(p, "command").or(str_param(p, "id")) else { return err("missing `command`") };
+    let Some(id) = str_param(p, "command").or(str_param(p, "id")) else {
+        return Reply::Done(json!({"ok": false, "error": "missing `command`", "errorCode": "invalid_parameters"}));
+    };
     if req.method == "engine.execute" && METHODS.contains(&id) && photocraft_engine::commands::find(id).is_none() {
-        return err(photocraft_engine::command_hints::protocol_method_as_command(id));
+        let error = photocraft_engine::command_hints::protocol_method_as_command(id);
+        return Reply::Done(json!({"ok": false, "error": error, "errorCode": "unknown_command"}));
     }
     let params = p.get("params").cloned().unwrap_or(json!({}));
     let wait = wait_param(p);
@@ -175,28 +188,63 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && app.framework.dialogs.open_dialogs().last().is_some_and(|dialog| dialog.key.as_deref() == Some(id))
         && !crate::crop_ui::blocks(app, id);
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
-        return err("command is unavailable while a modal dialog is open");
+        let reason = "a modal dialog is open";
+        return Reply::Done(json!({
+            "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
+        }));
+    }
+    // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
+    // control-channel click before it changes a saved flag: the menu's own availability check (#19605).
+    if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
+    }
+    // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
+    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
+    let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
+    if req.method == "ui.menu.invoke"
+        && id.starts_with("type.openType.")
+        && !targeted
+        && photocraft_engine::commands::find(id).is_some()
+        && !crate::menus::is_enabled(app, id)
+    {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
-        return err("Zoom Out is unavailable at the document's minimum zoom");
+        return control_error(EngineError::Automation {
+            code: AutomationErrorCode::CommandDisabled,
+            message: "Zoom Out is unavailable at the document's minimum zoom".into(),
+        });
+    }
+    if id.starts_with("view.show.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
+        return err(format!("command `{id}` is not available right now"));
     }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
-        return err(error);
+        return control_error(error);
     }
     // `engine.execute` is programmatic: engine commands run directly with their default
     // params and never open a dialog (an agent would otherwise get a modal instead of a
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
-        return run_waiting(app, wait, |app| {
+        return run_waiting_command(app, wait, |app| {
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
             if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
                 crate::type_box_preview::end_drag(app);
             }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
-            let result = app.run(id, params);
+            let missing_document = app.session.active().is_none() && matches!(id, "document.inspect" | "document.activate" | "file.close");
+            let result = app.run_typed(id, params).map_err(|error| {
+                if missing_document && matches!(error, EngineError::Disabled(..)) {
+                    EngineError::Automation { code: AutomationErrorCode::NoDocument, message: error.to_string() }
+                } else {
+                    error
+                }
+            });
             app.programmatic_playback = previous;
             if let Some(revealed) = revealed {
                 crate::layer_reveal::file(app, revealed);
@@ -204,7 +252,15 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             result
         });
     }
-    run_waiting(app, wait, |app| crate::menus::invoke(app, ctx, id, params))
+    // A control-channel menu click is an automation client, not the person at the desktop:
+    // while it runs, its Batch keeps Stop For Errors ending at the first failure instead of
+    // parking on a question the waiting control reply cannot answer (#13667).
+    run_waiting_command(app, wait, |app| {
+        let previous = std::mem::replace(&mut app.control_invoked, true);
+        let result = crate::menus::invoke_typed(app, ctx, id, params);
+        app.control_invoked = previous;
+        result
+    })
 }
 
 fn jobs_cancel(app: &mut PhotocraftApp, p: &Value) -> Reply {
@@ -412,8 +468,8 @@ impl UiSet {
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
         // without its smart object refuses the whole request (#13157).
         if panels.filter_mask_target == Some(true)
-            && let Some(filter) = &tools.layer_filter
-            && !crate::layer_filter_ui::keeps_active(app, filter)
+            && let Some((filter, off)) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter, *off)
         {
             return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
         }
@@ -431,11 +487,17 @@ impl UiSet {
         Ok(Self { tools, crop, panels, view, theme, brush, selection_brush, workspace })
     }
 
-    /// Apply (nothing but the frame selection and the final `brushSize` command can fail; the workspace list was checked).
+    /// Apply (nothing but the frame selection, the layer filter's deselection and the final `brushSize` command can fail;
+    /// the workspace list was checked).
     fn apply(mut self, app: &mut PhotocraftApp, ctx: &egui::Context) -> std::result::Result<Value, String> {
         // All fields are validated and the workspace list is checked. Select the requested frame
         // thumbnail before applying anything else, so a denied selection leaves every field intact.
         self.tools.select_frame_target(app)?;
+        // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
+        // and refuses the request before any other field changes (#10877).
+        if let Some((filter, off)) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::set(app, filter, off)?;
+        }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
         }
@@ -478,9 +540,11 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
-    layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
+    /// The filter and whether its switch is off (#18186).
+    layer_filter: Option<(craft::layers::ui::filter::LayerFilter, bool)>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
@@ -510,11 +574,19 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            rotate_all_windows: bool_field(p, "rotateAllWindows")?,
             // Object Selection's Show all objects toggle (#18430).
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
-            layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
+            // The active document's filter (#10877): without a document there is none to set.
+            layer_filter: match p.get("layerFilter") {
+                Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
+                Some(v) => {
+                    Some((crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?, crate::layer_filter_ui::switch_patched(app.ui.layer_filter_off, v)?))
+                }
+                None => None,
+            },
             pen_mode: pen_mode_param(p)?,
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
@@ -584,20 +656,31 @@ impl ToolSet {
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
         }
+        if let Some(on) = self.rotate_all_windows {
+            app.ui.tool_options.rotate_all_windows = on;
+        }
         if let Some(on) = self.object_show_all_objects {
             app.ui.tool_options.object_show_all_objects = on;
         }
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
         }
-        if let Some(f) = self.layer_filter {
-            crate::layer_filter_ui::apply(app, f);
-        }
         if let Some(m) = self.pen_mode {
             app.ui.tool_options.vector_mode = m;
         }
         if let Some(o) = self.pen_path_op {
-            app.ui.tool_options.pen_path_op = o;
+            // The reference's `shapeOperation` is the option of the tool that is active: the Pen
+            // family and the two selection tools now take the pick for the mode they are in, the
+            // Path-mode value all five share (#12905). With a Shape tool active it keeps today's
+            // route of writing the Pens' setting, which is what the control channel did there; the
+            // Path-mode value is pinned first, so an unset one does not follow that Shape-mode write.
+            if crate::vector_ui::is_shape_tool(app.ui.tool) {
+                let path_mode = crate::vector_ui::pen_path_mode_op(&app.ui.tool_options);
+                app.ui.tool_options.pen_path_mode_op.get_or_insert_with(|| path_mode.to_string());
+                app.ui.tool_options.pen_path_op = o;
+            } else {
+                crate::vector_ui::set_path_op(app, &o);
+            }
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
@@ -1111,7 +1194,7 @@ impl ViewSet {
             app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
-            app.ui.views[i].rotation = normalized_angle(r) as f32;
+            app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
         }
     }
 }
@@ -1172,6 +1255,7 @@ impl BrushSet {
         }
         if let Some(v) = self.brushes_view {
             app.ui.brushes_panel.view = v;
+            crate::brush_panel::brushes::persist_view(app);
         }
         self.apply_picker(app);
         if let Some(size) = self.size {
@@ -1237,13 +1321,13 @@ fn picker_param(p: &Value) -> std::result::Result<Option<Option<[f32; 2]>>, Stri
     Ok(Some(at))
 }
 
-/// brushSize rides the journaled `tools.setBrush` command (#744). Numeric values
-/// are validated here so the command cannot fail after other fields were
-/// applied; non-numeric values keep the API's historical silent no-op.
+/// Validate `brushSize` before applying a mixed update. The journaled
+/// `tools.setBrush` command stores the size as f32, so a finite f64 that rounds
+/// to infinity must be rejected here. Nonnumeric values remain a no-op (#744).
 fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     let Some(size) = p.get("brushSize").and_then(Value::as_f64) else { return Ok(None) };
-    if !size.is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
-        return Err(format!("brushSize must be finite and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
+    if !(size as f32).is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
+        return Err(format!("brushSize must be finite as f32 and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
 }
@@ -1370,6 +1454,29 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.pointer" {
         return Some(pointer(app, ctx, &req.params));
     }
+    // Paste while editing type (#18254): the runtime would ask the window for the clipboard text, which nothing answers
+    // under automation, so the key pastes the text itself when it can read it; else the key goes on as input.
+    if req.method == "ui.key"
+        && is_paste_chord(&req.params)
+        && app.ui.text_edit.is_some()
+        // A modal dialog takes the key, as it takes a real one: the type layer behind it is not written.
+        && !app.dialog_open()
+        // Another text field holding the keyboard (the task bar's Size) takes its own paste, not the type layer.
+        && !ctx.text_edit_focused()
+        && let Some(pasted) = crate::menus::paste_clipboard_text_into_type_edit(app, ctx)
+    {
+        return Some(match pasted {
+            Ok(result) => ok(result),
+            Err(e) => err(e),
+        });
+    }
+    if req.method == "ui.key" && pastes_typed_text(app, ctx, &req.params) {
+        // No clipboard text could be read here: ask the window for it, as `shortcuts::clipboard_keys` does for a real
+        // ⌘V press while typing; it arrives as a Paste event next frame and goes in at the caret. Queued as a key, the
+        // press would reach the focused editor as a paste with no text, which pastes nothing (#18254).
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        return Some(ok(json!({"text": true, "pending": true})));
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1381,6 +1488,40 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         }
         Err(e) => err(e),
     })
+}
+
+/// Whether a `ui.key` is the plain paste chord: V with Command (or Ctrl off the Mac), not held, with no other modifier.
+/// The flags are read at the top level, or under `modifiers` when it is given (top-level ones are then ignored, as
+/// for `ui.pointer`). A flag that is not a boolean (or null) is no chord: the key goes on to `ui.key`'s own checks,
+/// which refuse it.
+fn is_paste_chord(params: &Value) -> bool {
+    let flags = match params.get("modifiers") {
+        None | Some(Value::Null) => params,
+        Some(grouped @ Value::Object(_)) => grouped,
+        Some(_) => return false,
+    };
+    let flag = |name: &str| match flags.get(name) {
+        None | Some(Value::Null) => Some(false),
+        Some(Value::Bool(on)) => Some(*on),
+        Some(_) => None,
+    };
+    let (Some(command), Some(ctrl), Some(shift), Some(alt)) = (flag("command"), flag("ctrl"), flag("shift"), flag("alt")) else {
+        return false;
+    };
+    // `hold` is the key's own field, not a modifier: a held V is no paste.
+    let released = matches!(params.get("hold"), None | Some(Value::Null) | Some(Value::Bool(false)));
+    let v = params.get("key").and_then(Value::as_str).is_some_and(|key| key.eq_ignore_ascii_case("v"));
+    v && (command || (ctrl && !cfg!(target_os = "macos"))) && !shift && !alt && released
+}
+
+/// Whether `ui.key` `params` is a ⌘V (Ctrl+V off the Mac) press, without ⇧ or ⌥ and not held, while a text field or
+/// the type editor has the keys: the press a text field pastes the clipboard text on. Only with no injected input still
+/// queued, so the paste cannot overtake keys sent before it.
+fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -> bool {
+    let Ok(press) = craft::automation::synthetic::KeyPress::from_params(params) else { return false };
+    let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
+    let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
+    press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
 }
 
 /// What one `ui.pointer` event does.
@@ -1404,7 +1545,7 @@ struct PointerStep {
     y: f64,
     pressure: f32,
     tilt: [f32; 2],
-    rotation: f32,
+    rotation: Option<f32>,
     /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
     wait: f64,
 }
@@ -1424,8 +1565,8 @@ struct ParsedPointer {
 /// exactly the events between them. An event's `wait` (or a `kind: "wait"` event) rests the pointer at that
 /// document point for that many seconds so timed tools (Zoom press-and-hold) advance while the button stays down.
 ///
-/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
-/// events never reach the window's input, where the dialog's own controls would take them (#16747).
+/// An armed Properties eyedropper samples document-point presses here. With a Color Picker as the top dialog,
+/// press and drag also sample here so the window's input does not click the dialog's own controls (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1492,11 +1633,31 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         ctx.request_repaint();
         return ok(json!({"status": app.ui.status}));
     }
+    // Read the held key before considering a direct Properties pick. The tool host handles Space
+    // navigation, as well as repositioning a Crop frame or a selection or shape still being drawn.
+    let space = parsed.modifiers.get("space").and_then(Value::as_bool).unwrap_or(false);
+    // The nonmodal Properties picker owns the press as it does for a physical click. Use the
+    // document point directly, and do not interrupt a gesture the canvas has already started.
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && !space
+        && !craft::ui::runtime::keys::held(ctx).contains(&Key::Space)
+        && !app.dialog_open()
+        && app.discard.is_none()
+        && !crate::prefs_ui::shortcuts_open(app)
+    {
+        let mut presses = parsed.events.iter().filter(|step| matches!(step.kind, PointerKind::Down));
+        if let Some(first) = presses.next()
+            && crate::layer_picker::sample_at(app, first.x, first.y)
+        {
+            for step in presses {
+                crate::layer_picker::sample_at(app, step.x, step.y);
+            }
+            ctx.request_repaint();
+            return ok(json!({"status": app.ui.status}));
+        }
+    }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
-    // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
-    // instead of growing. Like a modifier flag, it may be top-level or grouped under "modifiers"; it is a held key
-    // for the length of the request, and the tool host's momentary tools read it from the held keys.
-    let space = p.get("modifiers").unwrap_or(p).get("space").and_then(Value::as_bool).unwrap_or(false);
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }
@@ -1544,9 +1705,8 @@ fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods
 
 /// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
 fn pen_sample(step: &PointerStep) -> PointerSample {
-    let mut sample = PointerSample::new(step.pressure);
+    let mut sample = PointerSample::new(step.pressure).with_rotation(step.rotation.map(f32::to_radians));
     sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
     sample
 }
 
@@ -1587,7 +1747,7 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
-    let rotation = degrees("rotation", (0.0, 360.0))?;
+    let rotation = num("rotation", Some((0.0, 360.0)))?.map(|value| value as f32);
     let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
@@ -1602,27 +1762,49 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             Some(path) => match p.get("approveHighMemory") {
                 None | Some(Value::Null) => app_open(app, path, false),
                 Some(Value::Bool(approved)) => app_open(app, path, *approved),
-                Some(_) => err("expected boolean for `approveHighMemory`"),
+                Some(_) => control_error(EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "expected boolean for `approveHighMemory`".into(),
+                }),
             },
-            None => err("missing `path`"),
+            None => control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: "missing `path`".into() }),
         },
-        "app.save" => match crate::FormatChoices::from_params(p, "app.save") {
-            Ok(choices) => {
-                let path = str_param(p, "path").map(str::to_string);
-                run_waiting(app, wait_param(p), move |app| {
-                    // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
-                    crate::type_box_preview::end_drag(app);
-                    app.save_automation_with(path, choices)
-                })
-            }
-            Err(e) => err(e),
-        },
+        "app.save" => app_save(app, p),
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
         }
         _ => return None,
+    })
+}
+
+fn invalid_params(message: impl Into<String>) -> Reply {
+    control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: message.into() })
+}
+
+fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
+    let quality_percent = match params.get("qualityPercent").filter(|value| !value.is_null()) {
+        None => None,
+        Some(value) => {
+            if params.get("quality").is_some_and(|quality| !quality.is_null()) {
+                return invalid_params("app.save: pass either `quality` or `qualityPercent`");
+            }
+            let Some(quality) = value.as_u64().filter(|quality| (1..=100).contains(quality)) else {
+                return invalid_params("app.save: `qualityPercent` must be a whole number from 1 to 100");
+            };
+            Some(quality as u8)
+        }
+    };
+    let choices = match crate::FormatChoices::from_params(params, "app.save") {
+        Ok(choices) => choices,
+        Err(error) => return err(error),
+    };
+    let path = str_param(params, "path").map(str::to_string);
+    run_waiting_command(app, wait_param(params), move |app| {
+        // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
+        crate::type_box_preview::end_drag(app);
+        app.save_automation_typed(path, choices, quality_percent)
     })
 }
 
@@ -1634,11 +1816,11 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
     }
     let opened = match app.services.automation_read.as_mut() {
         Some(read) => read(path),
-        None => Err("automation read authority is not configured".into()),
+        None => Err(EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message: "automation read authority is not configured".into() }),
     };
-    Reply::from_result(opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
+    match opened.and_then(|crate::AutomationReadResult { name, bytes, save_path }| {
         let name = app.open_name(&name);
-        let warnings = app.open_automation_bytes_with_approval(&name, &bytes, approved)?;
+        let warnings = app.open_automation_bytes_typed(&name, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
@@ -1650,7 +1832,10 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
-    }))
+    }) {
+        Ok(result) => ok(result),
+        Err(error) => control_error(error),
+    }
 }
 
 /// Where the file an automation open read is on disk, for Open Recent. The request path is
@@ -1682,6 +1867,35 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             Some(ok(json!({"path": path, "name": name, "warnings": []})))
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
-        Err(e) => Some(err(e)),
+        Err(error) => Some(control_error(error)),
+    }
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
+
+    #[test]
+    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
+        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
+            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
+            assert!(matches!(step.kind, PointerKind::Wait));
+            assert_eq!(step.wait, 0.25);
+            assert_eq!(pen_sample(&step).rotation_available, expected);
+        }
     }
 }

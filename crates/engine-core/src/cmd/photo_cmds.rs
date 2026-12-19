@@ -11,9 +11,9 @@ use photocraft_algo::exif;
 use photocraft_algo::hdr::{self, MergeOptions, ToneMethod};
 use photocraft_algo::panorama::{self, AlignOptions, Alignment, Layout, Placement, RoiImage};
 use photocraft_algo::scancrop;
-use photocraft_algo::tone::HdrToning;
+use photocraft_algo::tone::{HdrCurvePoint, HdrToning};
 use photocraft_algo::transform::{Homography, Interp, warp_surface};
-use photocraft_algo::warp::warp_mesh_surface;
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_surface_checked};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, Size};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -335,25 +335,34 @@ impl Sources {
     }
 }
 
+/// Whether Photomerge or Merge to HDR Pro takes the session's open documents as inputs.
+pub fn uses_open_documents(p: &Value) -> bool {
+    p.get("useOpenDocuments").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Resolve the file inputs used by Photomerge and Merge to HDR Pro.
+pub fn input_files(p: &Value) -> Result<Vec<String>> {
+    // "Use open documents" ignores the dialog's prefilled folder (#13580).
+    // An explicit file list still adds to the open documents.
+    match p.get("paths").or_else(|| p.get("input")).filter(|v| !(uses_open_documents(p) && v.is_string())) {
+        Some(Value::Array(a)) => Ok(a.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+        Some(Value::String(dir)) => list_images(dir),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// Flattens the open documents and files named by `p` into common-format sources. With a
 /// `budget`, each source is read, imported and admitted by [`SourceLoad`]; `None` (Merge to HDR
 /// Pro) only flattens, as before. `cmd` names the command in errors.
 fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Result<Loaded> {
     let mut src = Sources::default();
     let mut load = SourceLoad::new(budget);
-    // "Use open documents" merges exactly the open documents; the dialog also sends its prefilled
-    // folder (a string), which is not scanned then (#13580). Explicit file lists still add on top.
-    let open = p.get("useOpenDocuments").and_then(Value::as_bool).unwrap_or(false);
-    if open {
+    if uses_open_documents(p) {
         for d in s.documents() {
             src.add(&mut load, d.doc.name.clone(), &d.doc, 0, cmd)?;
         }
     }
-    let paths: Vec<String> = match p.get("paths").or_else(|| p.get("input")).filter(|v| !(open && v.is_string())) {
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(Value::String(dir)) => list_images(dir)?,
-        _ => Vec::new(),
-    };
+    let paths = input_files(p)?;
     #[cfg(not(target_arch = "wasm32"))]
     if src.out.is_empty()
         && paths.len() >= 2
@@ -531,7 +540,16 @@ pub fn warp_placed(surf: &Surface, rect: Rect, origin: (f64, f64), pl: &Placemen
     if let Some(h) = plane_matrix(&pl, origin) {
         return Ok(warp_surface(surf, rect, &h, interp)?);
     }
-    Ok(warp_mesh_surface(surf, rect, &|x, y| pl.forward(x - origin.0, y - origin.1), interp))
+    warp_mesh_surface_checked(
+        surf,
+        rect,
+        &|x, y| pl.forward(x - origin.0, y - origin.1),
+        Fold::Rows,
+        interp,
+        Outline::Antialiased,
+        &photocraft_raster::Interrupt::NONE,
+    )?
+    .ok_or(EngineError::Cancelled)
 }
 
 /// The projective matrix of a planar, distortion-free placement (surface px → panorama px).
@@ -1281,11 +1299,12 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 info = json!({"gains": b.gains, "vignette": b.vignette});
                 ctx.check()?;
                 if fill {
-                    ctx.progress(0.85, "Photomerge: filling edges");
-                    let filled = content_aware_fill(&b.composite, canvas);
+                    let (filled, selection) = ctx
+                        .stage(0.85, 0.99, "Photomerge: filling edges", |ctl| fill_photomerge_edges(&b.composite, canvas, ctl))
+                        .map_err(|_| EngineError::Cancelled)?;
                     // The filled layer is named after the first source, and the transparent area it filled stays selected.
                     doc.layers.push(Layer::new(format!("{} (merged)", srcs[0].name), LayerContent::Raster(filled)));
-                    doc.selection = uncovered_selection(&b.composite, canvas);
+                    doc.selection = selection;
                 }
             } else {
                 for (k, px) in warped.into_iter().enumerate() {
@@ -1389,13 +1408,18 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
     idx
 }
 
-/// A pixel selection of the composite's fully transparent pixels inside the canvas, the ones
-/// `content_aware_fill` fills, or `None` when every pixel is covered.
-fn uncovered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
+/// A pixel selection of the composite's fully transparent pixels inside the canvas, or `None`
+/// when every pixel is covered.
+fn uncovered_selection(
+    comp: &Surface,
+    canvas: Rect,
+    ctl: &photocraft_raster::Interrupt<'_>,
+) -> std::result::Result<Option<Surface>, photocraft_raster::Cancelled> {
     let n = comp.format().channels();
     let mut sel = Surface::new(PixelFormat::GRAY8);
     let mut any = false;
     for y in canvas.y0..canvas.y1 {
+        ctl.check()?;
         let row = Rect::new(canvas.x0, y, canvas.x1, y + 1);
         let hole: Vec<f32> = comp.read_region(row).chunks_exact(n).map(|q| if q[n - 1] > 0.0 { 0.0 } else { 1.0 }).collect();
         if hole.iter().any(|&v| v > 0.0) {
@@ -1403,17 +1427,23 @@ fn uncovered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
             any = true;
         }
     }
+    ctl.check()?;
     if !any {
-        return None;
+        return Ok(None);
     }
     sel.prune();
-    Some(sel)
+    Ok(Some(sel))
 }
 
-/// Fills the transparent areas of a composite (inside its bounding rectangle) with
-/// content-aware fill, at a reduced scale for large panoramas.
-fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
-    use photocraft_algo::content_aware::{FillOptions, fill};
+/// Fills the composite's transparent areas and returns their selection. Large panoramas use
+/// a reduced scale for the content-aware fill.
+fn fill_photomerge_edges(
+    comp: &Surface,
+    canvas: Rect,
+    ctl: &photocraft_raster::Interrupt<'_>,
+) -> std::result::Result<(Surface, Option<Surface>), photocraft_raster::Cancelled> {
+    use photocraft_algo::content_aware::{FillOptions, fill_owned};
+    ctl.check()?;
     let fmt = comp.format();
     let n = fmt.channels();
     let (w, h) = (canvas.width() as usize, canvas.height() as usize);
@@ -1425,6 +1455,7 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
     let mut acc_a = vec![0.0f32; sw * sh];
     let mut cnt = vec![0.0f32; sw * sh];
     for y in 0..h {
+        ctl.check()?;
         let row = comp.read_region(Rect::new(canvas.x0, canvas.y0 + y as i32, canvas.x1, canvas.y0 + y as i32 + 1));
         for x in 0..w {
             let i = (y / k) * sw + x / k;
@@ -1437,17 +1468,21 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
             cnt[i] += 1.0;
         }
     }
-    for i in 0..sw * sh {
-        let a = acc_a[i];
-        for c in 0..cc {
-            small[i * cc + c] = if a > 0.0 { small[i * cc + c] / a } else { 0.0 };
+    for y in 0..sh {
+        ctl.check()?;
+        for i in y * sw..(y + 1) * sw {
+            let a = acc_a[i];
+            for c in 0..cc {
+                small[i * cc + c] = if a > 0.0 { small[i * cc + c] / a } else { 0.0 };
+            }
+            hole[i] = a / cnt[i].max(1.0) < 0.99;
         }
-        hole[i] = a / cnt[i].max(1.0) < 0.99;
     }
     let source: Vec<bool> = hole.iter().map(|h| !h).collect();
-    let filled = fill(sw, sh, cc, &small, &hole, &source, &FillOptions::default());
+    let filled = fill_owned(sw, sh, cc, small, &hole, &source, &FillOptions::default(), ctl)?;
     let mut s = Surface::new(fmt);
     for y in 0..h {
+        ctl.check()?;
         let area = Rect::new(canvas.x0, canvas.y0 + y as i32, canvas.x1, canvas.y0 + y as i32 + 1);
         let full = comp.read_region(area);
         let mut out = vec![0.0f32; w * n];
@@ -1471,8 +1506,10 @@ fn content_aware_fill(comp: &Surface, canvas: Rect) -> Surface {
         }
         s.write_region(area, &out);
     }
+    ctl.check()?;
     s.prune();
-    s
+    let selection = uncovered_selection(comp, canvas, ctl)?;
+    Ok((s, selection))
 }
 
 // ---------- Merge to HDR Pro ----------
@@ -1489,33 +1526,35 @@ fn shift_rgba(px: &[[f32; 4]], w: usize, h: usize, dx: i32, dy: i32) -> Vec<[f32
 /// The most points a Merge to HDR Pro toning curve may have, end points included.
 const MAX_HDR_CURVE_POINTS: usize = 16;
 
-/// The `curve` param of `file.automate.mergeToHdrPro` (#14018): `[[input, output], …]` in percent
-/// (0..=100), inputs strictly increasing, at most [`MAX_HDR_CURVE_POINTS`] points. Returned as
-/// 0..=1 pairs for [`HdrToning::curve`]; no `curve` (or `null`, or an empty list) is the straight
-/// line. Anything else is an error, checked before any source is read.
-fn hdr_curve_param(p: &Value, cmd: &str) -> Result<Vec<(f32, f32)>> {
+/// The Local Adaptation curve takes percentage pairs with an optional boolean Corner flag.
+/// The default is smooth. An absent, null or empty curve is the identity.
+fn hdr_curve_param(p: &Value, cmd: &str) -> Result<Vec<HdrCurvePoint>> {
     let v = match p.get("curve") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(v) => v,
     };
-    let a = v.as_array().ok_or_else(|| bad(cmd, "`curve` is a list of [input %, output %] points"))?;
+    let a = v.as_array().ok_or_else(|| bad(cmd, "`curve` is a list of [input %, output %, corner?] points"))?;
     if a.len() > MAX_HDR_CURVE_POINTS {
         return Err(bad(cmd, format!("`curve` takes at most {MAX_HDR_CURVE_POINTS} points")));
     }
-    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(a.len());
+    let mut pts = Vec::with_capacity(a.len());
     // Compared as given, before the narrowing to f32 can move either side of a tie.
     let mut prev_input: Option<f64> = None;
     for (i, pt) in a.iter().enumerate() {
-        let pair = pt.as_array().filter(|x| x.len() == 2);
-        let xy = pair.and_then(|x| Some((x[0].as_f64()?, x[1].as_f64()?)));
+        let point = pt.as_array().filter(|values| matches!(values.len(), 2 | 3));
+        let xy = point.and_then(|values| Some((values[0].as_f64()?, values[1].as_f64()?)));
         let Some((x, y)) = xy.filter(|(x, y)| (0.0..=100.0).contains(x) && (0.0..=100.0).contains(y)) else {
-            return Err(bad(cmd, format!("`curve`[{i}] must be [input %, output %], both 0..100")));
+            return Err(bad(cmd, format!("`curve`[{i}] must be [input %, output %, corner?], with percentages in 0..100")));
+        };
+        let corner = match point.and_then(|values| values.get(2)) {
+            Some(flag) => flag.as_bool().ok_or_else(|| bad(cmd, format!("`curve`[{i}]: corner must be a boolean")))?,
+            None => false,
         };
         if prev_input.is_some_and(|px| px >= x) {
             return Err(bad(cmd, format!("`curve`[{i}]: inputs must increase from one point to the next")));
         }
         prev_input = Some(x);
-        pts.push(((x / 100.0) as f32, (y / 100.0) as f32));
+        pts.push(HdrCurvePoint { input: (x / 100.0) as f32, output: (y / 100.0) as f32, corner });
     }
     Ok(pts)
 }
@@ -1603,7 +1642,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
             response: None,
         },
     );
-    let mode = p.get("mode").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).unwrap_or_else(|| "32".into());
+    let mode = p.get("mode").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).unwrap_or_else(|| "16".into());
     let (depth, mut px) = match mode.as_str() {
         "32" => (SampleType::F32, merged.px.clone()),
         "16" | "8" => {
@@ -1611,9 +1650,9 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
             let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d) as f32;
             let tm = match method {
                 "localAdaptation" => ToneMethod::LocalAdaptation(HdrToning {
-                    radius: f("radius", 7.0).clamp(1.0, 500.0),
-                    strength: f("strength", 0.52).clamp(0.1, 4.0),
-                    gamma: f("gamma", 1.0).clamp(0.1, 2.0),
+                    radius: f("radius", 6.0).round().clamp(1.0, 500.0),
+                    strength: f("strength", 0.53).clamp(0.1, 4.0),
+                    gamma: f("gamma", 1.0).clamp(0.01, 9.99),
                     exposure: f("exposure", 0.0).clamp(-5.0, 5.0),
                     detail: f("detail", 30.0).clamp(-100.0, 300.0),
                     shadow: f("shadow", 0.0).clamp(-100.0, 100.0),
@@ -1622,7 +1661,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
                     saturation: f("saturation", 20.0).clamp(-100.0, 100.0),
                     curve,
                 }),
-                "exposureGamma" => ToneMethod::ExposureGamma { exposure: f("exposure", 0.0), gamma: f("gamma", 1.0) },
+                "exposureGamma" => ToneMethod::ExposureGamma { exposure: f("exposure", 0.0).clamp(-5.0, 5.0), gamma: f("gamma", 1.0).clamp(0.01, 9.0) },
                 "highlightCompression" => ToneMethod::HighlightCompression,
                 "equalizeHistogram" => ToneMethod::EqualizeHistogram,
                 other => return Err(bad(cmd, format!("unknown method `{other}` (localAdaptation|exposureGamma|highlightCompression|equalizeHistogram)"))),
@@ -1818,7 +1857,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Merge to HDR Pro…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500=7,"strength":0.1..4=0.52,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %],…] 0..100 (localAdaptation: the toning curve on luminance, inputs strictly increasing, at most 16 points; default the straight line)} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8"="16","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500 (whole number)=6,"strength":0.1..4=0.53,"gamma":0.01..9.99 (Exposure and Gamma: 0.01..9)=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit; Local Adaptation's `shadow` is accepted and has no effect yet, #14724)"##,
             enabled: always,
             run: merge_to_hdr,
             journal: true,
@@ -1837,7 +1876,11 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod hdr_ghost_exposure_tests;
+#[cfg(test)]
 mod merge_hdr_curve_tests;
+#[cfg(test)]
+mod merge_hdr_defaults_tests;
 #[cfg(test)]
 mod photomerge_fill_layer_tests;
 #[cfg(test)]
@@ -1853,3 +1896,6 @@ mod photomerge_unaligned_tests;
 
 #[cfg(test)]
 mod photomerge_history_tests;
+
+#[cfg(test)]
+mod hdr_white_balance_tests;

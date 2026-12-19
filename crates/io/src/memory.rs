@@ -924,6 +924,7 @@ mod tests {
             swap_free: Some(8 * GIB),
             commit_headroom: None,
             constraint_unreadable: unreadable,
+            cgroup_room: None,
         };
         let snap = MemorySnapshot::from(detected(true));
         let budget = resolve_budget_for(Platform::Native, snap, None);

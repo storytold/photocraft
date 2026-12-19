@@ -4,6 +4,18 @@ use serde_json::json;
 
 use crate::Session;
 
+/// New Layer is not available in Indexed Color (#17370), so the test adds the empty layer above the Background
+/// directly, as New Layer would, and makes it active.
+fn add_empty_layer(s: &mut Session) {
+    s.edit("Layer 1", |doc, active| {
+        let layer = photocraft_doc::Layer::raster("Layer 1", doc.pixel_format());
+        *active = Some(layer.id);
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// A tile in the top-left corner that the dabs of these tests never reach; `changed_pixels` leaves it out.
 const CORNER: i32 = 8;
 
@@ -298,7 +310,7 @@ fn locked_indexed_fill_keeps_partial_alpha() {
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none", "transparency": true})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
+    add_empty_layer(&mut s);
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("faint square", |doc, _| {
         let fmt = doc.pixel_format();
@@ -310,7 +322,12 @@ fn locked_indexed_fill_keeps_partial_alpha() {
         Ok(())
     })
     .unwrap();
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+    s.edit("lock transparent pixels", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "paint.stroke",
         json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),
@@ -329,7 +346,7 @@ fn locked_indexed_fill_never_paints_the_transparent_entry() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none", "transparency": true})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
+    add_empty_layer(&mut s);
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("table and faint red square", |doc, _| {
         doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 255, 255], [255, 0, 0], [0, 0, 0]], transparent: Some(2) });
@@ -342,7 +359,12 @@ fn locked_indexed_fill_never_paints_the_transparent_entry() {
         Ok(())
     })
     .unwrap();
-    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    // The lock commands are greyed in Indexed Color (#21686), so the lock is set directly.
+    s.edit("lock transparent pixels", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.transparency = true;
+        Ok(())
+    })
+    .unwrap();
     s.execute(
         "paint.stroke",
         json!({"points": [[20, 20], [60, 20], [60, 60], [20, 60]], "fill": true, "mode": "difference", "opacity": 1.0, "hardness": 1.0, "size": 20, "color": "#ff0000"}),
