@@ -190,6 +190,19 @@ mod tests {
         assert!(app.updates_rt.updater.is_none(), "a harness must not construct the desktop updater");
         tick(&mut app);
         assert!(!app.ui.updates_open);
+
+        let ctx = app.ctx().clone();
+        assert!(check(&mut app, &ctx, Value::Null).is_err(), "a manual check cannot start a live updater either");
+        assert!(!app.ui.updates_open);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_snapshot_can_show_a_synthetic_release_without_a_desktop_launch() {
+        let mut app = app();
+        assert!(!app.ui.updates_open);
+        preview_release(&mut app, "99.0.0", "https://example.invalid/release");
+        assert!(app.ui.updates_open, "the snapshot must still be able to open the update window");
     }
 
     #[test]
