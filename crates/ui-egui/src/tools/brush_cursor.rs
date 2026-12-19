@@ -423,7 +423,7 @@ pub(crate) fn cursor(app: &mut PhotocraftApp, cx: &ToolContext<'_>, painting: bo
         .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
-    let resize = super::brush_resize::PaintResize::chord(tool, craft::behavior::PointerButton::Primary, cx.mods);
+    let resize = super::brush_resize::PaintResize::chord(app, tool, craft::behavior::PointerButton::Primary, cx.mods);
     if crate::canvas::cursor_policy::source_target(tool, option, resize, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }

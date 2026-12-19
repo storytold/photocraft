@@ -2,8 +2,9 @@
 //! check boxes, the Show Transformation Values dropdown below it (#18999), and PhotoCraft's own rows in a group after
 //! them. Enable Gestures edits the one touch gestures setting, and Use WinTab is a check box over the tablet input.
 
+use craft::host::target::Os;
 use craft::ui::patterns::preferences::{PreferencesModel, RowKind, SettingsDocument};
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_engine::prefs;
@@ -38,10 +39,17 @@ fn left_column() -> Vec<&'static str> {
 const RIGHT_COLUMN: &str = "Zoom Clicked Point to Center";
 
 fn page() -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+    page_on(None)
+}
+
+fn page_on(os: Option<Os>) -> H {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
+        if let Some(os) = os {
+            craft::ui::testing::windows::set_os(app.ctx(), os);
+        }
         app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
         crate::prefs_ui::open_preferences(&mut app, "tools");
         app
@@ -131,6 +139,29 @@ fn enable_gestures_edits_the_one_touch_gestures_setting() {
         !h.query_all_by_role(Role::CheckBox).any(|node| label(&node).to_lowercase().contains("gesture")),
         "Enhanced Controls no longer shows a second switch for it"
     );
+}
+
+#[test]
+fn ctrl_alt_drag_resize_checkbox_is_keyboard_accessible_and_applies_on_ok() {
+    const LABEL: &str = "Resize brush with Ctrl+Alt+left-drag";
+    let mut h = page_on(Some(Os::Linux));
+    let more = h.get_by_role_and_label(Role::Group, "More Options");
+    assert_eq!(more.get_by_role_and_label(Role::CheckBox, LABEL).accesskit_node().toggled(), Some(Toggled::False));
+    h.get_by_role_and_label(Role::CheckBox, LABEL).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, LABEL).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, LABEL).is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, LABEL).accesskit_node().toggled(), Some(Toggled::True));
+    assert!(!h.state().session.prefs().tools.ctrl_alt_drag_resizes_brush, "the checkbox edits the draft");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().session.prefs().tools.ctrl_alt_drag_resizes_brush);
+
+    let mac = page_on(Some(Os::Mac));
+    assert!(mac.query_by_role_and_label(Role::CheckBox, LABEL).is_none(), "macOS already has a distinct Control+Option gesture");
 }
 
 #[cfg(target_os = "windows")]

@@ -199,6 +199,7 @@ const TOOLS_KEY_ORDER: &[&str] = &[
     "showHighlightOnRollover",
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
+    "ctrlAltDragResizesBrush",
     "useTabletPressure",
     "pressureCurve",
     "bundleNudges",
@@ -456,7 +457,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
-    tools_page(&mut rules);
+    tools_page(&mut rules, ctx);
     file_handling_page(&mut rules);
     // Preferences › Type (#17392): the reference application's labels in its order (the field order of
     // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
@@ -584,7 +585,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 }
 
 /// Preferences › Tools' rows (#18997, #18999): labels, groups, columns and the Use WinTab stand-in.
-fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
+fn tools_page(rules: &mut BTreeMap<String, SettingRule>, ctx: &egui::Context) {
     // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
     // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
     // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
@@ -596,6 +597,10 @@ fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, TRANSFORMATION_VALUES, |r| r.label("Show Transformation Values").choices(&TRANSFORMATION_CHOICES).untitled_group("transformation values"));
     for key in TOOLS_OWN {
         tweak(rules, &format!("tools.{key}"), |r| r.group(TOOLS_OWN_GROUP));
+    }
+    // macOS already has a distinct Control+Option gesture.
+    if craft::ui::runtime::windows::os_of(ctx) == craft::keymap::Platform::Mac {
+        tweak(rules, "tools.ctrlAltDragResizesBrush", |r| r.hidden());
     }
     // Enable Gestures on Tools is the one place of the touch gestures setting.
     tweak(rules, TOUCH_GESTURES, |r| r.hidden());
@@ -676,11 +681,12 @@ const TOOLS_OPTIONS: [(&str, &str); 15] = [
 ];
 
 /// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
-const TOOLS_OWN: [&str; 8] = [
+const TOOLS_OWN: [&str; 9] = [
     "showTooltips",
     "showHighlightOnRollover",
     "layerMaskDoubleClickAnswered",
     "rightClickWithPaintingTools",
+    "ctrlAltDragResizesBrush",
     "useTabletPressure",
     "pressureCurve",
     "bundleNudges",
@@ -692,7 +698,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 18] = [
+const TOOLS_HELP: [(&str, &str); 19] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -714,6 +720,7 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("overscroll", "Lets the document scroll past the edges of the window."),
     ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
     ("rightClickWithPaintingTools", "Whether a right-click on the canvas opens the brush picker or erases with the Brush and Eraser."),
+    ("ctrlAltDragResizesBrush", "Hold Ctrl and Alt and drag with the left mouse button to resize the brush. When off, this gesture moves a copy of the layer."),
     ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
@@ -782,6 +789,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "uiFontSize" => "UI Font Size",
         "uiScale" => "UI Scaling",
         "arrowKeysRotateBrushTip" => "Arrow Keys Rotate Brush Tip",
+        "ctrlAltDragResizesBrush" => "Resize brush with Ctrl+Alt+left-drag",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",

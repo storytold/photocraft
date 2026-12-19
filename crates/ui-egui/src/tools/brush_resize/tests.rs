@@ -221,6 +221,56 @@ fn other_tools_and_strokes_in_progress_are_untouched() {
     assert_eq!(a.session.tools.brush.size, 40.0);
 }
 
+/// Off macOS the window host reports physical Ctrl as Command. The opt-in must take that
+/// chord away from Move and finish a resize even when Ctrl is released before the button.
+#[test]
+fn non_mac_ctrl_alt_drag_can_opt_into_resizing_without_painting_or_copying() {
+    let chord = Modifiers { ctrl: true, command: true, alt: true, ..Default::default() };
+    let non_mac = |app: &PhotocraftApp| craft::ui::testing::windows::set_os(app.ctx(), craft::host::target::Os::Linux);
+    let mut a = app(Tool::Brush);
+    non_mac(&a);
+    let (size, count) = (a.session.tools.brush.size, a.session.active().unwrap().doc.layers.len());
+    drive(&mut a, PointerButton::Primary, [100.0, 50.0], [130.0, 50.0], chord);
+    assert_eq!(a.session.tools.brush.size, size, "unchecked: no resize");
+    assert_eq!(a.session.active().unwrap().doc.layers.len(), count + 1, "unchecked: the existing Move gesture copies");
+
+    for tool in [Tool::Brush, Tool::Eraser, Tool::CloneStamp] {
+        let mut a = app(tool);
+        non_mac(&a);
+        a.run("prefs.set", json!({"path":"tools.ctrlAltDragResizesBrush", "value":true})).unwrap();
+        let (size, h0, j0) = (a.session.tools.brush.size, history(&a), a.session.journal.len());
+        let count = a.session.active().unwrap().doc.layers.len();
+        let active = a.session.active().unwrap().active_layer;
+        let foreground = a.session.tools.foreground;
+        testing::press(&mut a, [100.0, 50.0], chord);
+        assert!(a.brush_resize.active(), "{tool:?}: the primary press starts a resize");
+        testing::move_to(&mut a, [130.0, 50.0], chord);
+        let grown = a.session.tools.brush.size;
+        assert!(grown > size, "{tool:?}: horizontal movement grows the brush");
+        testing::move_to(&mut a, [130.0, 50.0], alt());
+        assert!(!a.brush_resize.active(), "{tool:?}: releasing Ctrl ends the resize");
+        testing::release(&mut a, [160.0, 50.0], alt());
+        assert_eq!(a.session.tools.brush.size, grown);
+        assert_eq!(a.session.active().unwrap().doc.layers.len(), count);
+        assert_eq!(a.session.active().unwrap().active_layer, active);
+        assert_eq!(a.session.tools.foreground, foreground);
+        assert_eq!(history(&a), h0);
+        assert!(!painted_since(&a, j0));
+        assert!(!testing::in_gesture(&a));
+        assert!(a.ui.brush_picker.is_none());
+    }
+}
+
+#[test]
+fn the_non_mac_opt_in_keeps_mac_command_alt_available_to_move() {
+    let mut a = app(Tool::Brush);
+    a.run("prefs.set", json!({"path":"tools.ctrlAltDragResizesBrush", "value":true})).unwrap();
+    let command_alt = Mods { cmd: true, alt: true, ..Default::default() };
+    assert!(!PaintResize::chord(&a, Tool::Brush, PointerButton::Primary, command_alt));
+    assert!(PaintResize::chord(&a, Tool::Brush, PointerButton::Primary, mods_of(ctrl_alt())));
+    assert!(PaintResize::chord(&a, Tool::Brush, PointerButton::Secondary, mods_of(alt())));
+}
+
 /// #14058: the resize preview is tinted in solid red, as in Photoshop, not a translucent pale red.
 #[test]
 fn the_resize_preview_tint_is_opaque_red() {
