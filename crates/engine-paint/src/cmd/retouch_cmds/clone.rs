@@ -507,14 +507,15 @@ impl LiveRetouch {
     }
 
     /// Whether the stroke changes with time while the pointer is held still, so the canvas keeps
-    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does, and the
-    /// Eraser's Erase to History with Airbrush where it was measured (#18659: Brush mode on RGB/8
-    /// layer pixels); the other retouching strokes lay one dab however long the press is held.
+    /// feeding it the held point: the History Brush's Airbrush (`build_up`), the Eraser's Erase to
+    /// History with Airbrush where it was measured (#18659: Brush mode on RGB/8 layer pixels) and an
+    /// Airbrush Clone Stamp (#16471) do; the other retouching strokes lay one dab however long the
+    /// press is held.
     pub fn wants_time(&self) -> bool {
         if flag(&self.params, "eraseToHistory", false) {
             return self.timed_history_eraser;
         }
-        self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
+        (self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()) || super::takes_time(&self.cmd, &self.brush)
     }
 
     /// Composite damage of the points rendered by begin, including a changed gradient frame.
@@ -563,20 +564,17 @@ impl LiveRetouch {
             return Err(bad(&self.cmd, "the brush, layer or clone source document changed during the stroke"));
         }
         let bounds = self.bounds();
-        let timed = self.timed_history_eraser;
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit {
-            mixer: None,
-            cmd: self.cmd,
-            base: self.base,
-            params: self.params,
-            seed: None,
-            // An Erase to History stroke's command parses the times too; the others' don't.
-            points: self.points.iter().map(|q| if timed { *q } else { StrokePoint { time: 0.0, ..*q } }).collect(),
-            surface,
-            bounds,
-        })
+        // A timed Erase to History stroke's and an Airbrush Clone Stamp's commit parse their points'
+        // times (`parse_brush`, `takes_time`, #18659, #16471); the History Brush's commit doesn't, so
+        // its live times are dropped here. Decided before `self.cmd` moves into the commit.
+        let points = if self.timed_history_eraser || super::takes_time(&self.cmd, &self.brush) {
+            std::mem::take(&mut self.points)
+        } else {
+            self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect()
+        };
+        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points, surface, bounds })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
@@ -586,8 +584,8 @@ impl LiveRetouch {
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
-    /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
-    /// still): the commands take no tilt.
+    /// Airbrush and an Airbrush Clone Stamp, `wants_time`; an Erase to History Airbrush stroke uses
+    /// the times only while the pointer is still): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -603,7 +601,8 @@ impl LiveRetouch {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
+        // The commands take no tilt; only the History Brush's Airbrush and an Airbrush
+        // Clone Stamp (#16471) take the clock, for its
         // timed dabs (`wants_time`).
         let timed = self.wants_time();
         let pts: Vec<_> = pts

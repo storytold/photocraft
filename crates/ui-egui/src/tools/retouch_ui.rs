@@ -250,6 +250,17 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     true
 }
 
+/// The `points` param of a `tool` stroke: `[x, y, pressure]` each, and for an Airbrush Clone Stamp
+/// also the time since the press, as `paint.stroke` carries it (`[x, y, pressure, 0, 0, 0, timeMs]`),
+/// so the stroke builds paint up while the pen is held, live and in the commit alike (#16471).
+pub(crate) fn timed_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
+    if tool != Tool::CloneStamp || !app.session.tools.brush.build_up {
+        return json!(points);
+    }
+    let t0 = app.stylus.point_ms(0);
+    points.iter().enumerate().map(|(i, q)| json!([q[0], q[1], q[2], 0.0, 0.0, 0.0, app.stylus.point_ms(i) - t0])).collect()
+}
+
 /// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge
 /// stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
@@ -277,7 +288,13 @@ pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) ->
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
-    let pts = if tool == Tool::ArtHistoryBrush { json!(art_history_points(app, points, &o)) } else { dab_points(app, tool, points) };
+    let pts = if tool == Tool::CloneStamp {
+        timed_points(app, tool, points)
+    } else if tool == Tool::ArtHistoryBrush {
+        json!(art_history_points(app, points, &o))
+    } else {
+        dab_points(app, tool, points)
+    };
     // Which Remove stroke writes its fill to a new layer above a Smart Object (#12555), settled
     // before the run: the new layer is the active one afterwards.
     let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);
