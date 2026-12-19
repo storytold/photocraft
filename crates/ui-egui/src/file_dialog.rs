@@ -135,6 +135,7 @@ enum SaveKind {
     Document,
     Unnamed,
     Export,
+    DeferredLegacyExport,
 }
 
 /// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
@@ -383,6 +384,15 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
     }
 
+    /// The compact dialog accepts a path now; it remembers its folder after the write.
+    pub(crate) fn pick_deferred_legacy_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::DeferredLegacyExport, None, Listed::All, None, then)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         let doc = self.session.active();
@@ -420,7 +430,7 @@ impl PhotocraftApp {
         title: Option<PickerTitle>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let export = matches!(kind, SaveKind::Export);
+        let export = matches!(kind, SaveKind::Export | SaveKind::DeferredLegacyExport);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -467,14 +477,20 @@ impl PhotocraftApp {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
-            if export {
-                if let Some((doc, dir)) = dir {
-                    app.save_dirs.insert(doc, dir);
-                }
-                app.remember_export_folder(&path);
+            if matches!(kind, SaveKind::Export) {
+                app.remember_picked_export_path(doc, Path::new(&path));
             }
             Ok(exported)
         })
+    }
+
+    /// Update both folder memories after a picked export writes successfully.
+    pub(crate) fn remember_picked_export_path(&mut self, doc: Option<DocId>, path: &Path) {
+        let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+        if let Some(doc) = doc {
+            self.save_dirs.insert(doc, dir.to_path_buf());
+        }
+        self.remember_export_folder(&path.to_string_lossy());
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
