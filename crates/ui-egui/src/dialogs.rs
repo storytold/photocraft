@@ -888,6 +888,7 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
 /// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
+/// Data Sets as Files keeps only completed exports here (#13765).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
     "file.print",
@@ -896,6 +897,7 @@ const ENGINE_READ: &[&str] = &[
     conditional_mode_change_dialog::COMMAND,
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
+    crate::view_cmds::dialogs::DATA_SETS,
 ];
 
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
