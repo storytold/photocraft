@@ -1411,9 +1411,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
-    if command == MATCH_COLOR {
-        apply_match_color_selection_params(fields, &mut map);
-    }
+    apply_match_color_selection_params(command, fields, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1601,8 +1599,8 @@ pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key:
     fields.set(format!("__{key}Edited"), true);
 }
 
-fn apply_match_color_selection_params(fields: &DialogFields, params: &mut Map<String, Value>) {
-    if fields.contains(MATCH_COLOR_SELECTIONS) {
+fn apply_match_color_selection_params(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
         for key in MATCH_COLOR_SELECTION_FLAGS {
             let (enabled, checked) = match_color_selection_checkbox(fields, key);
             params.insert(key.into(), json!(enabled && checked));
