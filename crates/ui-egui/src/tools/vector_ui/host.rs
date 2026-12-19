@@ -139,7 +139,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
         Which::Anchors(PathTool::DirectSelection) => {
-            Box::new(DirectSelectionPass { anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+            Box::new(DirectSelectionPass { scope, anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
         }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
@@ -162,6 +162,7 @@ struct PenPass<'a> {
 /// Direct Selection for one pass: the framework's anchor tool, with the cursor it shows off the overlay's parts
 /// replaced by `cursor_policy::direct_selection_cursor` (#13220).
 struct DirectSelectionPass<'a> {
+    scope: &'a ToolScope<'a>,
     anchors: AnchorTool<'a>,
 }
 
@@ -191,7 +192,27 @@ impl CanvasTool for DirectSelectionPass<'_> {
         self.anchors.regions()
     }
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
-        self.anchors.key(key, cx)
+        if self.anchors.key(key, cx) {
+            return true;
+        }
+        if !matches!(key, ToolKey::Submit) || cx.mods != Mods::NONE || cx.gesture_id().is_some() {
+            return false;
+        }
+        self.scope.with_app(|app| {
+            let selection = &app.ui.direct_selection;
+            // A transform or an overlay drag owns its confirmation; Enter here only ends an idle anchor selection.
+            if app.ui.transform.is_some() || selection.editing.is_some() || selection.anchors.is_empty() || !crate::direct_select::still_valid(app, selection) {
+                return false;
+            }
+            let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
+            if selection.target != Some(PathRef::Saved(index)) {
+                return false;
+            }
+            let Some(name) = app.ui.selected_path.clone() else { return false };
+            crate::path_components::deselect_components(app);
+            super::path_ops::deselect_loaded_path(app, &name);
+            true
+        })
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.anchors.paint(draw, cx);

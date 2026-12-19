@@ -991,6 +991,16 @@ fn panel_events_map_to_their_commands() {
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
 }
 
+/// A new preset's suggested name never matches an existing preset in another case: saving matches
+/// names case-insensitively, so "Brush 1" next to "brush 1" would replace that preset.
+#[test]
+fn new_preset_name_skips_names_taken_in_another_case() {
+    let presets = [kit("brush 1", "", &[]), kit("BRUSH 2", "", &[]), kit("Brush 4", "", &[])];
+    let name = new_preset_name(&presets);
+    assert_eq!(name, "Brush 3");
+    assert!(paint::presets::find(&presets, &name).is_none());
+}
+
 /// Every built-in preset and group has a translation key, and the rows keep the English name as
 /// their key (what presets are found, stored and exported by), so files stay portable between
 /// languages whatever the label shows (#17446).
