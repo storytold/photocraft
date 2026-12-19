@@ -25,12 +25,14 @@ fn opened_by(open: impl FnOnce(&mut PhotocraftApp, u64) -> serde_json::Value) ->
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
     let layer = app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap()["layer"].as_u64().unwrap();
-    let reply = json!({"dialog": open(&mut app, layer)});
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1200.0, 900.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    // Frames first: a dialog reads the number format when it opens, and before the first frame that is the machine's.
+    h.run_steps(2);
+    let reply = json!({"dialog": open(h.state_mut(), layer)});
     h.run_steps(4);
     let id = h
         .state()

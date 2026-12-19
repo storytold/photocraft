@@ -43,6 +43,47 @@ fn history_len(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.entries().len()
 }
 
+/// Wheels the open popup's family list by `points`, down when negative, and waits until it rests.
+pub(super) fn wheel(h: &mut H, points: f32) {
+    let list = family_list(h);
+    h.hover_at(list.center());
+    h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run();
+}
+
+/// The open popup's family list: the list box with the family rows, not the class column beside it.
+pub(super) fn family_list(h: &H) -> egui::Rect {
+    let rows: Vec<_> = h.query_all_by_role(Role::TreeItem).map(|n| n.rect().center()).collect();
+    let mut lists = h.query_all_by_role(Role::ListBox).map(|n| n.rect());
+    lists.find(|list| rows.iter().any(|row| list.contains(*row))).expect("the family list")
+}
+
+/// More than the height of any family list.
+pub(super) const WHOLE_LIST: f32 = 1.0e6;
+
+/// Wheels the open popup's family list from its top until the `role` named `label` is in view. The list draws only the
+/// rows in view, and the families installed on a machine can push the bundled ones out of it.
+pub(super) fn reveal(h: &mut H, role: Role, label: &str) {
+    if h.query_all_by_role_and_label(role, label).next().is_some() {
+        return;
+    }
+    wheel(h, WHOLE_LIST);
+    for _ in 0..400 {
+        if h.query_all_by_role_and_label(role, label).next().is_some() {
+            return;
+        }
+        let page = family_list(h).height() * 0.75;
+        wheel(h, -page);
+    }
+    panic!("{label} never came into view");
+}
+
 #[test]
 fn a_family_row_click_applies_the_familys_first_listed_style_as_one_step() {
     // The layer's style is one Inter also has, but not Inter's first: today's code would keep it.
@@ -51,6 +92,7 @@ fn a_family_row_click_applies_the_familys_first_listed_style_as_one_step() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    reveal(&mut h, Role::TreeItem, "Inter");
     h.get_by_role_and_label(Role::TreeItem, "Inter").click();
     h.run();
     h.run_steps(4);
@@ -65,8 +107,10 @@ fn a_style_row_under_the_chevron_still_applies_that_style() {
     let before = history_len(h.state());
     field(&h).click();
     h.run();
+    reveal(&mut h, Role::Button, "Expand Inter");
     h.get_by_label("Expand Inter").click();
     h.run();
+    reveal(&mut h, Role::TreeItem, "SemiBold");
     h.get_by_role_and_label(Role::TreeItem, "SemiBold").click();
     h.run();
     h.run_steps(4);
