@@ -85,7 +85,7 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
-    let panels = (super::panel_docking::is_shown(app, "brushSettings"), super::panel_docking::is_shown(app, "cloneSource"), app.ui.tool_preset_picker);
+    let panels = (super::panel_docking::is_shown(app, "brushSettings"), super::panel_docking::is_checked(app, "cloneSource"), app.ui.tool_preset_picker);
     let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     // Confirming a color already first in Recents changes the Frame stroke without changing preferences.
     let frame_stroke = (app.ui.tool == Tool::Frame).then(|| serialized(&app.ui.frame_tool.stroke));
