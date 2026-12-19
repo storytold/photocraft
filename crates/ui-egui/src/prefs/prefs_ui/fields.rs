@@ -752,7 +752,7 @@ const TYPE_OPTIONS_GROUP: &str = "Type Options";
 /// for it.
 pub(super) const TYPE_ENGINE_NOTE: &str = "type.textEngineNote";
 
-/// The Type page's check boxes (#17392): key, the reference application's label, and our own hover text.
+/// The Type page's check boxes (#17392): key, the reference application's label, and hover text.
 const TYPE_OPTIONS: [(&str, &str, &str); 8] = [
     ("smartQuotes", "Use Smart Quotes", "Typed straight quotation marks become curly opening and closing marks."),
     ("missingGlyphProtection", "Enable Missing Glyph Protection", "Characters the chosen font has no shape for are drawn with a font that has them."),
@@ -764,7 +764,7 @@ const TYPE_OPTIONS: [(&str, &str, &str); 8] = [
     (
         "autoListDetection",
         "Automatic detection of Bulleted and Numbered lists while typing",
-        "Typing 1., a), * or - and a space at the start of a paragraph turns it into a numbered, lettered or bulleted list item.",
+        "Determines whether to automatically detect bulleted and numbered lists while typing",
     ),
 ];
 

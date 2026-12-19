@@ -119,6 +119,17 @@ fn every_type_option_shows_its_own_tooltip() {
 }
 
 #[test]
+fn the_list_detection_tooltip_matches_the_reference_application() {
+    let mut h = page();
+    let center = h.get_by_role_and_label(Role::CheckBox, CHECKBOXES[CHECKBOXES.len() - 1]).rect().center();
+    assert_eq!(
+        hover(&mut h, center),
+        ["Determines whether to automatically detect bulleted and numbered lists while typing"],
+        "the list detection hover text is the reference application's (#25627)"
+    );
+}
+
+#[test]
 fn the_text_engine_note_is_display_only() {
     let h = page();
     let note = h.get_by_role_and_label(Role::Group, "Text Engine");
