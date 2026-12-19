@@ -38,6 +38,9 @@ pub(crate) struct PlaceSteps {
     /// Where the placed image lands, known once it is decoded.
     plan: Plan,
     warnings: Vec<String>,
+    /// The contents of an embedded smart object that places one page of a PDF (`page`): that
+    /// page alone, as a `.pcraft` bundle (its file name and bytes), in place of the whole file.
+    page_source: Option<(String, Arc<Vec<u8>>)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -68,7 +71,7 @@ impl PlaceSteps {
     /// `fine` cuts the work into pieces of a few milliseconds, as a session without worker
     /// threads needs; without it each stage is one unit of work.
     pub(crate) fn new(input: PlaceInput, fine: bool) -> Self {
-        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new() }
+        Self { input, bytes: Arc::new(Vec::new()), fine, stage: Stage::Decode, plan: Plan::default(), warnings: Vec::new(), page_source: None }
     }
 
     /// An import error as the engine reports it: a cancel stays one and a refused memory budget
@@ -145,6 +148,7 @@ impl PlaceSteps {
                 Arc::new(bytes)
             }
         };
+        self.input.apply_page(&self.bytes)?;
         let (name, fmt) = (&self.input.name, self.input.fmt);
         crate::memory_gate::ensure(&format!("place \u{201c}{}\u{201d}", file_name(name)), crate::memory_gate::place_need(&self.bytes, fmt.bytes_per_pixel()))?;
         // A path isn't read when the input is made, so whether it is a vector source is decided now.
@@ -163,7 +167,22 @@ impl PlaceSteps {
             )));
         }
         self.warnings = imported.warnings;
+        // The importer says when it read only some of a PDF's pages; with `page` that one page is
+        // what was asked for, so it is no warning (#13136). Its DPI and page-limit warnings stay.
+        if self.input.page.is_some() {
+            self.warnings.retain(|w| !(w.starts_with("PDF has ") && w.contains("; imported pages ")));
+        }
         let src = imported.document;
+        // A smart object renders its contents again (after a transform, in a frame, in Edit
+        // Contents). Holding the whole PDF it would show every page there, so one placed page
+        // keeps only that page as its contents (#13136).
+        if let Some(page) = self.input.page
+            && self.input.linked.is_none()
+            && (self.input.smart || self.input.frame.is_some())
+        {
+            let contents = crate::smart_cmds::encode_source(&src)?;
+            self.page_source = Some((format!("{} Page {page}.pcraft", stem(&self.input.name)), Arc::new(contents)));
+        }
         let (w, h) = (src.size.width as f64, src.size.height as f64);
         let (cw, ch) = self.input.canvas;
         let p = &self.input.params;
@@ -210,7 +229,12 @@ impl PlaceSteps {
             return Ok(());
         }
         ctx.progress(0.6, "Flattening");
-        self.stage = Stage::Flatten(Box::new(Flatten::new(src, banded && self.fine, self.input.fmt, self.input.command())?));
+        let mut flatten = Flatten::new(src, banded && self.fine, self.input.fmt, self.input.command())?;
+        // Frames and vector sources render through the smart object itself in finish().
+        if self.input.smart && self.input.doc.is_none() {
+            flatten.conversion = crate::smart_cmds::RasterConversion::new(&flatten.doc, self.input.fmt, &self.input.profile)?;
+        }
+        self.stage = Stage::Flatten(Box::new(flatten));
         Ok(())
     }
 
@@ -264,11 +288,13 @@ impl PlaceSteps {
         // A frame's image is always a smart object.
         let smart = input.smart || input.frame.is_some();
         let content = if smart {
-            let source = match &input.linked {
-                Some(path) => SmartSource::Linked { path: path.clone() },
-                None => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
+            let source = match (&input.linked, &self.page_source) {
+                (Some(path), _) => SmartSource::Linked { path: path.clone() },
+                (None, Some((page_file, contents))) => SmartSource::Embedded { file_name: page_file.clone(), bytes: Arc::clone(contents) },
+                (None, None) => SmartSource::Embedded { file_name: file_name(&input.name), bytes: Arc::clone(&self.bytes) },
             };
             let mut so = SmartObject::new(source, placement, px);
+            so.source_size = input.linked.as_ref().map(|_| photocraft_geom::Size::new(w as u32, h as u32));
             so.svgz_as_vector = input.linked.is_none() && self.bytes.starts_with(&[0x1f, 0x8b]) && photocraft_io::is_svg_input(&input.name, &self.bytes);
             // A vector source (SVG) or a frame's image renders at its placement scale instead of
             // as a resampled raster.
@@ -342,6 +368,7 @@ impl StepWork<Prepared> for PlaceSteps {
 pub(super) struct Flatten {
     doc: Document,
     fmt: photocraft_color::PixelFormat,
+    conversion: Option<crate::smart_cmds::RasterConversion>,
     /// The place command, for the size error.
     command: &'static str,
     /// Flatten band by band; otherwise in one go.
@@ -364,7 +391,7 @@ impl Flatten {
         // document that does not start on the tile grid (none does) flattens in one go.
         let banded = banded && bounds.x0.rem_euclid(TILE_SIZE) == 0 && bounds.y0.rem_euclid(TILE_SIZE) == 0;
         let cols = i32::try_from(BAND_PIXELS / i64::from(TILE_SIZE) / i64::from(TILE_SIZE)).unwrap_or(1).max(1) * TILE_SIZE;
-        Ok(Self { doc, fmt, command, banded, bounds, at: (bounds.x0, bounds.y0), cols, out: None })
+        Ok(Self { doc, fmt, conversion: None, command, banded, bounds, at: (bounds.x0, bounds.y0), cols, out: None })
     }
 
     /// How much of the flatten is done, `0.0..=1.0`.
@@ -377,13 +404,20 @@ impl Flatten {
     /// the last one is in.
     pub(super) fn advance(&mut self) -> Result<Option<Surface>> {
         if !self.banded {
+            if let Some(conversion) = &self.conversion {
+                return Ok(Some(conversion.flatten(&self.doc)));
+            }
             return flattened_checked(&self.doc, self.fmt, self.command).map(Some);
         }
         let (x, y) = self.at;
         // A band is part of one tile row, at most `cols` wide.
         let y1 = (y.div_euclid(TILE_SIZE).saturating_add(1).saturating_mul(TILE_SIZE)).min(self.bounds.y1);
         let x1 = x.saturating_add(self.cols).min(self.bounds.x1);
-        let band = photocraft_compose::composite_to_surface(&self.doc, Rect::new(x, y, x1, y1), self.fmt, None);
+        let rect = Rect::new(x, y, x1, y1);
+        let band = match &self.conversion {
+            Some(conversion) => conversion.composite(&self.doc, rect),
+            None => photocraft_compose::composite_to_surface(&self.doc, rect, self.fmt, None),
+        };
         // The band's tiles move into the result as they are, with no copy of their pixels.
         let out = self.out.get_or_insert_with(|| Surface::with_default(self.fmt, &band.default_pixel()));
         out.put_tiles(band.tiles().map(|(c, t)| (*c, Arc::clone(t))));

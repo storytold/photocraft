@@ -4,7 +4,7 @@
 //! Built-in shapes were drawn from scratch for PhotoCraft in a 100 × 100 box with a small path
 //! language ([`parse`]): `M x y`, `L x y…`, `C x1 y1 x2 y2 x y…`, `Q x1 y1 x y…`, `Z`, plus `O cx cy r`
 //! (a circle) and `!` before `M`/`O` to subtract that subpath (holes). Shapes defined with Edit ›
-//! Define Custom Shape appear in a trailing "Custom Shapes" group.
+//! Define Custom Shape are listed at the top level after the last group in the Shapes panel and the Shape picker.
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
@@ -33,8 +33,9 @@ mod custom_shape_duplicate_tests;
 mod define_custom_shape_picker_tests;
 
 /// Group holding Edit › Define Custom Shape results (`EditState::custom_shapes`) in [`all_groups`], so lookups by name
-/// find them. `shape.presets.list` and the Shape picker show them at the top level instead, after the last group, as
-/// in Photoshop (#14296); the Shapes panel keeps this group.
+/// find them. `shape.presets.list`, the Shape picker and the Shapes panel show them at the top level instead, after
+/// the last group, as in Photoshop (#14296, #22432); this group is only the name lookups and `shape.presets.edit`
+/// know them by.
 pub const CUSTOM_GROUP: &str = "Custom Shapes";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -300,7 +301,8 @@ pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
     s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
 }
 
-/// Every shape the panel shows: the preset groups plus Define Custom Shape results.
+/// Every shape a name lookup finds: the preset groups plus the Define Custom Shape results as a trailing
+/// [`CUSTOM_GROUP`] group.
 pub fn all_groups(s: &Session) -> Vec<Group<ShapePreset>> {
     let mut g = s.presets().shapes.clone();
     let custom = custom_shapes(s);
@@ -485,7 +487,15 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             [(w - side) / 2.0, (h - side) / 2.0, side, side]
         }
     };
-    let path = fit(&shape.path, rect, keep);
+    let mut path = fit(&shape.path, rect, keep);
+    // A lone Join is the preset's whole outline. It has no preceding contour to join, so when
+    // adding the preset as a component, let shape.create apply the requested operation to it.
+    if p.get("addTo").and_then(Value::as_u64).is_some()
+        && let [contour] = path.subpaths.as_mut_slice()
+        && contour.op == PathOp::Join
+    {
+        contour.op = PathOp::Combine;
+    }
     // Layers are numbered per shape (Heart 1, Heart 2, Star 1), as Rectangle N / Ellipse N are.
     // A preset name already ending in a number is used as is: that case wasn't measured.
     let name = match str_param(p, "name") {
@@ -494,7 +504,7 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
         None => d.doc.next_layer_name(&shape.name),
     };
     let mut q = json!({"kind": "path", "path": path_json(&path), "name": name});
-    for k in ["fill", "stroke", "useAlignedRendering", "addTo", "op"] {
+    for k in ["fill", "stroke", "useAlignedRendering", "addTo", "op", "historyName"] {
         if let Some(v) = p.get(k) {
             q[k] = v.clone();
         }
@@ -631,7 +641,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Place Custom Shape",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name (the first shape of that name),"group":name?,"position":n? (the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; picks one of two custom shapes of one name, and `preset`, when given, must be its name),"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
+            params: r##"{"preset":name (the first shape of that name),"group":name?,"position":n? (the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; picks one of two custom shapes of one name, and `preset`, when given, must be its name),"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?,"historyName":"Custom Shape Tool"? (the History step name when the Custom Shape tool places it; default New Shape Layer, or Add Shape with addTo)} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
             enabled: has_doc,
             run: place,
             journal: true,

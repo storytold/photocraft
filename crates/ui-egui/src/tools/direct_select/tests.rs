@@ -330,6 +330,34 @@ fn a_targeted_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
     assert_eq!(layer(&app).vector_mask.unwrap().path.subpaths[0].knots[0].anchor, Point::new(40.0, 30.0));
 }
 
+/// #12313: area type made from the selected work path has a Type Path too, in front of that work
+/// path. Direct Selection reshapes it and the text wraps inside the new shape, in one undoable
+/// step; the work path stays.
+#[test]
+fn dragging_an_anchor_of_area_type_reshapes_its_area() {
+    let mut app = app(Tool::DirectSelection);
+    with_path(&mut app);
+    app.ui.selected_path = Some("work".into());
+    let id = app.run("type.create", json!({"x": 50, "y": 60, "text": "Text in a shape", "size": 12})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.fillPath", json!({})).unwrap();
+    let area = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => {
+            assert!(matches!(t.shape, photocraft_doc::text::TextShape::Area { .. }), "still area type");
+            photocraft_engine::type_extra_cmds::type_path(t).expect("area type has a Type Path")
+        }
+        _ => panic!("not a type layer"),
+    };
+    let n = steps(&app);
+    drag(&mut app, [40.2, 120.2], [20.2, 160.2], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::TypePath(id)), "the Type Path, in front of the work path");
+    let corner = area(&app).subpaths[0].knots[3].anchor;
+    assert!((corner.x - 20.0).abs() < 1e-6 && (corner.y - 160.0).abs() < 1e-6, "{corner:?}");
+    assert_eq!(anchor(&app, 3), Point::new(40.0, 120.0), "the work path stays");
+    assert_eq!(steps(&app), n + 1);
+    assert!(app.session.undo());
+    assert_eq!(area(&app).subpaths[0].knots[3].anchor.y.round(), 120.0);
+}
+
 fn save_path(app: &mut PhotocraftApp) {
     let path = photocraft_engine::vector_cmds::path_json(&work(app));
     app.run("path.set", json!({"name": "Saved", "path": path})).unwrap();
@@ -497,4 +525,45 @@ fn the_convert_point_tool_edits_selected_saved_paths_without_changing_the_work_p
     assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved(0)));
     assert!(app.session.undo());
     assert_eq!(saved(&app), before_saved);
+}
+
+/// How many times the overlay of `app`'s active document holds an anchor at `at`, over all its paths.
+fn anchors_at(app: &PhotocraftApp, at: [f64; 2]) -> usize {
+    let doc = app.session.active().unwrap().doc.id;
+    crate::vector_ui::overlay::overlay_paths(app, doc)
+        .iter()
+        .flat_map(|(_, path, _)| path.subpaths.iter().flat_map(|sub| sub.knots.iter()))
+        .filter(|knot| (knot.anchor.x - at[0]).abs() < 1e-9 && (knot.anchor.y - at[1]).abs() < 1e-9)
+        .count()
+}
+
+/// Direct Selection picked while the Pen's path is still open: the Work Path already holds that path's subpath
+/// (#12890), and the overlay showed it twice, the Work Path's copy and the draft, so a drag of the draft left the old
+/// outline beside the moved one. The subpath now shows once, as the draft; the Work Path's other subpath still shows.
+#[test]
+fn the_open_pen_path_shows_once_under_direct_selection() {
+    let mut app = app(Tool::Pen);
+    app.ui.tool_options.vector_mode = craft::draw::ui::shape::VectorMode::Path;
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        click(&mut app, at, Modifiers::NONE);
+    }
+    assert_eq!(work(&app).subpaths.len(), 2, "the open path is the Work Path's second subpath");
+    app.ui.group_tools = vec![Tool::DirectSelection];
+    testing::key(&mut app, egui::Key::A, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::DirectSelection);
+    assert!(app.ui.pen.is_some(), "the path is still open");
+    for at in [[30.0, 100.0], [150.0, 100.0], [150.0, 160.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the open path's anchor at {at:?} shows once");
+    }
+    for at in [[20.0, 20.0], [120.0, 20.0]] {
+        assert_eq!(anchors_at(&app, at), 1, "the finished subpath's anchor at {at:?} still shows");
+    }
+    // A drag of the draft's anchor edits the draft, and the Work Path follows on release.
+    drag(&mut app, [150.0, 100.0], [170.0, 90.0], Modifiers::NONE);
+    assert_eq!(work(&app).subpaths[1].knots[1].anchor, Point::new(170.0, 90.0), "{:?}", work(&app));
+    assert_eq!(work(&app).subpaths[0].knots[1].anchor, Point::new(120.0, 20.0));
 }
