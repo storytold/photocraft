@@ -1307,17 +1307,17 @@ pub(crate) fn pattern_swatches(app: &mut PhotocraftApp) -> Vec<Swatch> {
     held_patterns(app).iter().map(pattern_swatch).collect()
 }
 
-/// The presets of `swatches`: one row per pattern, keyed by its id, with its swatch and its name as the tooltip.
 /// Paints the thumbnail of the pattern `id` names from `swatches`, for a `Select`'s picture: the
 /// Pattern Stamp's dropdown shows each pattern by sight on its face and in its rows (#23957).
 pub(crate) fn pattern_thumbnail<'a>(swatches: &'a [Swatch]) -> impl Fn(&String, &ContentPainterCx, Rect) + 'a {
     move |id, cx, rect| {
-        if let Some(swatch) = swatches.iter().find(|swatch| &swatch.key == id) {
+        if let Some(swatch) = swatch_of(swatches, id) {
             swatch.paint(cx, rect);
         }
     }
 }
 
+/// The presets of `swatches`: one row per pattern, keyed by its id, with its swatch and its name as the tooltip.
 pub(crate) fn pattern_source(swatches: Vec<Swatch>) -> PresetSource<'static, String> {
     PresetSource::new(swatches, PresetFns::new(|swatches, env| swatch_rows(swatches, env)))
 }
