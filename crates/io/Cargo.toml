@@ -77,6 +77,7 @@ kurbo = { version = "0.13", optional = true }
 winapi-util = "0.1"
 
 [dev-dependencies]
+photocraft-collab-adapter = { path = "../collab-adapter" }
 lopdf = { version = "0.38", default-features = false }
 miniz_oxide = "0.9"
 crc32fast = "1.5"

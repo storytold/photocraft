@@ -39,7 +39,9 @@ fn with_timeline(s: &mut Session, f: impl FnOnce(&mut Option<Timeline>)) -> Resu
         t.clamp();
     }
     crate::video_cmds::sync(&mut doc);
-    // Storing and syncing video frames bypasses edit_with: apply the same scratch guard.
+    // Storing and syncing video frames bypasses edit_with (and so its edit observers): apply the
+    // same scratch guard. The live-session adapter's v1 excludes `timeline.*` and video layers
+    // for the same reason; they need their own seam rather than a widened `edit_with`.
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     *st.doc_mut() = Arc::new(doc);
     st.revision += 1;
