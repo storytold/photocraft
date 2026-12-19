@@ -52,6 +52,7 @@ mod proximity_integral;
 use proximity_integral::HoleIntegral;
 
 mod common;
+pub(crate) mod pieces;
 mod solver;
 mod sources;
 mod synthesis;

@@ -1,9 +1,9 @@
 //! Native Fill rotation enables quarter-turn candidates without changing ordinary Fill or Crop.
 
-use photocraft_algo::content_aware::{FillOptions, color_level, fill, rotation_level};
+use photocraft_algo::content_aware::{FillOptions, color_level, fill_pieces, rotation_level};
 use photocraft_doc::{LayerId, Rect};
 use photocraft_engine::Session;
-use photocraft_raster::Surface;
+use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
 
 const W: usize = 64;
@@ -59,7 +59,7 @@ fn oracle(s: &Session, id: LayerId, rotate: bool) -> Vec<f32> {
     let source: Vec<_> = hole.iter().map(|v| !v).collect();
     let options =
         FillOptions { color_adaptation: color_level("none"), rotations: if rotate { rotation_level("full") } else { vec![] }, seed: 7, ..Default::default() };
-    let output = fill(W, H, input.channels(), &pixels(s, id), &hole, &source, &options);
+    let output = fill_pieces(W, H, input.channels(), pixels(s, id), &hole, &source, &options, &Interrupt::NONE).unwrap();
     let mut encoded = input.clone();
     encoded.write_region(s.active().unwrap().doc.bounds(), &output);
     encoded.read_region(s.active().unwrap().doc.bounds())
