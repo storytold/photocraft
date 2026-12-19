@@ -8,8 +8,9 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
-/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494),
+/// and so does Path Selection's Constrain Path Dragging (#13279).
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
