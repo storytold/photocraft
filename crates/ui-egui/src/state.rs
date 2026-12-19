@@ -622,6 +622,9 @@ pub struct UiState {
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
+    /// State owned by the shared asset browser while its picker panels are ported incrementally.
+    #[serde(default)]
+    pub asset_browser_ui: crate::pickers::state::PresetUi,
     /// Character/Paragraph Styles, Glyphs and Check Spelling (see `type_panels_ui`).
     #[serde(default)]
     pub type_panels: crate::type_panels_ui::TypePanelsUi,
@@ -853,6 +856,7 @@ impl Default for UiState {
             layer_comp_selected: None,
             layer_comp_selected_doc: None,
             presets_ui: Default::default(),
+            asset_browser_ui: Default::default(),
             type_panels: Default::default(),
             find_replace: Default::default(),
             font_filters: Default::default(),

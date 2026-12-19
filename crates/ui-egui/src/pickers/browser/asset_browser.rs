@@ -1,0 +1,1443 @@
+//! Asset-neutral picker browser model, rendering, and interaction routing.
+//!
+//! Consumers project their domain assets into `GroupView` and `ItemView`, provide preview painters,
+//! and translate `BrowserAction` into domain commands. This module owns the common browser presentation only.
+
+use std::collections::BTreeSet;
+
+use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+
+use crate::pickers::browser::browser_interaction::{
+    AssetDrag, BrowserDragGhostSource, GroupDragGhost, ItemDragGhost, NestedGroupDragGhost, apply_browser_item_gesture, apply_browser_node_selection,
+    asset_browser_header_drag_source_with_id, asset_browser_selection_clicked, asset_browser_selection_gesture, browser_drag_ghost_rect,
+    draw_context_menu_target, item_row_edge_targets,
+};
+#[cfg(test)]
+use crate::pickers::browser::context_menu::{BrowserDeleteContext, selected_delete_actions};
+use crate::pickers::browser::dragging::{
+    BrowserDragState, canvas_drop_target, register_browser_item_drop_targets, register_card, register_group_indent_drop_targets, register_group_objects,
+    register_indentation_objects, register_root_objects, resolve_canonical_drop,
+};
+use crate::pickers::browser::dragging_model::DropMoveIntent;
+use crate::pickers::browser::groups::{GROUP_HEADER_HEIGHT, group_open, nested_header as draw_nested_folder_header, row_indent};
+use crate::pickers::browser::hierarchy::HierarchyGroup;
+use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
+use crate::pickers::browser::inline_rename::{ItemRenameState, paint_group_name, paint_item_name};
+use crate::pickers::browser::items::{item_info as asset_browser_item_info, list_row as asset_browser_list_row};
+use crate::pickers::browser::path_identity_model::{ContainerId, PickerBrowserHierarchy, PickerId, PickerIdRegistry};
+use crate::pickers::browser::projection::{GroupRenderSegment, build_hierarchy_projection};
+pub(crate) use crate::pickers::browser::projection::{GroupView, ItemView};
+use crate::pickers::browser::render_layout::{ItemGrid, ItemGridLayout, SegmentVisibilityState, allocate_browser_item_grid, browser_segment_open};
+use crate::pickers::state::escape_hierarchy_key_part;
+use crate::pickers::state::{HierarchyOrderEntry, PresetUi};
+use crate::theme::Tokens;
+
+pub(crate) const MIN_THUMB: f32 = 20.0;
+
+#[cfg(test)]
+use crate::pickers::browser::browser_interaction::advance_item_rename;
+#[cfg(test)]
+use crate::pickers::browser::dragging::item_occurrence_position;
+// 27px of header content plus a one-pixel border on each vertical edge.
+const GROUP_LAYOUT_GAP: f32 = 0.0;
+// Group-header edge bands own their adjacent row spacing; there is no separate gap target.
+
+/// One visible occurrence in a projected item run. Indices identify the backing source occurrence,
+/// not its position in the filtered visual run.
+#[derive(Clone, Copy)]
+pub(super) struct ItemRef<'a> {
+    pub(super) group_index: usize,
+    pub(super) item_index: usize,
+    pub(super) group: &'a GroupView,
+    pub(super) item: &'a ItemView,
+}
+
+/// Result of painting an item occurrence; keeps source identity, geometry and interaction together.
+pub(super) struct PaintedCell<'a> {
+    pub(super) item: ItemRef<'a>,
+    pub(super) rect: Rect,
+    pub(super) response: egui::Response,
+    pub(super) node_id: Option<PickerId>,
+    pub(super) depth: usize,
+    pub(super) selected: bool,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct BrowserDropGeometrySnapshot {
+    hits: Vec<(String, crate::pickers::browser::dragging::DropArea, Rect, Rect)>,
+    indentation_lanes: Vec<(String, Rect)>,
+    browser_parent_clip: Rect,
+}
+
+/// One occurrence's position and hierarchy depth within a rendered item segment.
+struct ItemSegmentCell<'a> {
+    item: ItemRef<'a>,
+    run_index: usize,
+    depth: usize,
+    root_level: bool,
+}
+
+/// Generic browser interactions; each asset consumer translates these into its own commands.
+#[derive(Clone)]
+pub(crate) enum BrowserAction {
+    /// Move an item into a top-level group through adapters that expose the legacy item command.
+    Move(String, String),
+    /// Select one item occurrence, qualified by its owning root group.
+    SelectItem {
+        group: String,
+        group_path: Vec<String>,
+        key: String,
+    },
+    /// Drop an item onto a canvas position in screen coordinates.
+    Drop(String, Pos2),
+    RenameItem {
+        group: String,
+        group_path: Vec<String>,
+        key: String,
+        text: String,
+    },
+    /// Create a copy of an item with a new display name.
+    CopyItem {
+        group: String,
+        key: String,
+        text: String,
+    },
+    /// Begin editing one card's label directly in a list row.
+    BeginInlineRenameItem(String, ItemView),
+    /// Cancel the currently active inline card rename.
+    CancelInlineRenameItem,
+    /// Begin editing a root or nested group label directly in its header.
+    BeginInlineRenameGroup {
+        group: String,
+        group_path: Vec<String>,
+    },
+    /// Cancel the currently active inline group rename.
+    CancelInlineRenameGroup,
+    /// Rename exactly the selected browser nodes in one sequential workflow.
+    BeginRenameSelection {
+        targets: Vec<super::selection::SelectionTarget>,
+    },
+    DeleteItem {
+        group: String,
+        group_path: Vec<String>,
+        key: String,
+    },
+    /// Rename a group from its current name to a new name.
+    RenameGroup(String, String),
+    /// Delete a group and its contents.
+    DeleteGroup(String),
+    /// Rename a nested group identified by its owning root group and full path.
+    RenameNestedGroup {
+        group: String,
+        group_path: Vec<String>,
+        text: String,
+    },
+    /// Delete a nested group and its contents, identified by its owning root group and full path.
+    DeleteNestedGroup {
+        group: String,
+        group_path: Vec<String>,
+    },
+    /// Request creation of a new group.
+    NewGroup,
+    /// Create a group after the user confirms its name in the New Group dialog.
+    CreateGroup(String),
+    /// Request creation of a new item.
+    New,
+    /// Create a new item after the shared New Preset dialog has accepted its name.
+    NewNamed(String),
+    /// Append the picker's built-in defaults to its current library.
+    AppendDefault,
+    /// Open the picker-specific import flow.
+    Import,
+    /// Export the selected item identities from the picker library.
+    ExportSelected(Vec<String>),
+    /// Export the complete picker library in a domain-specific interchange format.
+    ExportAll(String),
+}
+
+/// Semantic boundary between segment rendering and the picker frame's mutable browser state.
+/// Actions are owned by the sink and leave the frame as one collected result; segment closures
+/// never receive the caller's action vector. The context-menu escape hatch is deliberately narrow:
+/// existing adapter callbacks synchronously require both `PresetUi` and an action vector.
+pub(super) struct BrowserSink<'a> {
+    pub(super) state: &'a mut PresetUi,
+    pub(super) actions: Vec<BrowserAction>,
+    pending_folder_toggles: Vec<String>,
+}
+
+pub(super) struct CanonicalDropViewport {
+    pub(super) parent_clip: Rect,
+    pub(super) view_clip: Rect,
+}
+
+pub(super) struct HierarchyMoveCallbacks<'a, 'cb> {
+    pub(super) item_move: &'a mut Option<&'cb mut HierarchyItemMove<'cb>>,
+    /// Optional adapter commit for populated asset groups. Layout-only empty groups need no
+    /// adapter command and are still committed by `commit_hierarchy_move`.
+    pub(super) group_move: &'a mut Option<&'cb mut HierarchyGroupMove<'cb>>,
+}
+
+pub(super) struct HierarchyCommit<'a, 'cb> {
+    pub(super) state: &'a mut PresetUi,
+    pub(super) root_item_group: Option<&'a str>,
+    pub(super) callbacks: HierarchyMoveCallbacks<'a, 'cb>,
+    #[cfg(test)]
+    pub(super) test_move_observer: &'a mut Option<&'cb mut dyn FnMut(&DropMoveIntent)>,
+    pub(super) viewport: CanonicalDropViewport,
+}
+
+impl<'a> BrowserSink<'a> {
+    fn new(state: &'a mut PresetUi, actions: Vec<BrowserAction>) -> Self {
+        Self { state, actions, pending_folder_toggles: Vec::new() }
+    }
+
+    pub(super) fn is_node_selected(&self, panel: &str, id: &PickerId) -> bool {
+        self.state.browser_node_selected(panel, id)
+    }
+
+    fn has_browser_selection(&self, panel: &str) -> bool {
+        self.state.browser_selection.get(panel).is_some_and(|selection| !selection.is_empty())
+    }
+
+    fn is_legacy_group_selected(&self, panel: &str, group: &str, path: &[String]) -> bool {
+        !self.has_browser_selection(panel)
+            && self.state.selected_group.get(panel).is_some_and(|selected| selected == group)
+            && self.state.selected_group_path.get(panel).is_some_and(|selected| selected == path)
+            && !self.state.selected.contains_key(panel)
+    }
+
+    #[cfg(test)]
+    fn is_legacy_item_selected(&self, panel: &str, group: &str, path: &[String], key: &str) -> bool {
+        !self.has_browser_selection(panel) && self.state.is_selected_item(panel, group, path, key)
+    }
+
+    fn is_folder_collapsed(&self, key: &str) -> bool {
+        self.state.layout.toggled.contains(key)
+    }
+
+    fn is_group_open(&self, panel: &str, group_name: &str) -> bool {
+        group_open(self.state, panel, group_name)
+    }
+
+    pub(super) fn select_node(&mut self, panel: &str, id: PickerId, toggle: bool) {
+        self.state.select_browser_node(panel, id, toggle);
+    }
+
+    pub(super) fn select_range(&mut self, panel: &str, order: &[PickerId], id: &PickerId) {
+        self.state.select_browser_range(panel, order, id);
+    }
+
+    fn toggle_root_group(&mut self, key: String) {
+        if !self.state.layout.expanded_groups.remove(&key) {
+            self.state.layout.expanded_groups.insert(key);
+        }
+    }
+
+    fn queue_folder_toggle(&mut self, key: String) {
+        self.pending_folder_toggles.push(key);
+    }
+
+    pub(super) fn emit(&mut self, action: BrowserAction) {
+        self.actions.push(action);
+    }
+
+    /// Apply the group releases and folder toggles collected while rendering a segment.
+    /// Adapter context menus still have a legacy callback contract that mutates picker state and
+    /// appends actions together. Keep that coupling confined to the synchronous menu invocation.
+    fn with_context_menu<R>(&mut self, draw: impl FnOnce(&mut PresetUi, &mut Vec<BrowserAction>) -> R) -> R {
+        draw(self.state, &mut self.actions)
+    }
+
+    fn into_actions(self) -> Vec<BrowserAction> {
+        self.actions
+    }
+}
+
+/// Keep the domain-level selected preset in sync with item moves, regardless of which drop
+/// target produced the move action. Browser multi-selection is separate transient UI state.
+pub(super) fn select_dropped_item(st: &mut PresetUi, panel: &str, group: &str, group_path: &[String], key: &str) {
+    st.set_selected_item(panel, group, group_path, key);
+}
+
+/// Resolve the moved item's destination from the drop position, not its stable source identity.
+/// Item identities deliberately retain their original group/path across hierarchy moves.
+pub(super) fn selected_drag_nodes(
+    state: &PresetUi,
+    panel: &str,
+    visible_order: &[PickerId],
+    source: &PickerId,
+    hierarchy: &PickerBrowserHierarchy,
+) -> Vec<PickerId> {
+    let Some(selected) = state.browser_selection.get(panel).filter(|selected| selected.contains(source)) else {
+        return Vec::new();
+    };
+
+    visible_order
+        .iter()
+        .filter(|id| selected.contains(*id))
+        .filter(|id| {
+            let mut parent = hierarchy.parent_of(id);
+            while let Some(ContainerId::Group(parent_id)) = parent {
+                if selected.contains(&parent_id) {
+                    return false;
+                }
+                parent = hierarchy.parent_of(&parent_id);
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+/// Build the reverse item-coordinate index once so card lookups do not scan every projected node.
+fn index_item_identities(
+    identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+) -> std::collections::BTreeMap<(String, Vec<String>, String), PickerId> {
+    let mut index = std::collections::BTreeMap::new();
+    for (id, identity) in identities {
+        let coordinate = match identity {
+            PickerNodeIdentity::Item { group, key } => Some((group.clone(), Vec::new(), key.clone())),
+            PickerNodeIdentity::FolderItem { group, path, key } => Some((group.clone(), path.clone(), key.clone())),
+            PickerNodeIdentity::Group(_) | PickerNodeIdentity::Folder { .. } => None,
+        };
+        if let Some(coordinate) = coordinate {
+            // Match the former ordered scan's first-match behavior if malformed input repeats an
+            // item coordinate; normal adapter projections provide unique domain coordinates.
+            index.entry(coordinate).or_insert_with(|| id.clone());
+        }
+    }
+    index
+}
+
+fn index_folder_identities(
+    identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+) -> std::collections::BTreeMap<(String, Vec<String>), PickerId> {
+    let mut index = std::collections::BTreeMap::new();
+    for (id, identity) in identities {
+        if let PickerNodeIdentity::Folder { group, path } = identity {
+            index.entry((group.clone(), path.clone())).or_insert_with(|| id.clone());
+        }
+    }
+    index
+}
+
+pub(super) fn picker_group_id(registry: &mut PickerIdRegistry, group_index: usize, keys: &PickerProjectionKeys) -> PickerId {
+    let fallback = group_index.to_string();
+    let key = keys
+        .key(&ProjectionNodeRef::Group(group_index))
+        .cloned()
+        .unwrap_or_else(|| PickerIdentityKey::from_parts("asset-browser-group-fallback", [fallback.as_str()]));
+    registry.id_for(key)
+}
+
+fn picker_folder_id(registry: &mut PickerIdRegistry, group_index: usize, keys: &PickerProjectionKeys, path: &[String]) -> PickerId {
+    let node = ProjectionNodeRef::Folder { group_index, path: path.to_vec() };
+    let fallback_parts = std::iter::once(group_index.to_string()).chain(path.iter().cloned()).collect::<Vec<_>>();
+    let fallback = fallback_parts.iter().map(String::as_str).collect::<Vec<_>>();
+    let key = keys.key(&node).cloned().unwrap_or_else(|| PickerIdentityKey::from_parts("asset-browser-folder-fallback", fallback));
+    registry.id_for(key)
+}
+
+/// All derived model state needed by one browser frame. Keeping projection, filtering and visible
+/// selection order together prevents the rendering pass from rebuilding subtly different views of
+/// the same hierarchy.
+pub(super) struct BrowserProjection {
+    pub(super) group_names: Vec<String>,
+    pub(super) parents: std::collections::BTreeMap<String, String>,
+    render_segments: Vec<GroupRenderSegment>,
+    pub(super) hierarchy: PickerBrowserHierarchy,
+    pub(super) hierarchy_identities: std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+    item_ids: std::collections::BTreeMap<(String, Vec<String>, String), PickerId>,
+    folder_ids: std::collections::BTreeMap<(String, Vec<String>), PickerId>,
+    pub(super) visible_selection_order: Vec<PickerId>,
+}
+
+impl BrowserProjection {
+    pub(super) fn item_id(&self, group: &str, path: &[String], key: &str) -> Option<&PickerId> {
+        self.item_ids.get(&(group.to_owned(), path.to_vec(), key.to_owned()))
+    }
+}
+
+/// Borrowed hierarchy data shared by hierarchy interaction helpers for one browser frame.
+pub(super) struct BrowserHierarchyView<'a> {
+    pub(super) hierarchy: &'a PickerBrowserHierarchy,
+    pub(super) hierarchy_identities: &'a std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+    folder_ids: &'a std::collections::BTreeMap<(String, Vec<String>), PickerId>,
+    pub(super) visible_selection_order: &'a [PickerId],
+}
+
+/// Immutable adapter configuration shared by the browser's render and interaction helpers.
+/// Mutable frame state, projection data, and callbacks deliberately remain separate.
+#[derive(Clone, Copy)]
+pub(super) struct BrowserCtx<'a> {
+    pub(super) panel: &'a str,
+    pub(super) capabilities: BrowserCapabilities,
+    tokens: &'a Tokens,
+    pub(super) groups: &'a [GroupView],
+    pub(super) projection_keys: &'a PickerProjectionKeys,
+    context_menus: ContextMenus,
+}
+
+impl BrowserProjection {
+    fn build(ctx: &BrowserCtx<'_>, state: &PresetUi, query: &str, picker_ids: &mut PickerIdRegistry) -> Option<Self> {
+        let BrowserCtx { groups, panel, projection_keys, .. } = *ctx;
+        let visible_group_indices: Vec<usize> = groups.iter().enumerate().filter_map(|(index, group)| (!group.root_only).then_some(index)).collect();
+        let group_names: Vec<String> = visible_group_indices.iter().filter_map(|index| groups.get(*index).map(|group| group.name.clone())).collect();
+        let display: Vec<(usize, usize)> = state
+            .layout
+            .nested_display_order(panel, &group_names)
+            .into_iter()
+            .filter_map(|(visible_index, depth)| visible_group_indices.get(visible_index).map(|index| (*index, depth)))
+            .collect();
+        let parents = state.layout.group_parents(panel);
+        let mut hierarchy_orders = std::collections::BTreeMap::new();
+        let root_entries = state.layout.hierarchy_order.get(panel).and_then(|orders| orders.get("")).cloned().unwrap_or_default();
+        let lifted_items: BTreeSet<(String, String)> = root_entries
+            .iter()
+            .filter_map(|entry| match entry {
+                HierarchyOrderEntry::RootItem { group, key } => Some((group.clone(), key.clone())),
+                _ => None,
+            })
+            .collect();
+        for group in groups {
+            let child_groups: Vec<String> = display
+                .iter()
+                .filter_map(|(child_index, _)| {
+                    let child = groups.get(*child_index)?;
+                    (parents.get(&child.name).is_some_and(|parent| parent == &group.name)).then(|| child.name.clone())
+                })
+                .collect();
+            let item_keys: Vec<String> =
+                group.items.iter().map(|item| item.key.clone()).filter(|key| !lifted_items.contains(&(group.name.clone(), key.clone()))).collect();
+            let entries = state.layout.ordered_hierarchy_entries(panel, &group.name, &item_keys, &child_groups);
+            hierarchy_orders.insert(group.name.clone(), entries);
+        }
+        hierarchy_orders.insert(String::new(), root_entries);
+        let (render_segments, hierarchy, hierarchy_identities) =
+            build_hierarchy_projection(groups, &display, &parents, &hierarchy_orders, projection_keys, picker_ids)?;
+        // Build the domain-coordinate lookup once. Searching hierarchy_identities for each item
+        // made projection quadratic and repeated that scan again during every rendered frame.
+        let item_ids = index_item_identities(&hierarchy_identities);
+        let folder_ids = index_folder_identities(&hierarchy_identities);
+
+        let mut visible_selection_order = Vec::new();
+        let mut hidden_groups = BTreeSet::new();
+        let mut hidden_folders = BTreeSet::<(String, Vec<String>)>::new();
+        let query_visible_groups = crate::pickers::search::groups_visible_for_query(groups, &parents, query);
+        for segment in &render_segments {
+            let Some(group) = groups.get(segment.group_index) else { continue };
+            if segment.root_items {
+                for (group_index, item_index) in &segment.item_indices {
+                    let Some(source_group) = groups.get(*group_index) else { continue };
+                    let Some(item) = source_group.items.get(*item_index) else { continue };
+                    if crate::pickers::search::item_visible_for_query(item, query, crate::pickers::search::group_matches_query(source_group, query))
+                        && let Some(id) = item_ids.get(&(source_group.name.clone(), item.group_path.clone(), item.key.clone()))
+                    {
+                        visible_selection_order.push(id.clone());
+                    }
+                }
+                continue;
+            }
+            if !query_visible_groups.contains(&group.name) {
+                continue;
+            }
+            if segment.show_header {
+                if parents.get(&group.name).is_some_and(|parent| hidden_groups.contains(parent)) {
+                    hidden_groups.insert(group.name.clone());
+                    continue;
+                }
+                let open = !query.is_empty() || group_open(state, panel, &group.name);
+                visible_selection_order.push(picker_group_id(picker_ids, segment.group_index, projection_keys));
+                if !open {
+                    hidden_groups.insert(group.name.clone());
+                }
+            } else if hidden_groups.contains(&group.name) {
+                continue;
+            }
+            if !segment.folder_path.is_empty()
+                && (1..=segment.folder_path.len()).any(|length| hidden_folders.contains(&(group.name.clone(), segment.folder_path[..length].to_vec())))
+            {
+                continue;
+            }
+            let folder_open = segment.folder_path.is_empty() || {
+                let path = segment.folder_path.iter().map(|part| escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/");
+                !state.layout.toggled.contains(&format!("{panel}/{}/{}", escape_hierarchy_key_part(&group.name), path))
+            };
+            if segment.show_folder_header {
+                visible_selection_order.push(picker_folder_id(picker_ids, segment.group_index, projection_keys, &segment.folder_path));
+                if !folder_open {
+                    hidden_folders.insert((group.name.clone(), segment.folder_path.clone()));
+                }
+            }
+            if !hidden_groups.contains(&group.name) && folder_open {
+                for (group_index, item_index) in &segment.item_indices {
+                    if let Some(source_group) = groups.get(*group_index)
+                        && let Some(item) = source_group.items.get(*item_index).filter(|item| {
+                            crate::pickers::search::item_visible_for_query(item, query, crate::pickers::search::group_matches_query(source_group, query))
+                        })
+                        && let Some(id) = item_ids.get(&(source_group.name.clone(), item.group_path.clone(), item.key.clone()))
+                    {
+                        visible_selection_order.push(id.clone());
+                    }
+                }
+            }
+        }
+
+        Some(Self { group_names, parents, render_segments, hierarchy, hierarchy_identities, item_ids, folder_ids, visible_selection_order })
+    }
+}
+
+use crate::pickers::browser::groups::{header as asset_browser_header, inset_row_rect};
+
+/// Browser-specific layout and presentation, supplied by each asset consumer.
+/// Cards use a consistent border and two-pixel inter-card spacing across picker consumers.
+#[derive(Clone)]
+pub(crate) struct BrowserOptions {
+    /// Canvas hit region used to distinguish drops onto the canvas from drops into the browser.
+    pub(crate) canvas: Rect,
+    /// Retained for compatibility with the legacy options shape; card borders define spacing.
+    #[allow(dead_code)]
+    pub(crate) flush: bool,
+    /// Centre a partially filled grid row in the available item area.
+    pub(crate) center_grid: bool,
+    /// Use nested menu submenus for context actions inside a parent popup.
+    pub(crate) compact_context_menus: bool,
+    /// Optional adapter-owned destination for cards dropped into the implicit root sequence.
+    /// Consumers without a persistent root owner keep root placement in picker layout state.
+    pub(crate) root_item_group: Option<String>,
+}
+
+/// Features that can be enabled independently for a particular browser consumer.
+#[derive(Clone, Copy)]
+pub(crate) struct BrowserCapabilities {
+    /// Whether presets can be dragged to the canvas or other browser targets.
+    pub(crate) item_drag: bool,
+    /// Whether a dragged preset can be dropped onto a group header.
+    pub(crate) item_drop: bool,
+    /// Whether group headers can be reordered by dragging.
+    pub(crate) group_drag: bool,
+    /// Whether clicking an item emits a selection event.
+    pub(crate) selection: bool,
+    /// Whether double-clicking an item opens its rename dialog.
+    pub(crate) activation: bool,
+    /// Whether empty browser space offers the consumer's standard context menu.
+    pub(crate) empty_area_context_menu: bool,
+    /// Whether item cards use the pointing-hand cursor on hover.
+    pub(crate) pointing_hand_cursor: bool,
+    /// Whether the browser paints the top and left edges of tiny-thumbnail cards.
+    pub(crate) tiny_thumbnail_border: bool,
+}
+
+impl Default for BrowserCapabilities {
+    fn default() -> Self {
+        Self {
+            item_drag: true,
+            item_drop: true,
+            group_drag: true,
+            selection: true,
+            activation: true,
+            empty_area_context_menu: true,
+            pointing_hand_cursor: false,
+            tiny_thumbnail_border: true,
+        }
+    }
+}
+
+/// Optional consumer-provided group-row painter: UI, row rectangle, group, open, hovered, opacity.
+pub(crate) type PaintGroup = dyn FnMut(&egui::Ui, Rect, &GroupView, bool, bool, f32);
+/// Optional full-width list-row painter; shared browser code retains the row's hit target and border.
+pub(crate) type PaintListItem<'a> = dyn FnMut(&egui::Ui, Rect, usize, usize, bool) + 'a;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ItemPaintState {
+    Item {
+        selected: bool,
+    },
+    /// Compact history card: consumers with multi-part previews may show only their thumbnail.
+    Recent,
+    /// Floating drag preview originating from the compact history strip.
+    RecentDragGhost,
+}
+/// Consumer preview painter for a grid card, list thumbnail, or drag ghost.
+pub(crate) type PaintItem<'a> = dyn FnMut(&egui::Ui, Rect, usize, usize, ItemPaintState) + 'a;
+
+/// Owns the adapter's three preview callbacks and keeps their dispatch policy together.
+pub(super) struct Painters<'borrow, 'callback> {
+    group: Option<&'borrow mut PaintGroup>,
+    item: &'borrow mut PaintItem<'callback>,
+    list_item: Option<&'borrow mut PaintListItem<'callback>>,
+}
+
+impl Painters<'_, '_> {
+    pub(super) fn has_group(&self) -> bool {
+        self.group.is_some()
+    }
+
+    pub(super) fn has_list_item(&self) -> bool {
+        self.list_item.is_some()
+    }
+
+    pub(super) fn group(&mut self, ui: &egui::Ui, rect: Rect, group: &GroupView, open: bool, hovered: bool, opacity: f32) {
+        if let Some(paint) = self.group.as_deref_mut() {
+            paint(ui, rect, group, open, hovered, opacity);
+        }
+    }
+
+    pub(super) fn item(&mut self, ui: &egui::Ui, rect: Rect, group_index: usize, item_index: usize, state: ItemPaintState) {
+        (self.item)(ui, rect, group_index, item_index, state);
+    }
+
+    pub(super) fn list_item(&mut self, ui: &egui::Ui, rect: Rect, group_index: usize, item_index: usize, selected: bool) {
+        if let Some(paint) = self.list_item.as_deref_mut() {
+            paint(ui, rect, group_index, item_index, selected);
+        }
+    }
+}
+
+pub(crate) struct ItemContextMenuArgs<'a> {
+    pub(crate) panel: &'a str,
+    pub(crate) item: &'a ItemView,
+    pub(crate) group: &'a GroupView,
+    pub(crate) group_names: &'a [String],
+    pub(crate) selected_items: &'a [(String, ItemView)],
+}
+
+/// Consumer adapter for the generic browser. Each asset library projects its own identity and
+/// labels into `GroupView`/`ItemView`, paints its own preview, and handles returned `BrowserAction` values with
+/// its own commands. Top-level picker menus are deliberately not adapter fields: the containing
+/// `picker_shell` owns their shared structure and exposes one ordered domain-extension point. The
+/// browser never knows about gradient, pattern, swatch, style, or brush data.
+pub(super) type HierarchyGroupMove<'a> =
+    dyn FnMut(&DropMoveIntent, &PickerBrowserHierarchy, &std::collections::BTreeMap<PickerId, PickerNodeIdentity>) -> Result<(), String> + 'a;
+pub(super) type HierarchyItemMove<'a> = dyn FnMut(&str, &str, &str, usize) -> Result<(), String> + 'a;
+pub(super) struct ItemDropRegistrationGeometry<'borrow, 'items> {
+    pub(super) painted: &'borrow PaintedCell<'items>,
+}
+
+pub(crate) struct BrowserAdapter<'a> {
+    /// Stable key for this consumer's selection, sizing, and group-collapse state.
+    pub(crate) panel: &'a str,
+    /// Consumer-projected groups and ordered items to display.
+    pub(crate) groups: &'a [GroupView],
+    /// Opaque stable node tokens supplied by this adapter; shared projection only allocates IDs.
+    pub(crate) projection_keys: Option<&'a PickerProjectionKeys>,
+    /// Grid geometry and consumer-specific layout options.
+    pub(crate) options: BrowserOptions,
+    /// Toggleable interactions supported by this consumer.
+    pub(crate) capabilities: BrowserCapabilities,
+    /// Consumers may replace the standard item menu or omit it entirely.
+    pub(crate) item_context_menu: Option<ItemContextMenu>,
+    /// Consumer-specific group menu policy, attached to the shared group hit target.
+    pub(crate) group_context_menu: Option<GroupContextMenu>,
+    /// Optional context-menu policy for nested group headers.
+    pub(crate) nested_group_context_menu: Option<NestedGroupContextMenu>,
+    /// Test-only observation point for validated drop intents; it cannot change production behavior.
+    #[cfg(test)]
+    pub(crate) test_move_observer: Option<&'a mut dyn FnMut(&DropMoveIntent)>,
+    /// Domain commit for simple flat item moves.
+    pub(crate) hierarchy_item_move: Option<&'a mut HierarchyItemMove<'a>>,
+    /// Optional adapter commit for moving populated asset groups. Other adapters leave this unset
+    /// and rely on the shared layout hierarchy commit.
+    pub(crate) hierarchy_group_move: Option<&'a mut HierarchyGroupMove<'a>>,
+    /// Optional override for group-row visuals; absent uses the shared disclosure header.
+    pub(crate) paint_group: Option<&'a mut PaintGroup>,
+    /// Consumer-specific preview painter; receives selection/drag-ghost state.
+    pub(crate) paint_item: &'a mut PaintItem<'a>,
+    /// Optional full-row list painter; absent uses the shared row and item thumbnail.
+    pub(crate) paint_list_item: Option<&'a mut PaintListItem<'a>>,
+}
+
+/// Consumer callback that appends generic events for actions offered on an item.
+pub(crate) type ItemContextMenu = for<'a> fn(&mut egui::Ui, &mut PresetUi, ItemContextMenuArgs<'a>, &mut Vec<BrowserAction>);
+/// Consumer callback that appends generic events for actions offered on a group header.
+pub(crate) type GroupContextMenu = fn(&mut egui::Ui, &mut PresetUi, &str, &GroupView, &mut Vec<BrowserAction>);
+/// Consumer callback for rename/delete operations on a nested group, with its full path.
+pub(crate) type NestedGroupContextMenu = fn(&mut egui::Ui, &mut PresetUi, &str, &GroupView, &[String], &mut Vec<BrowserAction>);
+
+/// Consumer-provided callbacks for the browser's three context-menu targets.
+#[derive(Clone, Copy)]
+struct ContextMenus {
+    item: Option<ItemContextMenu>,
+    group: Option<GroupContextMenu>,
+    nested_group: Option<NestedGroupContextMenu>,
+    compact: bool,
+}
+
+/// Draw only the reusable library region. It owns groups/items, selection, drag/drop and item/group
+/// context targets, but not the containing panel's optional controls or footer.
+///
+/// `allocated_height` is reserved by the caller or picker shell; the browser owns only the
+/// scrolling library region, not search, recents, panel menus, footer controls, or command dispatch.
+/// Allocate and paint one visible group header, using the adapter override when present.
+fn draw_browser_group_header(
+    ui: &mut egui::Ui,
+    group: &GroupView,
+    open: bool,
+    depth: usize,
+    selected: bool,
+    painters: &mut Painters<'_, '_>,
+) -> (Rect, egui::Response) {
+    if painters.has_group() {
+        let (allocated_rect, allocated) = ui.allocate_exact_size(vec2(ui.available_width(), GROUP_HEADER_HEIGHT), Sense::hover());
+        let rect = Rect::from_min_max(pos2(ui.clip_rect().left(), allocated_rect.top()), pos2(allocated_rect.right(), allocated_rect.bottom()));
+        let response = ui.interact(inset_row_rect(rect, depth), allocated.id, Sense::click_and_drag());
+        if selected {
+            ui.painter().rect_filled(inset_row_rect(rect, depth), egui::CornerRadius::ZERO, crate::theme::Tokens::get(ui.ctx()).row_selected);
+        }
+        painters.group(ui, rect, group, open, response.hovered() || response.dragged(), 1.0);
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, group.display_label()));
+        (rect, response)
+    } else {
+        asset_browser_header(ui, group.display_label(), open, depth, GROUP_HEADER_HEIGHT, selected)
+    }
+}
+
+struct NestedFolderRow<'a, 'items> {
+    group: &'a HierarchyGroup<'items, ItemView>,
+    root_group: &'a GroupView,
+    open: bool,
+    depth: usize,
+    parent_depth: usize,
+}
+
+fn draw_nested_folder_row(
+    ui: &mut egui::Ui,
+    row: NestedFolderRow<'_, '_>,
+    ctx: &BrowserCtx<'_>,
+    groups: &[GroupView],
+    hierarchy: &BrowserHierarchyView<'_>,
+    sink: &mut BrowserSink<'_>,
+    drag: &mut BrowserDragState,
+) {
+    let NestedFolderRow { group, root_group, open: group_open, depth: group_depth, parent_depth } = row;
+    let BrowserCtx { panel, capabilities, .. } = *ctx;
+    let browser_bounds = ui.clip_rect();
+    if !drag.canonical_drop.group_headers.is_empty() {
+        ui.add_space((GROUP_LAYOUT_GAP - ui.spacing().item_spacing.y).max(0.0));
+    }
+    let Some(node_id) = hierarchy.folder_ids.get(&(root_group.name.clone(), group.path.clone())).cloned() else { return };
+    let selected = sink.is_node_selected(panel, &node_id) || sink.is_legacy_group_selected(panel, &root_group.name, &group.path);
+    let (rect, response, disclosure, row_depth) = draw_nested_folder_header(ui, group, group_open, group_depth, parent_depth, selected);
+    let name = group.path.last().map(String::as_str).unwrap_or("");
+    if response.double_clicked() {
+        sink.emit(BrowserAction::BeginInlineRenameGroup { group: root_group.name.clone(), group_path: group.path.clone() });
+    }
+    if capabilities.group_drag
+        && let Some(ghost_rect) = browser_drag_ghost_rect(ui, panel, BrowserDragGhostSource::Group(node_id.clone()), response.dragged(), rect, browser_bounds)
+    {
+        drag.ghosts.nested_groups.push(NestedGroupDragGhost { rect: ghost_rect, open: group_open, name: name.to_owned(), depth: row_depth });
+    }
+    if capabilities.selection {
+        let disclosure_clicked = asset_browser_selection_clicked(&disclosure);
+        let selected = asset_browser_selection_gesture(&response) && !disclosure_clicked && !response.double_clicked();
+        let secondary = response.clicked_by(egui::PointerButton::Secondary) || ui.input(|input| input.pointer.button_down(egui::PointerButton::Secondary));
+        apply_browser_node_selection(ui, selected, secondary, panel, &node_id, hierarchy.visible_selection_order, sink);
+    }
+    if asset_browser_selection_clicked(&disclosure) {
+        sink.queue_folder_toggle(format!(
+            "{panel}/{}/{}",
+            escape_hierarchy_key_part(&root_group.name),
+            group.path.iter().map(|part| escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/")
+        ));
+    }
+    drag.canonical_drop.group_headers.push((node_id.clone(), inset_row_rect(rect, row_depth), row_depth, group_open));
+    drag.canonical_drop.node_bounds.borrow_mut().insert(node_id.clone(), inset_row_rect(rect, row_depth));
+    if capabilities.group_drag {
+        let selection = selected_drag_nodes(sink.state, panel, hierarchy.visible_selection_order, &node_id, hierarchy.hierarchy);
+        asset_browser_header_drag_source_with_id(&response, panel, node_id.clone(), name, &selection);
+    }
+    if let Some(menu) = ctx.context_menus.nested_group {
+        draw_context_menu_target(ui, response.clone(), ctx.context_menus.compact, |ui| {
+            if response.secondary_clicked() {
+                refresh_browser_selection_snapshot(sink.state, panel, groups, hierarchy.hierarchy, hierarchy.hierarchy_identities);
+            }
+            sink.with_context_menu(|state, events| {
+                menu(ui, state, panel, root_group, &group.path, events);
+            });
+        });
+    }
+    if let Some(action) = paint_group_name(ui, rect, row_depth, panel, &root_group.name, &group.path, &mut sink.state.inline_group_renaming) {
+        sink.state.inline_group_renaming = None;
+        sink.emit(action);
+    }
+}
+
+/// Paint one item in its selected list/grid presentation without changing its hit target.
+#[allow(clippy::too_many_arguments)] // The renderer receives independent layout, paint, rename, and panel state.
+fn paint_browser_item(
+    ui: &mut egui::Ui,
+    painted: &PaintedCell<'_>,
+    list: bool,
+    display_mode: crate::pickers::state::PickerDisplayMode,
+    tiny_thumbnail_border: bool,
+    painters: &mut Painters<'_, '_>,
+    tokens: &Tokens,
+    inline_rename: &mut Option<ItemRenameState>,
+    panel: &str,
+) -> Option<BrowserAction> {
+    let response = &painted.response;
+    let rect = painted.rect;
+    let name = &painted.item.item.name;
+    let group_index = painted.item.group_index;
+    let item_index = painted.item.item_index;
+    let selected = painted.selected;
+    let cell_height = rect.height();
+    if list {
+        if display_mode == crate::pickers::state::PickerDisplayMode::TextOnly {
+            asset_browser_list_row(ui, response, rect, name, selected);
+            ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.card_border), egui::StrokeKind::Inside);
+            let label_rect = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top()), rect.right_bottom());
+            let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            label_ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
+            if let Some(rename) = inline_rename.as_mut().filter(|rename| {
+                rename.panel == panel
+                    && rename.group == painted.item.group.name
+                    && rename.group_path == painted.item.item.group_path
+                    && rename.key == painted.item.item.key
+            }) {
+                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
+            }
+            label_ui.add_sized(label_rect.size(), egui::Label::new(name).truncate());
+        } else if painters.has_list_item() {
+            asset_browser_item_info(response, name, selected);
+            painters.list_item(ui, rect, group_index, item_index, selected);
+            let label_rect = Rect::from_min_max(pos2(rect.right() - 132.0, rect.top() + 1.0), pos2(rect.right() - 3.0, rect.bottom() - 1.0));
+            let mut inline_action = None;
+            let editing = if let Some(rename) = inline_rename.as_mut().filter(|rename| {
+                rename.panel == panel
+                    && rename.group == painted.item.group.name
+                    && rename.group_path == painted.item.item.group_path
+                    && rename.key == painted.item.item.key
+            }) {
+                ui.painter().rect_filled(label_rect, 0.0, if selected { tokens.row_selected } else { tokens.card });
+                let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                label_ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
+                inline_action = paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
+                true
+            } else {
+                false
+            };
+            if !editing && !selected && response.hovered() {
+                ui.painter().rect_filled(rect, 2.0, tokens.hover.gamma_multiply(0.5));
+            }
+            ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.card_border), egui::StrokeKind::Inside);
+            if editing {
+                return inline_action;
+            }
+        } else {
+            asset_browser_list_row(ui, response, rect, name, selected);
+            ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.card_border), egui::StrokeKind::Inside);
+            let thumb_size = (cell_height - 2.0).max(0.0);
+            let thumb_rect = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(thumb_size, thumb_size));
+            painters.item(ui, thumb_rect, group_index, item_index, ItemPaintState::Item { selected });
+            let label_rect = Rect::from_min_max(pos2(thumb_rect.right() + 8.0, rect.top()), rect.right_bottom());
+            let mut label_ui = ui.new_child(egui::UiBuilder::new().max_rect(label_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            label_ui.set_clip_rect(label_rect.intersect(ui.clip_rect()));
+            if let Some(rename) = inline_rename.as_mut().filter(|rename| {
+                rename.panel == panel
+                    && rename.group == painted.item.group.name
+                    && rename.group_path == painted.item.item.group_path
+                    && rename.key == painted.item.item.key
+            }) {
+                return paint_item_name(&mut label_ui, rename, panel, &painted.item.group.name, painted.item.item);
+            }
+            label_ui.painter().text(pos2(label_rect.left(), rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(11.5), tokens.text);
+        }
+    } else {
+        asset_browser_item_info(response, name, selected);
+        painters.item(ui, rect, group_index, item_index, ItemPaintState::Item { selected });
+        if display_mode == crate::pickers::state::PickerDisplayMode::TinyThumbnail {
+            if tiny_thumbnail_border {
+                paint_tiny_thumbnail_border(ui, rect);
+            }
+        } else {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::ZERO,
+                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.row_selected } else { tokens.card_border }),
+                // Keep the entire border inside the allocated card rect: it consumes card dimensions
+                // and cannot overlap neighbours.
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    None
+}
+
+/// Paint the subtle top/left edge used by the Swatches tiny-thumbnail presentation.
+/// This decoration belongs to the containing UI, never to the swatch's colour preview.
+pub(crate) fn paint_tiny_thumbnail_border(ui: &egui::Ui, rect: Rect) {
+    let border = Tokens::get(ui.ctx()).card_border;
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, border);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(1.0, rect.height())), CornerRadius::ZERO, border);
+}
+
+/// Prepare the hit target and selection state for one item; painting follows in the segment loop.
+fn prepare_browser_item_cell<'a>(
+    ui: &mut egui::Ui,
+    cell: ItemSegmentCell<'a>,
+    grid: ItemGrid,
+    ctx: &BrowserCtx<'_>,
+    projection: &BrowserProjection,
+    sink: &BrowserSink<'_>,
+) -> PaintedCell<'a> {
+    let ItemSegmentCell { item: item_ref, run_index, depth, root_level } = cell;
+    let ItemRef { group_index: item_group_index, item_index, group: item_group, item } = item_ref;
+    let rect = grid.cell_rect(run_index);
+    let response = ui.interact(rect, ui.id().with((ctx.panel, item_group_index, item_index)), Sense::click_and_drag());
+    let browser_drag_active = response.dragged_by(egui::PointerButton::Primary) || egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).is_some();
+    let response = if browser_drag_active {
+        // On Windows winit maps Grabbing and Move to the same four-arrow cursor. Use the
+        // existing platform-aware hand cursor so a drag remains visibly distinct there too.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        response
+    } else if ctx.capabilities.pointing_hand_cursor {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let node_id = projection.item_id(&item_group.name, &item.group_path, &item.key).cloned();
+    let item_depth = depth + item.group_path.len() + usize::from(!root_level);
+    // The active domain preset is not the browser's transient multi-selection. Only explicit
+    // browser selection should paint a card as selected.
+    let selected = node_id.as_ref().is_some_and(|id| sink.is_node_selected(ctx.panel, id));
+    PaintedCell { item: item_ref, rect, response, node_id, depth: item_depth, selected }
+}
+
+/// Rebuild the menu-facing selection summary after a pointer gesture changes browser selection.
+/// The projection's render-time selection snapshot is intentionally not mutated by click handling.
+fn refresh_browser_selection_snapshot(
+    state: &mut PresetUi,
+    panel: &str,
+    groups: &[GroupView],
+    hierarchy: &PickerBrowserHierarchy,
+    hierarchy_identities: &std::collections::BTreeMap<PickerId, PickerNodeIdentity>,
+) {
+    let empty = BTreeSet::new();
+    let selected = state.browser_selection.get(panel).unwrap_or(&empty);
+    state.browser_selection_snapshot.insert(panel.to_owned(), crate::pickers::browser::selection::resolve(selected, hierarchy, hierarchy_identities, groups));
+}
+
+fn load_picker_id_registry(ui: &egui::Ui, panel: &str) -> (egui::Id, PickerIdRegistry) {
+    let picker_registry_id = ui.id().with(("shared-picker-id-registry", panel));
+    #[cfg(test)]
+    let picker_scope = 0;
+    #[cfg(not(test))]
+    let picker_scope = picker_registry_id.value();
+    let picker_ids = ui.ctx().data(|data| data.get_temp::<PickerIdRegistry>(picker_registry_id)).unwrap_or_else(|| PickerIdRegistry::with_scope(picker_scope));
+    (picker_registry_id, picker_ids)
+}
+
+/// Draw the shared browser using the persisted picker hierarchy.
+fn drag_edge_scroll_delta(pointer: Option<Pos2>, viewport: Rect, dragging: bool, dt: f32) -> f32 {
+    if !dragging {
+        return 0.0;
+    }
+    let Some(pointer) = pointer else { return 0.0 };
+    let edge = 28.0;
+    let speed = 620.0 * dt.clamp(0.0, 0.05);
+    if pointer.y < viewport.top() + edge {
+        -speed * (1.0 - ((pointer.y - viewport.top()).max(0.0) / edge)).clamp(0.0, 1.0)
+    } else if pointer.y > viewport.bottom() - edge {
+        speed * (1.0 - ((viewport.bottom() - pointer.y).max(0.0) / edge)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut BrowserAdapter<'_>, allocated_height: f32) -> Vec<BrowserAction> {
+    let t = Tokens::get(ui.ctx());
+    let panel = adapter.panel;
+    let (picker_registry_id, mut picker_ids) = load_picker_id_registry(ui, panel);
+    let query = crate::pickers::search::query(st, panel);
+    let groups = adapter.groups;
+    let max_grid_items = groups.iter().map(|group| group.items.len()).max().unwrap_or(0);
+    #[cfg(test)]
+    let fallback_projection_keys = ui_tests::test_projection_keys(groups);
+    #[cfg(test)]
+    let projection_keys = adapter.projection_keys.unwrap_or(&fallback_projection_keys);
+    #[cfg(not(test))]
+    let Some(projection_keys) = adapter.projection_keys else { return Vec::new() };
+    let BrowserOptions { canvas, center_grid, compact_context_menus, root_item_group, .. } = adapter.options.clone();
+    let capabilities = adapter.capabilities;
+    let context_menus = ContextMenus {
+        item: adapter.item_context_menu,
+        group: adapter.group_context_menu,
+        nested_group: adapter.nested_group_context_menu,
+        compact: compact_context_menus,
+    };
+    let browser_ctx = BrowserCtx { tokens: &t, panel, groups, projection_keys, capabilities, context_menus };
+    let hierarchy_item_move = &mut adapter.hierarchy_item_move;
+    let hierarchy_group_move = &mut adapter.hierarchy_group_move;
+    let mut painters =
+        Painters { group: adapter.paint_group.as_deref_mut(), item: &mut *adapter.paint_item, list_item: adapter.paint_list_item.as_deref_mut() };
+    let display_mode = st.display_mode(panel);
+    let list = display_mode.uses_list_layout();
+    let wrap_list = st.wrap_list_enabled(panel);
+    // Renaming is handled by the shared popup dialogs; the browser owns the full allocated area.
+    let scroll_height = allocated_height;
+    let mut drag_state = BrowserDragState::default();
+    let mut expanded_groups = BTreeSet::new();
+    let Some(mut projection) = BrowserProjection::build(&browser_ctx, st, &query, &mut picker_ids) else {
+        st.browser_selection_snapshot.remove(panel);
+        return Vec::new();
+    };
+    refresh_browser_selection_snapshot(st, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
+    let mut sink = BrowserSink::new(st, Vec::new());
+    // Retain the shell's horizontal clip for hierarchy hit arbitration; drag-ghost movement uses
+    // the narrower ScrollArea viewport captured inside the closure below.
+    let browser_parent_clip = ui.clip_rect();
+    // The browser is the flexible middle region of a picker panel. Keep it at the allocated
+    // height even when the library is short; otherwise the footer floats up and each consumer's
+    // panel geometry depends on how many presets happen to be installed.
+    // Foreground ghosts are clipped only to the app viewport; their movement bounds are the
+    // ScrollArea viewport below (the asset browser between the shell header and footer).
+    let app_window_clip = ui.ctx().content_rect();
+    // Drag previews are collected while rows are laid out, then painted from the parent UI.
+    // A child created inside ScrollArea inherits its painter's viewport clip, which cannot be
+    // expanded to show the preview elsewhere in the picker window.
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt(("preset-scroll", panel))
+        .max_height(scroll_height)
+        .min_scrolled_height(scroll_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let browser_bounds = ui.clip_rect();
+            // Register the viewport as a background click target before its rows/cards. Later
+            // child widgets take precedence, so only genuinely empty browser space clears the
+            // multi-selection. The viewport excludes the shell-owned header and footer. Context
+            // menus belong to cards and groups: right-clicking either selects it before opening
+            // its menu. Consumers can disable the blank-space menu independently of item/group
+            // context menus through their adapter capabilities.
+            let empty_area = ui.interact(browser_bounds, ui.id().with(("browser-empty-area", panel)), Sense::click_and_drag());
+            let empty_area_was_clicked = asset_browser_selection_clicked(&empty_area);
+            if empty_area_was_clicked {
+                sink.state.clear_browser_selection(panel);
+            }
+            if capabilities.empty_area_context_menu {
+                draw_context_menu_target(ui, empty_area.clone(), compact_context_menus, |ui| {
+                    sink.with_context_menu(|state, events| {
+                        let selection = state.browser_selection_snapshot.get(panel).cloned().unwrap_or_default();
+                        crate::pickers::browser::context_menu::picker_context_menu(ui, panel, groups, &selection, events);
+                    });
+                });
+            }
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            // Keep drag targets reachable when a preset or hierarchy node is dragged beyond the
+            // current viewport.
+            let dragging = egui::DragAndDrop::has_payload_of_type::<AssetDrag>(ui.ctx()) && ui.input(|input| input.pointer.primary_down());
+            let delta = drag_edge_scroll_delta(ui.ctx().pointer_interact_pos(), ui.clip_rect(), dragging, ui.input(|input| input.stable_dt));
+            if delta != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, delta));
+                ui.ctx().request_repaint();
+            }
+            let mut hidden_groups = BTreeSet::new();
+            let mut hidden_folders = BTreeSet::<(String, Vec<String>)>::new();
+            let query_visible_groups = crate::pickers::search::groups_visible_for_query(groups, &projection.parents, &query);
+            let mut segment_visibility = SegmentVisibilityState {
+                hidden_groups: &mut hidden_groups,
+                hidden_folders: &mut hidden_folders,
+                expanded_groups: &mut expanded_groups,
+                query_visible_groups: &query_visible_groups,
+            };
+            // Resolve hierarchy-on-card candidates across every visible group segment so a
+            // group drag can show only one insertion line in the entire shared browser.
+            for projected_segment in &projection.render_segments {
+                let segment = projected_segment;
+                let gi = segment.group_index;
+                let depth = segment.depth;
+                let root_items = segment.root_items;
+                let folder_path = segment.folder_path.as_slice();
+                let item_indices = segment.item_indices.as_slice();
+                let show_header = segment.show_header;
+                let show_folder_header = segment.show_folder_header;
+                let Some(g) = groups.get(gi) else { continue };
+                let parent_hidden = projection.parents.get(&g.name).is_some_and(|parent| segment_visibility.hidden_groups.contains(parent));
+                let group_is_open = if segment.root_items || !segment.show_header || !query.is_empty() { true } else { sink.is_group_open(panel, &g.name) };
+                let Some(open) = browser_segment_open(segment, g, groups, &query, parent_hidden, group_is_open, &mut segment_visibility) else {
+                    continue;
+                };
+                if show_header {
+                    let BrowserCtx { panel, capabilities, projection_keys, context_menus, .. } = browser_ctx;
+                    if !drag_state.canonical_drop.group_headers.is_empty() {
+                        ui.add_space((GROUP_LAYOUT_GAP - ui.spacing().item_spacing.y).max(0.0));
+                    }
+                    let group_id = picker_group_id(&mut picker_ids, gi, projection_keys);
+                    let selected_group = sink.is_node_selected(panel, &group_id) || sink.is_legacy_group_selected(panel, &g.name, &[]);
+                    let (header_rect, response) = draw_browser_group_header(ui, g, open, depth, selected_group, &mut painters);
+                    if response.double_clicked() {
+                        sink.emit(BrowserAction::BeginInlineRenameGroup { group: g.name.clone(), group_path: Vec::new() });
+                    }
+                    let header_hit_rect = inset_row_rect(header_rect, depth);
+                    let disclosure_rect = Rect::from_min_max(
+                        pos2(header_hit_rect.left(), header_hit_rect.top()),
+                        pos2((header_hit_rect.left() + 18.0).min(header_hit_rect.right()), header_hit_rect.bottom()),
+                    );
+                    let disclosure = ui.interact(disclosure_rect, response.id.with("disclosure"), Sense::click());
+                    let browser_drag_active = response.dragged_by(egui::PointerButton::Primary) || egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).is_some();
+                    if browser_drag_active {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    } else if capabilities.group_drag && response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    drag_state.canonical_drop.group_headers.push((group_id.clone(), header_hit_rect, depth, open));
+                    drag_state.canonical_drop.node_bounds.borrow_mut().insert(group_id.clone(), header_hit_rect);
+                    if capabilities.group_drag {
+                        let selection = selected_drag_nodes(sink.state, panel, &projection.visible_selection_order, &group_id, &projection.hierarchy);
+                        asset_browser_header_drag_source_with_id(&response, panel, group_id.clone(), g.display_label(), &selection);
+                    }
+                    if capabilities.selection {
+                        let disclosure_clicked = asset_browser_selection_clicked(&disclosure);
+                        let selected = asset_browser_selection_gesture(&response) && !disclosure_clicked && !response.double_clicked();
+                        let secondary =
+                            response.clicked_by(egui::PointerButton::Secondary) || ui.input(|input| input.pointer.button_down(egui::PointerButton::Secondary));
+                        apply_browser_node_selection(ui, selected, secondary, panel, &group_id, &projection.visible_selection_order, &mut sink);
+                    }
+                    if asset_browser_selection_clicked(&disclosure) {
+                        let key = format!("{panel}/{}", escape_hierarchy_key_part(&g.name));
+                        sink.toggle_root_group(key);
+                    }
+                    if let Some(menu) = context_menus.group {
+                        draw_context_menu_target(ui, response.clone(), context_menus.compact, |ui| {
+                            if response.secondary_clicked() {
+                                refresh_browser_selection_snapshot(sink.state, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
+                            }
+                            sink.with_context_menu(|state, events| {
+                                menu(ui, state, panel, g, events);
+                            });
+                        });
+                    }
+                    if capabilities.group_drag
+                        && let Some(ghost_rect) =
+                            browser_drag_ghost_rect(ui, panel, BrowserDragGhostSource::Group(group_id.clone()), response.dragged(), header_rect, browser_bounds)
+                    {
+                        drag_state.ghosts.groups.push(GroupDragGhost { rect: ghost_rect, group_index: gi, open, depth });
+                    }
+                    if capabilities.group_drag
+                        && capabilities.selection
+                        && response.drag_stopped_by(egui::PointerButton::Primary)
+                        && !sink.is_node_selected(panel, &group_id)
+                    {
+                        sink.select_node(panel, group_id, false);
+                    }
+                    drag_state.headers.push((gi, inset_row_rect(header_rect, depth), g.display_label().to_owned()));
+                    if let Some(action) = paint_group_name(ui, header_rect, depth, panel, g.display_label(), &[], &mut sink.state.inline_group_renaming) {
+                        sink.state.inline_group_renaming = None;
+                        sink.emit(action);
+                    }
+                }
+                // Keep each group's assets directly beneath its header. The previous separate
+                // content pass placed every swatch after every group header, so expanding a group
+                // could not reveal its assets in the expected place.
+                let folder_group = HierarchyGroup { path: folder_path.to_vec(), children: Vec::new() };
+                let folder_open = folder_path.is_empty() || {
+                    let path = folder_path.iter().map(|part| escape_hierarchy_key_part(part)).collect::<Vec<_>>().join("/");
+                    !sink.is_folder_collapsed(&format!("{panel}/{}/{}", escape_hierarchy_key_part(&g.name), path))
+                };
+                if open {
+                    {
+                        let segment_items: Vec<ItemRef<'_>> = item_indices
+                            .iter()
+                            .filter_map(|(group_index, item_index)| {
+                                let source_group = groups.get(*group_index)?;
+                                let item = source_group.items.get(*item_index)?;
+                                crate::pickers::search::item_visible_for_query(item, &query, crate::pickers::search::group_matches_query(source_group, &query))
+                                    .then_some(ItemRef { group_index: *group_index, item_index: *item_index, group: source_group, item })
+                            })
+                            .collect();
+                        if show_folder_header {
+                            let hierarchy_view = BrowserHierarchyView {
+                                hierarchy: &projection.hierarchy,
+                                hierarchy_identities: &projection.hierarchy_identities,
+                                folder_ids: &projection.folder_ids,
+                                visible_selection_order: &projection.visible_selection_order,
+                            };
+                            draw_nested_folder_row(
+                                ui,
+                                NestedFolderRow {
+                                    group: &folder_group,
+                                    root_group: g,
+                                    open: folder_open,
+                                    depth: folder_path.len().saturating_sub(1),
+                                    parent_depth: depth,
+                                },
+                                &browser_ctx,
+                                groups,
+                                &hierarchy_view,
+                                &mut sink,
+                                &mut drag_state,
+                            );
+                            if folder_open {
+                                segment_visibility.hidden_folders.remove(&(g.name.clone(), folder_path.to_vec()));
+                            } else {
+                                segment_visibility.hidden_folders.insert((g.name.clone(), folder_path.to_vec()));
+                            }
+                        }
+                        let mut draw_items = |ui: &mut egui::Ui, sink: &mut BrowserSink<'_>, items: &[ItemRef<'_>], group_path: &[String]| {
+                            let root_level_items = root_items;
+                            let grid = allocate_browser_item_grid(
+                                ui,
+                                items.len(),
+                                ItemGridLayout {
+                                    content_indent: if root_level_items { 0.0 } else { row_indent(depth + group_path.len() + 1) },
+                                    display_mode,
+                                    wrap_list,
+                                    center_grid,
+                                    max_grid_items,
+                                    custom_item_size: sink.state.custom_item_sizes.get(panel).copied(),
+                                },
+                            );
+                            if grid.area.height() > 0.0 && !root_level_items {
+                                drag_state.group_content_areas.push((g.name.clone(), grid.area));
+                            }
+                            for (run_i, item_ref) in items.iter().copied().enumerate() {
+                                let it = item_ref.item;
+                                let painted = prepare_browser_item_cell(
+                                    ui,
+                                    ItemSegmentCell { item: item_ref, run_index: run_i, depth, root_level: root_level_items },
+                                    grid,
+                                    &browser_ctx,
+                                    &projection,
+                                    sink,
+                                );
+                                let inline_action = paint_browser_item(
+                                    ui,
+                                    &painted,
+                                    grid.list,
+                                    display_mode,
+                                    capabilities.tiny_thumbnail_border,
+                                    &mut painters,
+                                    browser_ctx.tokens,
+                                    &mut sink.state.item_renaming,
+                                    panel,
+                                );
+                                if let Some(action) = inline_action {
+                                    sink.state.item_renaming = None;
+                                    if !matches!(action, BrowserAction::CancelInlineRenameItem) {
+                                        sink.emit(action);
+                                    }
+                                }
+                                register_browser_item_drop_targets(
+                                    ItemDropRegistrationGeometry { painted: &painted },
+                                    &browser_ctx,
+                                    &projection,
+                                    sink,
+                                    &mut drag_state,
+                                );
+                                if let Some(node_id) = painted.node_id.clone() {
+                                    let row_end = if !grid.list {
+                                        let last = run_i + 1 == grid.item_count || (run_i + 1) % grid.columns == 0;
+                                        item_row_edge_targets(grid.area, painted.rect, last)
+                                    } else {
+                                        None
+                                    };
+                                    let neighbor = |index: usize| (index < grid.item_count).then(|| grid.cell_rect(index));
+                                    let previous = run_i.checked_sub(1).and_then(neighbor);
+                                    let next = neighbor(run_i + 1);
+                                    register_card(&drag_state, node_id, painted.rect, painted.depth, grid.list, browser_parent_clip, previous, next, row_end);
+                                }
+                                let resp = apply_browser_item_gesture(ui, &painted, &browser_ctx, sink, &projection.visible_selection_order, grid.list);
+                                if capabilities.item_drag
+                                    && let Some(ghost_rect) = browser_drag_ghost_rect(
+                                        ui,
+                                        panel,
+                                        BrowserDragGhostSource::Item { group: painted.item.group_index, item: painted.item.item_index },
+                                        resp.dragged(),
+                                        painted.rect,
+                                        browser_bounds,
+                                    )
+                                {
+                                    drag_state.ghosts.items.push(ItemDragGhost {
+                                        rect: ghost_rect,
+                                        group_index: painted.item.group_index,
+                                        item_index: painted.item.item_index,
+                                        display_mode,
+                                        list_layout: grid.list,
+                                        selected: painted.selected,
+                                    });
+                                }
+                                if capabilities.item_drag
+                                    && resp.drag_stopped_by(egui::PointerButton::Primary)
+                                    && let Some(pp) = ui.ctx().pointer_interact_pos()
+                                    && canvas_drop_target(pp, painted.rect, canvas, browser_bounds)
+                                {
+                                    drag_state.dropped = Some((it.key.clone(), pp));
+                                }
+                                if capabilities.item_drag
+                                    && capabilities.selection
+                                    && resp.drag_stopped_by(egui::PointerButton::Primary)
+                                    && let Some(id) = painted.node_id.as_ref()
+                                    && !sink.is_node_selected(panel, id)
+                                {
+                                    sink.select_node(panel, id.clone(), false);
+                                }
+                                if let Some(menu) = context_menus.item {
+                                    if resp.secondary_clicked() {
+                                        refresh_browser_selection_snapshot(sink.state, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
+                                    }
+                                    draw_context_menu_target(ui, resp.clone(), context_menus.compact, |ui| {
+                                        // Context-menu targets are resolved only while the menu is
+                                        // actually open; do not walk every item for every card/frame.
+                                        let selected_items: Vec<(String, ItemView)> = groups
+                                            .iter()
+                                            .flat_map(|group| {
+                                                group.items.iter().filter_map(|item| {
+                                                    projection
+                                                        .item_id(&group.name, &item.group_path, &item.key)
+                                                        .filter(|id| sink.state.browser_node_selected(panel, id))
+                                                        .map(|_| (group.name.clone(), item.clone()))
+                                                })
+                                            })
+                                            .collect();
+                                        let args = ItemContextMenuArgs {
+                                            panel,
+                                            item: it,
+                                            group: painted.item.group,
+                                            group_names: &projection.group_names,
+                                            selected_items: &selected_items,
+                                        };
+                                        sink.with_context_menu(|state, events| {
+                                            menu(ui, state, args, events);
+                                        });
+                                    });
+                                }
+                            }
+                        };
+                        if folder_open {
+                            draw_items(ui, &mut sink, &segment_items, folder_path);
+                        }
+                    }
+                    let folder_toggles = std::mem::take(&mut sink.pending_folder_toggles);
+                    for key in folder_toggles {
+                        if !sink.state.layout.toggled.remove(&key) {
+                            sink.state.layout.toggled.insert(key);
+                        }
+                    }
+                }
+            }
+            register_group_indent_drop_targets(ui, &browser_ctx, &projection, &mut drag_state, &expanded_groups);
+            register_group_objects(&projection, &drag_state);
+            register_indentation_objects(&drag_state);
+            register_root_objects(ui, &projection.hierarchy, &drag_state, list, Some(browser_parent_clip));
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new(("preset-browser-drop-geometry", panel)),
+                    BrowserDropGeometrySnapshot {
+                        hits: crate::pickers::browser::dragging::test_drop_geometry(&drag_state),
+                        indentation_lanes: drag_state.indent_drop_targets.iter().map(|(name, _, response)| (name.clone(), response.rect)).collect(),
+                        browser_parent_clip,
+                    },
+                );
+            });
+        });
+    let mut ev = sink.into_actions();
+    refresh_browser_selection_snapshot(st, panel, groups, &projection.hierarchy, &projection.hierarchy_identities);
+    painters.paint_drag_ghosts(ui, panel, groups, app_window_clip, std::mem::take(&mut drag_state.ghosts), browser_ctx.tokens);
+    let browser_view_clip =
+        Rect::from_min_max(pos2(browser_parent_clip.left(), browser_parent_clip.top()), pos2(browser_parent_clip.right(), scroll.inner_rect.bottom()))
+            .intersect(browser_parent_clip);
+    let _ = resolve_canonical_drop(
+        ui,
+        &browser_ctx,
+        &mut projection,
+        &drag_state,
+        HierarchyCommit {
+            state: st,
+            root_item_group: root_item_group.as_deref(),
+            callbacks: HierarchyMoveCallbacks { item_move: hierarchy_item_move, group_move: hierarchy_group_move },
+            #[cfg(test)]
+            test_move_observer: &mut adapter.test_move_observer,
+            viewport: CanonicalDropViewport { parent_clip: browser_parent_clip, view_clip: browser_view_clip },
+        },
+        browser_ctx.tokens.accent,
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("preset-browser-rect", panel)), scroll.inner_rect));
+    let recorded: Vec<(String, Rect)> = drag_state.headers.iter().map(|(_, r, n)| (n.clone(), *r)).collect();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("preset-group-headers", panel)), recorded));
+    if let Some((key, pos)) = drag_state.dropped {
+        ev.push(BrowserAction::Drop(key, pos));
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(picker_registry_id, picker_ids));
+    ev
+}
+
+#[cfg(test)]
+mod legacy_selection_tests {
+    use super::BrowserSink;
+    use crate::pickers::state::PresetUi;
+
+    #[test]
+    fn legacy_created_group_and_card_selections_are_visible_in_the_shared_browser() {
+        let mut state = PresetUi::default();
+        state.selected_group.insert("gradients".into(), "New group".into());
+        state.selected_group_path.insert("gradients".into(), Vec::new());
+        {
+            let sink = BrowserSink::new(&mut state, Vec::new());
+            assert!(sink.is_legacy_group_selected("gradients", "New group", &[]));
+            assert!(!sink.is_legacy_group_selected("gradients", "Other", &[]));
+        }
+
+        state.set_selected_item("brushes", "Ink", &["Fine".into()], "new-brush-key");
+        let sink = BrowserSink::new(&mut state, Vec::new());
+        assert!(sink.is_legacy_item_selected("brushes", "Ink", &["Fine".into()], "new-brush-key"));
+        assert!(!sink.is_legacy_item_selected("brushes", "Ink", &[], "new-brush-key"));
+    }
+
+    #[test]
+    fn browser_multi_selection_takes_precedence_over_legacy_active_selection() {
+        let mut state = PresetUi::default();
+        state.set_selected_item("gradients", "Basics", &[], "Created");
+        state.select_browser_node("gradients", crate::pickers::browser::path_identity_model::PickerId::from("other-node"), false);
+        let sink = BrowserSink::new(&mut state, Vec::new());
+
+        assert!(!sink.is_legacy_item_selected("gradients", "Basics", &[], "Created"));
+        assert!(!sink.is_legacy_group_selected("gradients", "Basics", &[]));
+    }
+}
+
+#[cfg(test)]
+mod item_identity_index_tests {
+    use super::{index_folder_identities, index_item_identities};
+    use crate::pickers::browser::identity::PickerNodeIdentity;
+    use crate::pickers::browser::path_identity_model::PickerId;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn indexes_root_and_nested_items_by_their_full_domain_coordinate() {
+        let identities = BTreeMap::from([
+            (PickerId::from("root-card"), PickerNodeIdentity::Item { group: "Library".into(), key: "same-key".into() }),
+            (PickerId::from("root-card-z"), PickerNodeIdentity::Item { group: "Library".into(), key: "same-key".into() }),
+            (PickerId::from("nested-card"), PickerNodeIdentity::FolderItem { group: "Library".into(), path: vec!["Folder".into()], key: "same-key".into() }),
+            (PickerId::from("folder"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["Folder".into()] }),
+        ]);
+
+        let index = index_item_identities(&identities);
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.get(&("Library".into(), Vec::new(), "same-key".into())), Some(&PickerId::from("root-card")));
+        assert_eq!(index.get(&("Library".into(), vec!["Folder".into()], "same-key".into())), Some(&PickerId::from("nested-card")));
+        assert!(!index.contains_key(&("Library".into(), vec!["Other".into()], "same-key".into())));
+    }
+
+    #[test]
+    fn indexes_nested_folders_by_their_full_domain_coordinate() {
+        let identities = BTreeMap::from([
+            (PickerId::from("folder-a"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["A".into()] }),
+            (PickerId::from("folder-b"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["B".into()] }),
+            (PickerId::from("nested-folder"), PickerNodeIdentity::Folder { group: "Library".into(), path: vec!["A".into(), "Nested".into()] }),
+        ]);
+
+        let index = index_folder_identities(&identities);
+        assert_eq!(index.len(), 3);
+        assert_eq!(index.get(&("Library".into(), vec!["A".into()])), Some(&PickerId::from("folder-a")));
+        assert_eq!(index.get(&("Library".into(), vec!["A".into(), "Nested".into()])), Some(&PickerId::from("nested-folder")));
+        assert!(!index.contains_key(&("Other Library".into(), vec!["A".into()])));
+    }
+}
+
+#[cfg(test)]
+#[path = "browser_ui_tests.rs"]
+mod ui_tests;
+#[cfg(test)]
+pub(crate) use ui_tests::{test_last_browser_rect as last_browser_rect, test_last_group_headers as last_group_headers};

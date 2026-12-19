@@ -550,14 +550,7 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
 /// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
 /// and a drop on the canvas applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
-    let (names, inputs) = gradient_inputs(app);
-    let grid = app.ui.presets_ui.browsers.get(GRADIENTS.id).is_none_or(|state| state.view == PresetView::Grid);
-    let source = gradient_source(inputs, if grid { gradient_diagonal_thumb } else { gradient_thumb });
-    let zone = canvas_zone(app);
-    let look = Look { cell: Some(if grid { CellShape::Square } else { CellShape::ratio(32, 18) }), ..Look::default() };
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
-    apply(app, ui.ctx(), GRADIENTS, &names, &keys, events);
+    crate::pickers::panels::gradients_panel(app, ui);
 }
 
 /// The Gradients panel's presets, which the gradient picker shows too: the folder names, and the folders in the panel's
