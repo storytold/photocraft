@@ -5,12 +5,13 @@ use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, visible_slots};
+use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
@@ -22,6 +23,11 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_quick_mask_tip.rs"]
+mod quick_mask_tip;
+#[path = "toolbar_tool_cards.rs"]
+mod tool_cards;
+
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
@@ -29,14 +35,29 @@ mod toolbar_add_image_slot_tests;
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
+#[path = "toolbar_double_click_flyout_tests.rs"]
+mod toolbar_double_click_flyout_tests;
+#[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
 #[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_hint_tests.rs"]
+mod toolbar_quick_mask_tooltip_hint_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_tests.rs"]
+mod toolbar_quick_mask_tooltip_tests;
+#[cfg(test)]
+#[path = "toolbar_rich_tooltips_tests.rs"]
+mod toolbar_rich_tooltips_tests;
+#[cfg(test)]
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
+#[cfg(test)]
+#[path = "toolbar_short_window_tests.rs"]
+mod toolbar_short_window_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
@@ -66,7 +87,7 @@ pub(crate) const TOOL_SECTIONS: &[&[&[Tool]]] = &[
         &[Tool::CloneStamp, Tool::PatternStamp],
         &[Tool::HistoryBrush, Tool::ArtHistoryBrush],
         &[Tool::Eraser, Tool::BackgroundEraser, Tool::MagicEraser],
-        &[Tool::Gradient, Tool::PaintBucket],
+        &[Tool::Gradient, Tool::PaintBucket, Tool::OutlineFill],
         &[Tool::Blur, Tool::Sharpen, Tool::Smudge],
         &[Tool::AdjustmentBrush],
         &[Tool::Dodge, Tool::Burn, Tool::Sponge],
@@ -240,11 +261,20 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     })
 }
 
-/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
-fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks. While the active
+/// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
+/// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
+/// own name.
+fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
+    let tip = quick_mask_tip::QuickMaskTip::new(app, state != QuickMaskState::Off);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).tips(&tip);
+    if state != QuickMaskState::Off {
+        button = button.button_title(tl!("Exit Quick Mask Mode"));
+    }
+    let out = button.show_with_tip(ui, |ui| tip.show(&0, ui));
+    quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
@@ -313,7 +343,9 @@ fn rail<'a>(
     opens: Side,
     show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
+    // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
+    // Zoom and Rotate View keep their view actions below as well.
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The "…" button is drawn selected while its pseudo-tool is current (#17833).
@@ -357,7 +389,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
     // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
@@ -370,11 +403,18 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         }
         row().show(ui, |ui, _| add_image_button(app, ui, measuring));
     } else {
-        row().show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                modes(ui, app);
-                add_image_button(app, ui, measuring);
-            });
+        // The mode and image buttons can have different widths. Give each its own centered row.
+        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+            if show_quick_mask {
+                row().show(ui, |ui, _| quick_mask_button(app, ui));
+            }
+            if show_screen_mode {
+                row().show(ui, |ui, _| {
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
+                });
+            }
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
         });
     }
 }
@@ -411,19 +451,7 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
     thread_local! {
         static LAST: std::cell::RefCell<Option<(MeasureKey, f32)>> = const { std::cell::RefCell::new(None) };
     }
-    let slots = app.toolbar_slots.get(&app.session.prefs);
-    let opens = FLYOUTS_OPEN;
-    let env = craft::ui::runtime::env::Env::of(ui);
-    let room = ui.available_size();
-    let key = MeasureKey {
-        width: width.to_bits(),
-        room: [room.x.to_bits(), room.y.to_bits()],
-        slots: std::sync::Arc::clone(&slots),
-        opens,
-        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
-        rtl: env.direction.is_rtl(),
-        tokens: std::sync::Arc::clone(&env.tokens),
-    };
+    let key = measure_key(app, ui, width);
     if let Some(height) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, height)| *height)) {
         return height;
     }
@@ -432,15 +460,74 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
     height
 }
 
+/// What the rail's height laid out `width` wide in `ui` depends on ([`MeasureKey`]).
+fn measure_key(app: &PhotocraftApp, ui: &egui::Ui, width: f32) -> MeasureKey {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let room = ui.available_size();
+    MeasureKey {
+        width: width.to_bits(),
+        room: [room.x.to_bits(), room.y.to_bits()],
+        slots: app.toolbar_slots.get(&app.session.prefs),
+        opens: FLYOUTS_OPEN,
+        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
+        rtl: env.direction.is_rtl(),
+        tokens: std::sync::Arc::clone(&env.tokens),
+    }
+}
+
+/// What [`fit_steps`] depends on: what the rail's height depends on, measured in the toolbar's group, and the column's
+/// own steps.
+type FitKey = (MeasureKey, u16);
+
+/// The tool columns the docked toolbar shows in a group `room` tall, when its column's own width is `steps` columns
+/// (#13426): `None` while the rail with its footer fits `room` at that width, else the fewest more columns at which
+/// it fits, or every column when none does. `None` also when the column already has every column, where there is
+/// nothing more to add. The column keeps its own steps in the workspace, so the toolbar goes back to the width the
+/// user chose once the window is tall enough again.
+///
+/// The answer is kept with what it depends on (the room, the steps and what the rail's height depends on) and found
+/// again only when one of them changes: finding it measures the rail at each width it tries.
+pub(crate) fn fit_steps(app: &mut PhotocraftApp, ui: &egui::Ui, room: f32, steps: u16) -> Option<u16> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(FitKey, Option<u16>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let key = (measure_key(app, ui, room), steps);
+    if let Some(fit) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, fit)| *fit)) {
+        return fit;
+    }
+    let grid = DockGrid::rail(cells(app)).resolved(&DockSizes::of(ui.ctx()));
+    let fit = if grid.valid() {
+        let steps = grid.clamp(steps);
+        let mut height = |width: f32| measure_now(app, ui, width);
+        // The slack the dock allows a stepped column's content: the rounding of laid-out sizes.
+        let fits = height(grid.width(steps)) <= room + 0.5;
+        if fits { None } else { Some(grid.steps_above_for_height(steps, room, height)).filter(|to| *to > steps) }
+    } else {
+        None
+    };
+    LAST.with(|last| *last.borrow_mut() = Some((key, fit)));
+    fit
+}
+
 /// [`measure`] without the kept height: a measuring run of the rail.
 fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
     rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+}
+
+/// Whether `tool` is the one its slot's button shows: the current tool when the slot holds it, else the slot's
+/// remembered tool, else its first. A click on the button selects it; a flyout row can pick any other tool of the slot.
+fn is_shown(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, current: &Tool, remembered: &LastUsed<Tool>, tool: Tool) -> bool {
+    let Some(slot) = slots.iter().chain(std::iter::once(extras)).find(|slot| slot.tools.iter().any(|held| held.id == tool)) else { return false };
+    let held = |tool: &Tool| slot.tools.iter().any(|held| held.id == *tool);
+    let shown = if held(current) { Some(*current) } else { remembered.get(slot.id).copied().filter(held).or_else(|| slot.tools.first().map(|held| held.id)) };
+    shown == Some(tool)
 }
 
 /// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
@@ -454,17 +541,28 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
+    // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
+    // choice of the user's, so what the rail reports as last used is dropped then.
+    let shows_selected = current == app.ui.tool;
     let (show_more, ..) = shown(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
+    let cards = tool_cards::ToolCards::new(app);
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
-    if let Some(tool) = out.select {
+    // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
+    // double click wait for the answer.
+    // Only a click on a slot's shown tool asks: a flyout's other rows keep switching at once (not measured).
+    let asked =
+        out.select.is_some_and(|tool| is_shown(&slots, &extras, &current, &remembered, tool) && crate::perspective_crop_ui::ask_before_switch(app, tool));
+    if let Some(tool) = out.select.filter(|_| !asked) {
         crate::tool_memory::select(app, tool);
     }
     // A double click on Hand fits the image on screen, Rotate View resets its angle, and Zoom shows it at 100%; with no document open there
     // is nothing to do. The framework reports no double click after a modified click.
-    match out.double_clicked {
+    match out.double_clicked.filter(|_| !asked) {
         Some(Tool::Hand) => {
             let _ = crate::menus::invoke(app, &ctx, "view.fitOnScreen", json!({}));
         }
@@ -476,7 +574,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
-    if let Some(next) = &out.last_used {
+    if shows_selected && let Some(next) = &out.last_used {
         for slot in slots.iter().chain(std::iter::once(&**extras)) {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)
@@ -502,10 +600,11 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// column.
 fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
     let [fg, bg] = chip_colors(app);
-    let wells = [
-        PairWell::new(tl!("Set foreground color"), crate::panels::color::srgba(fg)),
-        PairWell::new(tl!("Set background color"), crate::panels::color::srgba(bg)),
-    ];
+    // With the Eyedropper in hand a chip's colour is sampled instead of edited (#11012), and the well says so.
+    let sample = app.ui.tool == Tool::Eyedropper;
+    let fg_label = if sample { tl!("Sample the foreground color") } else { tl!("Set foreground color") };
+    let bg_label = if sample { tl!("Sample the background color") } else { tl!("Set background color") };
+    let wells = [PairWell::new(fg_label, crate::panels::color::srgba(fg)), PairWell::new(bg_label, crate::panels::color::srgba(bg))];
     SwatchPair::new(tl!("Colors"), wells, Bind::bound(active))
         .popover(false)
         .click_activates(false)
@@ -574,16 +673,17 @@ fn grey_equivalent(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<
     [r, gr, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), gr.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
 }
 
-/// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop).
+/// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
+/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
 pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut active = Well::Primary;
     let Some(out) = Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| chip_pair(app, &mut active).show(ui)).inner else { return };
     match out.clicked {
         Some(Well::Secondary) => {
-            crate::color_picker_ui::open(app, "background");
+            chip_action(app, "background");
         }
         Some(_) => {
-            crate::color_picker_ui::open(app, "foreground");
+            chip_action(app, "foreground");
         }
         None => {}
     }
@@ -614,3 +714,64 @@ mod toolbar_swatch_grey_channel_tests;
 #[cfg(test)]
 #[path = "../screen_mode_button_shift_click_tests.rs"]
 mod screen_mode_button_shift_click_tests;
+
+/// A colour chip was clicked. Every tool but the Eyedropper edits the colour in the Color
+/// Picker, as Photoshop's chips do. With the Eyedropper in hand a chip is sampled like a pixel
+/// of the canvas (#11012): a chip click always lands on the foreground, so the background
+/// chip's colour moves into it and the replaced foreground falls to the background — Photoshop's
+/// own behaviour, a swap — while the foreground chip is already where it would be sampled to
+/// and changes nothing.
+fn chip_action(app: &mut PhotocraftApp, chip: &str) {
+    if app.ui.tool != Tool::Eyedropper {
+        crate::color_picker_ui::open(app, chip);
+        return;
+    }
+    if chip == "background" {
+        chip_command(app, "tools.swapColors");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chips(tool: Tool) -> Box<PhotocraftApp> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.tool = tool;
+        app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+        app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+        app
+    }
+
+    /// #11012: with the Eyedropper, a chip click samples instead of editing.
+    #[test]
+    fn the_eyedropper_samples_the_chips_instead_of_editing_them() {
+        let mut app = chips(Tool::Eyedropper);
+        chip_action(&mut app, "background");
+        assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "the background colour became the foreground");
+        assert_eq!(app.session.tools.background, [1.0, 0.0, 0.0, 1.0], "the replaced foreground fell to the background");
+        chip_action(&mut app, "foreground");
+        assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0], "the foreground chip is already where it samples to");
+        assert_eq!(app.session.tools.background, [1.0, 0.0, 0.0, 1.0], "and does not swap");
+        assert!(crate::color_picker_ui::top(&app).is_none(), "the Eyedropper opens no Color Picker");
+        // Every other tool keeps the chips' Photoshop edit behaviour.
+        let mut app = chips(Tool::Brush);
+        chip_action(&mut app, "background");
+        assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "the Brush click edits, it does not swap");
+        assert_eq!(app.session.tools.background, [0.0, 0.0, 1.0, 1.0]);
+        let picker = crate::color_picker_ui::top(&app).expect("the chip opens the Color Picker");
+        assert!(
+            matches!(crate::color_picker_ui::target(&app, picker), Some(crate::color_picker_ui::PickTarget::Background)),
+            "the background chip edits the background"
+        );
+        let mut app = chips(Tool::Brush);
+        chip_action(&mut app, "foreground");
+        assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "the foreground chip edits too");
+        assert_eq!(app.session.tools.background, [0.0, 0.0, 1.0, 1.0]);
+        let picker = crate::color_picker_ui::top(&app).expect("the foreground chip opens the Color Picker");
+        assert!(
+            matches!(crate::color_picker_ui::target(&app, picker), Some(crate::color_picker_ui::PickTarget::Foreground)),
+            "the foreground chip edits the foreground"
+        );
+    }
+}

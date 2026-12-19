@@ -66,3 +66,18 @@ fn a_digits_pick_restyles_the_selected_layer_in_one_history_step() {
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "one history step");
     assert_ne!(shown(&h), was, "the select shows the new style");
 }
+
+/// #6685: the select offers the Arabic-script digit styles, and a pick sets the selected layer's digits to it.
+#[test]
+fn the_select_offers_the_arabic_script_digit_styles() {
+    for (label, want) in [("Arabic-Indic", Digits::ArabicIndic), ("Persian", Digits::Persian)] {
+        let (app, id) = one_layer();
+        let mut h = harness(app);
+        h.get_by_role_and_label(Role::ComboBox, SELECT).click();
+        h.run();
+        h.get_by_role_and_label(Role::ListBoxOption, label).click();
+        h.run();
+        let after = digits(h.state(), id);
+        assert!(after.iter().all(|d| *d == want), "{label}: every run takes the picked style: {after:?}");
+    }
+}

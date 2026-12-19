@@ -151,6 +151,53 @@ fn cancel_keeps_nothing() {
 }
 
 #[test]
+fn a_disabled_ok_keeps_the_last_enabled_preserve_choice() {
+    let mut app = app();
+    let d = open(&mut app);
+    set(&mut app, d, json!({"preserveTransparency": true, "opacity": 60}));
+    ok(&mut app, d);
+
+    // Cancel on a target where the checkbox is disabled must leave both saved choices alone.
+    run(&mut app, "layer.select", json!({"name": "Background"}));
+    let background_is_active =
+        app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|background| background.id == id)));
+    assert!(background_is_active, "the name-based selection targets the Background layer");
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(false), "a disabled target opens unchecked");
+    set(&mut app, d, json!({"opacity": 30}));
+    cancel(&mut app, d);
+    run(&mut app, "layer.select", json!({"name": "Top"}));
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(true), "Cancel keeps the last accepted tick");
+    assert_eq!(opacity(&f), Some(60.0), "Cancel keeps the last accepted opacity");
+    cancel(&mut app, d);
+
+    // OK still sends the disabled value for this operation, while retaining the earlier enabled preference.
+    run(&mut app, "layer.select", json!({"name": "Background"}));
+    let background_is_active =
+        app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|background| background.id == id)));
+    assert!(background_is_active, "the name-based selection targets the Background layer");
+    let d = open(&mut app);
+    assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "the disabled command value stays off");
+    set(&mut app, d, json!({"opacity": 30}));
+    let before_confirm = app.session.active().unwrap().revision;
+    ok(&mut app, d);
+    assert!(app.session.active().unwrap().revision > before_confirm, "confirm runs the Apply Image edit on the Background target");
+
+    run(&mut app, "layer.select", json!({"name": "Top"}));
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!(f["preserveTransparency"], json!(true), "the prior enabled choice is restored");
+    assert_eq!(opacity(&f), Some(30.0), "other accepted fields still update");
+    set(&mut app, d, json!({"preserveTransparency": false}));
+    ok(&mut app, d);
+    let d = open(&mut app);
+    assert_eq!(shown(&app, d)["preserveTransparency"], json!(false), "an enabled uncheck is remembered");
+    cancel(&mut app, d);
+}
+#[test]
 fn a_run_with_params_changes_nothing_the_dialog_shows() {
     let mut app = app();
     let d = open(&mut app);
@@ -286,4 +333,54 @@ fn the_source_layer_and_channel_follow_the_source_document_when_an_earlier_docum
         (json!("S1"), json!("Red")),
         "the Layer and Channel of the last OK on \"source\""
     );
+}
+
+/// Ticks Mask, chooses `source` as the mask Source and sets its Layer and Channel rows.
+fn set_mask(app: &mut PhotocraftApp, d: DialogId, source: usize, layer: &str, channel: &str) {
+    set(app, d, json!({"__mask": true}));
+    set(app, d, json!({"__maskSource": source.to_string()}));
+    set(app, d, json!({format!("__maskLayer/{source}"): layer, format!("__maskChannel/{source}"): channel}));
+}
+
+#[test]
+fn the_mask_source_and_its_rows_follow_the_document_when_an_earlier_document_closes() {
+    // #23604: the Mask group's Source and its Layer and Channel rows are kept by document, like the main Source.
+    let mut app = app();
+    activate(&mut app, "source");
+    run(&mut app, "layer.new.layer", json!({"name": "S1"}));
+    activate(&mut app, "target");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    set_mask(&mut app, d, source, "S1", "Red");
+    ok(&mut app, d);
+    // Closing "first" moves "source" up one place in the list.
+    close(&mut app, "first");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!((f["__mask"].clone(), f["__maskSource"].clone()), (json!(true), json!(source.to_string())), "still \"source\"");
+    assert_eq!(
+        (f[&format!("__maskLayer/{source}")].clone(), f[&format!("__maskChannel/{source}")].clone()),
+        (json!("S1"), json!("Red")),
+        "the mask Layer and Channel of the last OK on \"source\""
+    );
+}
+
+#[test]
+fn a_closed_mask_source_falls_back_to_the_first_document() {
+    let mut app = app();
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    set(&mut app, d, json!({"__mask": true}));
+    set(&mut app, d, json!({"__maskSource": source.to_string()}));
+    set(&mut app, d, json!({format!("__maskChannel/{source}"): "Green"}));
+    ok(&mut app, d);
+    close(&mut app, "source");
+    // "target" now has the place "source" had: the mask Source is the dialog's default, not that place.
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    let first = index_of(&app, "first");
+    assert_eq!(f["__maskSource"], json!(first.to_string()), "the first document, as on a first opening");
+    let target = index_of(&app, "target");
+    assert_eq!(f[&format!("__maskChannel/{target}")], json!("Red"), "\"target\" does not inherit the Channel row of \"source\"");
 }

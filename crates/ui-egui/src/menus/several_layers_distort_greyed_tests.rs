@@ -124,14 +124,17 @@ fn one_pixel_layer_keeps_all_three() {
 
 #[test]
 fn the_cases_not_measured_keep_todays_state() {
-    // Two layers inside a group.
+    // Two layers inside a group are also refused (#20025).
     let (mut app, a, b) = app_with_two_layers();
     app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
     app.run("layer.groupLayers", json!({})).unwrap();
     app.run("layer.select", json!({"layers": [a.0, b.0]})).unwrap();
     assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
     for id in THREE {
-        assert!(in_menu(&app, id), "{id}: two layers inside a group keep today's state");
+        assert!(!in_menu(&app, id), "{id}: two layers inside a group are greyed");
+        assert!(!listed(&mut app, id), "{id}: two layers inside a group are listed disabled");
+        assert!(control(&mut app, "ui.menu.invoke", json!({"id": id})).is_err());
+        assert!(no_session(&app), "{id}: no session opens");
     }
 
     // A group and a layer, the layer active.
