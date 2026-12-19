@@ -158,3 +158,53 @@ fn confirming_the_dialog_defaults_matches_explicit_selection_flags() {
     h.run_steps(4);
     assert_eq!(pixels(&h.state().session), pixels(&explicit));
 }
+
+#[test]
+fn confirming_after_color_range_uses_the_new_selection_without_a_frame() {
+    let mut initial = session(true, false);
+    initial
+        .edit("Color Range fixture", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(0, 0, 8, 16), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let (mut h, id) = open(initial);
+    source(&mut h, id, "0");
+    assert_eq!(sent(&h, id)["useSelectionInTarget"], false);
+
+    let ctx = h.ctx.clone();
+    let control = |h: &mut AppHarness, method: &str, params: Value| {
+        let (request, _) = crate::control::ControlRequest::new(method, params);
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+            panic!("{method} should finish immediately");
+        };
+        assert_eq!(reply["ok"], true, "{method}: {reply}");
+        reply["result"].clone()
+    };
+    let range = control(&mut h, "ui.dialog.open", json!({"kind": "command", "command": "select.colorRange"}))["dialog"].clone();
+    control(&mut h, "ui.dialog.set", json!({"dialog": range, "field": "select", "value": "reds"}));
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": range, "wait": false}));
+    let selection = h.state().session.active().unwrap().doc.selection.as_ref().expect("Color Range created a selection");
+    assert!(selection.sample_channel(2, 4, 0) > 0.9 && selection.sample_channel(12, 4, 0) < 0.1);
+
+    let pixels = |session: &Session| {
+        let doc = &session.active().unwrap().doc;
+        photocraft_compose::render(doc, doc.bounds()).into_px()
+    };
+    let expected = |selection| {
+        let mut session = Session::new();
+        for st in h.state().session.documents() {
+            session.add_document((*st.doc).clone(), None);
+        }
+        session.execute(MATCH_COLOR, json!({"source": 0, "useSelectionInSource": selection, "useSelectionInTarget": selection})).unwrap();
+        pixels(&session)
+    };
+    let with_selections = expected(true);
+    assert_ne!(with_selections, expected(false), "the fixture distinguishes selected from whole-layer statistics");
+
+    // No dialog or editor frame runs between Color Range's OK and Match Color's OK.
+    control(&mut h, "ui.dialog.confirm", json!({"dialog": id.value().to_string(), "wait": false}));
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none());
+    assert_eq!(pixels(&h.state().session), with_selections);
+}

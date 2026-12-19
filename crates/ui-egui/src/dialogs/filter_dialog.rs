@@ -1732,6 +1732,13 @@ pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
     }
 }
 
+/// Selection facts for the shown controls and the command sent by OK.
+fn match_color_selection_state(session: &photocraft_engine::Session) -> (Value, bool) {
+    let sources = json!(session.documents().iter().map(|st| st.doc.selection.is_some()).collect::<Vec<_>>());
+    let target = session.active().is_some_and(|st| st.doc.selection.is_some());
+    (sources, target)
+}
+
 /// Keep Match Color's source choices live without reinterpreting a shifted document index.
 /// Rebuild layer lists only when a document changes; a closed source remains visibly unavailable.
 pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, fields: &mut Map<String, Value>) {
@@ -1739,8 +1746,9 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
-    fields.insert(MATCH_COLOR_SELECTIONS.into(), json!(documents.iter().map(|st| st.doc.selection.is_some()).collect::<Vec<_>>()));
-    fields.insert(MATCH_COLOR_TARGET_SELECTED.into(), json!(session.active().is_some_and(|st| st.doc.selection.is_some())));
+    let (selections, target_selected) = match_color_selection_state(session);
+    fields.insert(MATCH_COLOR_SELECTIONS.into(), selections);
+    fields.insert(MATCH_COLOR_TARGET_SELECTED.into(), json!(target_selected));
     let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
     if fields.get("__sourceState") == Some(&state) {
         return;
@@ -1927,7 +1935,7 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
 
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
-pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
+pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
@@ -1936,6 +1944,12 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        // A nested dialog can change the selection and return to OK without drawing another frame.
+        let (selections, target_selected) = match_color_selection_state(&app.session);
+        result.fields.set(MATCH_COLOR_SELECTIONS, FieldValue::Json(selections));
+        result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
+    }
     let params = without_unchanged_frame_size(app, command, with_exr_parts_source(app, command, command_params(command, &result.fields)));
     let params = crate::actions::playback_params(app, command, &result.fields, params);
     let captured = crate::dialogs::params::captured(app, command);
