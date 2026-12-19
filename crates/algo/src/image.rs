@@ -153,17 +153,32 @@ impl Image {
         let (ax, ay) = (fx - x0, fy - y0);
         let (x0, y0) = (x0 as i32, y0 as i32);
         let n = self.ch;
-        for v in out.iter_mut() {
-            *v = 0.0;
+        // Check the whole footprint once. The stored region can be smaller than the sampling
+        // frame, or include pixels outside it that still need the edge policy (#25520).
+        let inner = self.rect.intersect(&area);
+        if inner.contains(x0, y0) && inner.contains(x0 + 1, y0 + 1) {
+            let top = self.index(x0, y0);
+            let bottom = top + self.rect.width() as usize * n;
+            let rows = [&self.data[top..top + 2 * n], &self.data[bottom..bottom + 2 * n]];
+            self.bilinear(ax, ay, alpha, out, |dx, dy, c| rows[dy][dx * n + c]);
+        } else {
+            self.bilinear(ax, ay, alpha, out, |dx, dy, c| self.get_edge(x0 + dx as i32, y0 + dy as i32, c, edge, area));
         }
+    }
+
+    /// Share the interpolation and alpha arithmetic without testing the edge policy per channel.
+    #[inline]
+    fn bilinear(&self, ax: f32, ay: f32, alpha: bool, out: &mut [f32], channel: impl Fn(usize, usize, usize) -> f32) {
+        let n = self.ch;
+        out.fill(0.0);
         let mut acc_a = 0.0;
         for (dx, dy, wgt) in [(0, 0, (1.0 - ax) * (1.0 - ay)), (1, 0, ax * (1.0 - ay)), (0, 1, (1.0 - ax) * ay), (1, 1, ax * ay)] {
             if wgt <= 0.0 {
                 continue;
             }
-            let a = if alpha { self.get_edge(x0 + dx, y0 + dy, n - 1, edge, area) } else { 1.0 };
+            let a = if alpha { channel(dx, dy, n - 1) } else { 1.0 };
             for (c, o) in out.iter_mut().enumerate().take(if alpha { n - 1 } else { n }) {
-                *o += self.get_edge(x0 + dx, y0 + dy, c, edge, area) * a * wgt;
+                *o += channel(dx, dy, c) * a * wgt;
             }
             acc_a += a * wgt;
         }
