@@ -11,6 +11,7 @@
 use craft::cms::convert::CmykConverter;
 use craft::color_ui::CmykModel;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
+use craft::imaging::ui::adjust::TonePicker;
 use craft::theme::{ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
@@ -65,6 +66,9 @@ pub(crate) enum PickTarget {
     PathOptionsColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window { window: PickWindow, key: String },
+    /// The target colour of a Levels or Curves Set Black / Gray / White Point eyedropper (#10091): the
+    /// `targetColors` preference.
+    ToneTarget(TonePicker),
     /// A colour that applies to nothing, as a Type Mask edit's text colour: OK closes the picker and changes nothing (#12081).
     Inapplicable,
 }
@@ -105,6 +109,7 @@ impl PickTarget {
             PickTarget::FrameStroke { .. } => "frameStroke".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
+            PickTarget::ToneTarget(picker) => format!("eyedropperTarget.{}", crate::layer_picker::point_name(*picker)),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
             PickTarget::PathOptionsColor => "pathOptionsColor".into(),
             PickTarget::Inapplicable => "inapplicable".into(),
@@ -124,6 +129,7 @@ enum Identity<'a> {
     ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
+    ToneTarget(TonePicker),
     FillBehind(u64, u64),
     FrameStroke(u64, u64),
 }
@@ -148,6 +154,7 @@ impl PickTarget {
             PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
+            PickTarget::ToneTarget(picker) => Identity::ToneTarget(*picker),
             PickTarget::FillBehind { document, layer } => Identity::FillBehind(document.0, layer.0),
             PickTarget::FrameStroke { document, layer } => Identity::FrameStroke(document.0, layer.0),
         }
@@ -414,6 +421,14 @@ pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str
         other => return Err(format!("unknown colour target: {other}")),
     };
     Ok(open_for(app, label, Srgba::from_rgb_array(rgb), None, which))
+}
+
+/// Opens the picker on `rgb` titled `label` for an eyedropper's target colour, over `parent` (the Levels or Curves
+/// dialog) when it has one; OK stores the colour in the `targetColors` preference.
+pub(crate) fn open_for_tone_target(app: &mut PhotocraftApp, picker: TonePicker, label: &str, rgb: [f32; 3], parent: Option<DialogId>) -> DialogId {
+    let target = PickTarget::ToneTarget(picker);
+    let dialog = ColorPickerDialog::new(target.key(), label.to_owned(), Srgba::from_rgb_array(rgb));
+    launch(app, dialog, parent, target)
 }
 
 /// `request` with its title in the app's form, "Color Picker (Vine Color)"; a request with no title keeps the dialog's own.
@@ -715,6 +730,8 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
             let slot = crate::prefs_ui::active_pasteboard_slot(app);
             app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}}))
         }
+        // A Levels or Curves eyedropper's target colour (#10091).
+        PickTarget::ToneTarget(picker) => crate::layer_picker::confirm_target(app, *picker, &color),
         // Remove tool › Overlay options: the colour of its overlay over the brushed area (#12549).
         PickTarget::RemoveOverlayColor => {
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
