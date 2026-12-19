@@ -75,6 +75,14 @@ pub(crate) fn apply(surface: &Surface, area: Rect, selection: Option<&Surface>, 
     apply_preserving_alpha_with(surface, area, area, selection, ctl).ok()
 }
 
+// Bound decoded scratch independently of the image width in both passes.
+const REDUCE_PIXELS: i32 = 4096;
+
+/// Decoded scratch for either pass; output tiles and history are accounted separately.
+pub(crate) fn working_bytes(channels: usize) -> u64 {
+    (REDUCE_PIXELS as u64).saturating_mul(channels as u64).saturating_mul(std::mem::size_of::<f32>() as u64)
+}
+
 /// Both averaging policies share finite-sample checks, output admission and cancellable row scratch.
 fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt, preserve_alpha: bool) -> Result<Surface, Error> {
     check(ctl)?;
@@ -94,7 +102,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     let bytes = axes(area.x0, area.x1)?
         .checked_mul(axes(area.y0, area.y1)?)
         .and_then(|n| n.checked_mul((tile * tile) as usize * surface.format().bytes_per_pixel() + 128))
-        .and_then(|n| n.checked_add(w * (surface.channels() + 4) * 4))
+        .and_then(|n| n.checked_add(w.min(REDUCE_PIXELS as usize) * surface.channels() * 4))
         .and_then(|n| n.checked_add(surface.tile_count().checked_mul(128)?))
         .ok_or(Error::WorkspaceLimit)?;
     if bytes > crate::coverage::MAX_WORKSPACE_BYTES {
@@ -105,14 +113,20 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
         return Err(Error::InvalidGeometry);
     }
     let mut row = Vec::new();
-    row.try_reserve_exact(w * n).map_err(|_| Error::Allocation)?;
+    row.try_reserve_exact(w.min(REDUCE_PIXELS as usize) * n).map_err(|_| Error::Allocation)?;
+    let segments = || {
+        (area.y0..area.y1)
+            .flat_map(|y| (area.x0..area.x1).step_by(REDUCE_PIXELS as usize).map(move |x| Rect::new(x, y, x.saturating_add(REDUCE_PIXELS).min(area.x1), y + 1)))
+    };
+    let total = (w * h) as f64;
+    let mut done = 0usize;
     let mut mean = Mean::default();
-    for y in area.y0..area.y1 {
+    for segment in segments() {
         check(ctl)?;
-        surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
-        for (x, pixel) in (area.x0..area.x1).zip(row.chunks_exact(n)) {
+        surface.read_region_into(segment, &mut row);
+        for (x, pixel) in (segment.x0..segment.x1).zip(row.chunks_exact(n)) {
             let p = to_rgba(&surface.format(), pixel);
-            let k = selection_coverage(selection, x, y)?;
+            let k = selection_coverage(selection, x, segment.y0)?;
             if p.into_iter().any(|v| !v.is_finite()) {
                 return Err(Error::NonFiniteSample);
             }
@@ -122,17 +136,25 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 mean.push(p, k);
             }
         }
+        done += segment.width() as usize;
+        ctl.progress((0.5 * done as f64 / total) as f32);
     }
-    let Some(avg) = mean.rgba() else { return Ok(surface.clone()) };
+    check(ctl)?;
+    let Some(avg) = mean.rgba() else {
+        ctl.progress(1.0);
+        check(ctl)?;
+        return Ok(surface.clone());
+    };
     if avg.into_iter().any(|v| !v.is_finite()) {
         return Err(Error::NonFiniteSample);
     }
     let mut out = surface.clone();
-    for y in area.y0..area.y1 {
+    done = 0;
+    for segment in segments() {
         check(ctl)?;
-        surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
-        for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
-            let k = selection_coverage(selection, x, y)?;
+        surface.read_region_into(segment, &mut row);
+        for (x, dst) in (segment.x0..segment.x1).zip(row.chunks_exact_mut(n)) {
+            let k = selection_coverage(selection, x, segment.y0)?;
             if k == 0. {
                 continue;
             }
@@ -181,7 +203,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 return Err(Error::NonFiniteSample);
             }
         }
-        out.try_write_region(Rect::new(area.x0, y, area.x1, y + 1), &row).map_err(|_| Error::Allocation)?;
+        out.try_write_region(segment, &row).map_err(|_| Error::Allocation)?;
+        done += segment.width() as usize;
+        ctl.progress((0.5 + 0.5 * done as f64 / total) as f32);
     }
     check(ctl)?;
     out.prune();
