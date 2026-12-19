@@ -186,7 +186,7 @@ fn every_adjustment_layer_edits_through_engine_commands() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        let mut created = None;
+        let mut created: Option<LayerId> = None;
         for kind in ALL_KINDS {
             if let Some(prev) = created.take() {
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
