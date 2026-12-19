@@ -19,6 +19,7 @@ use crate::mask_thumbs_ui::MaskKind;
 type Action = (String, Value);
 const COMMIT_FILTERED_PROPERTIES: &str = "ui.commitFilteredLayerProperties";
 const UPDATE_FILTERED_PROPERTIES: &str = "ui.updateFilteredLayerProperties";
+const COMMIT_TYPE_BEFORE_LOCK_ALL: &str = "ui.commitTypeBeforeLockAll";
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -382,7 +383,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let Some(l) = layer(&id) else { return };
             crate::smart_ui::deselect(&mut app.smart_filter_picks, doc.id);
             selection_actions(SelectionChange::Set(vec![id]), selection, actions);
-            target_on_click(app, l, active == Some(id), Some(LayerPart::Pixels), actions);
+            target_composite_on_release(app, l, active == Some(id), actions);
         }
         LayersEvent::Footer(action) => footer(app, picked, action, actions),
         LayersEvent::FooterDrop { button, rows, mods, .. } => {
@@ -445,6 +446,33 @@ fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions:
     actions.push(("layer.duplicate".into(), Value::Null));
 }
 
+/// A mask released with no drop targets its layer's composite (#20875).
+fn target_composite_on_release(app: &mut PhotocraftApp, l: &Layer, was_active: bool, actions: &mut Vec<Action>) {
+    target_on_click(app, l, was_active, Some(LayerPart::Pixels), actions);
+    if l.frame.is_some() {
+        // A frame row selects through the frame tool, which leaves the engine's channel target alone: a mask targeted
+        // there would be targeted again by the next sync, and so would a mask shown in mask view. A layer or vector
+        // mask the engine targets goes back to the composite.
+        end_mask_view(app, l, actions);
+        let mask_channel = app.session.active().is_some_and(|st| {
+            use photocraft_engine::channel_cmds::ChannelTarget;
+            matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask)
+        });
+        if mask_channel {
+            actions.push(("channel.target".into(), json!({"channel": "composite"})));
+        }
+        actions.push(("ui.maskTarget".into(), json!(false)));
+    }
+}
+
+/// Leaves the mask view of `l` when it is shown: a live view keeps its mask targeted.
+fn end_mask_view(app: &PhotocraftApp, l: &Layer, actions: &mut Vec<Action>) {
+    if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
+        let mask = if v.filter { "filter" } else { "layer" };
+        actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
+    }
+}
+
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
 /// thumbnail clicks did; a frame's click picks the frame tool target.
 fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: Option<LayerPart>, actions: &mut Vec<Action>) {
@@ -483,10 +511,7 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         Some(LayerPart::FilterMask) => actions.push(("ui.filterMaskTarget".into(), json!(l.id.0))),
         Some(_) => {
             // Clicking the layer content leaves mask view (#196).
-            if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
-                let mask = if v.filter { "filter" } else { "layer" };
-                actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
-            }
+            end_mask_view(app, l, actions);
             actions.push(("ui.maskTarget".into(), json!(false)));
         }
         // Other fill and adjustment rows keep selecting their mask.
@@ -655,7 +680,8 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             if on && board {
                 crate::tool_memory::select(app, crate::state::Tool::Artboard);
             }
-            Some(("layer.setProps".into(), p))
+            let command = if kind == LockKind::All && on { COMMIT_TYPE_BEFORE_LOCK_ALL } else { "layer.setProps" };
+            Some((command.into(), p))
         }
         _ => None,
     }
@@ -904,6 +930,21 @@ fn run_with_field(app: &mut PhotocraftApp, id: &str, mut p: Value) -> bool {
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
+        if id == COMMIT_TYPE_BEFORE_LOCK_ALL {
+            // This marker comes only from the Layers panel's explicit Lock All property event.
+            // Validate the exact command before ending a Type session; automation, control and
+            // action-stack routes retain their existing authorization/ordering semantics.
+            if !app.automation_input && app.session.authorize.is_none() && !app.control_invoked && !app.programmatic_playback {
+                if let Err(error) = app.session.precheck("layer.setProps", &p) {
+                    app.ui.status = error.to_string();
+                    app.ui.status_error = true;
+                    continue;
+                }
+                crate::type_tool::commit_before_locking(app, &param_layer_ids(&p));
+            }
+            run_with_field(app, "layer.setProps", p);
+            continue;
+        }
         if id == COMMIT_FILTERED_PROPERTIES {
             commit_filtered_properties(app, p);
             continue;

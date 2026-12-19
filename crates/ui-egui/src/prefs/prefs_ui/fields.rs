@@ -20,7 +20,7 @@ pub(super) struct PrefPages {
     notifications: NotificationsPage,
     tools: ToolsPage,
     history_log: prefs::HistoryLog,
-    file_handling: prefs::FileHandling,
+    file_handling: FileHandlingPage,
     export: prefs::Export,
     performance: prefs::Performance,
     scratch_disks: prefs::ScratchDisks,
@@ -94,6 +94,89 @@ impl Serialize for ToolsPage {
         map.end()
     }
 }
+
+/// The File Handling page (#25903): the reference application's File Saving Options and File Compatibility boxes, the
+/// Recent File List row below them, then PhotoCraft's own rows. File Extension shows `fileHandling.lowercaseExtension`
+/// as a dropdown (`lower` / `upper`); its edit goes there, and the stored check box is not shown.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct FileHandlingPage {
+    file_extension: String,
+    #[serde(flatten)]
+    settings: prefs::FileHandling,
+}
+
+impl Default for FileHandlingPage {
+    fn default() -> Self {
+        Self::of(&prefs::FileHandling::default())
+    }
+}
+
+impl FileHandlingPage {
+    fn of(settings: &prefs::FileHandling) -> Self {
+        Self { file_extension: extension_choice(settings.lowercase_extension).into(), settings: settings.clone() }
+    }
+}
+
+/// The File Extension entry of `lowercase` (`lower` or `upper`).
+fn extension_choice(lowercase: bool) -> &'static str {
+    if lowercase { "lower" } else { "upper" }
+}
+
+/// The window takes the rows' order from the keys' order: the reference rows in its order (the File Extension stand-in
+/// after Image Previews), then the other File Handling settings in their field order.
+impl Serialize for FileHandlingPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeMap as _};
+        let Value::Object(fields) = serde_json::to_value(&self.settings).map_err(S::Error::custom)? else {
+            return Err(S::Error::custom("the File Handling settings are not a table"));
+        };
+        let mut map = serializer.serialize_map(None)?;
+        for key in FILE_HANDLING_KEY_ORDER {
+            if *key == "fileExtension" {
+                map.serialize_entry(key, &self.file_extension)?;
+            } else if let Some(value) = fields.get(*key) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| !FILE_HANDLING_KEY_ORDER.contains(&key.as_str())) {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// The File Handling page's keys in the order its rows show (serde_json's map sorts them): the reference rows, then
+/// `prefs::FileHandling`'s other fields in their field order.
+const FILE_HANDLING_KEY_ORDER: &[&str] = &[
+    "imagePreviews",
+    "fileExtension",
+    "saveInBackground",
+    "autosave",
+    "autosaveMinutes",
+    "doNotAppendCopy",
+    "ignoreExifProfileTag",
+    "askBeforeSavingLayeredTiff",
+    "maximizePsdCompatibility",
+    "recentFileCount",
+    "lowercaseExtension",
+    "recoverOnLaunch",
+    "pdfDpi",
+    "pdfFirstPage",
+    "pdfLastPage",
+    "exrAcesCg",
+    "pcraftFullComposite",
+    "rasterizeSvgGroupsDeeperThan",
+    "recentFiles",
+    "recentOpened",
+    "lutFolder",
+    "scriptsFolder",
+];
+
+/// File Handling › File Extension (#25903), a dropdown over [`LOWERCASE_EXTENSION`].
+pub(super) const FILE_EXTENSION: &str = "fileHandling.fileExtension";
+/// The setting File Extension shows.
+const LOWERCASE_EXTENSION: &str = "fileHandling.lowercaseExtension";
 
 /// The keys of `prefs::Tools` in its field order (serde_json's map sorts them).
 const TOOLS_KEY_ORDER: &[&str] = &[
@@ -187,7 +270,7 @@ impl PrefPages {
             },
             tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.tools),
             history_log: prefs.history_log.clone(),
-            file_handling: prefs.file_handling.clone(),
+            file_handling: FileHandlingPage::of(&prefs.file_handling),
             export: prefs.export.clone(),
             performance: prefs.performance.clone(),
             scratch_disks: prefs.scratch_disks.clone(),
@@ -217,6 +300,16 @@ impl PrefPages {
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
             // (#18997).
             let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
+            // File Handling › File Extension edits the check box it stands in for (#25903).
+            if key == FILE_EXTENSION {
+                match value.and_then(|value| serde_json::to_value(&value).ok()) {
+                    Some(choice) => {
+                        values.insert(LOWERCASE_EXTENSION.into(), Value::Bool(choice != Value::String("upper".into())));
+                    }
+                    None => resets.push(LOWERCASE_EXTENSION.to_string()),
+                }
+                continue;
+            }
             if key == USE_WIN_TAB {
                 match value.and_then(|value| serde_json::to_value(&value).ok()) {
                     Some(on) => {
@@ -364,6 +457,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
     tools_page(&mut rules);
+    file_handling_page(&mut rules);
     // Preferences › Type (#17392): the reference application's labels in its order (the field order of
     // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
     // and the display-only text engine note last.
@@ -395,6 +489,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
     tweak(&mut rules, "rawDefaults.resolutionUnit", |r| r.hidden());
     tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    // History States and Cache Levels alert on a value typed past their range (#25960).
+    for path in [super::custom_rows::HISTORY_STATES, super::custom_rows::CACHE_LEVELS] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
@@ -509,6 +607,47 @@ fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
         tweak(rules, USE_WIN_TAB, |r| r.hidden());
     }
 }
+
+/// Preferences › File Handling's rows (#25903): the reference application's two boxes with its labels and dropdowns,
+/// the Recent File List row below them, and PhotoCraft's own rows in a group of their own.
+fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
+    const SAVING: &str = "File Saving Options";
+    const COMPATIBILITY: &str = "File Compatibility";
+    let row = |rules: &mut BTreeMap<String, SettingRule>, key: &str, change: &dyn Fn(SettingRule) -> SettingRule| {
+        tweak(rules, &format!("fileHandling.{key}"), change);
+    };
+    row(rules, "imagePreviews", &|r| {
+        r.label("Image Previews").choices(&[("never", "Never Save"), ("always", "Always Save"), ("ask", "Ask When Saving")]).group(SAVING)
+    });
+    tweak(rules, FILE_EXTENSION, |r| r.label("File Extension").choices(&[("lower", "Use Lower Case"), ("upper", "Use Upper Case")]).group(SAVING));
+    tweak(rules, LOWERCASE_EXTENSION, |r| r.hidden());
+    row(rules, "saveInBackground", &|r| r.label("Save in Background").group(SAVING));
+    row(rules, "autosave", &|r| r.label("Automatically Save Recovery Information Every").group(SAVING));
+    row(rules, "autosaveMinutes", &|r| r.label("Recovery Interval").minutes(&craft::platform::autosave::INTERVAL_CHOICES_MINUTES).group(SAVING));
+    row(rules, "doNotAppendCopy", &|r| r.group(SAVING));
+    row(rules, "ignoreExifProfileTag", &|r| r.label("Ignore EXIF Profile Tag").group(COMPATIBILITY));
+    row(rules, "askBeforeSavingLayeredTiff", &|r| r.label("Ask Before Saving Layered TIFF Files").group(COMPATIBILITY));
+    row(rules, "maximizePsdCompatibility", &|r| {
+        r.label("Maximize PSD and PSB File Compatibility").choices(&[("never", "Never"), ("always", "Always"), ("ask", "Ask")]).group(COMPATIBILITY)
+    });
+    row(rules, "recentFileCount", &|r| r.label("Recent File List Contains").untitled_group("recent file list"));
+    for key in [
+        "recoverOnLaunch",
+        "pdfDpi",
+        "pdfFirstPage",
+        "pdfLastPage",
+        "exrAcesCg",
+        "pcraftFullComposite",
+        "rasterizeSvgGroupsDeeperThan",
+        "recentFiles",
+        "lutFolder",
+    ] {
+        row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
+    }
+}
+
+/// The group of PhotoCraft's own File Handling rows, under the reference rows (#25903).
+const FILE_HANDLING_OWN_GROUP: &str = "More Options";
 
 /// The group of the Tools page's reference rows (#18997).
 const TOOLS_OPTIONS_GROUP: &str = "Options";
@@ -637,6 +776,11 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
+        // finds them by "Language", "font size" and "scale" (the label's words and the key).
+        "language" => "UI Language",
+        "uiFontSize" => "UI Font Size",
+        "uiScale" => "UI Scaling",
         "arrowKeysRotateBrushTip" => "Arrow Keys Rotate Brush Tip",
         "exrAcesCg" => "Open color-less EXR as ACEScg",
         "darkTheme" => "Dark Theme",
@@ -656,6 +800,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
+        // Interface › Options, the name the Menus tab's hint points to (#25065).
+        "showMenuColors" => "Show Menu Colors",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
@@ -772,6 +918,9 @@ mod language_label_tests {
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
 
+#[cfg(test)]
+#[path = "file_handling_layout_tests.rs"]
+mod file_handling_layout_tests;
 #[cfg(test)]
 #[path = "tools_page_layout_tests.rs"]
 mod tools_page_layout_tests;

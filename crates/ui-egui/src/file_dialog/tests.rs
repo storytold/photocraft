@@ -40,7 +40,7 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
 }
 
 #[test]
-fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
+fn the_save_pickers_identify_save_as_and_save_a_copy() {
     use craft::host::target::Os;
 
     for os in [Os::Mac, Os::Windows, Os::Linux] {
@@ -51,7 +51,8 @@ fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
             menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
             let request = files.requests().pop().expect("a save picker request");
             assert_eq!(request.kind, PickKind::Save);
-            let expected = (os == Os::Mac && !label.is_empty()).then_some(label);
+            // Titled on every OS, not only macOS (#26070).
+            let expected = (!label.is_empty()).then_some(label);
             assert_eq!(request.title.as_deref(), expected, "{command} on {os:?}");
             cancel(&files);
             app.poll_file_dialog();
@@ -168,19 +169,24 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn a_new_pick_skips_a_native_picker_still_open_behind_the_window() {
+fn a_new_pick_falls_back_only_for_a_pending_native_save() {
     use craft::host::Files;
-    let (mut app, files, _written) = app();
-    app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(!last_request(&files).fallback, "nothing is pending, so the native picker is used");
-    let first = app.file_dialog.take().unwrap().id;
-    files.forget(first);
-
-    // A native picker the app forgot but the service still shows.
-    files.pick(PickRequest::open("forgotten"));
-    app.ask_folder(|_, _| Ok(json!({}))).unwrap();
-    assert!(last_request(&files).fallback, "the new pick goes to the in-app picker instead of queueing behind the hidden one");
+    for (pending_request, has_file_panels, should_fallback) in [
+        (PickRequest::save("pending-save"), true, true),
+        (PickRequest::save("no-panels"), false, false),
+        (PickRequest::open("forgotten-open"), true, false),
+        (PickRequest::folder("forgotten-folder"), true, false),
+        (PickRequest::save("in-app-fallback").fallback(true), true, false),
+    ] {
+        let (mut app, files, _) = app();
+        if has_file_panels {
+            app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+        }
+        files.pick(pending_request);
+        assert!(files.pending_pick().is_some(), "the scripted provider reports its pending request");
+        app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+        assert_eq!(last_request(&files).fallback, should_fallback);
+    }
 }
 
 #[test]
@@ -1642,21 +1648,45 @@ fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
 
 #[test]
 fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
-    let (mut app, files, _) = app();
-    let ctx = egui::Context::default();
-    let layer = app.session.active().unwrap().doc.layers[0].id.0;
-    app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
-    answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
-    app.poll_file_dialog();
-    // Refused: nothing imported, and the user gets an alert that says why (#13923).
-    assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
-    let ids = crate::dialogs::alerts::alerts(&app);
-    assert_eq!(ids.len(), 1);
-    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
-    let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.contains("more names than the document has variables"), "{message}");
-    assert_eq!(app.ui.status, message);
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"Title,Badge,Extra\nHello,true,x\n",
+            "Could not parse the file contents as a data set. There were too many variable names in the first line of the text file.",
+        ),
+        (b"Title\nHello\n", "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."),
+        (
+            b"Title;Badge\nHello;true\n",
+            "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file.",
+        ),
+        (b"title,Badge\nHello,true\n", "Could not parse the file contents as a data set. The name 'title' is not a variable in the current document."),
+        (b"Title,Badge\nHello,true\nWorld\n", "Could not parse the file contents as a data set. Data set 2 was incomplete."),
+        (b"Title,Badge\nHello,\n", "Could not parse the file contents as a data set. Data set 1 was incomplete."),
+        (b"Title,Badge\nHello,true\nWorld,false,extra\n", "Could not parse the file contents as a data set. Too many values were listed for data set 2."),
+    ];
+    for &(bytes, want) in cases {
+        let (mut app, files, _) = app();
+        let ctx = egui::Context::default();
+        let layer = app.session.active().unwrap().doc.layers[0].id.0;
+        app.run(
+            "image.variables.define",
+            json!({"defs": [
+                {"name": "Title", "layer": layer, "type": "textReplacement"},
+                {"name": "Badge", "layer": layer, "type": "visibility"},
+            ]}),
+        )
+        .unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
+        answer(&files, Picked::Contents(vec![("sets.csv".into(), bytes.to_vec())]));
+        app.poll_file_dialog();
+        // Refused: nothing imported, and the user gets the measured alert wording (#13923, #21725).
+        assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
+        let ids = crate::dialogs::alerts::alerts(&app);
+        assert_eq!(ids.len(), 1);
+        let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
+        let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
+        assert_eq!(message, want);
+        assert_eq!(app.ui.status, message);
+    }
 }
 
 #[test]
@@ -1666,13 +1696,13 @@ fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
     crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
     app.poll_file_dialog();
-    // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
+    // An empty file keeps its own sentence after the measured prefix (#13923, #21725).
     assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
     let ids = crate::dialogs::alerts::alerts(&app);
     assert_eq!(ids.len(), 1);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
     let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.starts_with("This file can't be imported as data sets."), "{message}");
+    assert_eq!(message, "Could not parse the file contents as a data set. The file is empty: it has no first line of variable names.");
     assert_eq!(app.ui.status, message);
 }
 
