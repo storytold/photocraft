@@ -427,9 +427,36 @@ fn distant_sparse_pixels_cannot_trigger_an_unbounded_proxy_scan() {
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut source = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
     source.write_region(Rect::new(30_000, 30_000, 30_001, 30_001), &[0.5, 0.5, 0.5, 1.0]);
-    let result = open_pixels(&mut app, &ctx, layer, source, CameraRaw::default(), Coverage::None, Target::NewFilter);
+    let result = open_pixels(&mut app, &ctx, layer, source, CameraRaw::default(), Coverage::None, Target::NewFilter(json!("pixels")));
     assert!(result.unwrap_err().contains("bounds are too large"));
     assert!(app.raw.is_none());
+}
+
+#[test]
+fn raw_filter_previews_and_develops_the_targeted_plane() {
+    use crate::distort_ui::component_tests::{gray_target, plane};
+
+    for case in ["mask", "adjustment", "alpha", "quickMask"] {
+        let (mut app, params) = gray_target(case);
+        let ctx = app.ctx().clone();
+        let before = plane(&app, &params).clone();
+        develop(&mut app, &ctx, json!({}));
+        let source = processed(&app);
+        assert_eq!(source[0], before.rgba(0, 0), "{case}: dark half");
+        assert_eq!(source[119], before.rgba(119, 0), "{case}: light half");
+        // Even a colour adjustment must preview the single gray channel the engine writes.
+        develop(&mut app, &ctx, json!({"ui":{"set":{"exposure":1.0, "temperature":30}}}));
+        let preview = processed(&app)[0];
+        assert!(preview[0] > source[0][0] && preview[0] == preview[1] && preview[1] == preview[2], "{case}: {preview:?}");
+        assert!(plane(&app, &params) == &before, "{case}: preview leaves the document alone");
+        if case == "alpha" {
+            app.run("channel.target", json!({"channel":"composite"})).unwrap();
+        }
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui":{"commit":true}})).unwrap().unwrap();
+        assert!(app.raw.is_none());
+        let after = plane(&app, &params).sample_channel(0, 0, 0);
+        assert!((after - preview[0]).abs() <= 1.0 / 255.0, "{case}: {after} vs {preview:?}");
+    }
 }
 
 #[test]
