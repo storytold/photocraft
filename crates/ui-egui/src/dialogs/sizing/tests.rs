@@ -1,6 +1,7 @@
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedImageSize;
 use craft::ui::runtime::env::UnitKind;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
 use super::*;
@@ -216,6 +217,189 @@ fn image_size_draws_width_and_height_with_values_and_unit() {
     h.run_steps(4);
     assert!(value_of(&h, "Width").iter().any(|v| v == "800"), "Width: {:?}", value_of(&h, "Width"));
     assert!(value_of(&h, "Height").iter().any(|v| v == "500"), "Height follows: {:?}", value_of(&h, "Height"));
+}
+
+#[test]
+fn canvas_size_reopens_a_percent_step_against_the_current_canvas() {
+    let mut app = app_with(22, 12, 72);
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "height":150})).unwrap();
+    let fields = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id).unwrap().json_fields().unwrap();
+    assert_eq!(fields["unit"], unit(UnitKind::Percent));
+    assert_eq!(fields["height"].as_f64(), Some(150.0));
+    confirm_by_id(&mut app, id);
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(22, 18));
+}
+
+#[test]
+fn canvas_size_records_percent_units() {
+    let mut app = app_with(30, 20, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "height":150})).unwrap();
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    assert_eq!(action.name, "Resize");
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    assert_eq!(step.params["units"], "percent");
+    assert_eq!(step.params["height"].as_f64(), Some(150.0));
+}
+
+#[test]
+fn canvas_size_replays_the_other_percentage_when_an_axis_clamps() {
+    for (width, height, expected) in [(0, 200, (1, 80)), (150, -1, (90, 1))] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "width":width, "height":height})).unwrap();
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
+}
+
+#[test]
+fn canvas_size_automation_retains_the_first_field_across_edits_to_the_other_row() {
+    use crate::control::{ControlRequest, Reply, handle};
+    for fields in [[("height", 0), ("width", 125)], [("width", 125), ("height", 0)]] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in fields {
+            let (req, _rx) = ControlRequest::new("ui.dialog.set", json!({"dialog":id.value().to_string(), "field":field, "value":value}));
+            assert!(matches!(handle(&mut app, &ctx, &req), Reply::Done(_)));
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(75, 1));
+    }
+}
+
+#[test]
+fn canvas_size_accepts_an_explicit_edit_equal_to_the_previous_rounded_readout() {
+    let mut app = app_with(2, 20, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+    let ctx = app.ctx().clone();
+    for value in [125, 150] {
+        set(&mut app, id, "width", json!(value));
+        take(&mut app, &ctx);
+    }
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    let mut other = app_with(400, 20, 72);
+    other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+    assert_eq!(doc_size(&other), photocraft_doc::Size::new(600, 20));
+}
+
+#[test]
+fn canvas_size_percent_confirm_rounds_half_pixels_as_the_dialog_does() {
+    let mut app = app_with(29, 29, 72);
+    let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent","width":50,"height":50})).unwrap();
+    confirm_by_id(&mut app, id);
+    assert_eq!(doc_size(&app), photocraft_doc::Size::new(15, 15));
+}
+
+#[test]
+fn canvas_size_keeps_the_typed_row_when_both_readouts_round_to_the_same_percent() {
+    for (first, second, expected) in [("width", "height", (600, 500)), ("height", "width", (500, 600))] {
+        let mut app = app_with(2, 2, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent"})).unwrap();
+        let ctx = app.ctx().clone();
+        for (field, value) in [(first, 125), (second, 125), (first, 150)] {
+            set(&mut app, id, field, json!(value));
+            take(&mut app, &ctx);
+        }
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(400, 400, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
+}
+
+/// Runs `params` through a reopened, recorded and unchanged Canvas Size dialog on a `side` x `side` canvas: the
+/// recorded step and the canvas it left.
+fn confirm_reopened_canvas_step(side: u32, params: &Value) -> (Value, photocraft_doc::Size) {
+    let mut app = app_with(side, side, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, params).unwrap();
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    (step.params.clone(), doc_size(&app))
+}
+
+#[test]
+fn canvas_size_ok_on_a_reopened_step_keeps_the_step() {
+    for (step, expected) in [
+        (json!({"units":"percent", "relative":true, "width":50, "height":50, "anchor":"top", "extensionColor":"white"}), (60, 60)),
+        (json!({"units":"percent", "relative":true, "width":0, "height":-25, "anchor":"left", "extensionColor":"#336699"}), (40, 30)),
+        (json!({"units":"percent", "relative":false, "width":100, "height":200, "anchor":"top", "extensionColor":"gray"}), (40, 80)),
+        (json!({"relative":true, "width":10, "height":-4, "anchor":"bottomRight", "extensionColor":"foreground"}), (50, 36)),
+    ] {
+        let (recorded, size) = confirm_reopened_canvas_step(40, &step);
+        assert_eq!(size, photocraft_doc::Size::new(expected.0, expected.1), "{step}");
+        for (key, value) in step.as_object().unwrap() {
+            match value.as_f64() {
+                Some(number) => assert_eq!(recorded[key].as_f64(), Some(number), "{step}: {key} in {recorded}"),
+                None => assert_eq!(&recorded[key], value, "{step}: {key} in {recorded}"),
+            }
+        }
+    }
+}
+
+/// A percentage that rounds to the opening size is dropped by Reset (Alt + Cancel), which counts as no typing.
+#[test]
+fn canvas_size_reset_drops_a_percentage_that_changed_no_pixels() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    // Unseeded, and reopened on a step: Reset returns to the values the dialog opened with.
+    for (params, opened) in [(json!({"units":"percent"}), 100.0), (json!({"units":"percent", "width":101, "height":100}), 101.0)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(8).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 20, "height": 20, "resolution": 72})).unwrap();
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+        });
+        h.run_steps(4);
+        h.state_mut().run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(h.state_mut(), CANVAS_COMMAND, &params).unwrap();
+        h.run_steps(6);
+        set(h.state_mut(), id, "width", json!(102));
+        h.run_steps(4);
+        let alt = egui::Modifiers::ALT;
+        h.event(egui::Event::ModifiersChanged(alt));
+        h.run_steps(2);
+        let pos = h.get_by_label("Reset").rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: alt });
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(4);
+        confirm_by_id(h.state_mut(), id);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let action = h.state().session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        assert_eq!(step.params["width"].as_f64(), Some(opened), "{params}");
+    }
 }
 
 /// Records Image Size with `edit` on a 400 x 200 px image and plays the action on a 100 x 300 px one.

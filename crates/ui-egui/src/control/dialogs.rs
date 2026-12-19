@@ -482,9 +482,11 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         return ok(Value::Null);
     }
     for (field, value) in map_request(app, id, field, value) {
+        let typed = value.as_f64();
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
         }
+        crate::dialogs::sizing::remember_canvas_fields(app, id, typed.map(|value| (field.as_str(), value)));
     }
     crate::dialogs::take_results(app, ctx);
     ok(Value::Null)
