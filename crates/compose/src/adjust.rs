@@ -360,8 +360,14 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
 
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
 /// and CMYK documents the adjustments Photoshop evaluates on the document's own channels do so
-/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]).
+/// (see [`lab_channel_adjustment`] and [`cmyk_channel_adjustment`]), and a Color Lookup's 3D LUT
+/// changes nothing there.
 pub fn apply_in(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) {
+    // A Color Lookup layer's 3D LUT is an RGB table: a CMYK or Lab document keeps the layer and
+    // its LUT but leaves the pixels as they are, as the reference application does (#25617).
+    if matches!(mode, ColorMode::Cmyk | ColorMode::Lab) && matches!(adj, Adjustment::ColorLookup { .. }) {
+        return;
+    }
     if mode == ColorMode::Lab && lab_channel_adjustment(adj) {
         apply_lab(adj, buf, depth);
     } else if mode == ColorMode::Cmyk && cmyk_channel_adjustment(adj) {
