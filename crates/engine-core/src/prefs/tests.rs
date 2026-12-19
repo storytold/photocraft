@@ -608,6 +608,24 @@ fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits()
 }
 
 #[test]
+fn autosave_requires_background_saving_and_keeps_its_interval() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosaveMinutes": 30, "fileHandling.saveInBackground": false}})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    assert_eq!(s.prefs().file_handling.autosave_minutes, 30);
+
+    // Older files could store this combination. A single request can still turn both back on.
+    s.load_prefs_json(r#"{"fileHandling":{"saveInBackground":false,"autosave":true}}"#).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosave": true, "fileHandling.saveInBackground": true}})).unwrap();
+    assert!(s.prefs().file_handling.autosave);
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
