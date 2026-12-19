@@ -170,11 +170,10 @@ impl CompactRows {
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
         match (self.tool, &mut self.tolerance) {
-            (Tool::ColorReplacement, Some(tolerance)) => {
-                let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, tolerance);
+            (_, Some(tolerance)) => {
+                let out = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);
             }
-            (_, Some(tolerance)) => self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, tolerance),
             (Tool::Healing, None) => {
                 let out = crate::bg_eraser_popup::healing_rows(ui, &mut self.brush);
                 (self.key, self.out_of_range) = (out.key, out.out_of_range);

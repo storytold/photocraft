@@ -11,7 +11,7 @@ use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
 const OPTIONS: &str = "Adjustment:";
-const MESSAGE: &str = "The selected adjustment is unavailable in this image mode.";
+const MESSAGE: &str = "Could not complete your request because the tool has an unavailable adjustment type selected for the current image mode.";
 
 fn click_canvas(app: &mut PhotocraftApp) {
     tool_event(app, ToolEvent::Down { x: 80.0, y: 80.0, pressure: 1.0 }, Modifiers::NONE);
