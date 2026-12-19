@@ -890,6 +890,8 @@ mod brush_picker_escape_preset_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
 #[cfg(test)]
+mod brush_picker_fit_tests;
+#[cfg(test)]
 mod brush_picker_invalid_entry_tests;
 #[cfg(test)]
 mod brush_picker_search_escape_tests;
