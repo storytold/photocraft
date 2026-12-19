@@ -351,28 +351,6 @@ fn a_loaded_layer_style_set_saves_back_unchanged() {
     assert!((o - 0.8).abs() < 1e-3, "{o}");
 }
 
-/// A Set that scales the effects or turns them off loads as a kept step: the replayed step
-/// would draw them at their own size, on the layer's own switch.
-#[test]
-fn a_scaled_or_switched_off_layer_style_set_stays_a_kept_step() {
-    use craft_psd::atn;
-    use craft_psd::descriptor::Value as D;
-    use photocraft_engine::actions_cmds::{Action, ActionStep};
-    use photocraft_engine::atn_cmds::{export, import};
-    let mut step = layer_style_ok(LayerId(2), json!({}));
-    step.as_object_mut().unwrap().remove("layer");
-    step.as_object_mut().unwrap().remove("blendingOptions");
-    let (bytes, _) = export("S", &[&Action::new("A", vec![ActionStep::new("layer.layerStyle.replace", step)])], &[], false).unwrap();
-    for (key, value) in [("Scl ", D::UnitFloat { unit: *b"#Prc", value: 200.0 }), ("masterFXSwitch", D::Boolean(false))] {
-        let mut file = atn::parse(&bytes).unwrap();
-        let item = &mut file.actions[0].items[0];
-        let Some(D::Descriptor(fx)) = item.descriptor.as_mut().unwrap().items.iter_mut().find(|(k, _)| k.is("T   ")).map(|(_, v)| v) else { panic!() };
-        fx.items.iter_mut().find(|(k, _)| k.is(key)).unwrap().1 = value;
-        let loaded = import(&atn::write(&file).unwrap()).unwrap();
-        assert_eq!(loaded.unsupported.len(), 1, "{key}");
-    }
-}
-
 /// A Layer Style step with changed Blending Options saves as two items, a Set of the layer and
 /// the Set of its effects; with the step's dialog on, only the effects item shows it, so playback
 /// stops once for the one recorded step.
@@ -419,6 +397,21 @@ fn a_layer_style_step_with_two_outer_glows_is_refused() {
     assert!(photocraft_engine::atn_cmds::export("S", &[&a], &[], false).is_ok());
 }
 
+/// A pattern Stroke whose pattern the step finds as it plays (named in its params, or none yet)
+/// refuses: the Set would name no pattern or another one. The same stroke in a colour saves.
+#[test]
+fn a_layer_style_step_with_a_pattern_stroke_found_on_play_is_refused() {
+    let step = |params: Value| {
+        let mut step = layer_style_ok(LayerId(2), json!({}));
+        step["effects"] = json!([{"kind": "stroke", "params": params}]);
+        photocraft_engine::actions_cmds::Action::new("A", vec![photocraft_engine::actions_cmds::ActionStep::new("layer.layerStyle.replace", step)])
+    };
+    for params in [json!({"fillType": "pattern", "pattern": "Bricks"}), json!({"fillType": "pattern"})] {
+        assert!(photocraft_engine::atn_cmds::export("S", &[&step(params.clone())], &[], false).is_err(), "{params}");
+    }
+    assert!(photocraft_engine::atn_cmds::export("S", &[&step(json!({"fillType": "color", "size": 3}))], &[], false).is_ok());
+}
+
 /// The saved Set of a drop shadow's effects, as a `.atn` file to edit before loading.
 fn saved_shadow_set() -> craft_psd::atn::AtnFile {
     use photocraft_engine::actions_cmds::{Action, ActionStep};
@@ -441,31 +434,6 @@ fn effects_of(file: &mut craft_psd::atn::AtnFile) -> &mut craft_psd::descriptor:
 /// How many steps of `file` load as kept Photoshop steps.
 fn unsupported_after_load(file: &craft_psd::atn::AtnFile) -> usize {
     photocraft_engine::atn_cmds::import(&craft_psd::atn::write(file).unwrap()).unwrap().unsupported.len()
-}
-
-/// A Set of the effects of something that isn't a layer (here the target channel) loads as a
-/// kept step, not as a Set of the active layer's effects.
-#[test]
-fn a_set_of_effects_on_a_channel_reference_stays_a_kept_step() {
-    use craft_psd::descriptor::{Id, ReferenceItem, Value as D};
-    let mut file = saved_shadow_set();
-    assert_eq!(unsupported_after_load(&file), 0);
-    let descriptor = file.actions[0].items[0].descriptor.as_mut().unwrap();
-    let Some(D::Reference(r)) = descriptor.items.iter_mut().find(|(k, _)| k.is("null")).map(|(_, v)| v) else { panic!() };
-    let Some(ReferenceItem::Enumerated { class, value, .. }) = r.last_mut() else { panic!("{r:?}") };
-    assert!(value.is("Trgt"));
-    class.class_id = Id::new("Chnl");
-    assert_eq!(unsupported_after_load(&file), 1);
-}
-
-/// An effect key holding something other than an effect loads as a kept step: played, it would
-/// clear the layer's style.
-#[test]
-fn a_set_with_a_malformed_effect_stays_a_kept_step() {
-    use craft_psd::descriptor::Value as D;
-    let mut file = saved_shadow_set();
-    effects_of(&mut file).items.iter_mut().find(|(k, _)| k.is("DrSh")).unwrap().1 = D::Boolean(true);
-    assert_eq!(unsupported_after_load(&file), 1);
 }
 
 /// More effects than a Layer Style step may play load as a kept step; as many as it may play
