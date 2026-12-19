@@ -296,7 +296,7 @@ impl GpuCanvas {
     /// Use a known deterministic failure without recompiling the same shaders.
     pub fn remember_compositor_failure(&self, error: &str) {
         *self.compositor_build.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            compositor_build::BuildState::Failed(photocraft_gpu::Unsupported(format!("remembered from an earlier launch: {error}")));
+            compositor_build::BuildState::Failed(photocraft_gpu::Unsupported::new(format!("remembered from an earlier launch: {error}")));
     }
 
     /// Take the background build result once, independently of compositor adoption.
@@ -362,7 +362,7 @@ impl GpuCanvas {
         let mut r = self.rs.renderer.write();
         if let Some(res) = r.callback_resources.get_mut::<Resources>() {
             res.compositor = None;
-            res.compositor_failed = Some(photocraft_gpu::Unsupported(self.fault().map_or_else(|| "GPU canvas released".into(), |f| f.to_string())));
+            res.compositor_failed = Some(photocraft_gpu::Unsupported::new(self.fault().map_or_else(|| "GPU canvas released".into(), |f| f.to_string())));
             res.docs.clear();
             res.luts.clear();
             res.display_lut_signatures.clear();
@@ -514,7 +514,7 @@ impl GpuCanvas {
             (compositor_build::BuildState::Ready(Box::new(comp)), Ok(()))
         } else {
             let message = "simulated build failure".to_string();
-            (compositor_build::BuildState::Failed(photocraft_gpu::Unsupported(message.clone())), Err((message, false)))
+            (compositor_build::BuildState::Failed(photocraft_gpu::Unsupported::new(message.clone())), Err((message, false)))
         };
         *self.compositor_build.lock().unwrap() = state;
         *self.compositor_completion.lock().unwrap() = Some(outcome);
@@ -547,7 +547,7 @@ impl GpuCanvas {
         if self.compositor_failed().is_some_and(|f| f == e.0) {
             return CpuReason::CompositorBuild(e.0);
         }
-        CpuReason::Unsupported(e.0)
+        CpuReason::Unsupported(e)
     }
 
     /// Cap lower-stack composite reuse; zero disables it for profiling the uncached path.
@@ -769,16 +769,16 @@ impl GpuCanvas {
         let (device, queue) = (&self.rs.device, &self.rs.queue);
         let size = [doc.size.width, doc.size.height];
         if size[0] == 0 || size[1] == 0 {
-            return Err(photocraft_gpu::Unsupported("empty document".into()));
+            return Err(photocraft_gpu::Unsupported::new("empty document".into()));
         }
         if std::env::var_os("PHOTOCRAFT_CPU_COMPOSE").is_some() {
-            return Err(photocraft_gpu::Unsupported("disabled by PHOTOCRAFT_CPU_COMPOSE".into()));
+            return Err(photocraft_gpu::Unsupported::new("disabled by PHOTOCRAFT_CPU_COMPOSE".into()));
         }
         if let Some(f) = self.fault() {
-            return Err(photocraft_gpu::Unsupported(f.to_string()));
+            return Err(photocraft_gpu::Unsupported::new(f.to_string()));
         }
         let mut renderer = self.rs.renderer.write();
-        let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return Err(photocraft_gpu::Unsupported("no GPU canvas".into())) };
+        let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return Err(photocraft_gpu::Unsupported::new("no GPU canvas".into())) };
         // A driver that couldn't build the pipelines once won't later: stay on the CPU compositor.
         if let Some(e) = &res.compositor_failed {
             return Err(e.clone());
@@ -788,7 +788,7 @@ impl GpuCanvas {
             match std::mem::replace(&mut *state, compositor_build::BuildState::Adopted) {
                 compositor_build::BuildState::Building => {
                     *state = compositor_build::BuildState::Building;
-                    return Err(photocraft_gpu::Unsupported(COMPOSITOR_BUILDING.into()));
+                    return Err(photocraft_gpu::Unsupported::new(COMPOSITOR_BUILDING.into()));
                 }
                 compositor_build::BuildState::Ready(comp) => res.compositor = Some(*comp),
                 compositor_build::BuildState::Failed(error) => {
@@ -840,20 +840,20 @@ impl GpuCanvas {
             res.layer_fit = Some(fit);
             if !fit.fits() {
                 res.compositor = Some(comp);
-                return Err(photocraft_gpu::Unsupported(OVER_BUDGET.into()));
+                return Err(photocraft_gpu::Unsupported::new(OVER_BUDGET.into()));
             }
         }
         if fresh {
             let Some(tex) = DocTextures::new_for(device, res, key, size, self.tile, format) else {
                 res.docs.remove(&key);
                 res.compositor = Some(comp);
-                return Err(photocraft_gpu::Unsupported(OVER_CANVAS_BUDGET.into()));
+                return Err(photocraft_gpu::Unsupported::new(OVER_CANVAS_BUDGET.into()));
             };
             res.docs.insert(key, tex);
         }
         let (Some(pipe), Some(d)) = (res.encode_pipeline(format), res.docs.get(&key)) else {
             res.compositor = Some(comp);
-            return Err(photocraft_gpu::Unsupported(format!("no {format:?} canvas texture or pipeline")));
+            return Err(photocraft_gpu::Unsupported::new(format!("no {format:?} canvas texture or pipeline")));
         };
         let bgl = &res.encode_bgl;
         // A float canvas keeps values above 1.0 (32-bit documents, for the 32-bit preview).
@@ -907,12 +907,12 @@ impl GpuCanvas {
                 // asked, and only a lost one takes the loss path.
                 self.health.note_panic(payload.as_ref(), Some(device));
                 res.docs.remove(&key);
-                return Err(photocraft_gpu::Unsupported("the GPU compositor stopped (internal error)".into()));
+                return Err(photocraft_gpu::Unsupported::new("the GPU compositor stopped (internal error)".into()));
             }
         };
         // Lost during the refresh: its output can't be trusted.
         let result = match self.fault() {
-            Some(f) => Err(photocraft_gpu::Unsupported(f.to_string())),
+            Some(f) => Err(photocraft_gpu::Unsupported::new(f.to_string())),
             None => result,
         };
         if result.is_ok() {
@@ -982,7 +982,7 @@ impl GpuCanvas {
         }
         let region = damage.unwrap_or(bounds);
         let encode_srgb = display.is_some_and(|d| d.encode_srgb);
-        let gpu = if key == doc.id.0 { self.composite(doc, region, encode_srgb) } else { Err(photocraft_gpu::Unsupported("preview texture".into())) };
+        let gpu = if key == doc.id.0 { self.composite(doc, region, encode_srgb) } else { Err(photocraft_gpu::Unsupported::new("preview texture".into())) };
         match gpu {
             Ok(stats) => {
                 out.kind = if damage.is_some() { "gpu-rect" } else { "gpu-full" };

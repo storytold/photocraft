@@ -61,7 +61,7 @@ pub fn render_to_vec_stats(
     // a rectangle whose pixel vector alone would pass 4 GiB. Use `render_bands` for larger ones.
     let max_pixels = MAX_VEC_READBACK_PIXELS.min(isize::MAX as u64 / std::mem::size_of::<[f32; 4]>() as u64);
     if u64::from(rect.width()) * u64::from(rect.height()) > max_pixels {
-        return Err(Unsupported(format!(
+        return Err(Unsupported::new(format!(
             "{}x{} is too large to read back in one piece; use render_bands (8-bit documents) or the CPU compositor",
             rect.width(),
             rect.height()
@@ -93,7 +93,7 @@ pub fn render_to_vec_stats(
         b.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     }
     match comp.health() {
-        Some(h) if !h.wait(device, None) => return Err(Unsupported(h.fault().map_or_else(|| "GPU device lost".into(), |f| f.to_string()))),
+        Some(h) if !h.wait(device, None) => return Err(Unsupported::new(h.fault().map_or_else(|| "GPU device lost".into(), |f| f.to_string()))),
         Some(_) => {}
         None => {
             let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
@@ -102,7 +102,7 @@ pub fn render_to_vec_stats(
     let w = rect.width() as usize;
     let mut out = vec![[0.0f32; 4]; w * rect.height() as usize];
     for (r, b, row) in &staging {
-        let data = b.slice(..).get_mapped_range().map_err(|e| Unsupported(format!("GPU readback failed: {e:?}")))?;
+        let data = b.slice(..).get_mapped_range().map_err(|e| Unsupported::new(format!("GPU readback failed: {e:?}")))?;
         for y in 0..r.height() as usize {
             for x in 0..r.width() as usize {
                 let o = y * *row as usize + x * bpp as usize;
