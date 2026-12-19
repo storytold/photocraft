@@ -386,6 +386,10 @@ pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: 
     let compact = app.session.prefs().workspace.narrow_options_bar();
     if crate::option_cells::action(ui, label("Select Subject"), IconId::new("object_select"), true, compact).clicked() {
         let result = app.run("select.subject", serde_json::json!({}));
+        // On the model it is a job, which says what it found when it ends.
+        if let Some(job) = result.as_ref().ok().and_then(|v| v.get("job")).and_then(serde_json::Value::as_u64) {
+            app.jobs.subject_empty = Some((photocraft_engine::jobs::JobId(job), empty.to_owned()));
+        }
         crate::retouch_ui::report_smart_result(app, result, empty);
     }
 }
@@ -415,30 +419,7 @@ fn unit_name(kind: UnitKind) -> Option<String> {
 /// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     if !enabled {
-        use craft::behavior::IconId;
-        use craft::ui::bars::BarWords;
-        use craft::ui::buttons::IconButton;
-        use craft::ui::contract::Gap;
-        use craft::ui::layout_components::Row;
-        use craft::ui::pickers::Select;
-
-        // A one-pixel line has no size constraint. Display disabled controls without exposing
-        // or writing the constraint stored for the editable marquees.
-        let words = Env::of(ui).words::<BarWords>();
-        Row::new().gap(Gap::Item).enabled(false).show(ui, |ui, _| {
-            Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
-                let choices = [Entry::new((), words.constraint_normal.clone())];
-                Select::new(words.constraint_style.clone(), Bind::given(()), &choices).show(ui);
-            });
-            let blank_side = |ui: &mut egui::Ui, key, caption: &Label| {
-                Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
-                    NumberField::new(caption.clone(), Bind::given(None::<f64>)).show(ui);
-                });
-            };
-            blank_side(ui, "width", &words.constraint_width);
-            IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).show(ui);
-            blank_side(ui, "height", &words.constraint_height);
-        });
+        ConstraintFields::new(Bind::given(Constraint::Free)).unavailable().show(ui);
         return;
     }
 

@@ -377,11 +377,12 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
-    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
+    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
+    // layer and mirror them about their combined box. A named layer takes the layers linked to it
+    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
+    // alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({"target": "pixels"}));
+        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
 }
 
@@ -666,7 +667,12 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
             ("Create Warped Text", "type.warpText"),
             ("Rasterize Type", "type.rasterizeTypeLayer"),
         ],
-        LayerContent::Shape(_) => &[("Rasterize Shape", "layer.rasterize.shape"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
+        // Round Corners shows for a shape drawn as a path only: it is unavailable for a live shape (#9820).
+        LayerContent::Shape(_) => &[
+            ("Rasterize Shape", "layer.rasterize.shape"),
+            ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject"),
+            ("Round Corners…", "shape.roundCorners"),
+        ],
         LayerContent::Smart(_) => &[
             ("Edit Contents", "layer.smartObjects.editContents"),
             ("Convert to Layers", "layer.smartObjects.convertToLayers"),
@@ -681,7 +687,13 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
 /// The Quick Actions shown right now: the kind's list, limited to commands that exist and are
 /// enabled (Convert to Paragraph Text only for point type, and vice versa).
 pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec<(&'static str, &'static str)> {
-    quick_actions(content).iter().copied().filter(|(_, id)| crate::menus::is_live(id) && crate::menus::is_enabled(app, id)).collect()
+    // Round Corners is enabled by any selected path shape, but it is offered only for a displayed shape that is a path.
+    let live_shape = matches!(content, LayerContent::Shape(sh) if sh.live.is_some());
+    quick_actions(content)
+        .iter()
+        .copied()
+        .filter(|(_, id)| !(live_shape && *id == "shape.roundCorners") && crate::menus::is_live(id) && crate::menus::is_enabled(app, id))
+        .collect()
 }
 
 /// The Quick Actions section: one command button per shown action, two columns when the panel is
@@ -746,6 +758,22 @@ mod tests {
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
         assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+    }
+
+    /// Round Corners (#9820) is a Quick Action of a shape layer drawn as a path, and opens its Radius dialog; a live
+    /// shape keeps its own corner radius and does not offer it.
+    #[test]
+    fn round_corners_is_offered_for_path_shapes_only() {
+        let (s, layers) = kinds();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let shown = |app: &PhotocraftApp, id: u64| visible_quick_actions(app, &layer_of(app, id).content).iter().map(|(_, c)| *c).collect::<Vec<_>>();
+        let live = layers.iter().find(|(k, _)| *k == "shape").unwrap().1;
+        app.run("layer.select", json!({"layer": live})).unwrap();
+        assert!(!shown(&app, live).contains(&"shape.roundCorners"), "a live rectangle keeps its own radius");
+        let path = app.run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+        let path = path["layer"].as_u64().unwrap();
+        assert!(shown(&app, path).contains(&"shape.roundCorners"), "a path shape offers Round Corners");
+        assert!(crate::filter_dialog::has_dialog("shape.roundCorners"), "Round Corners opens its Radius dialog");
     }
 
     #[test]

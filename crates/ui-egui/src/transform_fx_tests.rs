@@ -422,18 +422,18 @@ fn warp_on_a_smart_object_keeps_its_unlinked_mask() {
     assert!(composite(&app, 1.0).is_some(), "the box clips the smart object with its mask in place");
     assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels leave the mask to the composite");
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(app.ui.transform.as_ref().unwrap().session.warp().is_some(), "in Warp");
     let warp = alphas(&app);
     assert!(warp.contains(&0) && warp.contains(&255), "Warp's texels carry the mask");
     crate::transform_tool::leave_warp(&mut app);
     assert!(alphas(&app).iter().all(|a| *a == 255), "the box's texels are back");
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(alphas(&app).contains(&0), "and Warp's again");
     // The mask switched off while the box is open: Warp's texels made before don't come back.
     crate::transform_tool::leave_warp(&mut app);
     edit_layer(&mut app, |l| l.mask.as_mut().unwrap().enabled = false);
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(alphas(&app).iter().all(|a| *a == 255), "Warp's texels without the mask that is off");
     crate::transform_tool::leave_warp(&mut app);
     assert!(alphas(&app).iter().all(|a| *a == 255), "nor the box's");
@@ -456,7 +456,7 @@ fn warp_on_a_hidden_smart_object_keeps_its_pixels() {
     begin(&mut app);
     edit_layer(&mut app, |l| l.visible = false);
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
     let alphas: Vec<u8> = texels.pixels.iter().map(|p| p.a()).collect();
     assert!(alphas.contains(&255) && alphas.contains(&0), "Warp's texels keep the pixels, with the mask");
@@ -486,7 +486,7 @@ fn warp_keeps_the_feather_of_an_unlinked_mask_at_the_texels_edge() {
     assert!(shown < 0.9, "the document shows the block's left edge partly hidden: {shown}");
     begin(&mut app);
     let ctx = app.ctx().clone();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     let (texels, _) = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap();
     let [w, h] = texels.size;
     let edge = f32::from(texels.pixels[(h / 2) * w].a()) / 255.0;

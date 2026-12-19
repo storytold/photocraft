@@ -34,7 +34,9 @@ mod vertical;
 
 #[cfg(test)]
 pub(crate) use area::AREA_PASSES;
-pub use navigate::{byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary};
+pub use navigate::{
+    byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary,
+};
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
 pub(crate) use shaping::adopt_postscript_face;
@@ -256,6 +258,14 @@ impl TextLayout {
         self.caret_with_shift(offset, self.caret_shift(offset))
     }
 
+    /// The line [`Self::caret_with_shift`] puts the caret at `offset` on (`None` without lines).
+    pub fn caret_line(&self, offset: usize) -> Option<usize> {
+        if let Some(c) = self.clusters.iter().find(|c| c.range.start == offset && self.lines.get(c.line).is_some()) {
+            return Some(c.line);
+        }
+        (!self.lines.is_empty()).then(|| self.lines.iter().position(|l| offset >= l.range.start && offset <= l.range.end).unwrap_or(self.lines.len() - 1))
+    }
+
     /// Caret geometry with the typing style's baseline shift in line-space pixels.
     pub fn caret_with_shift(&self, offset: usize, shift: f32) -> (f32, f32, f32) {
         let span = |l: &LineInfo| (l.baseline - shift - l.ascent, l.baseline - shift + l.descent);
@@ -288,7 +298,7 @@ impl TextLayout {
 
     /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
     /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
-    fn run_shift(&self, run: usize) -> f32 {
+    pub(crate) fn run_shift(&self, run: usize) -> f32 {
         let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
         if px.is_finite() { px } else { 0.0 }
     }

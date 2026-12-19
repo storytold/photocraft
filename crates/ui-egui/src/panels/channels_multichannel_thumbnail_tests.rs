@@ -105,8 +105,8 @@ fn spot_channel_thumbnails_read_ink_dark_in_every_mode() {
 
 #[test]
 fn making_an_alpha_channel_a_spot_channel_refreshes_its_thumbnail() {
-    // `channel.options` with `indicates: "spot"` changes how the stored value reads without
-    // touching the channel's surface, so the cached thumbnail must not be kept.
+    // `channel.options` with `indicates: "spot"` flips the stored plane so the channel keeps the
+    // gray it shows; the cached thumbnail must not be kept, and it keeps showing that gray.
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb", "background": "white"})).unwrap();
     app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
@@ -117,7 +117,7 @@ fn making_an_alpha_channel_a_spot_channel_refreshes_its_thumbnail() {
     };
     let (before, light) = (revision(&app), level_at(&app, Row::Alpha(0), 0.5));
     app.run("channel.options", json!({"channel": "Alpha 1", "indicates": "spot"})).unwrap();
-    let (after, dark) = (revision(&app), level_at(&app, Row::Alpha(0), 0.5));
-    assert!(dark < light, "the spot channel's solid ink ({dark}) reads darker than the white alpha channel ({light})");
+    let (after, same) = (revision(&app), level_at(&app, Row::Alpha(0), 0.5));
+    assert!(same.abs_diff(light) <= 2, "the spot channel ({same}) shows the same gray as the alpha channel ({light})");
     assert_ne!(before, after, "the thumbnail's revision changes with the new look");
 }

@@ -1407,6 +1407,44 @@ fn the_web_build_caps_memory_usage() {
     }
 }
 
+/// A wide map with one unreadable entry first re-read everything laid over so far for every key
+/// (quadratic); the check budget stops that and reports the rest as invalid.
+#[test]
+fn lenient_prefs_reading_is_bounded_on_a_wide_map_with_a_bad_entry() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Wide {
+        m: std::collections::BTreeMap<String, String>,
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("a-bad".into(), json!(1));
+    for i in 0..4_000 {
+        m.insert(format!("k{i:05}"), json!("v"));
+    }
+    let mut invalid = Vec::new();
+    let wide: Wide = read_lenient(json!({"m": m}), &[], &mut invalid);
+    assert!(wide.m.len() <= 2048, "{}", wide.m.len());
+    assert!(invalid.len() > 1_900, "the keys past the budget are reported, not silently dropped");
+}
+
+#[test]
+fn exhausted_lenient_budget_keeps_restored_required_sections() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Sections {
+        a: std::collections::BTreeMap<String, String>,
+        z: std::collections::BTreeMap<String, String>,
+    }
+
+    let mut a = serde_json::Map::new();
+    a.insert("bad".into(), json!(1));
+    for i in 0..2_100 {
+        a.insert(format!("key{i:04}"), json!("saved"));
+    }
+    let sections: Sections = super::store::read_section(json!({"a": a, "z": {"later": "default after exhaustion"}}));
+    assert_eq!(sections.a.get("key0000").map(String::as_str), Some("saved"));
+    assert!(!sections.a.contains_key("bad"));
+    assert!(sections.z.is_empty());
+}
+
 #[test]
 fn paths_with_empty_segments_cannot_skip_the_alternate_shortcut_limit() {
     let mut prefs = Preferences::default();
@@ -1633,6 +1671,30 @@ fn the_workspace_menu_commands_refuse_a_bare_key() {
         s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}, "allowUnknown": true})).unwrap_or_else(|e| panic!("{id}: {e}"));
         s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true, "checkMenuKeys": false})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+}
+
+/// A workspace's tool takes a letter key only, as a toolbar tool does, by `set` and by `alternates`; a workspace property
+/// command keeps any key.
+#[test]
+fn a_workspace_tool_refuses_a_key_that_is_not_a_letter() {
+    let mut s = session();
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Cmd+K"}})).unwrap_err().to_string();
+    assert!(e.contains("Cmd+K"), "{e}");
+    assert!(s.execute("edit.keyboardShortcuts", json!({"alternates": {"selectMask.hand": ["F6"]}})).is_err());
+    s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "Cmd+K"}})).expect("a property command takes it");
+    s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Shift+H"}})).expect("a letter with Shift");
+}
+
+/// Two commands of one workspace given the same key in one call are a conflict in the reply, and the same key in two
+/// workspaces is not.
+#[test]
+fn a_clash_inside_one_workspace_is_reported() {
+    let mut s = session();
+    let none = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F6", "fill.smaller": "F6"}})).unwrap();
+    assert!(none["conflicts"].as_array().is_some_and(|c| c.is_empty()), "other workspaces do not clash: {none}");
+    let both = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F7", "maskView.on_white": "F7"}})).unwrap();
+    let found = both["conflicts"].as_array().expect("conflicts");
+    assert!(found.iter().any(|c| c["shortcut"] == "F7" && c["commands"].as_array().is_some_and(|ids| ids.len() == 2)), "{both}");
 }
 
 /// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and
