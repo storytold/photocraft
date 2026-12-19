@@ -13,6 +13,7 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::notices::{Notice, NoticeLayout};
@@ -144,9 +145,14 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn row(&mut self, ui: &mut egui::Ui, key: &str, draft: &mut SettingsDraft) -> bool {
         match key {
             RESET_WARNING_DIALOGS_ROW => {
-                if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
-                    ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
-                }
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    if Button::new(tl!("Reset Preferences On Quit")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_preferences_on_quit_id(), true));
+                    }
+                    if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
@@ -301,6 +307,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn reset_preferences_on_quit_id() -> egui::Id {
+    egui::Id::unique("photocraft.resetPreferencesOnQuit")
 }
 
 /// The GPU memory budget lines of Performance › Graphics.
