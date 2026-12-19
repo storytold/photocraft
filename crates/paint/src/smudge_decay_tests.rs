@@ -44,16 +44,6 @@ fn hard_tip_strengths_match_the_measured_decay_distances() {
     paint(&mut quarter, &stroke(350.0, 300.0), 0.25, None);
     let mut one = fixture();
     paint(&mut one, &stroke(350.0, 300.0), 0.01, None);
-    eprintln!("S50 row300 x400..440 {:?}", (400..=440).map(|x| channel(&half, x, 300, 0)).collect::<Vec<_>>());
-    eprintln!("S50 row292 x400..440 {:?}", (400..=440).map(|x| channel(&half, x, 292, 0)).collect::<Vec<_>>());
-    eprintln!("S25 row300 x399..412 {:?}", (399..=412).map(|x| channel(&quarter, x, 300, 0)).collect::<Vec<_>>());
-    eprintln!("S1 row300 x399..406 {:?}", (399..=406).map(|x| channel(&one, x, 300, 0)).collect::<Vec<_>>());
-    let mut soft = fixture();
-    let mut soft_stroke = stroke(350.0, 300.0);
-    soft_stroke.brush.size = 13.0;
-    soft_stroke.brush.hardness = 0.0;
-    paint(&mut soft, &soft_stroke, 0.5, None);
-    eprintln!("13px soft S50 x399..415 {:?}", (399..=415).map(|x| channel(&soft, x, 300, 0)).collect::<Vec<_>>());
     for x in 350..=405 {
         assert!(channel(&half, x, 300, 0) <= 3, "S50 must still be black at {x}");
     }
@@ -83,7 +73,6 @@ fn half_strength_does_not_repeat_five_pixel_steps() {
 fn coloured_pixels_mix_at_the_measured_distances() {
     let mut surface = fixture();
     paint(&mut surface, &stroke(350.0, 520.0), 0.5, None);
-    eprintln!("colour x400,410,420,430,440,455 {:?}", [400, 410, 420, 430, 440, 455].map(|x| [0, 1, 2].map(|c| channel(&surface, x, 520, c))));
     for (x, expected) in [(400, [200, 40, 40]), (410, [191, 40, 48]), (420, [108, 40, 133]), (430, [49, 40, 191]), (440, [42, 40, 197]), (455, [41, 40, 200])] {
         for (c, expected) in expected.into_iter().enumerate() {
             close(channel(&surface, x, 520, c), expected, 6, (x, c));
@@ -95,7 +84,6 @@ fn coloured_pixels_mix_at_the_measured_distances() {
 fn finger_painting_does_not_reinforce_its_initial_colour() {
     let mut surface = fixture();
     paint(&mut surface, &stroke(500.0, 300.0), 0.5, Some(vec![0.0, 160.0 / 255.0, 0.0, 1.0]));
-    eprintln!("Finger x490,500,508,512,515,545 {:?}", [490, 500, 508, 512, 515, 545].map(|x| [0, 1, 2].map(|c| channel(&surface, x, 300, c))));
     for x in 490..=512 {
         for (c, expected) in [127, 207, 127].into_iter().enumerate() {
             close(channel(&surface, x, 300, c), expected, 4, (x, c));
@@ -112,7 +100,6 @@ fn alpha_fades_without_a_long_weak_tail_or_dark_colour() {
     let mut surface = Surface::new(PixelFormat::RGBA8);
     surface.fill_rect(Rect::new(600, 100, 700, 200), &[1.0, 0.0, 0.0, 1.0]);
     paint(&mut surface, &stroke(650.0, 150.0), 0.5, None);
-    eprintln!("alpha x702,706,710,714,718,722,726,730,735 {:?}", [702, 706, 710, 714, 718, 722, 726, 730, 735].map(|x| channel(&surface, x, 150, 3)));
     for (x, expected) in [(702, 254), (706, 252), (710, 239), (714, 200), (718, 138), (722, 77), (726, 44), (730, 17), (735, 3)] {
         close(channel(&surface, x, 150, 3), expected, 8, (x, "alpha"));
         if channel(&surface, x, 150, 3) > 0 {
