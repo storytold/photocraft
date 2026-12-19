@@ -296,7 +296,7 @@ impl PhotocraftApp {
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
     /// a name passes false and keeps every type (not measured). With a customised list, a layered
     /// document is not offered the types that can't keep its layers (measured on #18241). `title`
-    /// is the command label shown on macOS, where the panel has no title bar.
+    /// is the command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
         suggested: &str,
@@ -392,9 +392,10 @@ impl PhotocraftApp {
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
+        // The title is the app's, in its language, on every desktop OS (#26070): only the
+        // labels inside the dialog stay the system's. A web download has no dialog to title.
         if let Some(title) = title
             && cfg!(not(target_arch = "wasm32"))
-            && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
         {
             request = request.title(title);
         }
@@ -905,6 +906,10 @@ impl PhotocraftApp {
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/save_dialog_title_tests.rs"]
+mod save_dialog_title_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
