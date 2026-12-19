@@ -162,11 +162,13 @@ fn a_paper_chosen_right_after_properties_stays() {
     let (mut app, id) = opened(&[("Photo", PHOTO)], Value::Null);
     settle(&mut app);
     photocraft_engine::print_cmds::with_spooler(|| {
-        driver_properties(&mut app, NonZeroIsize::new(42), |job, _| driver_dialog(job, false, |_, _| Ok(settings(9, 0)), |_, _| Ok(Some(settings(120, 0)))));
+        driver_properties(&mut app, NonZeroIsize::new(42), |job, _| {
+            driver_dialog(job, false, |_, _| Ok(settings(9, 0)), |_, _| Ok(photocraft_engine::print_cmds::turned_settings(&settings(120, 0), true).ok()))
+        });
     });
     set(&mut app, id, "paper", json!("a5"));
     settle(&mut app);
-    assert_eq!(layout(&mut app, id).0, "a5");
+    assert_eq!(layout(&mut app, id), (json!("a5"), json!("landscape")), "with the orientation chosen in Properties…");
 }
 
 /// A driver update can end settings chosen before: Properties… then opens on the printer's own.

@@ -380,6 +380,9 @@ pub(super) fn driver_properties(
             if let Some(paper) = paper {
                 set_paper(dialog.fields_mut(), paper);
             }
+            // So does the orientation, here too: an edit made before the driver's page is known stops that answer.
+            let landscape = photocraft_engine::print_cmds::settings_landscape(chosen.dev_mode());
+            dialog.fields_mut().set("orientation", FieldValue::Text(if landscape { "landscape" } else { "portrait" }.into()));
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
             }
