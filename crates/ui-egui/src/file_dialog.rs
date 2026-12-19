@@ -189,11 +189,10 @@ impl PhotocraftApp {
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
-        // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
-        // A native picker the app no longer waits for may still be on screen, behind the window, and holds the
-        // service's single native slot: a native request would queue behind it and show nothing (#24480).
-        let native_busy = self.framework.files().pending_pick().is_some();
-        if native_busy && self.services.file_panels.is_some() {
+        // An abandoned Open or Folder releases its native slot. A Save can keep it until the provider answers.
+        let native_save_pending =
+            self.framework.files().pending_pick().is_some_and(|pending| pending.request.kind == PickKind::Save && !pending.request.fallback);
+        if native_save_pending && self.services.file_panels.is_some() {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
