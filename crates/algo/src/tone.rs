@@ -7,7 +7,7 @@
 //! derived from its manual and observation, not from its implementation; Shadows/Highlights is
 //! measured on Photoshop (see [`shadows_highlights()`]).
 
-use photocraft_color::convert::{lab_to_srgb, srgb_to_lab};
+use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_srgb, linear_to_srgb, mat3_mul, srgb_to_lab, srgb_to_linear};
 use serde::{Deserialize, Serialize};
 
 use crate::fxutil::gauss_blur_n;
@@ -163,9 +163,30 @@ impl Default for MatchColor {
     }
 }
 
+/// The exponent of Match Color's Luminance gain in linear light: a colour is multiplied by
+/// `(Luminance / 100)^LUMINANCE_EXPONENT`. Fitted to the reference application's results at
+/// Luminance 1, 50, 150 and 200 (#25758), not derived: every measured value is within one 8-bit level
+/// for an exponent from 0.574 to 0.5795, and this is the middle of that range, rounded.
+const LUMINANCE_EXPONENT: f32 = 0.577;
+
+/// Match Color's Luminance on one encoded sRGB colour (#25758): the colour times `gain` in linear
+/// light, so the hue stays. A colour that gets brighter than the gamut holds is cut off at the white
+/// point in XYZ (D50) and then at the sRGB range, which is what tints very saturated colours at a
+/// high Luminance: (0,0,255) turns to (55,0,255) at Luminance 150, and (255,0,0) stays as it is.
+fn match_color_luminance(rgb: [f32; 3], gain: f32) -> [f32; 3] {
+    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, rgb.map(|v| srgb_to_linear(v) * gain));
+    let xyz = [xyz[0].min(D50[0]), xyz[1].min(D50[1]), xyz[2].min(D50[2])];
+    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+}
+
 /// Reinhard-style colour transfer in Lab: shift and scale each channel of `px` (statistics
 /// `target`) toward `source`'s statistics; with no source only Neutralize / intensity / luminance
 /// act on the image's own statistics.
+///
+/// Luminance alone (no source, Color Intensity 100, Neutralize off) follows the reference
+/// application's results, measured at Fade 0 ([`match_color_luminance`]), and reads no statistics, so
+/// a pixel's result does not depend on the other pixels. Luminance together with a source, another
+/// Color Intensity or Neutralize is not measured yet and still multiplies L*.
 pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     let src = source.copied().unwrap_or(*target);
     let lum = o.luminance / 100.0;
@@ -179,13 +200,20 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
         dst_mean[1] = 0.0;
         dst_mean[2] = 0.0;
     }
+    // Luminance alone (#25758). With a source, another Color Intensity or Neutralize it is not measured.
+    let luminance_alone = source.is_none() && o.intensity == 100.0 && !o.neutralize && o.luminance != 100.0;
+    let gain = lum.powf(LUMINANCE_EXPONENT);
     for q in px.iter_mut().filter(|q| q[3] > 0.0) {
         let c = [q[0], q[1], q[2]];
-        let lab = srgb_to_lab(c);
-        let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
-        let a = ((lab[1] - target.mean[1]) * scale(1) + dst_mean[1]) * inten;
-        let b = ((lab[2] - target.mean[2]) * scale(2) + dst_mean[2]) * inten;
-        let o = lab_to_srgb([l.clamp(0.0, 100.0), a, b]);
+        let o = if luminance_alone {
+            match_color_luminance(c, gain)
+        } else {
+            let lab = srgb_to_lab(c);
+            let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
+            let a = ((lab[1] - target.mean[1]) * scale(1) + dst_mean[1]) * inten;
+            let b = ((lab[2] - target.mean[2]) * scale(2) + dst_mean[2]) * inten;
+            lab_to_srgb([l.clamp(0.0, 100.0), a, b])
+        };
         for i in 0..3 {
             q[i] = (o[i] + (c[i] - o[i]) * fade).clamp(0.0, 1.0);
         }
@@ -571,3 +599,7 @@ mod tests {
 
 #[cfg(test)]
 mod hdr_toning_range_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_luminance_tests.rs"]
+mod match_color_luminance_tests;
