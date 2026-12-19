@@ -6,7 +6,13 @@ use super::{Adjustment, ColorMode, EngineError, Layer, LayerContent, Result, Ses
 
 /// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask).
 /// Optional opacity is a 0..1 fraction, validated before the creation edit.
-pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &str) -> Result<Value> {
+pub(super) fn new_adjustment(s: &mut Session, mut adj: Adjustment, p: &Value, cmd: &str) -> Result<Value> {
+    if let Adjustment::ColorBalance { preserve_luminosity, .. } = &mut adj
+        && p.get("preserveLuminosity").is_none_or(Value::is_null)
+        && let Some(last) = s.edit_state.color_balance_preserve_luminosity
+    {
+        *preserve_luminosity = last;
+    }
     let opacity = match p.get("opacity") {
         None => 1.0,
         Some(value) => value
