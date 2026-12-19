@@ -31,9 +31,9 @@ pub struct VideoData {
     /// pixel tiles with edited frames; blank video layers have no original source.
     pub original_frames: Option<Vec<Surface>>,
     /// Per-frame 0-based index into the file source (`None` for an inserted blank frame or a slot
-    /// whose provenance is unknown). Absent on blank video layers and documents saved before
-    /// source indices were tracked (on an unreshaped file-backed layer without it, slot `i` falls
-    /// back to source frame `i`).
+    /// whose provenance is unknown). Absent on blank video layers and legacy documents saved before
+    /// per-frame source indices were tracked (where Reload Frame refuses until Replace Footage
+    /// rebinds known provenance).
     pub source_frames: Option<Arc<Vec<Option<usize>>>>,
     pub source: VideoSource,
     pub fps: f32,

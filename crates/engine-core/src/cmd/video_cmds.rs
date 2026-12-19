@@ -607,44 +607,49 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
-/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
-/// footage becomes the file's frame for that slot's tracked source index, and so does the frame
-/// shown unless it was painted on (only Restore Frame and Restore All Frames discard paint).
-/// Inserted blank frames have no file source frame and are refused. On a layer saved before
-/// footage frames were stored, the frame shown stays, as it may be painted. Every other frame keeps
-/// its footage and its edits. A file that no longer reaches the frame is an error and changes
-/// nothing.
-fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (src, fmt, source_index) = {
-        let st = s.active().ok_or(EngineError::NoDocument)?;
-        let id = st.active_layer.ok_or(EngineError::NoDocument)?;
-        let v = st
-            .doc
-            .layer(id)
-            .and_then(|l| l.video.as_ref())
-            .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
-        let cur = st.doc.timeline.as_ref().map_or(0, |t| t.current);
-        let at = cur.min(v.frames.len().saturating_sub(1));
-        let source_index = if v.frames.is_empty() {
-            None
-        } else {
-            match &v.source_frames {
-                Some(sources) => sources.get(at).copied().flatten(),
-                None => Some(at),
-            }
-        };
-        (v.source.clone(), st.doc.pixel_format(), source_index)
-    };
-    let photocraft_doc::VideoSource::File { path } = src else {
+/// Validate that the active layer is a file-backed video layer whose playhead slot has a known
+/// source frame index, returning `(footage_path, pixel_format, source_index)`.
+fn reload_frame_target(s: &Session) -> Result<(String, photocraft_color::PixelFormat, usize)> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = st.active_layer.ok_or(EngineError::NoDocument)?;
+    let v = st
+        .doc
+        .layer(id)
+        .and_then(|l| l.video.as_ref())
+        .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "not a video layer".into() })?;
+    let photocraft_doc::VideoSource::File { path } = &v.source else {
         return Err(EngineError::BadParams { cmd: "layer.videoLayers.reloadFrame".into(), msg: "this layer has no file source to reload".into() });
     };
+    let cur = st.doc.timeline.as_ref().map_or(0, |t| t.current);
+    let at = cur.min(v.frames.len().saturating_sub(1));
+    let source_index = (!v.frames.is_empty()).then(|| v.source_frames.as_deref()?.get(at).copied().flatten()).flatten();
     let Some(source_index) = source_index else {
         return Err(EngineError::BadParams {
             cmd: "layer.videoLayers.reloadFrame".into(),
             msg: "this frame has no known source frame in the footage to reload".into(),
         });
     };
+    Ok((path.clone(), st.doc.pixel_format(), source_index))
+}
+
+/// Pre-drop admission check for `layer.videoLayers.reloadFrame` so refusing a blank layer,
+/// inserted blank slot, or legacy layer without source-frame provenance stops before
+/// `before_command` drops a pending floating selection.
+pub(crate) fn precheck_reload_frame(s: &Session) -> Result<()> {
+    reload_frame_target(s).map(|_| ())
+}
+
+/// Layer › Video Layers › Reload Frame: re-read the frame at the playhead from the layer's file
+/// source, after the footage changed on disk. As in Photoshop, only that frame is reloaded: its
+/// footage becomes the file's frame for that slot's tracked source index, and so does the frame
+/// shown unless it was painted on (only Restore Frame and Restore All Frames discard paint).
+/// Inserted blank frames and legacy layers saved without `source_frames` have no known source
+/// frame and are refused until Replace Footage rebinds provenance. On a layer saved before
+/// footage frames were stored, the frame shown stays, as it may be painted. Every other frame keeps
+/// its footage and its edits. A file that no longer reaches the frame is an error and changes
+/// nothing.
+fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
+    let (path, fmt, source_index) = reload_frame_target(s)?;
     // The footage path is stored in the document.
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
     let Footage { mut frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
@@ -668,10 +673,7 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
         let original = v.original_frames.get_or_insert_with(|| {
             (0..n)
                 .map(|i| {
-                    let src = match source_frames {
-                        Some(sources) => sources.get(i).copied().flatten(),
-                        None => Some(i),
-                    };
+                    let src = source_frames.and_then(|sources| sources.get(i).copied().flatten());
                     src.and_then(|idx| frames.get(idx)).cloned().unwrap_or_else(|| blank_of(fmt))
                 })
                 .collect()
