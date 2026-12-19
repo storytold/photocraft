@@ -1405,6 +1405,24 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+/// The export-to-files options of `command`'s dialog values `map`, as [`command_params`] sends them.
+fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
+    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
+    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
+        map.remove("quality");
+    }
+    // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
+    if command == "file.export.layerCompsToFiles" {
+        crate::menus::view_cmds::nest_layer_comps_export_options(map);
+    }
+    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
+    // file type's Export Options only while that box is ticked (#13636).
+    if command == "file.export.artboardsToFiles" {
+        crate::menus::view_cmds::strip_artboard_name_options(map);
+        crate::menus::view_cmds::nest_artboard_export_options(map);
+    }
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
 /// OK both build their parameters here, so they cannot differ.
@@ -1438,20 +1456,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if matches!(command, "file.automate.batch" | "file.automate.createDroplet") && map.get("set").and_then(Value::as_str) == Some("") {
         map.remove("set");
     }
-    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
-    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
-        map.remove("quality");
-    }
-    // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
-    if command == "file.export.layerCompsToFiles" {
-        crate::menus::view_cmds::nest_layer_comps_export_options(&mut map);
-    }
-    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
-    // file type's Export Options only while that box is ticked (#13636).
-    if command == "file.export.artboardsToFiles" {
-        crate::menus::view_cmds::strip_artboard_name_options(&mut map);
-        crate::menus::view_cmds::nest_artboard_export_options(&mut map);
-    }
+    export_to_files_params(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
