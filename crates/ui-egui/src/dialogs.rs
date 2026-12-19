@@ -1121,6 +1121,8 @@ pub(crate) mod raw_options_ui;
 #[cfg(test)]
 mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;
+#[cfg(test)]
+mod replace_color_layout_tests;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]

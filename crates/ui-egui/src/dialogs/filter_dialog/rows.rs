@@ -23,14 +23,12 @@ use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::EyedropperRequest;
-use craft::ui::style::TypeRole;
 use photocraft_engine::installed_profiles::InstalledProfile;
 use serde_json::{Value, json};
 
@@ -501,6 +499,10 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 
 /// Replace Color (#4143): the "From" colour starts as the foreground and is sampled from the image with the
 /// canvas droppers; the Result swatch shows the colour after the shift.
+///
+/// The rows stand as in the reference application (#26058): the droppers, Localized Color Clusters under them and
+/// the Color swatch to their right; Fuzziness and Range; Hue, Saturation and Lightness with the Result swatch to
+/// their right. The buttons and Preview stand in a column beside the rows (`filter_dialog::layout_of`).
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
     retype(params, "color", |_| ParamKind::color(Some([fg[0], fg[1], fg[2]])));
@@ -508,10 +510,25 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     if let Some(range) = row(params, "range") {
         *range = range.clone().enabled_when("localized", true);
     }
-    let at = params.iter().position(|p| p.key == "color").map_or(params.len(), |i| i + 1);
-    params.insert(at, droppers_row());
+    // The Color swatch moves after Localized Color Clusters and stands beside it.
+    if let Some(at) = params.iter().position(|p| p.key == "color") {
+        let color = params.remove(at).beside_previous();
+        let after = params.iter().position(|p| p.key == "localized").map_or(at, |i| i + 1);
+        params.insert(after.min(params.len()), color);
+    }
+    let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
+    params.insert(first, droppers_row());
+    // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, Param::section_end(SHIFT_SECTION));
+    }
+    params.push(Param::section_end(RESULT_SECTION).beside());
     params.push(result_row());
 }
+
+/// The untitled sections of Replace Color's bottom block: the Hue, Saturation and Lightness rows, and the Result swatch.
+const SHIFT_SECTION: &str = "section:replaceColorShift";
+const RESULT_SECTION: &str = "section:replaceColorResult";
 
 /// The three droppers (#6280), as Photoshop's: Eyedropper, Add to Sample and Subtract from Sample. Clicking
 /// the armed one puts it away. The dialog opens with the first armed (#6279), and Reset arms it again.
@@ -575,16 +592,13 @@ fn result_row() -> Param {
         apply_picked_result(fields);
         let rgb = result_color(fields);
         let color = Srgba::from_rgb_array(rgb);
-        let row = Row::new().show(ui, |ui, _| {
-            let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
-            Text::new(color.to_hex()).role(TypeRole::Mono).show(ui);
-            swatch.pick_color.is_some()
-        });
+        // The swatch alone, as in the reference application: no hexadecimal text beside it (#26058).
+        let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
         // The row writes nothing itself: the picker opens on the shown Result and answers into `resultPicked`.
-        if row.inner == Some(true) {
+        if swatch.pick_color.is_some() {
             cx.pick_color(RESULT_PICKED, color);
         }
-        row.output
+        swatch.response
     })
 }
 
