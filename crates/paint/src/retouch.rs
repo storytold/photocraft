@@ -986,7 +986,9 @@ fn transport_smudge(
                 let coverage =
                     if in_disc { fp.dab.alpha } else { translated_coverage(fp, f64::from(x) + fp.dab.center.x - at_x, f64::from(y) + fp.dab.center.y - at_y) };
                 // Pickup uses the pixel BEFORE this deposit, so overlap cannot reinforce itself.
-                lay_down(work.px_mut(x, y), cell, alpha, coverage * deposit);
+                if coverage > 0.0 {
+                    lay_down(work.px_mut(x, y), cell, alpha, coverage * deposit);
+                }
                 premultiply(&mut before[..n], alpha);
                 for (carried, source) in cell.iter_mut().zip(&before[..n]) {
                     *carried = *carried * keep + *source * (1.0 - keep);
