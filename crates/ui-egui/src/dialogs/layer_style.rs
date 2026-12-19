@@ -779,28 +779,23 @@ fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, 
     let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
     let light = style.global_light;
     let changed_values = |(draft, applied): (&EffectInstance, &Effect)| {
-        if draft.kind != kind || !applied.enabled() {
+        if !applied.enabled() {
             return None;
         }
         let values = values_of(applied, light);
         let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
         original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
     };
-    let last = if kind == EffectKind::OuterGlow {
-        // The draft appends new effects, while the command sorts the applied list by kind.
-        // Canonical sorting is stable within a kind, so pair only Outer Glows by their ordinal.
-        style
-            .effects
-            .iter()
-            .filter(|draft| draft.kind == EffectKind::OuterGlow)
-            .zip(layer.effects.items.iter().filter(|applied| matches!(applied, Effect::OuterGlow(_))))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .find_map(changed_values)
-    } else {
-        style.effects.iter().zip(&layer.effects.items).rev().find_map(changed_values)
-    };
+    // Canonical sorting changes the order between kinds but preserves it within each kind.
+    let last = style
+        .effects
+        .iter()
+        .filter(|draft| draft.kind == kind)
+        .zip(layer.effects.items.iter().filter(|applied| EffectKind::from_key(kind_of(applied)) == Some(kind)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find_map(changed_values);
     if let Some(values) = last {
         set_run_value(app.ctx(), key, Some(values));
     }
