@@ -389,6 +389,7 @@ const OPAQUE_EPS: f32 = 1.0e-6;
 /// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
 /// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
 /// committed render. `doc_mode` is the document's colour mode, which the Overprint rule reads.
+#[allow(clippy::too_many_arguments)]
 pub fn composite_with_effects(
     layer: &Layer,
     content: &Buffer,
@@ -597,6 +598,7 @@ struct EffectPass<'a> {
 }
 
 impl<'a> EffectPass<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         layer: &'a Layer,
         maps: &'a FxMaps,
@@ -856,6 +858,7 @@ impl<'a> EffectPass<'a> {
     /// `under` is the backdrop under the layer (`work`) and the layer's own `content`;
     /// `premerge` is [`crate::premerges_layer`]: where it holds, `work` already lies in `lay` and
     /// a replacement reveals the backdrop the premerged layer carries.
+    #[allow(clippy::too_many_arguments)]
     fn paint_inside_strokes_with<A: BufferAlloc>(
         &self,
         lay: &mut Buffer,
