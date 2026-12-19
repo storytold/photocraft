@@ -869,6 +869,9 @@ mod selection_brush_keys_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
+#[cfg(test)]
+#[path = "brush_new_layer_pref_tests.rs"]
+mod brush_new_layer_pref_tests;
 
 #[cfg(test)]
 #[path = "pencil_auto_erase_chain_end_tests.rs"]
