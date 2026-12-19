@@ -1,5 +1,5 @@
 use super::content::empty_in;
-use super::fx_cache::{effect_maps_with, fx_over_budget, layer_identity, texture_identity};
+use super::fx_cache::{distant_group_stroke_bounds, fx_over_budget, layer_identity, local_effect_maps_with, texture_identity};
 use super::{Buffer, BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, adjust, advanced, effects, pattern};
 
 type VectorMaskSlot = std::sync::Arc<std::sync::OnceLock<photocraft_vector::CompiledVectorMask>>;
@@ -54,6 +54,10 @@ pub(crate) struct Ctx<'a> {
     pub(crate) fx_maps: std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<effects::FxMaps>, bool)>>,
     /// The rectangle being rendered (a band of [`render_bands`]); see [`effect_region`].
     pub(crate) fx_clip: std::sync::Mutex<Option<Rect>>,
+    /// Bounded group pages shared while rendering the current band.
+    pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
+    /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
+    pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<(u64, u64), (Rect, Rect)>>,
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
     /// together ([`fx_over_budget`]), so local ones are clipped to the render rect (#8330).
     pub(crate) fx_over_budget: bool,
@@ -133,6 +137,8 @@ impl<'a> Ctx<'a> {
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
+            paged_stroke_bounds: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
@@ -146,6 +152,7 @@ impl<'a> Ctx<'a> {
         if *clip != Some(rect) {
             *clip = Some(rect);
             self.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (_, clipped)| !*clipped);
+            *self.paged_fx.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         }
     }
 
@@ -228,7 +235,12 @@ where
 {
     let mut todo = Vec::new();
     effect_layers(layers, rect, 0, &mut todo);
-    let build = |l: &std::borrow::Cow<Layer>| setting(&mut || effect_maps_with(l, rect, cx, alloc).map(|_| ()));
+    let build = |l: &std::borrow::Cow<Layer>| {
+        if effects::distant_shadow_in_children(l) {
+            return setting(&mut || distant_group_stroke_bounds(l, cx, alloc).map(|_| ()));
+        }
+        setting(&mut || local_effect_maps_with(l, rect, cx, alloc).map(|_| ()))
+    };
     #[cfg(not(target_arch = "wasm32"))]
     if todo.len() > 1 {
         use rayon::prelude::*;

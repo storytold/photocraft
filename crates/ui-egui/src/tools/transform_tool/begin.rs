@@ -100,29 +100,44 @@ pub(crate) const SMART_FILTERS_SEVERAL: &str =
 /// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
 /// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
 /// the Move tool's transform controls) gets it when the button is let go
-/// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
-fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
+/// ([`show_held_notice`]), so the modal does not open in the middle of the drag. `session` is the id of
+/// the box being opened over `active` in `doc`.
+fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId], session: u64, active: LayerId) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
         return;
     }
     let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
     let message = if one { SMART_FILTERS_ONE } else { SMART_FILTERS_SEVERAL };
     if ctx.input(|i| i.pointer.any_down()) {
-        app.held_notice = Some(message);
+        app.held_notice = Some(HeldNotice { message, session, doc: doc.id, layer: active });
     } else {
         let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
     }
 }
 
-/// Shows the deferred smart-filter notice after release if the box still awaits an explicit commit.
-/// Wait for a Frame drag's automatic commit: a refusal can leave the box open.
+/// The smart-filter notice of a box that a held press opened, with the box it belongs to: the box's
+/// session id, its document and its active layer. It shows only on that box ([`show_held_notice`]).
+pub(crate) struct HeldNotice {
+    message: &'static str,
+    session: u64,
+    doc: DocId,
+    layer: LayerId,
+}
+
+/// Shows the smart-filter notice [`warn_smart_filters`] held back while the press that opened the box was down, once
+/// no button is down, if that same box is still open or still preparing over the same document and layer. A box the
+/// drag already closed, or another box opened in its place before the release, drops it. It also waits for a Frame
+/// drag's automatic commit: a refusal can leave the box open.
 pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) || app.ui.frame_tool.auto_transform || committing(app).is_some() {
         return;
     }
-    let Some(message) = app.held_notice.take() else { return };
-    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
-        let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
+    let Some(held) = app.held_notice.take() else { return };
+    let same_doc = app.session.active().is_some_and(|st| st.doc.id == held.doc);
+    let open = app.ui.transform.as_ref().is_some_and(|t| t.id == held.session && t.layer == held.layer.0);
+    let preparing = app.transform_preparing.as_ref().is_some_and(|p| p.session == held.session && p.layer == (held.doc, held.layer));
+    if same_doc && (open || preparing) {
+        let _ = crate::dialogs::alerts::info_once(app, tl!(held.message), SMART_FILTERS_PREF);
     }
 }
 
@@ -212,8 +227,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         }
         return Err("Could not transform: the layer is empty".into());
     }
+    let session = app.ui.alloc_id();
     if !frame_only {
-        warn_smart_filters(app, ctx, &doc, &[id]);
+        warn_smart_filters(app, ctx, &doc, &[id], session, id);
     }
     crate::type_tool::commit(app);
     // Naming a newly typed paragraph replaces the document. Its box and preview must use the committed layer.
@@ -243,9 +259,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         let Some(revision) = app.session.active().filter(|st| Arc::ptr_eq(&st.doc, &doc) && st.active_layer == Some(id)).map(|st| st.revision) else {
             return Err("Free Transform: the document changed while it was preparing".into());
         };
-        let session = app.ui.alloc_id();
         let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
         app.ui.transform = Some(FreeTransform {
+            warp_opening: None,
             session: open_session(app, rect, type_allow(true), true),
             id: session,
             layer: id.0,
@@ -272,7 +288,6 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     } else {
         placed_of(&doc, layer, b)
     };
-    let session = app.ui.alloc_id();
     let allow = type_allow(photocraft_engine::transform_cmds::holds_type(layer));
     let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
     let mut moving_area = texture.size().area();
@@ -295,6 +310,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // linked one and the Frame tool's frame keep the mode menu: not measured.
     let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
+        warp_opening: None,
         session: session_box.placement_menu(embedded),
         id: session,
         layer: id.0,
@@ -405,7 +421,7 @@ fn prepare_command(
         .map_err(|e| e.to_string())?;
     match started {
         photocraft_engine::jobs::Started::Job(job) => {
-            app.transform_preparing = Some(super::Preparing { job, out, finish: Box::new(finish), layer: (doc_id, id), made: None, warp: false });
+            app.transform_preparing = Some(super::Preparing { job, out, finish: Box::new(finish), session, layer: (doc_id, id), made: None, warp: false });
             Ok(())
         }
         // Ran inline after all (a session without workers).
@@ -508,13 +524,14 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
-    warn_smart_filters(app, ctx, &doc, &ids);
+    let session = app.ui.alloc_id();
+    warn_smart_filters(app, ctx, &doc, &ids, session, active);
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
-    let session = app.ui.alloc_id();
     let typed = ids.iter().any(|id| doc.layer(*id).is_some_and(photocraft_engine::transform_cmds::holds_type));
     // One box over several layers doesn't warp (#6501).
     let transform = FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, type_allow(typed), false),
         id: session,
         layer: active.0,
@@ -713,6 +730,7 @@ pub(crate) fn begin_content_aware(
     });
     // Content-Aware Scale only scales: no rotating, skewing, distorting or warping.
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::new(false, false, false), false),
         id: session,
         layer: id.0,
@@ -802,6 +820,7 @@ fn begin_lone(
     let session = app.ui.alloc_id();
     // A lone mask or channel keeps the box: it does not warp.
     let transform = FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), false),
         id: session,
         layer,
@@ -876,6 +895,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         ..OpenPreview::new(session, doc, textures, app.ui.tool)
     });
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), warp_ok),
         id: session,
         layer: layer.0,
@@ -939,6 +959,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
     pd.selection = None;
     app.transform_preview = Some(OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool));
     app.ui.transform = Some(FreeTransform {
+        warp_opening: None,
         session: open_session(app, rect, BoxAllow::default(), true),
         id: session,
         layer: layer.0,
@@ -961,7 +982,11 @@ fn report_warp(app: &mut PhotocraftApp, warp: Warp, on_type: bool, stored: bool)
     let now = app.nudge_bundle.now;
     if let Some(t) = app.ui.transform.as_mut() {
         let warp = SessionWarp::new(warp, on_type);
+        let capture_opening = t.warp_opening.is_none() && t.untouched() && t.made.is_none() && t.path.is_none() && !t.selection && t.target.is_none();
         t.session.apply(TransformEdit::Warp(if stored { warp.stored() } else { warp }), now);
+        if capture_opening {
+            t.capture_warp_opening();
+        }
     }
 }
 
@@ -1011,6 +1036,25 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if !t.session.allows().warp || t.session.warp().is_some() {
         return Ok(());
     }
+    // Back from a box mode with the warp held (#12493): go on with it as the box has moved it.
+    let quad = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut()
+        && let Some(held) = pv.held.take()
+    {
+        // A degenerate box carries the warp nowhere: Warp mode stays off and the warp stays held.
+        let Some(warp) = held.carried(quad) else {
+            pv.held = Some(held);
+            app.ui.status = DEGENERATE_BOX.into();
+            app.ui.status_error = true;
+            return Ok(());
+        };
+        pv.resumed.push((warp.clone(), held));
+        // Warp's texels for an unlinked mask come back with it ([`hold_warp`]).
+        swap_mode_texels(pv);
+        report_warp(app, warp, false, false);
+        return Ok(());
+    }
+    let Some(t) = app.ui.transform.as_ref() else { return Ok(()) };
     let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
         return enter_type_warp(app, ctx);
@@ -1275,6 +1319,29 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
     Ok(())
 }
 
+/// Edit › Transform's box modes (Free Transform, Scale, Rotate, Skew, Distort, Perspective) picked in Warp mode, from
+/// the Edit menu or Warp's right-click menu (#12493): Warp mode ends and the box comes back with the warp held
+/// ([`super::HeldWarp`]), as the reference application does. The warp then moves with the box, Warp mode goes on with
+/// it and the commit applies both. A warp still flat in its box is no warp: it is left as Warp's toggle leaves it.
+/// Warp Text, a smart object's stored warp and a box over a smart object's source have no hold yet: they keep Warp
+/// mode. Texels Warp made for an unlinked mask ([`keep_placed_masks_in_warp`]) swap with the box's as on leaving Warp;
+/// the held warp is drawn with them, since it shows no composite to apply the mask.
+pub fn hold_warp(app: &mut PhotocraftApp) {
+    let now = app.nudge_bundle.now;
+    let plain_preview = app.transform_preview.as_ref().is_some_and(|pv| pv.texture_frame.is_none() && pv.other_texels.as_ref().is_none_or(|o| !o.stored_warp));
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let Some(w) = t.session.warp().filter(|w| !w.on_type && !w.stored && t.placed.is_none() && plain_preview) else { return };
+    let warp = w.warp.clone();
+    let flat = super::warp::flat_in_box(&warp, t.rect_array(), t.quad_array());
+    t.session.apply(TransformEdit::LeaveWarp, now);
+    let start = t.quad_array();
+    if let Some(pv) = app.transform_preview.as_mut() {
+        swap_mode_texels(pv);
+        pv.split = None;
+        pv.held = (!flat).then_some(super::HeldWarp { warp, start });
+    }
+}
+
 /// Applies one edit to the open session. An edit that leaves Warp (the options bar's toggle)
 /// brings the box's texels back ([`swap_texels_if_warp_left`]).
 pub(super) fn apply_edit(app: &mut PhotocraftApp, edit: TransformEdit<SessionWarp>, now: f64) -> Option<TransformRequest<SessionWarp>> {
@@ -1334,6 +1401,7 @@ fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
         job,
         out: Arc::new(std::sync::Mutex::new(None)),
         finish: Box::new(|_, _| panic!("a cancelled preparation cannot open a transform")),
+        session: 1,
         layer: (document, layer),
         made: None,
         warp: false,
@@ -1361,7 +1429,7 @@ fn cancelled_frame_preparation_does_not_suppress_the_next_move_notice() {
     // A later Move drag held this warning while its own transform was preparing.
     app.ui.tool = crate::state::Tool::Move;
     app.transform_preparing = Some(preparing(JobId(3)));
-    app.held_notice = Some(SMART_FILTERS_ONE);
+    app.held_notice = Some(HeldNotice { message: SMART_FILTERS_ONE, session: 1, doc: document, layer });
     let ctx = app.ctx().clone();
     show_held_notice(&mut app, &ctx);
     assert!(prompt_tagged::<AlertOnce>(&app).is_some(), "the Move warning opens on release");

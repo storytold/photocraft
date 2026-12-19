@@ -43,6 +43,8 @@ pub(super) mod path_control_color_rows;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
+pub(super) const HISTORY_STATES: &str = "performance.historyStates";
+pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -145,6 +147,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
+            HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
             RENDERING_MODE => rendering_mode_row(ui, draft),
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
@@ -451,6 +454,43 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
             }
         });
     });
+}
+
+/// Leave the reference application's "Preferences" alert for a whole number typed past `lo` … `hi` (#25960): "An
+/// integer between `lo` and `hi` is required. Closest value inserted.", with the error icon and one OK. A fraction
+/// whose whole part is in the range (2.5 for Cache Levels) raises none: it was not measured, and the field rounds it
+/// as before.
+fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
+    if (lo..=hi).contains(&typed.trunc()) {
+        return;
+    }
+    let env = Env::of(ui);
+    let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+    let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+    let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+    ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+}
+
+/// Performance › History States and Cache Levels: whole numbers within their saved range. A value typed past it keeps
+/// the closest end and leaves [`whole_range_alert`]'s message, as the reference application does (#25960).
+fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    let Some((lo, hi)) = prefs::range(key) else { return };
+    let defaults = prefs::Performance::default();
+    let (label, fallback) = match key {
+        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
+        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    };
+    let stored: u32 = draft.get(key).unwrap_or(fallback);
+    let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(key, &(next.clamp(lo, hi).round() as u32));
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    }
 }
 
 fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -805,8 +845,12 @@ impl PrefsCustom {
         let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
-        NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(256.0..=1_048_576.0).unit(" MB").show(ui);
-        let mb = mb.unwrap_or(stored as f64).clamp(256.0, 1_048_576.0).round() as u64;
+        let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, lo, hi);
+        }
+        let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
         if mb != stored {
             draft.set(MEMORY_MB, &mb);
         }
@@ -962,6 +1006,11 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
+fn scratch_disk_may_untick(disks: &[Value]) -> bool {
+    disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
+}
+
 /// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -972,7 +1021,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         Row::new().show(ui, |ui, _| {
             let mut next = on;
             Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on {
+            if next != on && (next || scratch_disk_may_untick(&disks)) {
                 draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
             }
             // The system's temporary folder is named, not browsed for.
@@ -1262,7 +1311,7 @@ fn cursor_preview(ui: &mut egui::Ui, cursor: PaintedCursor, painting: bool) {
     // Picture caches the result by content, including theme/direction-dependent cursor art.
     let image = || cursor_preview_image(bitmap.as_ref(), scale, painting);
     // Decorative within its named group: Picture uses a nonempty label as a tooltip.
-    Picture::new("", hash.finish(), &image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
+    Picture::new("", hash.finish(), image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
 }
 
 /// Original procedural sample strokes, overlaid with the same rasterised PaintedCursor art as
@@ -1306,6 +1355,10 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 }
 
 #[cfg(test)]
+#[path = "../scratch_disks_last_active_tests.rs"]
+mod scratch_disks_last_active_tests;
+
+#[cfg(test)]
 #[path = "cursors_preview_tests.rs"]
 mod cursors_preview_tests;
 
@@ -1327,3 +1380,7 @@ mod recent_fonts_range_tests;
 #[cfg(test)]
 #[path = "type_page_labels_tests.rs"]
 mod type_page_labels_tests;
+
+#[cfg(test)]
+#[path = "performance_range_alert_tests.rs"]
+mod performance_range_alert_tests;

@@ -214,6 +214,35 @@ fn point_to_paragraph_keeps_legacy_width_for_mixed_alignment() {
     assert_eq!(paragraph.paragraph_runs(), paragraphs);
 }
 
+/// #11645: one command converts point text to paragraph text and paragraph text back to point
+/// text, as the two convert commands do, so one key does both.
+#[test]
+fn toggle_point_paragraph_converts_either_way() {
+    let mut s = session(8);
+    assert!(!s.is_enabled("type.togglePointParagraph"), "no type layer");
+    let id = text_layer(&mut s, "Hello world");
+    let before = ink(&s, id);
+    s.execute("type.togglePointParagraph", json!({})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "point text becomes paragraph text");
+    s.execute("type.togglePointParagraph", json!({"layer": id.0})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Point), "paragraph text becomes point text");
+    let back = ink(&s, id);
+    assert!((back.x0 - before.x0).abs() <= 2 && (back.y0 - before.y0).abs() <= 2, "{before:?} → {back:?}");
+    assert!(s.undo());
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "each conversion is its own step");
+    let missing = s.execute("type.togglePointParagraph", json!({"layer": 999_999})).unwrap_err().to_string();
+    assert!(missing.contains("no such layer 999999"), "a missing id is reported as missing: {missing}");
+    with_text(&mut s, &json!({}), "path", |t, _| {
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
+        Ok(())
+    })
+    .unwrap();
+    let why = s.disabled_reason("type.togglePointParagraph").unwrap_or_default();
+    assert!(why.contains("release"), "path text says how to recover: {why}");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.is_enabled("type.togglePointParagraph"), "a pixel layer is active");
+}
+
 /// Issue #446: vertical type renders vertically (see the test below), so the command's description
 /// must not claim it stays horizontal.
 #[test]

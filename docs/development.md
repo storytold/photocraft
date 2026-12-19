@@ -710,7 +710,7 @@ How the web shell (`apps/photocraft-web/src/web.rs`) differs from desktop:
 
 - **File dialogs** use `rfd::AsyncFileDialog`. Chosen file contents arrive asynchronously through `Services::file_dialog`; this includes File › Open and single-file commands such as Place Embedded.
 - **Save / Save As / Export** trigger a browser download of the encoded bytes. The shell does this with a Blob, an object URL and a temporary `<a download>`, all created from Rust. There is no save dialog, so the suggested name becomes the download name.
-- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes into `Services::inbox`.
+- **Drag-and-drop:** `WebShell` takes the frame's `dropped_files` before the app sees them, except files dropped on the document tab strip, which the framework opens at the slot the strip marks. It reads each file with `DroppedFile::bytes_async` (files to open in name order) and pushes the bytes of files routed to open into `Services::inbox`; files dropped on the canvas for placing go to `Services::place_inbox` with the document id.
 - **Startup failures:** `index.html` shows "Loading PhotoCraft…" until the app removes it, or replaces it with the error when the web runner fails to start. If the `.wasm` never downloads or doesn't match the page's `.js` (a stale cached `index.html` after a deploy), no Rust runs at all, so the page itself (CSS only, no script) adds a hint with a Reload link after 20 seconds.
 - **No control server:** browsers can't listen on TCP. To automate the web build, drive headless Chrome with `--remote-debugging-port`. `Page.setInterceptFileChooserDialog` plus `DOM.setFileInputFiles` covers Open, `Input.dispatchDragEvent` with `files` covers drops, and `Browser.setDownloadBehavior` captures downloads.
 - Headless Chrome on macOS (`--headless=new --enable-unsafe-webgpu`) gets a real WebGPU adapter.
@@ -1023,6 +1023,17 @@ physical RAM (excluding swap) and, where measurable, system commit headroom:
   destroyed composite or a malformed layer tag does not bypass the obvious bound: the
   codecs' per-buffer limit (`Limits::max_alloc`) and the flat band check still apply to a page
   opened without Photoshop layers.
+- A thread of a rayon pool never waits for the decode gate. While another import holds the
+  gate, an import on a pool worker decodes alongside it, after the same admission checks. Work
+  stealing can start that import on a worker in the middle of a job of the holder's own parallel
+  decode, and the holder cannot release the gate before that job returns, so waiting there
+  would stop both for good (#24782). Other threads still wait their turn. An import admitted
+  this way is not kept apart from the holder's: each checks memory on its own, so the two can
+  count the same free memory. Another import that such a worker picks up while it decodes is
+  not nested in the worker's own import: it runs its own memory checks and gets its own
+  allowance, and the worker's import gets its state back when it ends. The worker cannot tell
+  such an import from one that a cancel or progress callback of its own import starts, so that
+  one is independent too.
 
 Headless RPC and MCP report approval-required memory errors with byte counts (`required`,
 `softLimit`, `hardLimit`, and `availableRam` when known); here `availableRam` means available
