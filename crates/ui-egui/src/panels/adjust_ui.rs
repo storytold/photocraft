@@ -14,6 +14,7 @@ use craft::host::{PickRequest, Picked};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::pickers::Select;
+use craft::ui::sections::GroupBox;
 use photocraft_doc::{Adjustment, LayerId};
 use serde_json::{Value, json};
 
@@ -151,15 +152,20 @@ fn ask_profile(app: &mut PhotocraftApp, kind: Lookup) {
     }
 }
 
-/// A Data Order or Table Order radio pair over the kept `.cube`'s order, `bgr` being the BGR choice.
+/// A Data Order or Table Order radio pair over the kept `.cube`'s order, `bgr` being the BGR choice, in a group box
+/// captioned `label` as the reference application has it (#25618).
 fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str, label: &'static str, bgr: bool) {
-    let pair = RadioGroup::new(label, Bind::given(bgr)).show(ui, |ui, _| {
-        ui.horizontal(|ui| {
-            Radio::new(false).label(tl!("RGB")).show(ui);
-            Radio::new(true).label(tl!("BGR")).show(ui);
+    let mut committed = None;
+    GroupBox::new(label, None).fill(false).show(ui, |ui, _| {
+        let pair = RadioGroup::new(label, Bind::given(bgr)).show(ui, |ui, _| {
+            ui.horizontal(|ui| {
+                Radio::new(false).label(tl!("RGB")).description(label).show(ui);
+                Radio::new(true).label(tl!("BGR")).description(label).show(ui);
+            });
         });
+        committed = pair.output.events.committed().copied();
     });
-    if let Some(bgr) = pair.output.events.committed().copied() {
+    if let Some(bgr) = committed {
         set_adjustment(app, id, json!({ key: if bgr { "bgr" } else { "rgb" } }));
     }
 }
@@ -184,7 +190,8 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     let rows = RadioGroup::new(tl!("Lookup"), Bind::given(Lookup::Lut)).show(ui, |ui, _| {
         egui::Grid::new(("colorLookupRows", id.0)).num_columns(2).show(ui, |ui| {
             Radio::new(Lookup::Lut).label(tl!("3DLUT File")).show(ui);
-            let mut picker = LutPicker::new(Bind::given(shown.clone()));
+            // A new layer's face reads Load 3D LUT..., with no separate None entry (#25618).
+            let mut picker = LutPicker::new(Bind::given(shown.clone())).load_prompt();
             if let Some(folder) = &folder {
                 picker = picker.folder(folder.clone());
             }
