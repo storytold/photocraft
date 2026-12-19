@@ -1094,6 +1094,11 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let locate = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
+    let write_location = workspace.clone().map(|workspace| {
+        // Not lossy: a location that isn't UTF-8 would name another file, so the request path stays recorded then.
+        Box::new(move |path: &str| workspace.write_location(path).and_then(|location| location.to_str().map(str::to_owned)))
+            as photocraft_ui_egui::AutomationLocateFn
+    });
     let replaces_file = workspace
         .clone()
         .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
@@ -1110,7 +1115,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
             as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, replaces_file, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, write_location, replaces_file, save, command, authorize }
 }
 
 /// What agent requests may read, write and run with the agent settings' folders
@@ -1167,6 +1172,7 @@ pub fn native(
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
+        automation_write_location: automation.write_location,
         automation_replaces_file: automation.replaces_file,
         automation_save: automation.save,
         automation_command: automation.command,
