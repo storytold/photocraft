@@ -373,6 +373,9 @@ pub struct General {
     pub export_clipboard: bool,
     pub resize_image_during_place: bool,
     pub always_create_smart_objects_when_placing: bool,
+    /// A Brush stroke on a Smart Object or type layer paints into a new pixel layer directly above
+    /// it, in the stroke's one history step, instead of asking to rasterize (#25924).
+    pub create_new_layer_when_brushing: bool,
     /// Place files without opening Free Transform on them (#8492). Only the interactive place
     /// (File ▸ Place, canvas drops) opens Free Transform; `file.placeEmbedded`/`file.placeLinked`
     /// run with a `path` (actions, scripts, automation) never do, so this doesn't affect them.
@@ -397,6 +400,7 @@ impl Default for General {
             export_clipboard: true,
             resize_image_during_place: true,
             always_create_smart_objects_when_placing: true,
+            create_new_layer_when_brushing: false,
             skip_transform_when_placing: false,
             zoom_with_scroll_wheel: false,
             animated_zoom: true,
