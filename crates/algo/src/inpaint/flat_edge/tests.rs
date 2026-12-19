@@ -130,6 +130,22 @@ fn visible_t_junction_corner_and_third_flank_refuse_continuation() {
 }
 
 #[test]
+fn third_colour_in_the_evidence_ring_beside_the_body_but_outside_the_flank_strips_refuses_continuation() {
+    // On the diagonal scene the ring above the hole's bounds lies along the boundary's body, yet
+    // outside both vertical flank strips, so only the body check of `supported` can see it.
+    let clean = scene(4, Some(3), 2, false);
+    assert!(flat_edge_fill(&clean.input(), &Interrupt::NONE).unwrap().is_some());
+    let mut s = scene(4, Some(3), 2, false);
+    for y in 46..50 {
+        for x in 66..70 {
+            s.set(x, y, &[0.9375, 0.0625, 0.375, 1.0]);
+        }
+    }
+    assert!(!s.bounds.contains(66, 46) && s.bounds.y0 > 50);
+    assert!(flat_edge_fill(&s.input(), &Interrupt::NONE).unwrap().is_none());
+}
+
+#[test]
 fn texture_gradient_and_single_flat_region_take_byte_identical_legacy_fallback() {
     for kind in 0..3 {
         let mut s = scene(3, None, 0, false);
