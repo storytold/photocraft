@@ -1,0 +1,117 @@
+//! #25938: the History Log writes the user's own steps only. Steps a control client runs (the control channel, the
+//! MCP bridge, a script driving it) stay out, a background job such as Gaussian Blur included; the same steps from
+//! the app are logged as before.
+
+use super::*;
+use crate::Services;
+use crate::control::{ControlRequest, Reply, handle};
+use photocraft_engine::Session;
+use photocraft_engine::jobs::JobId;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn allow(_: &str, _: &Value) -> photocraft_engine::Result<()> {
+    Ok(())
+}
+
+/// A document with the History Log on (Concise, to a text file whose appends are captured), the automation gate the
+/// desktop sets for control clients and background jobs on.
+fn app() -> (Box<PhotocraftApp>, Rc<RefCell<String>>) {
+    let log = Rc::new(RefCell::new(String::new()));
+    let sink = log.clone();
+    let services = Services {
+        append_text: Some(Box::new(move |_, text| {
+            sink.borrow_mut().push_str(text);
+            Ok(())
+        })),
+        automation_authorize: Some(allow),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    // As in the desktop app: long commands run as background jobs.
+    app.background_jobs = true;
+    app.run("file.new", json!({"width": 16, "height": 12, "background": "white"})).unwrap();
+    history_log(&mut app);
+    app.session.edit_prefs(|p| {
+        p.history_log.enabled = true;
+        p.history_log.destination = prefs::LogDestination::TextFile;
+        p.history_log.detail = prefs::LogDetail::Concise;
+        p.history_log.file_path = "history.txt".into();
+    });
+    (app, log)
+}
+
+/// Runs `command` as a control client does (`engine.execute`), waiting for its job when it starts one; `true` when it
+/// did.
+fn execute(app: &mut PhotocraftApp, command: &str, params: Value) -> bool {
+    let ctx = app.ctx().clone();
+    let (req, _reply) = ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+    match handle(app, &ctx, &req) {
+        Reply::Done(v) => {
+            assert_eq!(v["ok"], true, "{command}: {v}");
+            false
+        }
+        Reply::AfterJob(job) => {
+            app.session.wait_job(JobId(job)).unwrap_or_else(|e| panic!("{command}: {e}"));
+            true
+        }
+        _ => panic!("{command}: unexpected reply"),
+    }
+}
+
+#[test]
+fn control_steps_are_not_logged_and_the_same_steps_from_the_app_are() {
+    let (mut app, log) = app();
+    let journaled = app.session.journal.len();
+    execute(&mut app, "layer.new.layerViaCopy", json!({}));
+    execute(&mut app, "image.adjustments.invert", json!({}));
+    execute(&mut app, "image.adjustments.desaturate", json!({}));
+    assert!(execute(&mut app, "filter.blur.gaussianBlur", json!({"radius": 1})), "the blur runs as a background job");
+    assert!(app.session.journal.len() >= journaled + 4, "the steps are journaled, for recording: {:?}", app.session.journal);
+    history_log(&mut app);
+    assert_eq!(*log.borrow(), "", "no control step is logged");
+
+    for (command, params) in [("layer.new.layerViaCopy", json!({})), ("image.adjustments.invert", json!({})), ("image.adjustments.desaturate", json!({}))] {
+        app.run(command, params).unwrap();
+    }
+    history_log(&mut app);
+    assert_eq!(*log.borrow(), "Layer Via Copy\nInvert\nDesaturate\n", "the app's own steps are logged as today");
+}
+
+#[test]
+fn a_step_after_a_control_step_is_logged_alone() {
+    let (mut app, log) = app();
+    execute(&mut app, "image.adjustments.invert", json!({}));
+    app.run("image.adjustments.desaturate", json!({})).unwrap();
+    execute(&mut app, "image.adjustments.invert", json!({}));
+    history_log(&mut app);
+    assert_eq!(*log.borrow(), "Desaturate\n", "only the step between the control ones");
+}
+
+/// Records action "Flip" through the control channel, so automation wrote it and it plays under automation's gate.
+fn record_over_control(app: &mut PhotocraftApp) {
+    for (command, params) in [("actions.record", json!({"name": "Flip"})), ("image.adjustments.invert", json!({})), ("actions.stop", json!({}))] {
+        execute(app, command, params);
+    }
+    history_log(app);
+}
+
+#[test]
+fn an_action_played_from_the_app_keeps_todays_log_even_when_automation_wrote_it() {
+    let (mut app, log) = app();
+    record_over_control(&mut app);
+    assert_eq!(*log.borrow(), "", "the recording itself ran over the control channel");
+    app.run("actions.play", json!({"action": "Flip"})).unwrap();
+    history_log(&mut app);
+    assert!(log.borrow().contains("Invert\n"), "the played step is the user's: {:?}", log.borrow());
+}
+
+#[test]
+fn an_action_a_control_client_plays_is_not_logged() {
+    let (mut app, log) = app();
+    record_over_control(&mut app);
+    execute(&mut app, "actions.play", json!({"action": "Flip"}));
+    history_log(&mut app);
+    assert_eq!(*log.borrow(), "", "neither the play nor its steps");
+}

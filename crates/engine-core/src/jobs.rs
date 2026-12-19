@@ -637,6 +637,9 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
+    /// The request that started the job was a control client's ([`Session::control_request`]): applied, its step
+    /// reads as automation's in the journal, whoever polls the job then.
+    control_request: bool,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1014,6 +1017,7 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
+        control_request: false,
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -2161,6 +2165,7 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
+                job.control_request = self.control_request;
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2361,7 +2366,10 @@ impl Session {
                 }
             }
         }));
+        // Every entry this command journaled, its own steps' included, is a control client's when its request is.
+        let (marked_from, control) = (nested_from.unwrap_or(self.journal.len()), self.control_request);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
+            self.mark_journal(marked_from, control);
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
@@ -2395,6 +2403,22 @@ impl Session {
         if journaled.is_err() && self.journal.len() == journaled_from {
             self.journal.push((id.to_string(), ran_with));
         }
+        self.mark_journal(marked_from.min(journaled_from), control);
+    }
+
+    /// Brings the journal's automation flags in step with the journal after a command: the flags of entries before
+    /// `from` stay (an entry the app pushed itself reads as not automation's), the entries from `from` on are the
+    /// command's and take `automation`. The flags of entries a command dropped go with them.
+    fn mark_journal(&mut self, from: usize, automation: bool) {
+        let from = from.min(self.journal.len());
+        self.journal_automation.resize(from, false);
+        self.journal_automation.resize(self.journal.len(), automation);
+    }
+
+    /// Whether journal entry `index` was journaled by a control client's request ([`Session::control_request`]): a
+    /// control-channel, MCP or script step, not one the user made. The History Log leaves those out (#25938).
+    pub fn journal_automated(&self, index: usize) -> bool {
+        self.journal_automation.get(index).copied().unwrap_or(false)
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.
@@ -2449,6 +2473,7 @@ impl Session {
             journal,
             recorded_by,
             automation,
+            control_request,
             pre_selected,
             before,
             ..
@@ -2523,7 +2548,10 @@ impl Session {
             // The step is automation's when the job's own request was gated, not the caller
             // polling it now, and only for the recording that owns it: a foreign recording does
             // not get the step.
+            // The journal flag is the job's own request's too, not the caller's polling it now.
+            let polling = std::mem::replace(&mut self.control_request, *control_request);
             self.after_command(command, params.clone(), *journal, *automation && !foreign, Some(nested_from), pre_selected.as_deref(), before);
+            self.control_request = polling;
             if foreign && let Some((start, _)) = self.recording.target.as_mut() {
                 *start = self.journal.len();
             }
