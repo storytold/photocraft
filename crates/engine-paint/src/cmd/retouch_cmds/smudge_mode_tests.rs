@@ -64,8 +64,55 @@ fn dragged(left: [i32; 3], right: [i32; 3], mode: &str) -> Session {
     s
 }
 
+/// The pre-#12956 Normal transport: the default paint constructor deliberately stays legacy.
+/// Non-Normal modes retain this pickup/deposit path, so their component comparisons must not
+/// use the newly measured Normal transport as their input colour or alpha reference.
+fn legacy_normal(s: &mut Session, p: &Value) {
+    let (stroke, id) = parse_brush(s, p, "paint.smudge").unwrap();
+    let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
+    let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
+    run_stroke(s, "Smudge Tool", id, p, |_, surf, sel, lock| {
+        let fmt = surf.format();
+        let finger = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
+        let mut smudge = Smudge::new(strength, finger, stroke.brush.size).with_alpha(alpha_index(&fmt)).with_mode(BlendMode::Normal);
+        apply_dab_stroke(surf, &stroke, sel, lock, Smudge::sampling_radius(stroke.brush.size), |work, fp| smudge.dab(work, fp))
+            .map_err(|e| bad("paint.smudge", e.to_string()))
+    })
+    .unwrap();
+}
+
+fn legacy_dragged(left: [i32; 3], right: [i32; 3]) -> Session {
+    let mut s = two_tone(8, "rgb", left, right);
+    legacy_normal(&mut s, &stroke(Some("normal")));
+    s
+}
+
 fn near(got: [i32; 3], want: [i32; 3], tol: i32) -> bool {
     got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol)
+}
+
+#[test]
+fn legacy_normal_reference_matches_commands_retaining_the_old_transport() {
+    for (depth, mode, pressure) in [(8, "rgb", true), (16, "rgb", false), (32, "rgb", false), (8, "gray", false)] {
+        let mut actual = two_tone(depth, mode, RED, BLUE);
+        let mut reference = two_tone(depth, mode, RED, BLUE);
+        if pressure {
+            for session in [&mut actual, &mut reference] {
+                session.execute("tools.setBrush", json!({"brush":{"pressureSize":true}})).unwrap();
+            }
+        }
+        let mut p = stroke(Some("normal"));
+        p["points"] = json!([[50, 30, 1.0], [150, 30, 1.0]]);
+        actual.execute("paint.smudge", p.clone()).unwrap();
+        legacy_normal(&mut reference, &p);
+        let native = |s: &Session| {
+            let st = s.active().unwrap();
+            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+        };
+        let (got, want) = (native(&actual), native(&reference));
+        let first = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert!(got == want, "{depth}-bit {mode}, pressure={pressure}: full native pixels differ, first component={first:?}");
+    }
 }
 
 #[test]
@@ -99,7 +146,7 @@ fn no_mode_and_normal_are_todays_smudge() {
 
 #[test]
 fn darken_keeps_the_minimum_and_lighten_the_maximum() {
-    let normal = dragged(RED, BLUE, "normal");
+    let normal = legacy_dragged(RED, BLUE);
     let darken = dragged(RED, BLUE, "darken");
     let lighten = dragged(RED, BLUE, "lighten");
     assert_eq!(rgb(&darken, 100, 30), [40, 40, 40]);
@@ -154,7 +201,8 @@ fn black_into_white_changes_only_in_normal_darken_and_luminosity() {
     for mode in ["lighten", "hue", "saturation", "color"] {
         assert_eq!(image(&dragged(BLACK, WHITE, mode)), original, "{mode} leaves the drag unchanged");
     }
-    let normal = dragged(BLACK, WHITE, "normal");
+    assert_ne!(image(&dragged(BLACK, WHITE, "normal")), original, "current command Normal still smudges");
+    let normal = legacy_dragged(BLACK, WHITE);
     assert_ne!(image(&normal), original);
     for mode in ["darken", "luminosity"] {
         let s = dragged(BLACK, WHITE, mode);
@@ -202,14 +250,21 @@ fn a_transparent_pixel_takes_the_smudged_colour() {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 30)[3]
     };
-    let run = |mode: &str| {
+    let fixture = || {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 200, "height": 60, "background": "transparent"})).unwrap();
         s.execute("paint.pencil", json!({"points": [[0, 30], [99, 30]], "size": 40, "color": "#c82828"})).unwrap();
+        s
+    };
+    let run = |mode: &str| {
+        let mut s = fixture();
         s.execute("paint.smudge", stroke(Some(mode))).unwrap();
         s
     };
-    let normal = run("normal");
+    let current_normal = run("normal");
+    assert!(alpha(&current_normal, 125) > 0.1 && alpha(&current_normal, 190) == 0.0, "current Normal drags red into the empty half");
+    let mut normal = fixture();
+    legacy_normal(&mut normal, &stroke(Some("normal")));
     assert!(alpha(&normal, 125) > 0.1 && alpha(&normal, 190) == 0.0, "the fixture drags red into the empty half");
     for mode in ["darken", "lighten", "hue", "saturation", "color", "luminosity"] {
         let s = run(mode);
