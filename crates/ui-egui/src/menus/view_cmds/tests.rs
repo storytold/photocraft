@@ -853,6 +853,8 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
+    // The form opens on Destination None (#13659); this run writes its copy into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
@@ -877,6 +879,8 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     // default and does not carry Folder-only PDF options into the sibling mode.
     let open_output = dir.path().join("open-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    // The form opens on Destination None (#13659); this run writes its copy into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "source", json!("open"));
     set(&mut app, &ctx, id, "output", json!(open_output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
@@ -884,12 +888,16 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
 
     let second_output = dir.path().join("same-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    // The form opens on Destination None (#13659); this run edits the File Type row.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "source", json!("folder"));
     frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
     set(&mut app, &ctx, id, "format", json!("same"));
     cancel(&mut app, &ctx, id);
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    // The form opens on Destination None (#13659); this run edits the File Type row.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "source", json!("folder"));
     frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "a cancelled programmatic edit does not persist Same");
@@ -908,6 +916,8 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     reopen_source(&mut app);
     let open_pdf_output = dir.path().join("open-pdf-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    // The form opens on Destination None (#13659); this run writes its copy into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "source", json!("open"));
     set(&mut app, &ctx, id, "format", json!("pdf"));
     set(&mut app, &ctx, id, "output", json!(open_pdf_output.to_string_lossy()));
@@ -940,6 +950,8 @@ fn batch_form_restores_a_legacy_file_type_until_a_confirmed_choice_replaces_it()
     assert_eq!(fields(&app, id)["format"], "png", "an old valid remembered value initializes the custom row");
 
     let output = dir.path().join("out");
+    // The form opens on Destination None (#13659); this run writes its copy into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "format", json!("jpg"));
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
@@ -1051,6 +1063,8 @@ fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
     let ctx = app.ctx().clone();
     let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
     let dialog = opened(&app, &reply);
+    // The form opens on Destination None (#13659); this test drives the File Type row, a folder-run row.
+    set(&mut app, &ctx, dialog, "destination", json!("folder"));
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_max_steps(64)
@@ -1105,6 +1119,8 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     let shown = fields(&app, id);
     assert_eq!((&shown["action"], &shown["set"]), (&json!("---"), &json!("---")), "the literal rows are selected");
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    // The form opens on Destination None (#13659); this run writes its copy into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
     let written = names_in(&output);
@@ -1577,6 +1593,57 @@ fn ticking_override_save_as_shows_the_reference_note_with_ok() {
     assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_none(), "OK closed the note (buttons {buttons:?})");
     assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "the Batch dialog stayed open");
     assert_eq!(fields(h.state(), id)["overrideSaveAs"], json!(true), "the box stayed ticked");
+}
+
+/// #13659 review (major): the Override note's seen state has to survive the frames between two
+/// passes of the open dialog. An `egui::Id::unique` key incorporates a counter that differs on
+/// every call, so the per-frame `get_temp` never finds the previous frame's tick: the note reopens
+/// on every pass while the box stays ticked, and a new temp entry is inserted every frame the
+/// dialog is open. The note opens once per tick: after its OK it stays closed while the box stays
+/// ticked, and a box cleared and ticked anew opens it again.
+#[test]
+fn ticking_override_note_stays_closed_after_ok_until_the_box_is_cleared() {
+    use craft::ui::dialog::StandardPrompt;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut app, _) = app_with(0);
+    app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 800.0))
+        .with_max_steps(64)
+        .with_context(app.ctx().clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let ctx = h.ctx.clone();
+    let reply = menu(h.state_mut(), &ctx, "file.automate.batch", json!({})).unwrap();
+    let id = opened(h.state(), &reply);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Destination").click();
+    h.run_steps(2);
+    h.get_by_label("Folder").click();
+    h.run_steps(2);
+    let checkbox = "Override Action \"Save As\" Commands";
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, checkbox).click();
+    h.run_steps(4);
+    let _note = h.state().framework.dialogs.get::<StandardPrompt>().expect("the tick opened the note");
+    let buttons: Vec<String> =
+        h.query_all_by_role(egui::accesskit::Role::Button).filter_map(|node| node.accesskit_node().label().map(|label| label.to_string())).collect();
+    h.query_all_by_label("OK").last().expect("the note's OK button").click();
+    h.run_steps(3);
+    assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_none(), "OK closed the note (buttons {buttons:?})");
+    assert_eq!(fields(h.state(), id)["overrideSaveAs"], json!(true), "the box stayed ticked");
+    // More frames with the box still ticked: the seen state has to find the last pass's tick and
+    // keep the note closed, and a temp entry per frame would leak while the dialog is open.
+    h.run_steps(8);
+    assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_none(), "the note stays closed while the box stays ticked");
+    // A box cleared and ticked anew opens the note again.
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, checkbox).click();
+    h.run_steps(3);
+    assert_eq!(fields(h.state(), id)["overrideSaveAs"], json!(false), "the click unticked the box");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, checkbox).click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get::<StandardPrompt>().is_some(), "a box cleared and ticked anew opens the note again");
 }
 
 /// #13659 review: Save and Close writes each source in its own format and does not represent the
