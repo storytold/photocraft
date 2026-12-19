@@ -464,10 +464,19 @@ fn delete_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> bo
 }
 
 fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
-    if let Err(e) = app.run("actions.rename", json!({"action": index, "name": name})) {
-        let template = "Could not rename the action: {error}";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
-        app.ui.status_error = true;
+    let before = app.session.actions().list.clone();
+    match app.run("actions.rename", json!({"action": index, "name": name})) {
+        Ok(_) => {
+            // Expansion is keyed by name and count among namesakes, so a rename moves namesakes' keys.
+            if let Some(renamed) = app.session.actions().list.action(index).map(|action| action.name.clone()) {
+                app.ui.actions.panel.rename_expanded(&before, index, &renamed);
+            }
+        }
+        Err(e) => {
+            let template = "Could not rename the action: {error}";
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("error", &e)]);
+            app.ui.status_error = true;
+        }
     }
 }
 
