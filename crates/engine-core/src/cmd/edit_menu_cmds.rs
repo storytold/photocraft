@@ -265,7 +265,11 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if want("tools") {
                 for mut preset in file.tool_presets {
-                    preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    // Exact empty names are valid for tool presets (#19126); keep whitespace-only
+                    // and otherwise malformed imported names on the ordinary validation path.
+                    if !preset.name.is_empty() {
+                        preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    }
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }

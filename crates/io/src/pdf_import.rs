@@ -45,6 +45,18 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
     Err(IoError::Unsupported("PDF import needs the desktop build".into()))
 }
 
+/// How many pages the PDF `bytes` has, without rendering any; `None` when it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_count(bytes: &[u8]) -> Option<usize> {
+    craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()).ok().map(|pdf| pdf.pages().len())
+}
+
+/// The web build reads no PDF.
+#[cfg(target_arch = "wasm32")]
+pub fn page_count(_bytes: &[u8]) -> Option<usize> {
+    None
+}
+
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
@@ -201,6 +213,8 @@ fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt,
             color_replacement: None,
             // craft-pdf's own default: up to 2^31 coverage values per page.
             max_coverage: None,
+            // The page's own anti-aliased edges, as before the option existed.
+            hard_edges: false,
         };
         let rendered = render_page(page, &cache, &options, ctl).map_err(|error| render_error(page_number, dpi, error))?;
         if rendered.diagnostics.image_decode_failed {
@@ -441,6 +455,7 @@ mod tests {
             background: [255, 255, 255, 255],
             color_replacement: None,
             max_coverage: None,
+            hard_edges: false,
         };
         let polls = AtomicUsize::new(0);
         // `render_page` checks once before spawning; the watcher then polls every 5 ms. Ten

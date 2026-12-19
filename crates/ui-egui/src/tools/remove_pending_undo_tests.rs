@@ -121,3 +121,21 @@ fn undo_keeps_a_waiting_subtract_strokes_cut_in_the_tint() {
     assert!(!tinted(&app, 48.0), "the stroke taken back loses its tint");
     assert!(!tinted(&app, 12.0), "and the cut still takes the first stroke's tint away");
 }
+
+#[test]
+fn queued_remove_strokes_capture_their_pressure_size_for_tint_and_apply() {
+    let mut app = app();
+    app.session.tools.brush.pressure_size = false;
+    stroke(&mut app, 12.0);
+    app.session.tools.brush.pressure_size = true;
+    stroke(&mut app, 30.0);
+
+    let mut waiting = app.remove_pending.iter();
+    let first = waiting.next().unwrap();
+    let second = waiting.next().unwrap();
+    assert_eq!(first["pressureSize"], false);
+    assert_eq!(second["pressureSize"], true);
+    let brush = |entry| photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, entry);
+    assert!(!brush(first).pressure_size);
+    assert!(brush(second).pressure_size);
+}

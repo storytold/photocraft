@@ -142,7 +142,8 @@ pub(super) fn edit_truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, v
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .unit("°")
                 .handle_ink(if app.ui.tool == Tool::ColorReplacement { TextInk::Normal } else { TextInk::Muted })
-                .scrub_by_label()
+                // Only the icon scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
         })

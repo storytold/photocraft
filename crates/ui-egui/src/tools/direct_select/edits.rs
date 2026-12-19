@@ -98,9 +98,12 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
 }
 
-/// A pass that shows no editing overlay: a gesture it began has nobody to end it.
-pub(crate) fn not_shown(app: &mut PhotocraftApp) {
-    app.ui.direct_selection.editing = None;
+/// A pass over the canvas of `doc` that shows no editing overlay: a gesture begun on `doc` has nobody
+/// to end it. A gesture on another document (a tiled pane whose paths are hidden) keeps going.
+pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
+    if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
+        app.ui.direct_selection.editing = None;
+    }
 }
 
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
