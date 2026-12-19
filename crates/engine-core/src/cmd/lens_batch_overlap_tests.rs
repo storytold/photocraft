@@ -109,3 +109,30 @@ fn hard_linked_sources_corrected_in_place_are_not_refused() {
     assert_eq!(r["errors"], json!([]), "{r}");
     drop(dir);
 }
+
+/// CodeRabbit on #24487: a file's identity is its resolved path as bytes, not as lossy text. The folders named with the
+/// single bytes 0xff, 0xfe and 0xfd all read as `<dir>/�` in lossy text. Reached through the links `driver`, `source`
+/// and `output`, the existing `output/w.png` is neither listed source, so the run is not refused. Linux only: macOS
+/// refuses file names that are not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn sources_in_folders_whose_names_differ_only_in_invalid_utf8_are_not_mistaken_for_the_output() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, a, _psd, _results) = fixture().unwrap();
+    let root = dir.path();
+    for (byte, link) in [(0xff_u8, "driver"), (0xfe, "source"), (0xfd, "output")] {
+        let folder = root.join(std::ffi::OsStr::from_bytes(&[byte]));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::copy(&a, folder.join("w.png")).unwrap();
+        std::os::unix::fs::symlink(&folder, root.join(link)).unwrap();
+    }
+    let driver = root.join("driver/w.png").to_string_lossy().into_owned();
+    let source = root.join("source/w.png").to_string_lossy().into_owned();
+    let output = root.join("output").to_string_lossy().into_owned();
+    let mut s = crate::session();
+
+    let r = s.execute(LENS_BATCH, json!({"input": [driver, source], "output": output, "format": "same"}));
+
+    assert!(r.is_ok(), "not refused: {r:?}");
+    drop(dir);
+}

@@ -300,14 +300,16 @@ fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str,
 }
 
 /// What names one existing file whatever path reaches it ([`file_identity`]).
-type FileIdentity = String;
+type FileIdentity = std::path::PathBuf;
 
-/// The path `path` resolves to once links are followed (any case on Windows, whose volumes mostly
-/// ignore it). Two hard links of one file differ: a save replaces the output's name and leaves the
-/// other link as it was, so no source is lost. `None` when the file can't be resolved.
+/// The path `path` resolves to once links are followed, kept as the platform's path: lossy text
+/// would merge names that differ only in bytes that are not UTF-8, and lowercasing would merge two
+/// files in a case-sensitive Windows folder. Another case of an input's name on a case-insensitive
+/// volume is caught by the file-name check in [`refuse_outputs_over_inputs`]. Two hard links of one
+/// file differ: a save replaces the output's name and leaves the other link as it was, so no source
+/// is lost. `None` when the file can't be resolved.
 fn file_identity(path: &str) -> Option<FileIdentity> {
-    let resolved = std::fs::canonicalize(path).ok()?.to_string_lossy().into_owned();
-    Some(if cfg!(windows) { resolved.to_lowercase() } else { resolved })
+    std::fs::canonicalize(path).ok()
 }
 
 pub(super) enum TreeNaming<'a> {
