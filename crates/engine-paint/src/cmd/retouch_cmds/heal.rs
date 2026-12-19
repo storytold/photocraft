@@ -96,15 +96,9 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             // destination. Pixels with no source stay transparent, as they do through the solver.
             src
         } else {
-            // The destination the texture is fitted to: the layer itself, or what the user sees when
-            // sampling several layers (so healing onto an empty layer matches the composite).
-            let dst = if wrap {
-                periodic::sample(pre, id, surf, which, g, CMD)?
-            } else if which == SampleLayers::Current {
-                Region::read(surf, g)
-            } else {
-                composite_region(pre, id, which, g, surf.format())
-            };
+            // Fit the texture to the target layer or to the same composite sampling policy as the
+            // source, so healing onto an empty layer matches that composite.
+            let dst = if wrap { periodic::sample(pre, id, surf, which, g, CMD)? } else { super::sample(pre, id, surf, which, g) };
             let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
             let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
             let mut healed = heal_region(&fmt, &src, &dst, &mask);
