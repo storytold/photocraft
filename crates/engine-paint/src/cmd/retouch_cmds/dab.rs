@@ -543,7 +543,9 @@ impl DabTool {
             // That curve leaves each channel at 0, at 1 and above white as it is, while Burn's held
             // limit, the 100 % Protect Tones curve, scales them by luma: a held Burn's timed dabs
             // take that curve at the stroke's exposure instead, so the hold reaches its limit
-            // (#12665). The first dab keeps the measured curve.
+            // (#12665). The first dab keeps the measured curve, and so does every dab that still
+            // raises a pixel's coverage: a soft edge takes the held curve only once the stroke has
+            // covered it fully, so it lags the centre during a hold.
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {

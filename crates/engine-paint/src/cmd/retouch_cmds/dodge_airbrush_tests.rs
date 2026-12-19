@@ -6,8 +6,8 @@
 //! per-stroke limit of #12681) are not pinned here: #12681 and the epic's tone-curve items are not
 //! in `main` yet, so the numbers this document would produce are not the reference's. What is
 //! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools take
-//! none of it.
+//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools,
+//! except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
 
