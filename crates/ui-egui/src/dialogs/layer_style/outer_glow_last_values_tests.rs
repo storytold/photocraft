@@ -127,55 +127,32 @@ fn a_new_glow_keeps_its_values_when_canonical_sort_moves_it_before_a_drop_shadow
 }
 
 #[test]
-fn the_next_rgb_outer_glow_uses_the_swatch_confirmed_in_another_mode() {
-    for (mode, expected) in [("grayscale", ColorMode::Grayscale), ("cmyk", ColorMode::Cmyk)] {
-        let mut app = app_with_layer(32);
-        app.run("file.new", json!({"width": 32, "height": 32, "mode": mode})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        let id = open_glow(&mut app);
-        let glow = first_of(&app, id, EffectKind::OuterGlow);
-        edit(&mut app, id, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
-        let confirmed = values(&app, id)["color"].clone();
-        confirm(&mut app, id);
-
-        let state = app.session.active().unwrap();
-        let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
-        assert!(
-            layer.effects.items.iter().any(|effect| { matches!(effect, Effect::OuterGlow(g) if matches!(&g.paint, FxPaint::Color(c) if c.mode == expected)) }),
-            "the applied glow must use the {mode} document model"
-        );
-        other_document(&mut app);
-        let next = open_glow(&mut app);
-        assert_eq!(values(&app, next)["color"], confirmed, "the confirmed swatch survives the {mode} document");
-    }
-}
-
-#[test]
-fn equivalent_grayscale_glow_swatch_does_not_replace_the_remembered_swatch() {
+fn the_next_rgb_outer_glow_uses_the_color_applied_in_grayscale() {
     let mut app = app_with_layer(32);
     app.run("file.new", json!({"width": 32, "height": 32, "mode": "grayscale"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
-    let first = open_glow(&mut app);
-    let glow = first_of(&app, first, EffectKind::OuterGlow);
-    edit(&mut app, first, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([1.0, 0.0, 0.0]))));
-    let remembered = values(&app, first)["color"].clone();
-    confirm(&mut app, first);
 
-    // These two RGB swatches both display as #4c4c4c once applied to grayscale.
-    let second = open_glow(&mut app);
-    let before = values(&app, second);
-    assert_eq!(before["color"], "#4c4c4c");
-    let glow = first_of(&app, second, EffectKind::OuterGlow);
-    edit(&mut app, second, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 130.0 / 255.0, 0.0]))));
-    assert_ne!(values(&app, second)["color"], remembered);
-    confirm(&mut app, second);
-    let applied = open_glow(&mut app);
-    assert_eq!(values(&app, applied), before, "the two swatches apply the same visible grayscale values");
-    cancel(&mut app, applied);
+    let id = open_glow(&mut app);
+    let glow = first_of(&app, id, EffectKind::OuterGlow);
+    edit(&mut app, id, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+    let selected = values(&app, id)["color"].clone();
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    let [Effect::OuterGlow(glow)] = layer.effects.items.as_slice() else {
+        panic!("expected one applied Outer Glow");
+    };
+    let FxPaint::Color(color) = &glow.paint else {
+        panic!("expected a solid Outer Glow color");
+    };
+    assert_eq!(color.mode, ColorMode::Grayscale);
+    let applied = json!(super::hex(color));
+    assert_ne!(applied, selected, "the selected green must change when applied in grayscale");
 
     other_document(&mut app);
     let next = open_glow(&mut app);
-    assert_eq!(values(&app, next)["color"], remembered);
+    assert_eq!(values(&app, next)["color"], applied);
 }
 
 #[test]

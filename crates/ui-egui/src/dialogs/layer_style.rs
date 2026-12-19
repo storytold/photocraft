@@ -764,17 +764,10 @@ fn keep_outer_glow(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
             if !applied.enabled() {
                 return None;
             }
-            let mut values = values_of(applied, light);
+            let values = values_of(applied, light);
             let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
             let changed = original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values);
-            changed.then(|| {
-                // Only a genuinely edited, enabled applied effect updates session memory. Preserve its
-                // normalized metadata while retaining the dialog's confirmed swatch across modes.
-                if let (Some(color), Some(StyleValue::Color(confirmed))) = (values.get_mut("color"), draft.params.get("color")) {
-                    *color = json!(color_picker_ui::hex(confirmed.to_rgb_array()));
-                }
-                values
-            })
+            changed.then_some(values)
         });
     if let Some(values) = last {
         set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
