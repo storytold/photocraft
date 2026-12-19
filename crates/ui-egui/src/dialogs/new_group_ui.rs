@@ -34,15 +34,27 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> DialogId {
     let name = app.session.active().map(|st| st.doc.next_layer_name("Group")).unwrap_or_else(|| "Group 1".into());
     // The window title, as in Photoshop.
     let title = if command == FROM_LAYERS { tl!("New Group from Layers") } else { tl!("New Group") };
+    let greyed = greyed_keys(app);
     params::open_param(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
             super::new_layer_ui::color_param(),
-            super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough),
+            mode_param(&greyed),
             super::new_layer_ui::opacity_param(),
         ];
         ParamDialog::command(command, title, rows).values(Bind::bound(fields))
     })
+}
+
+/// The keys of the modes the active document greys for a new group (#18278).
+fn greyed_keys(app: &PhotocraftApp) -> Vec<String> {
+    let greyed = app.session.active().map(|st| photocraft_engine::pixel_fill::group_greyed_modes(st.doc.mode, st.doc.depth)).unwrap_or(&[]);
+    greyed.iter().map(|m| m.key().to_string()).collect()
+}
+
+/// The Mode row, Pass Through first, with the `greyed` modes listed but not choosable.
+fn mode_param(greyed: &[String]) -> Param {
+    super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough).disabled_options(greyed.iter().cloned())
 }
 
 /// Only the New Group params are passed to the engine.

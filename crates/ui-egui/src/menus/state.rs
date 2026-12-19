@@ -1,13 +1,72 @@
 use craft::behavior::{canvas::ZoomScheme, kurbo::Size};
 use craft::menu::{LANGUAGE_COMMAND, THEME_COMMAND};
+use craft::ui::contract::Revision;
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
+#[path = "paste_enabled_by_clipboard_tests.rs"]
+mod paste_enabled_by_clipboard_tests;
+#[cfg(test)]
+#[path = "type_menu_editing_greyed_tests.rs"]
+mod type_menu_editing_greyed_tests;
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
+
+/// What the host's clipboard probes said, and for which state of the app's own clipboard.
+#[derive(Clone, Copy)]
+struct ClipboardKinds {
+    revision: Revision,
+    text: bool,
+    image: bool,
+}
+
+fn kinds_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-kinds")
+}
+
+/// Drop the probed clipboard kinds: the next menu read probes again. The shell calls it when the window gains focus,
+/// the one moment another application's copy shows up (#18253).
+pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<ClipboardKinds>(kinds_id()));
+}
+
+/// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
+/// copied system report, the runtime's own copies): the kinds probed before no longer describe it (#18253).
+pub(crate) fn forget_clipboard_kinds_after_copy(ctx: &egui::Context) {
+    if ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)))) {
+        forget_clipboard_kinds(ctx);
+    }
+}
+
+/// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
+/// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
+/// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
+pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, bool) {
+    let ctx = app.ctx();
+    let revision = app.session.clipboard.revision();
+    if let Some(kept) = ctx.data(|d| d.get_temp::<ClipboardKinds>(kinds_id())).filter(|kept| kept.revision == revision) {
+        return (kept.text, kept.image);
+    }
+    let text = app.services.clipboard_has_text.as_ref().is_some_and(|probe| probe());
+    let image = app.services.clipboard_has_image.as_ref().is_some_and(|probe| probe());
+    ctx.data_mut(|d| d.insert_temp(kinds_id(), ClipboardKinds { revision, text, image }));
+    (text, image)
+}
+
+/// Whether the OS clipboard reports pasteable text (#18253).
+fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
+    clipboard_kinds(app).0
+}
+
+/// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
+/// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
+fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
+    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+}
 
 #[cfg(test)]
 #[path = "../stack_mode_check_mark_tests.rs"]
@@ -37,33 +96,123 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if let Some(label) = crate::actions::library::edit_undo_label(app) {
         return Some(label);
     }
+    if let Some(label) = crate::type_tool::insertion_style::plain_paste_undo_label(app) {
+        return Some(label);
+    }
     match app.session.active()?.history.undo_label()? {
         "Master Opacity Change" => Some("Undo Master Opacity Change"),
         _ => None,
     }
 }
 
-pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+/// The Type menu convert slot's (label, enabled) and the engine command it should run.
+/// A pending Crop greys the slot like the menus it greys, until it is committed or cancelled.
+pub(crate) fn type_convert_slot(app: &PhotocraftApp) -> (String, bool) {
+    let (label, enabled) = type_convert_slot_state(app);
+    (label.to_string(), enabled && !crate::crop_ui::blocks(app, "type.convertTextShape"))
+}
+
+/// Which convert command the Type menu slot runs now (`type.convertToParagraphText` or
+/// `type.convertToPointText`).
+pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
+    if type_convert_slot_state(app).0 == "Convert to Point Text" { "type.convertToPointText" } else { "type.convertToParagraphText" }
+}
+
+fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
+    let active = active_type_converts_to_paragraph(app);
+    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
+    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+}
+
+/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
+/// (`Some(false)`). `None` for anything else, path and area type included.
+fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
+    use photocraft_doc::LayerContent;
+    use photocraft_doc::text::TextShape;
+    let st = app.session.active()?;
+    match &st.doc.layer(st.active_layer?)?.content {
+        LayerContent::Text(t) => match &t.shape {
+            TextShape::Point => Some(true),
+            TextShape::Box { .. } => Some(false),
+            TextShape::Path { .. } | TextShape::Area { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
+
+fn type_converts_id() -> egui::Id {
+    egui::Id::unique("last-type-convert-layers")
+}
+
+/// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
+/// documents.
+pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
+    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    app.ctx().data_mut(|data| {
+        let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
+        memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
+        memory.extend(active);
+    });
+}
+
+fn last_type_convert(app: &PhotocraftApp) -> Option<bool> {
+    let document = transform_document(app)?;
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id()).get(&document).copied())
+}
+
+/// The Type rows the text edit decides: Paste without Formatting while editing with text on the clipboard (#18250),
+/// Paste Lorem Ipsum only while text is edited, Match Font only while it is not (as in the reference application).
+fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        crate::type_tool::insertion_style::PASTE_PLAIN => Some(crate::type_tool::insertion_style::plain_paste_enabled(app)),
+        "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
+        crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
+        // The reference greys Type > OpenType > Justification Alternates in every state measured, also with the
+        // feature on (#18313). The engine command stays available to the CLI and MCP.
+        "type.openType.justificationAlternates" => Some(false),
+        _ => None,
+    }
+}
+
+/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
+/// and tool ids, and the items whose own state decides.
+fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
-        return false;
+        return Some(false);
+    }
+    if id == "type.convertTextShape" {
+        // The slot runs the engine convert command, so it is as enabled as that one: the crop, enable-rule and
+        // transform checks grey it as they grey the two rows it replaced.
+        return Some(type_convert_slot(app).1 && is_enabled(app, type_convert_command(app)));
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
-        return app.session.active().is_some() && !app.brush_resize.active();
+        return Some(app.session.active().is_some() && !app.brush_resize.active());
     }
     if crate::tool_shortcuts::tool(id).is_some() {
-        return true;
+        return Some(true);
     }
     // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return app.session.active().is_some_and(|d| d.doc.has_artboards());
+        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
     }
     if id == "ui.symmetryTransform" {
-        return crate::symmetry_ui::can_transform(app);
+        return Some(crate::symmetry_ui::can_transform(app));
     }
     // Share only works on some systems; the item stays in the menu but is greyed.
     if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
-        return false;
+        return Some(false);
+    }
+    None
+}
+
+pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if let Some(on) = leading_rule(app, id) {
+        return on;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
@@ -85,6 +234,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::crop_ui::blocks(app, id) {
         return false;
     }
+    // These commands already dispatch to the editor's working layer. A Type Mask keeps that
+    // layer inactive, so checking the selected pixel layer would disable its formatting controls.
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
+        return crate::type_tool::target_text(app).is_some()
+            && app.session.active_job().is_none()
+            && (id != "type.loadDefaultTypeStyles" || app.session.type_defaults.is_some());
+    }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
@@ -93,15 +249,29 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
+    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
+    // preview the layer's pixels and can't open there yet (#10457).
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+        return false;
+    }
+    // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
+    if id.starts_with("view.show.")
+        && let Some(e) = crate::view_cmds::is_enabled(app, id)
+    {
+        return e;
+    }
     if let Some(e) = crate::workspace_ui::is_enabled(app, id) {
         return e;
     }
     if let Some(enabled) = crate::analysis::enabled(app, id) {
         return enabled;
     }
+    if app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts") {
+        return false;
+    }
     // The view command wrapper otherwise uses the engine's document-level availability.
-    if id == "type.pasteLoremIpsum" {
-        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
+    if let Some(enabled) = type_edit_enabled(app, id) {
+        return enabled;
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
@@ -113,6 +283,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return e;
     }
     if let Some(e) = crate::crop_ui::is_enabled(app, id) {
+        return e;
+    }
+    if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
         return e;
     }
     match id {
@@ -128,8 +301,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
+        "help.checkForUpdates" => app.updates_rt.available(),
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,
+        i if i.starts_with(super::SHOW_ALL_ITEM) => true,
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
         "view.darkenInterface" | "view.lightenInterface" => true,
@@ -138,6 +313,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
+        crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
@@ -149,19 +325,27 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
         "view.proofSetup.custom" => app.session.active().is_some(),
-        "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => true,
+        "view.rulers" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
-        "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
+        "select.all" if app.ui.text_edit.is_some() => true,
+        // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253). Where the host
+        // can probe the OS clipboard, its text decides: text copied after an earlier pixel or layer copy replaced
+        // it, and the session's copy is stale. Hosts that cannot probe text ahead of time (`clipboard_has_text:
+        // None`) go by the session clipboard alone.
+        "edit.paste" if app.ui.text_edit.is_some() => match app.services.clipboard_has_text.as_ref() {
+            Some(_) => os_clipboard_has_text(app),
+            None => app.session.clipboard.is_none(),
+        },
+        "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy and Paste act on them.
         "edit.copy" if crate::path_components::copies(app) => true,
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste. The two Edit commands require an open document.
-        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {
-            app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some())
-        }
-        "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
+        // on an explicit paste. The two Edit commands require an open document; New from Clipboard
+        // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
+        "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
             .session
@@ -186,6 +370,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
     }
@@ -254,8 +439,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     // Check items stay check items with no document open (`Some(false)`, not `None`): a native
     // menu can't change an item's kind in place, so a change would rebuild the whole menu.
+    // Isolate Layers is the Layers panel filter's Selected type (#10882): checked while the active document's filter is it
+    // and switched on (#18186).
     if id == "select.isolateLayers" {
-        return Some(app.session.active().is_some_and(|d| !d.isolated_layers.is_empty()));
+        return Some(app.session.active().is_some() && crate::layer_filter_ui::selected::isolating(&app.ui));
     }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).
@@ -277,11 +464,18 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
     }
-    // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
-    // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
-    // that warp (#9798).
+    // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
-        return Some(crate::transform_tool::warps_active_layer(app));
+        return Some(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()));
+    }
+    // Layer › Layer Style carries a check mark in front of each effect the active layer has (#14844).
+    // Several instances of one kind are allowed, so an entry is checked while the layer holds at
+    // least one of that kind, switched on or off. The mark follows the active layer. The submenu's
+    // other entries (Blending Options…, Copy Layer Style, …) name no effect and keep the state they
+    // have today.
+    if let Some(kind) = id.strip_prefix("layer.layerStyle.").filter(|k| crate::layer_style::KINDS.iter().any(|(known, _)| *known == *k)) {
+        let active = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+        return Some(active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind)));
     }
     if let Some(mode) = id.strip_prefix("layer.smartObjects.stackMode.").and_then(StackMode::from_id) {
         let active_layer = app.session.active().and_then(|d| d.doc.layer(d.active_layer?));
@@ -319,8 +513,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let e = &app.ui.extras;
     match id {
         "view.rulers" => return Some(e.rulers),
-        "view.show.grid" => return Some(e.grid),
-        "view.show.guides" => return Some(e.guides),
+        "view.show.grid" => return Some(app.active_show().grid),
+        "view.show.guides" => return Some(app.active_show().guides),
         "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}
@@ -357,7 +551,11 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     if id == "file.export.quickExportAsPng"
         && let Some(fmt) = label.strip_prefix("Quick Export as ")
     {
-        return crate::i18n::tr_id(lang, id, "Quick Export as PNG").replace("PNG", fmt);
+        let (format, ellipsis) = fmt.strip_suffix('…').map_or((fmt, ""), |format| (format, "…"));
+        // The catalog key is shared with the version that exports without a dialog.
+        let mut translated = crate::i18n::tr_id(lang, id, "Quick Export as PNG").replace("PNG", format);
+        translated.push_str(ellipsis);
+        return translated;
     }
     if id == "window.arrange.newWindowForDocument"
         && let Some(name) = label.strip_prefix("New Window for ")
@@ -393,6 +591,95 @@ pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> Str
 /// not from the menu rows, so hiding Fade in Edit › Menus does not change the right-click menu.
 pub fn fade_label(app: &crate::PhotocraftApp) -> String {
     translated_fade_label(crate::i18n::current(), &photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session))
+}
+
+/// The path Define Custom Shape takes from the Paths panel: `"work"` or the name of the targeted saved path, when it
+/// has anything to define. The layer's own path row (`"layer"`) is the shape-layer case, not a targeted path. A saved
+/// path may also be named `layer`; it counts as targeted when the Paths panel shows no layer row of its own to share the
+/// name (CodeRabbit on #16186).
+pub(crate) fn targeted_custom_shape_path(app: &PhotocraftApp) -> Option<String> {
+    let s = app.session.active()?;
+    let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
+    let name = app.ui.selected_path.as_deref()?;
+    let found = match name {
+        "layer" if crate::vector_ui::has_layer_row(&s.doc, s.active_layer) => false,
+        "work" => s.doc.work_path.as_ref().is_some_and(ok),
+        name => s.doc.paths.iter().any(|n| n.name == name && ok(&n.path)),
+    };
+    found.then(|| name.to_owned())
+}
+
+/// Define Custom Shape, as in Photoshop (#14285): a saved path or the Work Path targeted in the
+/// Paths panel enables it with any tool. Otherwise only a shape layer or a layer with a vector
+/// mask does, and only with a path tool, Move or Type. Tools the reference wasn't measured with
+/// keep the engine's rule.
+fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
+    use crate::state::Tool;
+    let Some(s) = app.session.active() else {
+        return false;
+    };
+    let ok = |p: &photocraft_doc::Path| !p.subpaths.is_empty();
+    let targeted = targeted_custom_shape_path(app).is_some();
+    if targeted {
+        return true;
+    }
+    // Tools whose enabled state was not measured keep the engine's rule, whatever the layer is (CodeRabbit on #16186).
+    let measured = matches!(
+        app.ui.tool,
+        Tool::PathSelection
+            | Tool::DirectSelection
+            | Tool::Pen
+            | Tool::FreeformPen
+            | Tool::CurvaturePen
+            | Tool::AddAnchorPoint
+            | Tool::Rectangle
+            | Tool::EllipseShape
+            | Tool::Triangle
+            | Tool::Polygon
+            | Tool::Star
+            | Tool::Line
+            | Tool::CustomShape
+            | Tool::Move
+            | Tool::Type
+            | Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::Lasso
+            | Tool::Brush
+            | Tool::Eraser
+            | Tool::Crop
+            | Tool::Eyedropper
+            | Tool::Hand
+            | Tool::Zoom
+    );
+    if !measured {
+        return app.session.is_enabled("edit.defineCustomShape");
+    }
+    let layer_path = s
+        .active_layer
+        .and_then(|id| s.doc.layer(id))
+        .is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Shape(sh) if ok(&sh.path)) || l.vector_mask.as_ref().is_some_and(|v| ok(&v.path)));
+    if !layer_path {
+        return false;
+    }
+    match app.ui.tool {
+        Tool::PathSelection
+        | Tool::DirectSelection
+        | Tool::Pen
+        | Tool::FreeformPen
+        | Tool::CurvaturePen
+        | Tool::AddAnchorPoint
+        | Tool::Rectangle
+        | Tool::EllipseShape
+        | Tool::Triangle
+        | Tool::Polygon
+        | Tool::Star
+        | Tool::Line
+        | Tool::CustomShape
+        | Tool::Move
+        | Tool::Type => true,
+        Tool::RectMarquee | Tool::EllipseMarquee | Tool::Lasso | Tool::Brush | Tool::Eraser | Tool::Crop | Tool::Eyedropper | Tool::Hand | Tool::Zoom => false,
+        _ => app.session.is_enabled("edit.defineCustomShape"),
+    }
 }
 
 #[cfg(test)]

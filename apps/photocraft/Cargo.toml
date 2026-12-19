@@ -31,8 +31,9 @@ photocraft-ui-egui = { workspace = true }
 craft-tablet = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch);
-# `craft::platform::trash` for RAW Develop's Done (raws marked for deletion).
-craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents", "platform-trash"] }
+# `craft::platform::trash` for RAW Develop's Done (raws marked for deletion); `ui-app` for
+# `craft::ui::shell::embed::listed_monitors`, the window system that lists the connected monitors (#13599).
+craft = { workspace = true, features = ["ui", "ui-app", "menu", "automation-agents", "control-agents", "platform-trash", "platform-clipboard-system"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["wgpu", "accesskit", "wayland", "x11", "persistence", "clipboard"] }
 egui = { workspace = true }
@@ -45,6 +46,9 @@ clap = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Counts the process's heap for the memory budget; a safe wrapper around the system allocator
+# (no `unsafe` here). Pinned exactly: review the diff before bumping.
+cap = "=0.1.2"
 tempfile = "=3.27.0"
 craft-xml = { workspace = true }
 craft-update = { workspace = true }
@@ -56,6 +60,11 @@ ron = "0.12"
 # Background release checks; HTTPS with Rust TLS, no async runtime.
 
 [target.'cfg(windows)'.dependencies]
+# Reads packed V5 clipboard images that arboard's BMP decoder rejects (#23493).
+# This is the same clipboard library and version arboard already uses.
+clipboard-win = "=5.4.3"
+craft = { workspace = true, features = ["metafile"] }
+tiny-skia = "0.12"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }
@@ -127,6 +136,7 @@ winit = { version = "=0.30.13", default-features = false, features = ["wayland-c
 [target.'cfg(target_os = "windows")'.dependencies]
 # Safe Windows screen-capture bindings; Linux uses the pure-Rust X11 client/portal.
 xcap = "=0.9.8"
+clipboard-win = "=5.4.3"
 winsafe = { version = "=0.0.29", default-features = false, features = ["user", "shell", "dxgi"] }
 
 
