@@ -483,6 +483,10 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     if crate::eraser_ui::block_mode(app, tool) {
         p["block"] = json!(true);
     }
+    // With the tiles shown, what leaves one edge comes back at the other (#8883).
+    if app.ui.view.pattern_preview && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
+        p["wrap"] = json!(true);
+    }
     p
 }
 
