@@ -661,6 +661,7 @@ fn dialog_specs(app: &PhotocraftApp, light: f32) -> Vec<EffectSpec> {
     }
     let mut specs = specs(&blend_keys(), &user, light);
     start_from_last_committed(app, &mut specs, light);
+    new_gradient_overlay_method(&mut specs);
     if let Some(spec) = specs.iter_mut().find(|spec| spec.kind == EffectKind::OuterGlow)
         && let Some(values) = run_value::<Option<Value>>(app.ctx(), &OUTER_GLOW_SESSION)
     {
@@ -744,6 +745,31 @@ fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], ligh
             values["angle"] = json!(light);
         }
         spec.defaults = style_params(spec.kind, &values, fx.as_ref()).over(&spec.defaults);
+    }
+}
+
+/// A new Gradient Overlay made from a recalled baked curve has an editable method (#25579).
+/// Classic at zero Smoothness keeps straight stops. A recalled snapshot for a large imported
+/// stop list needs its own source record too, so confirming a new instance keeps all its stops.
+/// The layer's existing effects are read separately by `draft_of` and keep their original curve.
+fn new_gradient_overlay_method(specs: &mut [EffectSpec]) {
+    let Some(spec) = specs.iter_mut().find(|s| s.kind == EffectKind::GradientOverlay) else { return };
+    let params = &mut spec.defaults;
+    if !matches!(params.get("method"), Some(StyleValue::Text(method)) if method == "custom") {
+        return;
+    }
+    params.0.insert("method".into(), StyleValue::Text("classic".into()));
+    params.0.insert("smoothness".into(), StyleValue::Number(0.0));
+    if let Some(mut fx) = fx_of(params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok())
+        && let Effect::GradientOverlay { gradient, interpolation, .. } = &mut fx
+        && interpolation.is_none()
+    {
+        let source = photocraft_doc::effects::GradientInterpolation::new("classic", 0.0, gradient.stops.clone());
+        gradient.stops = photocraft_io::gradient_bake::bake_interpolation(&source);
+        *interpolation = Some(source);
+        if let Ok(snapshot) = serde_json::to_string(&fx) {
+            params.0.insert("fx".into(), StyleValue::Other(snapshot));
+        }
     }
 }
 
