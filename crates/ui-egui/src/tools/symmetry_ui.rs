@@ -301,7 +301,7 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
         },
         SymmetryCommand::FromPath(key) => app.run("paint.symmetryFromPath", json!({"name": key})),
         SymmetryCommand::SelectedPath => match targeted_path(app).map(str::to_owned) {
-            Some(key) => app.run("paint.symmetryFromPath", json!({"name": key})),
+            Some(key) => app.run("paint.symmetryFromPath", json!({"name": key})).and_then(|v| open_box(app).map(|()| v)),
             None => Err("no path is targeted in the Paths panel".into()),
         },
         SymmetryCommand::LastUsed => app.run("paint.symmetryLastUsed", json!({})),
@@ -318,12 +318,14 @@ pub(crate) fn pick(app: &mut PhotocraftApp, ctx: &egui::Context, command: Symmet
 /// the transform box.
 fn place(app: &mut PhotocraftApp, mut params: serde_json::Value) -> Result<serde_json::Value, String> {
     params["history"] = json!(true);
-    app.run("paint.setSymmetry", params).and_then(|v| {
-        if can_transform(app) {
-            begin(app)?;
-        }
-        Ok(v)
-    })
+    app.run("paint.setSymmetry", params).and_then(|v| open_box(app).map(|()| v))
+}
+
+fn open_box(app: &mut PhotocraftApp) -> Result<(), String> {
+    if can_transform(app) {
+        begin(app)?;
+    }
+    Ok(())
 }
 
 /// The Radial Symmetry dialog's key.
