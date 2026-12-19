@@ -40,8 +40,14 @@ pub fn normalize_shortcut(s: &str) -> Option<String> {
     }
     let (mut cmd, mut ctrl, mut alt, mut shift) = (false, false, false, false);
     let mut key: Option<String> = None;
-    // A trailing "+" key is spelled "Cmd++".
-    let (body, plus_key) = if s.ends_with("++") || s == "+" { (s.trim_end_matches('+'), true) } else { (s, false) };
+    // A trailing "+" or "-" key is spelled "Cmd++" or "Cmd-".
+    let (body, plus_key, minus_key) = if s.ends_with("++") || s == "+" || s.ends_with('+') {
+        (s.trim_end_matches('+'), true, false)
+    } else if s.ends_with('-') {
+        (s.trim_end_matches('-'), false, true)
+    } else {
+        (s, false, false)
+    };
     for part in body.split('+').filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "⌘" | "meta" | "super" => cmd = true,
@@ -62,6 +68,12 @@ pub fn normalize_shortcut(s: &str) -> Option<String> {
             return None;
         }
         key = Some("+".into());
+    }
+    if minus_key {
+        if key.is_some() {
+            return None;
+        }
+        key = Some("-".into());
     }
     let key = key?;
     let mut out = Vec::new();
@@ -266,9 +278,10 @@ pub fn replaced_by_legacy_channel_keys(id: &str) -> bool {
         || id.starts_with("channel.load.slot")
 }
 
-/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`]).
+/// A command's default alternate keys ([`ALTERNATE_SHORTCUTS`], and a workspace key's further defaults).
 pub fn default_alternates(id: &str) -> impl Iterator<Item = &'static str> + '_ {
-    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc)
+    let taskspace = super::taskspaces::taskspace_key(id).map(|k| k.defaults.get(1..).unwrap_or_default()).unwrap_or_default();
+    ALTERNATE_SHORTCUTS.iter().filter(move |(c, _)| *c == id).map(|(_, sc)| *sc).chain(taskspace.iter().copied())
 }
 
 /// Keys the system takes before the app sees them (switching apps, closing the window, force
@@ -308,6 +321,63 @@ pub fn reserved_shortcut(sc: &str) -> bool {
 /// key pressed. Two spaces after the first sentence, as measured.
 pub const INVALID_MENU_KEY: &str = "{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts.";
 
+/// The reference application's refusal of a tool's key that is not a letter A-Z (#14308), `{key}` the key pressed.
+/// Two spaces after the first sentence, as measured.
+pub const INVALID_TOOL_KEY: &str = "{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts.";
+
+/// Whether `sc` (our notation) may be a tool's key: a letter A-Z, alone or with Shift (#14308). Ctrl, Cmd and Alt,
+/// F-keys, digits and punctuation are refused. Text that is no key at all is left to the other checks.
+pub fn tool_key_allowed(sc: &str) -> bool {
+    if let Ok(c) = craft::keymap::Chord::parse(sc) {
+        return c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt;
+    }
+    let Some(n) = normalize_shortcut(sc) else { return true };
+    let key = n.strip_prefix("Shift+").unwrap_or(&n);
+    key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// The key a tool stores for `sc` (our notation) when that differs from `sc`: Shift with a letter is the letter alone,
+/// as the reference application stores it (#14308). `None` keeps `sc` as given.
+pub fn tool_key_stored(sc: &str) -> Option<String> {
+    let n = normalize_shortcut(sc)?;
+    let key = n.strip_prefix("Shift+")?;
+    (key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase())).then(|| key.to_owned())
+}
+
+/// Whether a binding may be a tool's key, as [`tool_key_allowed`] reads our notation: a single press of a letter
+/// A-Z, alone or with Shift.
+pub fn tool_binding_allowed(binding: &craft::keymap::Binding) -> bool {
+    let t = &binding.trigger;
+    t.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt) && !t.is_hold()
+}
+
+/// Takes out of an imported set (a `.kys` file) every key it gives a tool that is not a letter A-Z (#14308), and
+/// returns them as `<item>: <key>` for the message that says so. Which entries are tools is read from the commands
+/// `keymap` matches them to, so the other rows of the source's Tools list (the colour keys, the brush size keys) keep
+/// their keys. A tool whose keys all go keeps the key it has.
+pub fn drop_invalid_tool_keys(set: &mut craft::keymap::ForeignSet, keymap: &craft::keymap::Keymap, options: &craft::keymap::ImportOptions) -> Vec<String> {
+    let plan = craft::keymap::plan(set, keymap, options);
+    let mut refused: Vec<(String, craft::keymap::Trigger)> = Vec::new();
+    for planned in &plan.commands {
+        if !keymap.bindable(&planned.command).is_some_and(|def| matches!(def.kind, craft::keymap::CommandKind::Tool { .. })) {
+            continue;
+        }
+        refused.extend(planned.bindings.iter().filter(|b| !tool_binding_allowed(&b.binding)).map(|b| (b.item.clone(), b.binding.trigger)));
+    }
+    let mut dropped = Vec::new();
+    for entry in &mut set.entries {
+        let item = entry.item();
+        entry.keys.retain(|key| {
+            let gone = key.trigger.as_ref().is_ok_and(|t| refused.iter().any(|(i, r)| *i == item && r == t));
+            if gone {
+                dropped.push(format!("{item}: {}", key.text));
+            }
+            !gone
+        });
+    }
+    dropped
+}
+
 /// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
 /// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
 pub fn menu_key_allowed(sc: &str) -> bool {
@@ -344,9 +414,10 @@ pub fn is_menu_command(id: &str) -> bool {
 }
 
 /// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
-/// Select › Convert to Shape) whose engine definition has no menu path, so the path alone doesn't show them as menu
-/// commands.
-const MENU_ONLY_COMMANDS: [&str; 13] = [
+/// Select › Convert to Shape, Window › Workspace) whose engine definition has no menu path, or that are not bindable
+/// items at all, so the path alone doesn't show them as menu commands. `type.togglePointParagraph` has no menu item
+/// either, but the dialog files its row under Type beside the two convert commands, so it takes the same key rule.
+const MENU_ONLY_COMMANDS: [&str; 17] = [
     "layer.vectorMask.revealAll",
     "layer.vectorMask.hideAll",
     "layer.vectorMask.currentPath",
@@ -358,8 +429,12 @@ const MENU_ONLY_COMMANDS: [&str; 13] = [
     "layer.combineShapes.subtractFrontShape",
     "layer.combineShapes.intersectShapeAreas",
     "layer.combineShapes.excludeOverlappingShapes",
-    "layer.combineShapes.mergeShapeComponents",
     "select.convertToShape",
+    "workspace.reset",
+    "workspace.new",
+    "workspace.delete",
+    "workspace.lock",
+    "type.togglePointParagraph",
 ];
 
 /// Whether `sc` is one of `id`'s own default keys (main or further). A menu command keeps the keys it ships with
@@ -400,6 +475,11 @@ pub(super) fn bindable() -> impl Iterator<Item = (&'static str, Option<&'static 
 
 pub(super) fn is_tool(id: &str) -> bool {
     crate::shell_commands::tool_default(id).is_some()
+}
+
+/// Whether `id` picks a tool: a toolbar tool, or a tool of a workspace (#25170). Their keys are letters.
+pub(super) fn is_tool_key(id: &str) -> bool {
+    is_tool(id) || super::taskspaces::taskspace_key(id).is_some_and(|k| k.is_tool())
 }
 
 /// Shortcuts bound to more than one command: (shortcut, ids). `bindings` are (id, shortcut).
@@ -472,5 +552,79 @@ impl ShortcutSet {
             alternate_keys(&json!(keys)).map_err(|e| format!("`{id}`: {e}"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_preferences_discards_recent_file_shortcuts() {
+        use crate::prefs::SavedPrefsExt;
+
+        let bindings = json!({
+            "shortcuts": {"file.openRecent.0": "Cmd+1", "file.open": "Cmd+Shift+O"},
+            "alternateShortcuts": {"file.openRecent.12": ["Cmd+2"], "file.clearRecent": ["F7"]}
+        });
+        let mut saved = bindings.clone();
+        saved["shortcutSets"] = json!({"Custom": bindings});
+        let mut session = crate::Session::new();
+        assert!(session.load_prefs_json(&saved.to_string()).unwrap().is_empty());
+        let prefs = session.prefs();
+        for set in [&ShortcutSet::of(prefs), &prefs.shortcut_sets["Custom"]] {
+            assert!(!set.shortcuts.contains_key("file.openRecent.0"));
+            assert!(!set.alternate_shortcuts.contains_key("file.openRecent.12"));
+            assert_eq!(set.shortcuts["file.open"], "Cmd+Shift+O");
+            assert_eq!(set.alternate_shortcuts["file.clearRecent"], ["F7"]);
+        }
+    }
+
+    #[test]
+    fn normalize_shortcut_cmd_plus() {
+        // Cmd+ (single plus) and Cmd++ (double plus) both normalize to the + key.
+        assert_eq!(normalize_shortcut("Cmd++"), Some("Cmd++".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+"), Some("Cmd++".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_cmd_minus() {
+        // Cmd- (single minus) normalizes to the - key.
+        assert_eq!(normalize_shortcut("Cmd-"), Some("Cmd+-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_other_modifiers_plus_minus() {
+        // Other modifier combos also support + and - keys.
+        assert_eq!(normalize_shortcut("Shift+-"), Some("Shift+-".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+Shift+-"), Some("Cmd+Shift+-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_plus_only() {
+        // A bare "+" key alone.
+        assert_eq!(normalize_shortcut("+"), Some("+".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_minus_only() {
+        // A bare "-" key alone.
+        assert_eq!(normalize_shortcut("-"), Some("-".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_existing_still_works() {
+        // Ensure we didn't break existing shortcuts.
+        assert_eq!(normalize_shortcut("Cmd+Shift+N"), Some("Cmd+Shift+N".to_string()));
+        assert_eq!(normalize_shortcut("F7"), Some("F7".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+Alt+Space"), Some("Cmd+Alt+Space".to_string()));
+        assert_eq!(normalize_shortcut("Cmd+="), Some("Cmd+=".to_string()));
+    }
+
+    #[test]
+    fn normalize_shortcut_invalid_still_fails() {
+        // Invalid shortcuts should still return None.
+        assert_eq!(normalize_shortcut(""), None);
+        assert_eq!(normalize_shortcut("Cmd+X+Y"), None); // duplicate key
     }
 }

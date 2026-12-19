@@ -159,7 +159,7 @@ fn the_warp_button_keeps_the_box_when_the_active_layer_is_type() {
     assert_eq!(app.session.active().unwrap().active_layer, Some(text));
     free_transform(&mut app);
     let before = (frame_of(&app), quad_of(&app));
-    crate::transform_tool::enter_warp(&mut app, &egui::Context::default());
+    crate::transform_tool::enter_warp(&mut app, &egui::Context::default()).unwrap();
     let t = app.ui.transform.as_ref().unwrap();
     assert!(t.session.warp().is_none(), "no warp on several layers");
     assert_eq!((frame_of(&app), quad_of(&app)), before);

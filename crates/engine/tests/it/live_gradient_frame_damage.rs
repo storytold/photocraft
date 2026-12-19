@@ -229,6 +229,7 @@ fn changed_gradient_mappings_cover_all_styles_offsets_align_and_reference() {
                     position: photocraft_doc::StrokePosition::Inside,
                     paint: photocraft_doc::FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }));
             }
             Ok(())
@@ -367,6 +368,7 @@ fn mask_stroke_frame_change_repaints_distant_gradient_but_plain_mask_damage_stay
                     position: photocraft_doc::StrokePosition::Inside,
                     paint: photocraft_doc::FxPaint::Gradient(gradient),
                     overprint: false,
+                    fill: Default::default(),
                 }));
                 Ok(())
             })
@@ -425,6 +427,7 @@ fn an_interior_mask_hole_keeps_gradient_stroke_damage_local() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })
@@ -476,6 +479,7 @@ fn mask_build_fallback_change_is_visible_in_cached_stroke_coverage() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })
@@ -540,6 +544,7 @@ fn feather_rounding_stroke_frame_changes_use_the_actual_renderer_maps() {
             position: photocraft_doc::StrokePosition::Inside,
             paint: photocraft_doc::FxPaint::Gradient(gradient),
             overprint: false,
+            fill: Default::default(),
         }));
         Ok(())
     })
@@ -563,4 +568,46 @@ fn feather_rounding_stroke_frame_changes_use_the_actual_renderer_maps() {
     let cold = render(&live.doc, live.doc.bounds());
     apply_damage(&mut shown, &live.doc, live.initial_damage().inflate(photocraft_compose::effects::margin(layer)));
     same(&shown, &cold);
+}
+
+/// An 8-bit layer's aligned Gradient Overlay spans its half-opaque pixels (#14910): painting faint
+/// pixels opaque moves that box while the layer's effects frame stays put, and the live redraw
+/// still lays the gradient out again.
+#[test]
+fn painting_faint_pixels_opaque_relays_an_aligned_overlay_out_live() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width":1024,"height":64,"mode":"rgb","depth":8,"background":"white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.tools.brush = Default::default();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("faint tail fixture", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(64, 8, 768, 56), &[0.5, 0.5, 0.5, 1.0]);
+        surface.fill_rect(Rect::new(768, 8, 960, 56), &[0.5, 0.5, 0.5, 0.25]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute(
+        "layer.layerStyle.gradientOverlay",
+        json!({"from":"#000000","to":"#ffffff","style":"linear","angle":0,"scale":100,"opacity":100,"blend":"Normal"}),
+    )
+    .unwrap();
+    s.edit("align the overlay with the layer", |doc, _| {
+        for effect in &mut doc.layer_mut(id).unwrap().effects.items {
+            if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
+                gradient.align = true;
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
+    let mut shown = render(&live.doc, live.doc.bounds());
+    let before = photocraft_compose::effects_frames(live.doc.layer(id).unwrap(), live.doc.bounds());
+    let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
+    let after = photocraft_compose::effects_frames(live.doc.layer(id).unwrap(), live.doc.bounds());
+    assert_eq!(after.0, before.0, "the faint pixels already reach past the stroke");
+    assert!(after.1.x1 > before.1.x1, "the half-opaque box grew: {:?} -> {:?}", before.1, after.1);
+    apply_damage(&mut shown, &live.doc, damage.inflate(2));
+    same(&shown, &render(&live.doc, live.doc.bounds()));
 }

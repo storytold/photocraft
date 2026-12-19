@@ -518,6 +518,85 @@ fn a_fallback_text_redraw_past_the_renderer_limit_does_not_change_the_document()
     assert_eq!((st.revision, st.history.past_len()), (revision, steps));
 }
 
+/// A small native cache whose stored model still has its original text bounds.
+fn fallback_text_smart_object(s: &mut Session, from_file: bool) -> (LayerId, Surface, [f64; 2]) {
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let scales = s
+        .edit("use a smaller fallback cache", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+            let cached = t.cache.as_mut().unwrap();
+            let bounds = cached.content_bounds();
+            assert_eq!(t.cache_from_file, Some(false));
+            let scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+            let mut small = Surface::new(cached.format());
+            small.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            *cached = small;
+            t.cache_from_file = Some(from_file);
+            Ok(scales)
+        })
+        .unwrap();
+    let r = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id.0})).unwrap();
+    let smart_id = LayerId(r["layer"].as_u64().unwrap());
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(smart_id).unwrap().content else { panic!("a smart object") };
+    let photocraft_doc::SmartSource::Embedded { bytes, .. } = &sm.source else { panic!("native embedded source") };
+    let source = photocraft_format::load_from_bytes(bytes).unwrap();
+    let LayerContent::Text(t) = &source.layers[0].content else { panic!("the embedded text layer") };
+    let cache = t.cache.clone().unwrap();
+    assert_eq!(t.cache_from_file, Some(from_file));
+    assert_eq!(cache.content_bounds(), Rect::new(0, 0, 1, 1));
+    (smart_id, cache, scales)
+}
+
+fn place_fallback_text_smart_object(s: &mut Session, id: LayerId, h: Homography) {
+    // Set placement without rendering the enclosing Smart Object first.
+    s.edit("place fallback smart object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+        crate::smart_cmds::set_placement(sm, h);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn converting_smart_object_layers_refuses_an_oversized_fallback_redraw() {
+    let mut s = session();
+    let (id, _, [sx, sy]) = fallback_text_smart_object(&mut s, false);
+    place_fallback_text_smart_object(&mut s, id, Homography([sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 1.0]));
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
+#[test]
+fn converting_smart_object_layers_redraws_local_type_and_keeps_file_pixels() {
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    for from_file in [false, true] {
+        let mut s = session();
+        let (id, original, _) = fallback_text_smart_object(&mut s, from_file);
+        place_fallback_text_smart_object(&mut s, id, h);
+        let r = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("the restored text layer") };
+        let warped = warp_surface(&original, original.content_bounds(), &h, Interp::Bicubic).unwrap();
+        assert_eq!(t.cache_from_file, Some(from_file));
+        if from_file {
+            assert_eq!(t.cache.as_ref(), Some(&warped));
+        } else {
+            let mut rendered = t.clone();
+            crate::type_cmds::refresh(doc, &mut rendered);
+            assert!(!rendered.cache.as_ref().unwrap().content_bounds().is_empty());
+            assert_ne!(rendered.cache.as_ref(), Some(&warped));
+            assert_eq!(t.cache, rendered.cache);
+        }
+    }
+}
+
 /// A `Txt2` block whose one text object, `text`, is drawn in a frame anchored at `point` with
 /// the frame-to-text-space `matrix` (as Photoshop keeps a point text's position, #1317).
 fn txt2_with_point_frame(text: &str, point: [f64; 2], matrix: [f64; 6]) -> Vec<u8> {

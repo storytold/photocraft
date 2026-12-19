@@ -32,7 +32,12 @@ fn cli_stub(dir: &str) -> String {
         "fn main() {\n    let a: Vec<String> = std::env::args().collect();\n    std::fs::write(std::env::var(\"STUB_OUT\").unwrap(), a[1..].join(\"\\n\")).unwrap();\n}\n",
     )
     .unwrap();
-    let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc");
+    // The `CARGO` of the run, not the compile-time one: the archive may be built on Linux, where
+    // that path does not exist here. Without a toolchain beside it, rustc comes from PATH.
+    let rustc = std::env::var_os("CARGO")
+        .map(|cargo| std::path::Path::new(&cargo).with_file_name("rustc.exe"))
+        .filter(|rustc| rustc.is_file())
+        .unwrap_or_else(|| "rustc".into());
     let build = std::process::Command::new(rustc)
         .args(["--edition", "2021", "--crate-name", "cli_stub", "-O"])
         .arg(&stub_rs)
@@ -166,7 +171,7 @@ fn windows_cli_is_looked_up_like_an_install_lays_it_out() {
     assert_eq!(found(&env[..], false), Some(on_path));
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn the_unix_command_shim_is_unchanged() {
     // Guard test, passes before and after: the Windows branch must not touch it.
@@ -195,6 +200,7 @@ fn explicit_shim_false_writes_no_launcher() {
     assert!(r.get("shimWarning").is_none(), "{r}");
     assert!(!std::path::Path::new(&format!("{dir}/Rotate.pcdroplet.lnk")).exists());
     assert!(!std::path::Path::new(&format!("{dir}/Rotate.command")).exists());
+    assert!(!std::path::Path::new(&format!("{dir}/Rotate.desktop")).exists());
 }
 
 #[test]
@@ -202,7 +208,10 @@ fn a_launcher_that_cannot_be_written_is_reported_and_the_droplet_kept() {
     // A folder where the launcher goes makes writing it fail on every platform (on Windows a
     // missing photocraft-cli.exe fails it first, which answers the same way).
     let dir = tmp("launcher-fails");
-    let blocker = if cfg!(windows) { format!("{dir}/Rotate.pcdroplet.lnk") } else { format!("{dir}/Rotate.command") };
+    #[cfg(windows)]
+    let blocker = format!("{dir}/Rotate.pcdroplet.lnk");
+    #[cfg(not(windows))]
+    let blocker = format!("{dir}/Rotate.{LAUNCHER_SUFFIX}");
     std::fs::create_dir_all(&blocker).unwrap();
     let r = create(&dir, format!("{dir}/Rotate"), None).unwrap();
     assert!(std::path::Path::new(r["path"].as_str().unwrap()).is_file(), "the droplet is saved: {r}");

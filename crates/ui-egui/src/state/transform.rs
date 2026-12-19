@@ -131,8 +131,13 @@ impl DocMap {
 pub struct FreeTransform {
     /// The box, its mode, the Warp phase and the session's own undo steps.
     pub session: TransformSession<SessionWarp>,
+    /// Clean opening state for the first Warp phase, retained if the user leaves and re-enters.
+    /// Used only by the app's unsaved-change prompt; commit keeps the framework's semantics.
+    pub(crate) warp_opening: Option<WarpOpening>,
     /// The session's id (the canvas key of its preview document derives from it).
     pub id: u64,
+    /// A newly opened layer box can take the keyboard when its primary canvas has registered its stop.
+    pub(crate) canvas_focus_pending: bool,
     /// The active layer.
     pub layer: u64,
     /// Free Transform of several selected layers (#6501): every layer the box moves, in
@@ -164,7 +169,40 @@ pub struct FreeTransform {
     pub free_transform_warp: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WarpOpening {
+    pub warp: SessionWarp,
+    pub quad: [[f64; 2]; 4],
+    pub rect: [f64; 4],
+    pub interpolation: String,
+}
+
 impl FreeTransform {
+    pub(crate) fn capture_warp_opening(&mut self) {
+        if self.warp_opening.is_some() {
+            return;
+        }
+        let Some(warp) = self.session.warp().cloned() else { return };
+        self.warp_opening =
+            Some(WarpOpening { warp, quad: self.quad_array(), rect: self.rect_array(), interpolation: self.session.interpolation().id().to_owned() });
+    }
+
+    /// Whether the active Warp draft differs from the clean first Warp opening state.
+    pub(crate) fn warp_differs_from_opening(&self) -> bool {
+        let Some(opening) = &self.warp_opening else { return true };
+        self.session.warp().is_none_or(|warp| {
+            warp.warp != opening.warp.warp
+                || warp.mesh != opening.warp.mesh
+                || warp.on_type != opening.warp.on_type
+                || self.session.quad().map(|p| [p.x, p.y]) != opening.quad
+                || {
+                    let r = self.session.rect();
+                    [r.x0, r.y0, r.x1, r.y1] != opening.rect
+                }
+                || self.session.interpolation().id() != opening.interpolation
+        })
+    }
+
     /// The box has not been changed: closing it leaves the document as it was. A placed box starts
     /// away from its frame's corners, on the object, so it is compared with where it opened.
     pub fn untouched(&self) -> bool {

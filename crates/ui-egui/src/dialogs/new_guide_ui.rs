@@ -54,9 +54,10 @@ fn edit_dialog(app: &PhotocraftApp, guide: Guide) -> HostedNewGuideDialog {
 }
 
 /// Opens New Guide: the last guide's orientation, position and colour (in the current ruler unit), else horizontal at
-/// 0 in Cyan.
+/// 0 with the current guide preference.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
-    let dialog = new_dialog(app, NewGuideValues::new(Axis::X, 0.0, GuideColor::default()));
+    let color = GuideColor::from_rgba(preference_rgba(app));
+    let dialog = new_dialog(app, NewGuideValues::new(Axis::X, 0.0, color));
     app.framework.dialogs.open(dialog)
 }
 

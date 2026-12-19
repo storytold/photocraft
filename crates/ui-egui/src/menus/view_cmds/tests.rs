@@ -4,7 +4,8 @@ use crate::menus::{invoke as menu, is_live, menu_rows, row};
 use craft::automation::actions::{Action, ActionStep};
 use craft::automation::ui::actions::ActionSelection;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, ParamKind};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "print_size_whole_ppi_tests.rs"]
@@ -110,21 +111,27 @@ fn fire(app: &mut PhotocraftApp, ctx: &egui::Context, command: craft::ui::canvas
 /// command once a frame has shown the shell, and applies it in that pass.
 fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     frame(app, ctx);
-    menu(app, ctx, id, json!({})).unwrap();
+    let reply = menu(app, ctx, id, json!({})).unwrap();
+    if let Some(dialog) = reply.get("dialog") {
+        assert_eq!(id, "view.screenMode.fullScreen");
+        let dialog = opened(app, &json!({"dialog": dialog}));
+        crate::dialogs::confirm(app, ctx, dialog).unwrap();
+    }
     frame(app, ctx);
 }
 
-/// The form must list every source first and default to Current only when a document exists.
+/// The interactive form defaults to Folder; old automation sources remain accepted explicitly.
 #[test]
-fn image_processor_source_choices_include_current_and_all_open_documents() {
+fn image_processor_source_defaults_to_folder_and_preserves_legacy_current() {
     for n in [0, 2] {
         let (mut app, ctx) = app_with(n);
         let id = open_form(&mut app, &ctx, "file.scripts.imageProcessor");
-        assert_eq!(fields(&app, id)["source"], json!(if n == 0 { "folder" } else { "current" }));
-        assert_eq!(choice_ids(&mut app, "file.scripts.imageProcessor", "source"), ["current", "open", "folder"]);
-        assert_eq!(label_of(&mut app, "file.scripts.imageProcessor", "source"), "Source");
-        let (params, _) = params_for(&mut app, "file.scripts.imageProcessor").unwrap();
-        assert_eq!(params.first().map(|p| p.key.as_str()), Some("source"));
+        assert_eq!(fields(&app, id)["source"], json!("folder"));
+        assert_eq!(fields(&app, id)["input"], json!(""));
+        set(&mut app, &ctx, id, "source", json!("current"));
+        assert_eq!(fields(&app, id)["source"], json!("current"));
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "source", json!("unsupported")).is_err());
+        assert_eq!(fields(&app, id)["source"], json!("current"));
     }
 }
 
@@ -349,13 +356,15 @@ fn arrange_layouts_floating_windows_and_matching() {
     }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
+    let active = app.session.active_index().unwrap();
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    assert_eq!(app.ui.document_windows.floating.len(), 1);
-    // The new window starts on its own copy of the document's view, which Match All then takes too.
-    app.ui.views[2].zoom = 5.0;
+    // The second view is a tab beside the first (#16893), and Match All matches the view no tab shows now too.
+    assert!(app.ui.document_windows.floating.is_empty());
+    let first = crate::state::ViewKey::first(app.session.documents()[active].doc.id);
+    assert_ne!(crate::canvas::document_windows::front_key(&app, active), Some(first), "the new view is in front");
+    app.ui.views[active].zoom = 5.0;
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
-    assert_eq!(app.ui.window_views[&window].zoom, 5.0);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, 5.0);
 }
 
 /// Match Zoom clamps the matched zoom to each document's own range: a 10 x 10 document can't go
@@ -376,11 +385,12 @@ fn match_zoom_clamps_to_each_documents_zoom_range() {
     // A window with its own view too, before its first frame (no `doc_size` yet).
     app.session.set_active(0);
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let window = app.ui.document_windows.floating[0].0.id;
+    let first = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
     app.session.set_active(1);
     app.ui.views[1].zoom = 0.05;
     menu(&mut app, &ctx, "window.arrange.matchZoom", json!({})).unwrap();
-    assert_eq!(app.ui.window_views[&window].zoom, lowest);
+    assert_eq!(app.ui.extra_views.get(first).unwrap().zoom, lowest);
+    assert_eq!(app.ui.views[0].zoom, lowest, "the second view too");
     assert_eq!(app.ui.views[1].zoom, 0.05);
 }
 
@@ -395,7 +405,285 @@ fn type_menu_checkmarks_follow_the_layer() {
     menu(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
     assert_eq!(checked(&app, "type.openType.fractions"), Some(true));
     assert_eq!(checked(&app, "type.openType.standardLigatures"), Some(true));
+    // Justification Alternates stays greyed and unchecked, as measured in the reference, also
+    // after a headless call turns `jalt` on (#18313).
+    let jalt = "type.openType.justificationAlternates";
+    let jalt_row = |app: &PhotocraftApp| row(&menu_rows(app), jalt).map(|r| (r.enabled, r.kind.checked()));
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
+    app.run(jalt, json!({})).unwrap();
+    let on = crate::type_tool::target_text(&app).is_some_and(|t| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "jalt"));
+    assert!(on, "the engine command still turns jalt on");
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
     assert_eq!(checked(&app, "type.orientation.horizontal"), Some(true));
+}
+
+/// Type › OpenType follows the features the run's font has for the run's script and language (#18314). The test
+/// face is the bundled JetBrains Mono under a family name of its own (an installed copy can't stand in for it): its
+/// default Latin language system has Fractions, Ordinals and Set 1 but no Swash, and its Dutch one nothing a row sets.
+#[test]
+fn opentype_rows_follow_the_runs_language() {
+    const FAMILY: &str = "OpenType Language Rows Mono";
+    let (mut app, _ctx) = app_with(1);
+    // The rows read the shared font engine; build it here (the font scan included) so they never find it busy.
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
+    let rows =
+        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language: the rows stay as they were, Swash included.
+    for id in rows {
+        assert!(enabled(&app, id), "{id} without a language");
+    }
+    // English has no entry of its own in the face: its default language system decides.
+    app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
+    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+        assert!(enabled(&app, id), "{id} in English");
+    }
+    assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
+    assert!(!enabled(&app, "type.openType.numerals.tabular"), "the face has no tabular figures for English");
+    assert_eq!(opentype_submenu_enabled(&app), Some(true), "rows are left in English");
+    // Dutch: nothing a row sets, so every row of the submenu is greyed, and with them the submenu.
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    let opentype: Vec<_> = settled(|| menu_rows(&app)).into_iter().filter(|r| r.command.id.starts_with("type.openType.") && r.label != "---").collect();
+    assert!(opentype.len() >= rows.len(), "the submenu's rows are listed");
+    for row in &opentype {
+        assert!(!row.enabled, "{} in Dutch", row.command.id);
+    }
+    // The native menu reads only the submenu's own state, so the submenu itself must be greyed too.
+    assert_eq!(opentype_submenu_enabled(&app), Some(false), "the OpenType submenu in Dutch");
+    // Back to no language: today's rows again.
+    app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
+    assert!(enabled(&app, "type.openType.swash"));
+    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+}
+
+/// The held menu model follows the font engine: a run whose face is not registered yet leaves the rows to the
+/// engine, and once the face is registered the model is built again with the face's language system, without any
+/// other change to the document or the shell (#18314).
+#[test]
+fn the_held_menu_follows_fonts_registered_after_it_was_built() {
+    const FAMILY: &str = "OpenType Late Registered Mono";
+    let (mut app, ctx) = app_with(1);
+    let _ = photocraft_text::shared();
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "font": FAMILY, "language": "nl"})).unwrap();
+    let held = |app: &mut PhotocraftApp| settled(|| submenu_enabled_in(&crate::menus::model(app, &ctx).bar));
+    assert_eq!(held(&mut app), Some(true), "a face that is not registered leaves the rows to the engine");
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    assert_eq!(opentype_submenu_enabled(&app), Some(false), "a fresh build reads the face's Dutch entry");
+    assert_eq!(held(&mut app), Some(false), "the held model is built again once the face is registered");
+}
+
+/// A control-channel menu click on a Type › OpenType row the menu greys for the run's language is refused and leaves
+/// the text as it was, as a click on the greyed row does; the same row applies once the language offers its feature,
+/// and `engine.execute` still runs the command directly (#18314).
+#[test]
+fn a_menu_click_over_the_control_channel_respects_the_language_greying() {
+    const FAMILY: &str = "OpenType Control Click Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    let call = |app: &mut PhotocraftApp, method: &str| fractions_click(app, &ctx, method, json!({}));
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "the face has no Fractions for Dutch");
+    let refused = call(&mut app, "ui.menu.invoke");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(false), "the refused click leaves Fractions off");
+    app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
+    let applied = call(&mut app, "ui.menu.invoke");
+    assert_ne!(applied["ok"], false, "{applied}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(true), "English offers Fractions");
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    let direct = call(&mut app, "engine.execute");
+    assert_ne!(direct["ok"], false, "{direct}");
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(false), "engine.execute toggles Fractions back off");
+}
+
+#[test]
+fn a_menu_click_that_names_its_layer_is_checked_against_that_layer_not_the_selection() {
+    const FAMILY: &str = "OpenType Targeted Click Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let english = app.run("type.create", json!({"x": 10, "y": 50, "text": "Fraction 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": english, "language": "en"})).unwrap();
+    // The Dutch layer is created last, so it is the active one the menu describes.
+    let dutch = app.run("type.create", json!({"x": 10, "y": 150, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": dutch, "language": "nl"})).unwrap();
+    assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "the active Dutch run greys Fractions");
+    let invoke = |app: &mut PhotocraftApp, id: &str, params: Value| {
+        let (request, _response) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": id, "params": params}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("ui.menu.invoke replies immediately") };
+        reply
+    };
+    let applied = invoke(&mut app, "type.openType.fractions", json!({"layer": english}));
+    assert_ne!(applied["ok"], false, "a click that names the English layer is not refused for the Dutch selection: {applied}");
+    let english_text = match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(english)).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => t.clone(),
+        _ => panic!("a type layer"),
+    };
+    assert!(photocraft_engine::type_extra_cmds::feature_on_at(&english_text, 0, "frac"), "Fractions is on in the English layer");
+    // A misspelled row is an unknown command, not a greyed one.
+    let typo = invoke(&mut app, "type.openType.notARealRow", json!({}));
+    assert_eq!(typo["ok"], false, "{typo}");
+    assert_ne!(typo["errorCode"], "command_disabled", "{typo}");
+}
+
+/// A selection that mixes languages keeps a row that any of its runs has the feature for, since the command formats all
+/// of them: two selected layers, one Dutch (the active one) and one English; and one layer with a Dutch run before an
+/// English one (#18314).
+#[test]
+fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
+    const FAMILY: &str = "OpenType Mixed Languages Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let make = |app: &mut PhotocraftApp, y: u32, text: &str, language: &str| {
+        let layer = app.run("type.create", json!({"x": 10, "y": y, "text": text, "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.setStyle", json!({"layer": layer, "language": language})).unwrap();
+        layer
+    };
+    let english = make(&mut app, 50, "Fraction 1/2", "en");
+    let dutch = make(&mut app, 150, "Breuk 1/2", "nl");
+    let enabled = |app: &PhotocraftApp| settled(|| crate::menus::is_enabled(app, "type.openType.fractions"));
+    assert!(!enabled(&app), "the Dutch layer alone greys Fractions");
+    // Both selected, the Dutch one active: the command formats both, and English has Fractions.
+    app.run("layer.select", json!({"layer": english})).unwrap();
+    app.run("layer.select", json!({"layer": dutch, "mode": "add"})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(dutch)));
+    assert!(enabled(&app), "a selected English layer keeps Fractions");
+    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+    wait_for_free_font_engine();
+    let (request, _response) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "type.openType.fractions", "params": {}}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("ui.menu.invoke replies immediately") };
+    assert_ne!(reply["ok"], false, "{reply}");
+    let frac_in = |app: &PhotocraftApp, id: u64| match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Text(t) => photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "frac"),
+        _ => panic!("a type layer"),
+    };
+    assert!(frac_in(&app, english), "the English layer got Fractions");
+    // Only the Dutch layer selected again: greyed.
+    app.run("layer.select", json!({"layer": dutch})).unwrap();
+    assert!(!enabled(&app));
+    // One layer in two languages: Dutch first, English after.
+    let mixed = make(&mut app, 250, "Breuk Fraction", "nl");
+    app.run("type.setStyle", json!({"layer": mixed, "range": [6, 14], "language": "en"})).unwrap();
+    assert!(enabled(&app), "a layer that starts in Dutch and continues in English keeps Fractions");
+}
+
+/// A `null` `layer` names no layer, as the engine reads it: the click is bound to the selection and refused for a greyed
+/// row, as one with no `layer` is (#18314).
+#[test]
+fn a_menu_click_with_a_null_layer_is_checked_against_the_selection() {
+    const FAMILY: &str = "OpenType Null Layer Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")));
+    for params in [json!({}), json!({"layer": null}), json!({"layers": null, "range": null})] {
+        let reply = fractions_click(&mut app, &ctx, "ui.menu.invoke", params.clone());
+        assert_eq!(reply["errorCode"], "command_disabled", "{params}: {reply}");
+    }
+    assert_eq!(checked(&app, "type.openType.fractions"), Some(false), "no refused click formatted the layer");
+}
+
+/// The rows never wait for the font engine: while a job holds it they are left to the engine, and the held menu is
+/// built again once it is free (#18314).
+#[test]
+fn the_rows_do_not_wait_for_a_busy_font_engine() {
+    const FAMILY: &str = "OpenType Busy Engine Mono";
+    let (mut app, ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "language": "nl"})).unwrap();
+    assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "Dutch greys Fractions");
+    // Read with no deferral pending: one that another test left behind would already be in the key.
+    let before = loop {
+        wait_for_free_font_engine();
+        let deferral = super::dispatch::opentype_deferral();
+        let key = crate::menus::facts::key(&app);
+        if deferral.is_multiple_of(2) && super::dispatch::opentype_deferral() == deferral {
+            break key;
+        }
+    };
+    let busy = photocraft_text::shared().lock().unwrap();
+    // The same thread holds the engine: a blocking lock would never return here.
+    assert!(crate::menus::is_enabled(&app, "type.openType.fractions"), "left to the engine while the font engine is busy");
+    assert_ne!(crate::menus::facts::key(&app), before, "the menu is built again after a row was left to the engine");
+    let pending = super::dispatch::opentype_deferral();
+    for _ in 0..4 {
+        crate::menus::model(&mut app, &ctx);
+        assert_eq!(super::dispatch::opentype_deferral(), pending, "builds while the engine stays busy do not move the facts");
+    }
+    drop(busy);
+    for _ in 0..5000 {
+        wait_for_free_font_engine();
+        if super::dispatch::opentype_deferral() != pending {
+            break;
+        }
+    }
+    assert_ne!(super::dispatch::opentype_deferral(), pending, "the menu is built again once the engine is free");
+    assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "greyed again once the engine is free");
+    assert_eq!(settled(|| submenu_enabled_in(&crate::menus::model(&mut app, &ctx).bar)), Some(false), "the held menu is built with the face's Dutch entry");
+}
+
+/// Whether the Type › OpenType submenu itself is enabled in the bar both menu renderers lay out.
+fn opentype_submenu_enabled(app: &PhotocraftApp) -> Option<bool> {
+    settled(|| submenu_enabled_in(&crate::menus::fresh_bar(app)))
+}
+
+/// Waits until the shared font engine is free. The OpenType rows never wait for it (they leave the row to the engine
+/// while a job holds it), and other tests lay out type through it at the same time.
+fn wait_for_free_font_engine() {
+    for _ in 0..5000 {
+        if photocraft_text::try_shared().is_some_and(|engine| engine.try_lock().is_ok()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Reads the rows again until no row was left to the engine for a busy font engine meanwhile.
+fn settled<T>(mut read: impl FnMut() -> T) -> T {
+    for _ in 0..5000 {
+        wait_for_free_font_engine();
+        let before = super::dispatch::opentype_deferred();
+        let value = read();
+        if super::dispatch::opentype_deferred() == before {
+            return value;
+        }
+    }
+    read()
+}
+
+/// Sends `method` for the Type › OpenType Fractions row with `params` over the control channel, again while a busy font
+/// engine left the row to the engine meanwhile (such a click is not judged by the language; one that went through is
+/// undone first).
+fn fractions_click(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
+    let send = |app: &mut PhotocraftApp, method: &str, params: &Value| {
+        let (request, _response) = crate::control::ControlRequest::new(method, json!({"id": "type.openType.fractions", "params": params}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(app, ctx, &request) else { panic!("{method} replies immediately") };
+        reply
+    };
+    for _ in 0..500 {
+        wait_for_free_font_engine();
+        let before = super::dispatch::opentype_deferred();
+        let reply = send(app, method, &params);
+        if super::dispatch::opentype_deferred() == before {
+            return reply;
+        }
+        if reply["ok"] != false {
+            send(app, "engine.execute", &json!({}));
+        }
+    }
+    panic!("the font engine stayed busy");
+}
+
+/// Whether the Type › OpenType submenu is enabled in `bar`.
+fn submenu_enabled_in(bar: &craft::menu::MenuBar) -> Option<bool> {
+    bar.menus.iter().find(|menu| menu.title == "Type")?.children.iter().find_map(|node| match node {
+        craft::menu::Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == "OpenType" => Some(*enabled),
+        _ => None,
+    })
 }
 
 #[test]
@@ -438,8 +726,8 @@ fn stylistic_set_checkmark_follows_the_toggle() {
     }
 }
 
-/// Actions of two sets: the Batch form lists every action name and both sets, starts on the selected action's set,
-/// and runs that action.
+/// Actions of two sets: the Batch form lists both sets, starts on the selected action's set and that action, and
+/// runs it.
 #[test]
 fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     let (mut app, ctx) = app_with(0);
@@ -455,7 +743,6 @@ fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Retouch", "Turn"]);
     assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "B"]);
     let shown = fields(&app, id);
     assert_eq!((&shown["action"], &shown["set"]), (&json!("Turn"), &json!("B")));
@@ -513,6 +800,283 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 }
 
+/// A fresh Batch form follows one unambiguous recorded PDF save until the user chooses a File Type.
+#[test]
+fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, settings| {
+            photocraft_io::export(doc, path, &settings.io_options()).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    let manual_pdf = dir.path().join("manual.pdf");
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": manual_pdf.to_string_lossy(), "pdfSpotPlates": false}))]))
+        .unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+
+    let first_output = dir.path().join("pdf-output");
+    // Shell Action playback dispatches a recorded Save As through the UI save path.
+    let manual = app.run("actions.play", json!({"action": "Export PDF"})).unwrap();
+    assert!(manual.get("failed").is_none(), "{manual}");
+    let manual_bytes = std::fs::read(&manual_pdf).unwrap();
+    assert!(manual_bytes.starts_with(b"%PDF-"));
+    assert!(!manual_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "manual playback keeps recorded PDF options");
+    let manual_doc = photocraft_io::import_with_options("manual.pdf", &manual_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() })
+        .unwrap()
+        .document;
+    assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
+
+    // A recorded PDF without an explicit answer keeps the usual Save As default.
+    let default_pdf = dir.path().join("manual-default.pdf");
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF Default", vec![ActionStep::new("file.saveAs", json!({"path": default_pdf.to_string_lossy()}))]))
+        .unwrap();
+    app.run("actions.play", json!({"action": "Export PDF Default"})).unwrap();
+    let default_bytes = std::fs::read(&default_pdf).unwrap();
+    assert!(default_bytes.starts_with(b"%PDF-"));
+    assert!(default_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "an omitted PDF option keeps spot plates");
+
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let bytes = std::fs::read(first_output.join("source.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"), "the inferred format selects PDF encoding");
+    assert!(!bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "recorded PDF options reach Batch");
+
+    let reopen_source = |app: &mut PhotocraftApp| {
+        while !app.session.documents().is_empty() {
+            app.session.close(0).unwrap();
+        }
+        let path = source.join("source.psd");
+        let bytes = std::fs::read(&path).unwrap();
+        let document = photocraft_io::import("source.psd", &bytes).unwrap().document;
+        app.session.add_document(document, Some(path.to_string_lossy().into_owned()));
+        app.sync_views();
+        assert_eq!(app.session.active().and_then(|state| state.path.as_deref()), Some(path.to_string_lossy().as_ref()));
+    };
+    reopen_source(&mut app);
+
+    // Changing to Opened Files and confirming without another frame recalculates the untouched
+    // default and does not carry Folder-only PDF options into the sibling mode.
+    let open_output = dir.path().join("open-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "output", json!(open_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(open_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "Opened Files retains Same as Source");
+
+    let second_output = dir.path().join("same-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
+    set(&mut app, &ctx, id, "format", json!("same"));
+    cancel(&mut app, &ctx, id);
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    assert_eq!(fields(&app, id)["format"], "pdf", "a cancelled programmatic edit does not persist Same");
+    set(&mut app, &ctx, id, "format", json!("same"));
+    set(&mut app, &ctx, id, "action", json!("Rotate"));
+    set(&mut app, &ctx, id, "action", json!("Export PDF"));
+    assert_eq!(fields(&app, id)["format"], "same", "an explicit choice survives action reselection");
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(second_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(std::fs::read(second_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "explicit Same as Source keeps the PSD bytes");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
+    cancel(&mut app, &ctx, id);
+
+    reopen_source(&mut app);
+    let open_pdf_output = dir.path().join("open-pdf-output");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "format", json!("pdf"));
+    set(&mut app, &ctx, id, "output", json!(open_pdf_output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    let open_pdf = std::fs::read(open_pdf_output.join("source.pdf")).unwrap();
+    assert!(open_pdf.starts_with(b"%PDF-"));
+    assert!(open_pdf.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "sibling source mode keeps Batch's ordinary PDF spot-plate default");
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "pdf", "the explicit setter choice survives another open");
+    cancel(&mut app, &ctx, id);
+}
+
+/// A custom File Type row carries a valid choice from the generic remembered fields used by older versions,
+/// then a successful newer choice takes precedence over that legacy value on the next opening.
+#[test]
+fn batch_form_restores_a_legacy_file_type_until_a_confirmed_choice_replaces_it() {
+    let (mut app, ctx) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    std::fs::create_dir(&source).unwrap();
+    app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
+    app.run("file.saveACopy", json!({"path": source.join("source.psd").to_string_lossy()})).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    app.sync_views();
+
+    let legacy_key = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    set_saved_value(&ctx, &legacy_key, Some(json!({"format": "png"})));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "png", "an old valid remembered value initializes the custom row");
+
+    let output = dir.path().join("out");
+    set(&mut app, &ctx, id, "format", json!("jpg"));
+    set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
+    set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
+    confirm(&mut app, &ctx, id).unwrap();
+    assert!(output.join("source.jpg").is_file(), "the confirmed File Type is used for the output");
+
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "jpg", "the current typed value wins over the untouched legacy value");
+    cancel(&mut app, &ctx, id);
+}
+
+/// Folder Batch carries a recorded PDF option through explicit Same, while Opened Files stays separate.
+#[test]
+fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
+    let (mut app, _) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+    let fields_for_source = |source: &str| {
+        craft::ui::patterns::form_dialogs::DialogFields::from_pairs([("source", FieldValue::from(source)), ("__batchFormatExplicit", FieldValue::Bool(true))])
+    };
+    let mut folder_params = serde_json::Map::new();
+    folder_params.insert("action".into(), json!("Export PDF"));
+    folder_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &fields_for_source("folder"), &mut folder_params);
+    assert_eq!(folder_params.get("format"), Some(&json!("same")), "the explicit format is unchanged");
+    assert_eq!(folder_params.get("pdfSpotPlates"), Some(&json!(false)), "the recorded PDF choice reaches Same-format Folder Batch");
+    assert_eq!(folder_params.get("overrideSaveAs"), Some(&json!(true)));
+
+    let mut opened_params = serde_json::Map::new();
+    opened_params.insert("action".into(), json!("Export PDF"));
+    opened_params.insert("format".into(), json!("same"));
+    super::dialogs::batch_playback_params(&app, &fields_for_source("open"), &mut opened_params);
+    assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
+    assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
+}
+
+/// A fresh form leaves the documented `same` default when an action has multiple save points.
+#[test]
+fn batch_form_does_not_infer_pdf_from_multiple_recorded_saves() {
+    let (mut app, ctx) = app_with(0);
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Two Saves",
+            vec![ActionStep::new("file.saveAs", json!({"path": "first.pdf"})), ActionStep::new("file.saveAs", json!({"path": "second.png"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "multiple save intents are ambiguous");
+
+    app.session.actions_mut().list.push(Action::new("Nested PDF Save", vec![ActionStep::new("file.saveAs", json!({"path": "nested.pdf"}))])).unwrap();
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Nested Save",
+            vec![ActionStep::new("actions.play", json!({"action": "Nested PDF Save"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(2));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "nested save execution makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "PDF Plus Conditional Save",
+            vec![
+                ActionStep::new("actions.conditional", json!({"if": "always", "then": "Nested PDF Save", "else": "Nested PDF Save"})),
+                ActionStep::new("file.saveAs", json!({"path": "direct.pdf"})),
+            ],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(3));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "conditional save execution also makes the direct PDF save ambiguous");
+
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Script Plus PDF Save",
+            vec![ActionStep::new("file.scripts.browse", json!({"path": "batch.jsx"})), ActionStep::new("file.saveAs", json!({"path": "direct.pdf"}))],
+        ))
+        .unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(4));
+    let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(fields(&app, id)["format"], "same", "an opaque script can add saves, so its sibling PDF is not a unique intent");
+}
+
+/// Previewing another Batch File Type with ArrowUp and cancelling the Select with Escape keeps the inferred PDF.
+#[test]
+fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
+    use egui::Key;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = app_with(0).0;
+    app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
+    app.session.actions_mut().list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    let ctx = app.ctx().clone();
+    let reply = menu(&mut app, &ctx, "file.automate.batch", json!({})).unwrap();
+    let dialog = opened(&app, &reply);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_max_steps(64)
+        .with_context(ctx.clone())
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&harness.ctx, Default::default());
+    harness.run_steps(4);
+
+    let file_type = harness.get_by_role_and_label(Role::ComboBox, "File Type");
+    assert_eq!(file_type.accesskit_node().value().as_deref(), Some("PDF"));
+    file_type.click();
+    harness.run_steps(3);
+    harness.key_press(Key::ArrowUp);
+    harness.run_steps(2);
+    assert_ne!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    harness.key_press(Key::Escape);
+    harness.run_steps(3);
+    assert_eq!(harness.get_by_role_and_label(Role::ComboBox, "File Type").accesskit_node().value().as_deref(), Some("PDF"));
+    assert_eq!(fields(harness.state(), dialog)["format"], "pdf", "Escape leaves the inferred form value untouched");
+
+    set(harness.state_mut(), &ctx, dialog, "action", json!("Rotate"));
+    harness.run_steps(3);
+    assert_eq!(fields(harness.state(), dialog)["format"], "same", "a cancelled preview does not set the explicit-choice marker");
+}
+
 /// #14479 review: a literal "---" is a name like any other in the lists the user's own names fill, never a
 /// separator. An action and a set named "---" are offered in Batch and run when chosen; a layer and an alpha channel
 /// named "---" are offered in Apply Image and are its source when chosen.
@@ -532,8 +1096,11 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Invert", "---"]);
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "---"]);
+    // The Set row lists every set, and the Action row only the chosen set's actions (#13672).
+    let choices = crate::actions::action_form_choices(&app);
+    assert_eq!(choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["A", "---"]);
+    let names = |c: &crate::actions::ActionSetChoices| c.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&choices[0]), names(&choices[1])), (vec!["Invert".to_owned()], vec!["---".to_owned()]));
     set(&mut app, &ctx, id, "set", json!("---"));
     set(&mut app, &ctx, id, "action", json!("---"));
     let shown = fields(&app, id);
@@ -622,6 +1189,41 @@ fn apply_image_dialog_offers_source_layer_scale_and_offset() {
     assert!((p[0] - want).abs() < 0.003, "{p:?} vs {want}");
 }
 
+#[test]
+fn apply_image_dialog_edits_the_targeted_mask_of_an_adjustment_layer() {
+    let (mut app, ctx) = app_with(0);
+    let apply = "image.applyImage";
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "#000000"})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let state = app.session.active().unwrap();
+    let source = state.active_layer.unwrap();
+    let source_name = state.doc.layer(source).unwrap().name.clone();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+
+    assert!(!app.session.is_enabled_with(apply, &json!({"target": "pixels"})), "the adjustment still has no pixel target");
+    photocraft_engine::channel_cmds::target_layer_mask(&mut app.session);
+    assert!(crate::menus::is_enabled(&app, apply), "the targeted layer mask enables Apply Image");
+    let dialog = open_form(&mut app, &ctx, apply);
+    set(&mut app, &ctx, dialog, "sourceLayer", json!(source_name));
+    set(&mut app, &ctx, dialog, "blending", json!("normal"));
+    confirm(&mut app, &ctx, dialog).unwrap();
+
+    let mask_values = |app: &PhotocraftApp| {
+        let state = app.session.active().unwrap();
+        let adjustment = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        assert!(matches!(&adjustment.content, photocraft_doc::LayerContent::Adjustment(_)));
+        let mask = &adjustment.mask.as_ref().unwrap().surface;
+        [mask.sample_channel(2, 3, 0), mask.sample_channel(6, 3, 0), mask.sample_channel(-10, -10, 0)]
+    };
+    assert_eq!(mask_values(&app), [0.0, 1.0, 1.0]);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Apply Image"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(mask_values(&app), [1.0, 1.0, 1.0]);
+}
+
 /// The `columns` or `rows` value of the guide layout dialog with the count and gutter edited.
 fn guide_group(shown: &Value, key: &str, number: u64, gutter: f64) -> Value {
     let mut group = shown[key].clone();
@@ -678,7 +1280,7 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     let id = open_form(&mut app, &ctx, "file.export.colorLookupTables");
     let shown = fields(&app, id);
     assert_eq!(shown["scope"], "selected");
-    assert_eq!(shown["size"], 33);
+    assert_eq!(shown["size"].as_f64(), Some(32.0));
     assert_eq!(choice_ids(&mut app, "file.export.colorLookupTables", "scope"), ["all", "selected"]);
     cancel(&mut app, &ctx, id);
 
@@ -688,9 +1290,9 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     cancel(&mut app, &ctx, id);
 
     app.run("layer.select", json!({"layer": current})).unwrap();
-    let direct = app.run("file.export.colorLookupTables", json!({"size": 3, "scope": "selected"})).unwrap();
+    let direct = app.run("file.export.colorLookupTables", json!({"size": 7, "scope": "selected"})).unwrap();
     assert_eq!(direct["layerCount"], 1);
-    assert!(direct["cube"].as_str().unwrap().contains("LUT_3D_SIZE 3"));
+    assert!(direct["cube"].as_str().unwrap().contains("LUT_3D_SIZE 7"));
 }
 
 /// Batch and Image Processor carry Photoshop's "Include All Subfolders" checkbox (AUTO-219-5,
@@ -710,7 +1312,7 @@ fn batch_dialogs_include_all_subfolders() {
         // Batch keeps its check box inside the Source options row (#13668), so only Image Processor has a row of its own.
         if command == "file.scripts.imageProcessor" {
             assert_eq!(shown["includeSubfolders"], json!(false), "{command}");
-            assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
+            assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All sub-folders", "{command}");
         }
         if command == "file.automate.batch" {
             assert_eq!(shown["source"], json!("folder"));
@@ -720,7 +1322,7 @@ fn batch_dialogs_include_all_subfolders() {
             assert_eq!(sent["includeNonImages"], false);
             assert!(sent.get("errorLog").is_none());
         }
-        // The folder rows show only for the Folder source.
+        // Select the folder source before supplying folder inputs.
         set(&mut app, &ctx, d, "source", json!("folder"));
         set(&mut app, &ctx, d, "input", json!(input));
         set(&mut app, &ctx, d, "output", json!(dir.join(out).to_string_lossy()));
@@ -820,7 +1422,7 @@ fn float_in_window_takes_a_document_and_position() {
     let r = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0, "position": [1950.0, 40.5]})).unwrap();
     let (group, rect) = app.ui.document_windows.floating.last().unwrap();
     assert_eq!(r, json!({"window": group.id}));
-    assert_eq!((group.documents.clone(), rect.min), (vec![doc], egui::pos2(1950.0, 40.5)));
+    assert_eq!((group.documents.clone(), rect.min), (vec![crate::state::ViewKey::first(doc)], egui::pos2(1950.0, 40.5)));
     assert_eq!(app.session.active_index(), Some(1), "the floated document stays active");
     let again = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_eq!(again, r, "tearing off the same document reuses its window");
@@ -843,7 +1445,7 @@ fn float_in_window_takes_a_document_and_position() {
     app.ui.document_windows.close_window(window);
     let reopened = menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": doc.0})).unwrap();
     assert_ne!(reopened, r, "a closed window can be floated again");
-    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![doc]));
+    assert_eq!(app.ui.document_windows.floating.last().map(|(group, _)| group.documents.clone()), Some(vec![crate::state::ViewKey::first(doc)]));
 }
 
 #[test]
@@ -852,7 +1454,7 @@ fn float_all_in_windows_gives_each_document_its_own_view() {
     menu(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
     let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let floated: Vec<_> = app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect();
-    assert_eq!(floated, ids.iter().map(|id| vec![*id]).collect::<Vec<_>>());
+    assert_eq!(floated, ids.iter().map(|id| vec![crate::state::ViewKey::first(*id)]).collect::<Vec<_>>());
     assert!(app.ui.document_windows.docked.is_empty());
 }
 
@@ -870,13 +1472,15 @@ fn new_floating_windows_follow_their_document_proportions() {
 
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = true);
     app.run("file.new", json!({"width": 400, "height": 800})).unwrap();
-    let portrait_id = app.session.active().unwrap().doc.id;
+    let portrait_doc = app.session.active().unwrap().doc.id;
+    let portrait_id = crate::state::ViewKey::first(portrait_doc);
     // New tabs join the active floating window. Detach the portrait before checking
     // that Float All keeps the original single-document window's identity.
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id, portrait_id]);
-    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_id.0})).unwrap();
+    menu(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": portrait_doc.0})).unwrap();
     assert_eq!(app.ui.document_windows.floating[0].0.documents, [square_id]);
     assert_eq!(app.ui.document_windows.floating[0].0.id, square_window);
+    // The portrait's front view floats, so New Window opens its second view in a floating window of its own (#16893).
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let (_, portrait) = app.ui.document_windows.floating.last().unwrap();
     assert!((portrait.width() * 2.0 - portrait.height()).abs() < 1.0, "the portrait image opened in {portrait:?}");
@@ -884,12 +1488,15 @@ fn new_floating_windows_follow_their_document_proportions() {
 
     menu(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
     for (group, rect) in &app.ui.document_windows.floating {
+        // Float All sizes the window's picture to the document, inside the window's chrome (#16892).
+        let idx = crate::canvas::tabs::document_index(&app, group.documents[0].doc).unwrap();
+        let picture = rect.size() - super::arrange::window_chrome(&app, idx);
         if group.documents == [square_id] {
             assert_eq!(group.id, square_window);
-            assert!((rect.width() - rect.height()).abs() < 1.0);
+            assert!((picture.x - picture.y).abs() < 1.0, "the square's picture {picture:?}");
         } else {
-            assert_eq!(group.documents, [portrait_id]);
-            assert!((rect.width() * 2.0 - rect.height()).abs() < 1.0);
+            assert!(matches!(group.documents.as_slice(), [key] if key.doc == portrait_doc), "{:?}", group.documents);
+            assert!((picture.x * 2.0 - picture.y).abs() < 1.0, "the portrait's picture {picture:?}");
         }
         assert!(area.contains_rect(*rect));
     }
@@ -1091,6 +1698,10 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 170.0})).unwrap();
     run(&mut app, json!({"delta": 20.0})).unwrap();
     assert_eq!(angle(&app), -170.0, "the angle wraps at 180");
+    for kept in [-180.0, 180.0] {
+        run(&mut app, json!({"angle": kept})).unwrap();
+        assert_eq!(angle(&app), kept, "an angle at either end of the range is kept as given");
+    }
     run(&mut app, json!({"angle": 32.0})).unwrap();
     for bad in [
         json!({}),
@@ -1109,4 +1720,121 @@ fn rotate_view_params_set_add_reset_and_reject() {
     }
     run(&mut app, json!({"angle": 1.0e20})).unwrap();
     assert!(angle(&app).is_finite() && angle(&app).abs() <= 180.0);
+}
+
+/// #18312: a face with the Kana and Roman Italics features (`hkna`, `ital`), registered once in the
+/// shared font library: Inter with `ss01` and `ss02` renamed.
+fn kana_italics_font() -> &'static str {
+    const FAMILY: &str = "Kana Italics Menu Test";
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let face =
+            photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_REGULAR, FAMILY, &[(b"ss01", b"hkna"), (b"ss02", b"ital")]).unwrap();
+        photocraft_text::shared().lock().unwrap().fonts.register_font_data(face);
+    });
+    FAMILY
+}
+
+/// #18312: the Japanese OpenType rows read the characters the menu would write.
+#[test]
+fn japanese_opentype_rows_follow_the_edit_range() {
+    let (mut app, ctx) = app_with(1);
+    let id = "type.openType.kana";
+    assert!(!crate::menus::is_enabled(&app, id), "no type layer");
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "language": "ja"})).unwrap();
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    assert!(!crate::menus::is_enabled(&app, id), "the selection is the English run");
+    assert_eq!(checked(&app, id), Some(false));
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    assert!(crate::menus::is_enabled(&app, id), "the selection is the Japanese run");
+    menu(&mut app, &ctx, id, json!({})).unwrap();
+    assert_eq!(checked(&app, id), Some(true), "the checkmark follows the edit range");
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false), "the other row is untouched");
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    assert_eq!(checked(&app, id), Some(false), "the English run was not written");
+    // The Japanese run in a font without the feature: the selection offers nothing to write.
+    app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "font": "Inter"})).unwrap();
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false, mask_start_mode: None });
+    assert!(!crate::menus::is_enabled(&app, id), "the selected Japanese run's font has no hkna");
+}
+
+/// #18312: Proportional Metrics is greyed and checked in the menu, in every state measured.
+#[test]
+fn proportional_metrics_row_is_greyed_and_checked() {
+    let (mut app, _ctx) = app_with(1);
+    let id = "type.openType.proportionalMetrics";
+    assert!(!crate::menus::is_enabled(&app, id), "greyed without a document target");
+    assert_eq!(checked(&app, id), Some(true), "checked with no type layer");
+    app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja", "font": kana_italics_font()})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, id), "greyed with a Japanese type layer");
+    assert_eq!(checked(&app, id), Some(true));
+    assert!(crate::menus::is_enabled(&app, "type.openType.kana"), "the neighbour is enabled here");
+    assert_eq!(checked(&app, "type.openType.kana"), Some(false));
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false));
+}
+
+/// #18312 review: the Kana and Roman Italics checkmarks read the SAME run the command writes: the
+/// first Japanese run, not the selection start or the layer's first run. A mixed selection that
+/// starts on Latin characters, and a target whose first run is English with a bare caret, both
+/// show the Japanese run's state, so a click turns the feature off where the row shows checked.
+#[test]
+fn japanese_opentype_checkmark_matches_the_toggle_run() {
+    let (mut app, ctx) = app_with(1);
+    let kana = "type.openType.kana";
+    let italics = "type.openType.romanItalics";
+    // "abcdef": characters 2..5 are Japanese, so the selection 1..4 starts in the English run.
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abcdef", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [2, 5], "language": "ja"})).unwrap();
+    app.run("type.openType.kana", json!({"layer": layer, "on": true})).unwrap();
+    let edit = |caret: usize, anchor: usize| crate::state::TextEdit {
+        layer,
+        document: None,
+        caret,
+        anchor,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    };
+    app.ui.text_edit = Some(edit(4, 1));
+    assert!(crate::menus::is_enabled(&app, kana), "the selection holds a Japanese run");
+    assert_eq!(checked(&app, kana), Some(true), "checked: the selection's first Japanese run has Kana on, even though it starts on Latin characters");
+    assert_eq!(checked(&app, italics), Some(false), "the other row is off in the same run");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(false), "the click turned the Japanese run off, as the checked row announced");
+    app.ui.text_edit = Some(edit(0, 0));
+    assert!(crate::menus::is_enabled(&app, kana), "a bare caret keeps the engine's layer rule");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(true), "bare caret on a target whose first run is English: the checkmark reads the first Japanese run");
+}
+
+/// #18312 review: outside an inline edit the click writes every selected type layer, so the
+/// checkmark reads the run the click reads, not only the active layer: an English active layer
+/// with a selected Japanese layer whose Kana is on shows checked, and the click turns it off.
+#[test]
+fn japanese_opentype_checkmark_reads_every_selected_type_layer() {
+    let (mut app, ctx) = app_with(1);
+    let kana = "type.openType.kana";
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja", "font": kana_italics_font()})).unwrap();
+    let ja = r["layer"].as_u64().unwrap();
+    app.run(kana, json!({"layer": ja, "on": true})).unwrap();
+    let r = app.run("type.create", json!({"x": 10, "y": 90, "text": "abc", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
+    let en = r["layer"].as_u64().unwrap();
+    app.run("select.allLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer.map(|id| id.0), Some(en), "the English layer is the active one");
+    assert!(st.selected_layers().iter().any(|id| id.0 == ja), "the Japanese layer is selected too");
+    assert!(crate::menus::is_enabled(&app, kana));
+    assert_eq!(checked(&app, kana), Some(true), "checked: the selected Japanese layer has Kana on");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(false), "the click turned it off, and the row says so");
+    menu(&mut app, &ctx, kana, json!({})).unwrap();
+    assert_eq!(checked(&app, kana), Some(true), "and the next click back on");
 }
