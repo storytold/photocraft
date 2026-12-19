@@ -432,7 +432,7 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
-            let warnings = s.edit(&label, |doc, _| {
+            let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
@@ -452,8 +452,17 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };
-                Ok(crate::adjust_params::warnings(kind, p))
+                // Properties sends only changed keys. Other edits and new-layer overrides
+                // must leave the session's last checkbox choice alone.
+                let preserve = match adj {
+                    Adjustment::PhotoFilter { .. } => p.get("preserveLuminosity").and_then(Value::as_bool),
+                    _ => None,
+                };
+                Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(preserve) = photo_filter_preserve {
+                s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
+            }
             Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
     )]
