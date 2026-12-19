@@ -773,11 +773,14 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
     let style_at = |off: usize| old[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut out: Vec<(usize, ParagraphStyle)> = Vec::new();
     let trailing_break = t.text.ends_with(['\r', '\n']);
+    // The whole text reaches the empty paragraph after a trailing line break too, which has no bytes for a range to
+    // cover: a layer styled as a whole is styled in every paragraph (#26175).
+    let whole = a == 0 && b == t.text.len() && b > 0;
     for pr in photocraft_text::layout::split_paragraphs(&t.text) {
         let mut st = style_at(pr.start);
         let terminal_empty = pr.start == pr.end;
         let touches =
-            (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
+            whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
         if touches {
             f(&mut st);
         }
@@ -1779,10 +1782,9 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     };
     let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
-    // An entirely sub-floor selection cannot shrink under the existing step
-    // limit. Do not start an edit (which would still create a history step).
-    if !up
-        && let Some(doc) = s.active().map(|state| &state.doc)
+    // A selection entirely at the floor (or, for Increase, at the ceiling) cannot change.
+    // Do not start an edit (which would still create a history step).
+    if let Some(doc) = s.active().map(|state| &state.doc)
         && let Some(layer) = doc.layer(id)
         && let LayerContent::Text(text) = &layer.content
     {
@@ -1794,7 +1796,7 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
             let selected = text.text.is_empty() || (start < end && from < end && start < to);
             from = to;
             touched |= selected;
-            !selected || run.style.size_pt < min
+            !selected || if up { run.style.size_pt >= max } else { run.style.size_pt <= min }
         });
         if all_below && touched {
             check_text_unlocked(doc, id)?;
@@ -1806,7 +1808,7 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
         let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| {
-            if !up && st.size_pt < min {
+            if (!up && st.size_pt <= min) || (up && st.size_pt >= max) {
                 return;
             }
             // The keys' own limits apply to the size the field shows (stored size times the
