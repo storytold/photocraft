@@ -1,7 +1,7 @@
 //! The filter dialogs' rows that need the app: what the schema parser cannot build from a spec string.
 //!
 //! [`custom_rows`] turns the parsed rows of one command into the rows the dialog shows: Indexed Color's matte and
-//! colour count, Lens Blur's depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
+//! colour count, Lens Blur's depth sources, Color Lookup's LUT picker, Match Color's
 //! source document and layer, Replace Color's droppers and Result, Radial Blur's centre and the Blur Gallery's
 //! blur row.
 //!
