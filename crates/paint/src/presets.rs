@@ -1,17 +1,30 @@
 //! Built-in brush presets (our own designs; sampled tips and textures are generated procedurally).
 //!
-//! Grouped like Photoshop's default Brushes panel folders: General, Dry Media, Wet Media and
-//! Special Effects. Every preset is plain [`BrushSettings`] data, so it serialises, journals and
-//! can be edited like any user preset.
+//! Grouped like the reference application's default Brushes panel folders: General Brushes, Dry
+//! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
+//! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
 use crate::brush::{
     BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
     Smoothing, Texture, TipShape, Transfer,
 };
-use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, spatter_tip, sponge_tip, star_tip};
+use crate::procedural::{
+    bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, ragged_disc_tip, rake_tip, salt_tip, spatter_tip, sponge_tip, star_tip, wet_blot_tip,
+};
 
-/// Preset groups, in panel order.
-pub const GROUPS: [&str; 4] = ["General", "Dry Media", "Wet Media", "Special Effects"];
+/// Preset groups, in panel order (#17654).
+pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
+
+/// The built-in groups' names before #17654 and the names they have now.
+const RENAMED_GROUPS: [(&str, &str); 4] =
+    [("General", "General Brushes"), ("Dry Media", "Dry Media Brushes"), ("Wet Media", "Wet Media Brushes"), ("Special Effects", "Special Effects Brushes")];
+
+/// The group a saved preset or panel state named `group` belongs to now: a built-in group's old
+/// name maps to its new one, so presets and open folders saved before #17654 stay in the renamed
+/// group instead of a second group beside it. Any other name is returned as is.
+pub fn current_group(group: &str) -> &str {
+    RENAMED_GROUPS.iter().find(|(old, _)| *old == group).map_or(group, |(_, new)| new)
+}
 
 fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
     BrushPreset {
@@ -44,8 +57,54 @@ fn paper(seed: u32, depth: f32) -> Texture {
     Texture { enabled: true, pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed }, depth, ..Default::default() }
 }
 
+/// The dried-wash texture every watercolour preset paints through, at full depth over the whole
+/// stroke: blooms, pools, paper tooth and granulation at `scale`, and `brightness` below zero
+/// for a lighter wash. One big tile, one seed, so every stroke dries on the same sheet of paper.
+fn wash_texture(scale: f32, brightness: f32) -> Texture {
+    Texture {
+        enabled: true,
+        pattern: Pattern::Procedural { style: PatternStyle::Wash, size: 512, seed: 9 },
+        scale,
+        brightness,
+        depth: 1.0,
+        ..Default::default()
+    }
+}
+
+/// A watercolour stroke: dense dabs of a wet blot whose outer band dries into a pigment line
+/// under Wet Edges, pen pressure setting the pigment density, through the wash texture. The
+/// tool's opacity and flow are not part of the look (a built-in preset keeps the tool's).
+fn watercolor(size: f32, band: f32, spacing: f32, texture: Texture, base: &BrushSettings) -> BrushSettings {
+    BrushSettings {
+        size,
+        tip: TipShape::Sampled(wet_blot_tip(256, 3, band)).into(),
+        spacing,
+        wet_edges: true,
+        shape_dynamics: ShapeDynamics { enabled: true, angle: Dynamic::jitter(1.0), size: Dynamic::jitter(0.06), ..Default::default() },
+        // A little scatter and size jitter make the silhouette finely irregular; the dried line
+        // follows it.
+        scattering: Scattering { enabled: true, scatter: Dynamic::jitter(0.05), both_axes: true, ..Default::default() },
+        transfer: transfer(pressure_min(0.35), Dynamic::default()),
+        texture,
+        // A ragged disc with slow lobes, scattered a little, bites into the silhouette too.
+        dual_brush: DualBrush {
+            enabled: true,
+            tip: TipShape::Sampled(ragged_disc_tip(256, 7)),
+            size,
+            // Sparser than the main tip: dense dual dabs cost several times the paint time.
+            spacing: 0.2,
+            scatter: 0.08,
+            both_axes: true,
+            flip: true,
+            mode: MaskMode::Multiply,
+            ..Default::default()
+        },
+        ..base.clone()
+    }
+}
+
 fn general(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("General", n, b);
+    let g = |n: &str, b: BrushSettings| preset("General Brushes", n, b);
     let round = |name: &str, brush: BrushSettings| {
         let mut preset = g(name, brush);
         preset.captures.size = false;
@@ -53,22 +112,28 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
     };
     // Dense dabs keep large hard-round outlines and pressure-opacity tapers continuous (#8842).
     let hard_round = BrushSettings { spacing: 0.05, ..base.clone() };
+    // Soft/Hard pairs first (#17654): plain, Pressure Size, Pressure Opacity, Pressure Opacity and Flow.
     vec![
-        round("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
-        round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
-        round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
-        round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
+        round("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round Pressure Size", BrushSettings { size: 45.0, hardness: 0.0, shape_dynamics: size_dyn(pressure()), ..base.clone() }),
+        round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
+        round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
         round(
             "Hard Round Pressure Opacity",
             BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() },
         ),
-        round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
+        round(
+            "Soft Round Pressure Opacity and Flow",
+            BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), pressure_min(0.2)), ..base.clone() },
+        ),
         round(
             "Hard Round Pressure Opacity and Flow",
-            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round },
+            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round.clone() },
         ),
+        // Our other General presets stay in this group after the measured pairs.
+        round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
+        round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
         g("Airbrush Soft", BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() }),
         g(
             "Airbrush Pressure Flow",
@@ -88,7 +153,7 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Dry Media", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Dry Media Brushes", n, b);
     vec![
         g("Hard Pencil", BrushSettings { size: 3.0, hardness: 1.0, aliased: true, spacing: 0.1, ..base.clone() }),
         g(
@@ -199,29 +264,41 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Wet Media", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
     vec![
+        // Watercolour, like a scanned stroke: a crisp, finely irregular silhouette with a thin
+        // darker line dried along it, blooms and pools inside, paper tooth and granulation, and
+        // pigment denser where the pen pressed. Wet Edges caps the stroke at half colour, so
+        // overlaps build up.
+        g("Watercolor Wet Edges", watercolor(60.0, 0.15, 0.1, wash_texture(0.5, 0.0), base)),
+        // A wide, lighter wash with bigger blooms.
+        g("Watercolor Wash", watercolor(160.0, 0.08, 0.1, wash_texture(1.0, -0.3), base)),
+        // A fine line that swells and thins with pen pressure, for detail over a wash.
         g(
-            "Watercolor Wet Edges",
+            "Watercolor Detail",
             BrushSettings {
-                size: 60.0,
-                hardness: 0.3,
-                wet_edges: true,
-                texture: Texture { scale: 1.5, ..paper(9, 0.35) }.with_pattern_size(256),
-                ..base.clone()
+                shape_dynamics: ShapeDynamics { enabled: true, size: pressure_min(0.08), angle: Dynamic::jitter(1.0), ..Default::default() },
+                transfer: transfer(pressure_min(0.5), Dynamic::default()),
+                dual_brush: DualBrush::default(),
+                ..watercolor(20.0, 0.15, 0.03, wash_texture(0.3, 0.0), base)
             },
         ),
+        // Salt sprinkled over a wash: a sparse crystal tip, scattered wide with jittered strength.
         g(
-            "Watercolor Wash",
+            "Watercolor Salt",
             BrushSettings {
-                size: 140.0,
-                hardness: 0.0,
-                flow: 0.35,
-                spacing: 0.12,
-                wet_edges: true,
-                shape_dynamics: size_dyn(pressure_min(0.35)),
-                transfer: transfer(Dynamic::default(), Dynamic { jitter: 0.2, ..pressure() }),
-                texture: Texture { scale: 2.0, ..paper(13, 0.25) }.with_pattern_size(256),
+                size: 60.0,
+                tip: TipShape::Sampled(salt_tip(64, 77, 28)).into(),
+                spacing: 0.3,
+                shape_dynamics: ShapeDynamics {
+                    enabled: true,
+                    angle: Dynamic::jitter(1.0),
+                    size: Dynamic { jitter: 0.4, minimum: 0.4, ..Default::default() },
+                    flip_x_jitter: true,
+                    ..Default::default()
+                },
+                scattering: Scattering { enabled: true, scatter: Dynamic::jitter(1.6), both_axes: true, ..Default::default() },
+                transfer: transfer(Dynamic::jitter(0.45), Dynamic::jitter(0.47)),
                 ..base.clone()
             },
         ),
@@ -281,7 +358,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Special Effects", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Special Effects Brushes", n, b);
     vec![
         g(
             "Spatter",
@@ -447,15 +524,6 @@ fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
     ]
 }
 
-impl Texture {
-    fn with_pattern_size(mut self, n: u32) -> Self {
-        if let Pattern::Procedural { size, .. } = &mut self.pattern {
-            *size = n;
-        }
-        self
-    }
-}
-
 #[cfg(test)]
 static BUILTIN_INITIALIZATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -495,6 +563,10 @@ pub fn find<'a>(presets: &'a [BrushPreset], name: &str) -> Option<&'a BrushPrese
 mod round_presets_keep_size_tests;
 
 #[cfg(test)]
+#[path = "presets_default_groups_tests.rs"]
+mod presets_default_groups_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -526,5 +598,39 @@ mod tests {
         // Pressure variants respond to pressure.
         let ps = find(&v, "Hard Round Pressure Size").map(|p| p.brush.shape_dynamics.size.control);
         assert_eq!(ps, Some(Control::PenPressure));
+    }
+
+    /// Watercolour presets paint below full colour, so a second stroke over the first builds up,
+    /// and they do so as picked: a built-in preset keeps the tool's mode, opacity and flow, so
+    /// the look must not depend on its own.
+    #[test]
+    fn watercolor_strokes_build_up_on_overlap() {
+        use crate::StrokePoint;
+        use crate::render::render_stroke;
+        use photocraft_color::PixelFormat;
+        use photocraft_raster::Surface;
+        let v = builtin();
+        let tool = BrushSettings::default();
+        // The mean alpha over a patch of one stroke, so the paper grain does not decide.
+        let mean = |s: &Surface| (190..210).flat_map(|x| (140..160).map(move |y| (x, y))).map(|(x, y)| s.rgba(x, y)[3]).sum::<f32>() / 400.0;
+        let line = [StrokePoint::new(20.0, 150.0, 1.0), StrokePoint::new(380.0, 150.0, 1.0)];
+        let paint = |b: &BrushSettings| {
+            let mut s = Surface::new(PixelFormat::RGBA32F);
+            render_stroke(&mut s, b, &line, None, false, 1.0);
+            let once = mean(&s);
+            render_stroke(&mut s, b, &line, None, false, 1.0);
+            (once, mean(&s))
+        };
+        let mut singles = Vec::new();
+        for name in ["Watercolor Wet Edges", "Watercolor Wash", "Watercolor Detail"] {
+            let p = find(&v, name).unwrap_or_else(|| panic!("{name}"));
+            let (once, twice) = paint(&p.picked_over(&tool));
+            assert!(once > 0.05 && once < 0.95, "{name}: one stroke {once}");
+            assert!(twice > once, "{name}: overlap {twice} vs {once}");
+            let (own, _) = paint(&p.brush);
+            assert!((own - once).abs() < 0.02, "{name}: picked over the tool {once} vs its own settings {own}");
+            singles.push(once);
+        }
+        assert!(singles[1] < singles[0], "the wash is the lighter one: {singles:?}");
     }
 }

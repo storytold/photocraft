@@ -2,15 +2,16 @@
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
 use craft::behavior::IconId;
+use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
-use craft::ui::dialog::{DialogId, dialog_id};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt, dialog_id};
 use craft::ui::display::{Divider, Elide, Icon, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use photocraft_doc::{DocId, Document};
+use photocraft_doc::{DocId, Document, MeasurementScale};
 use photocraft_engine::analysis_cmds;
 use serde_json::{Value, json};
 
@@ -171,7 +172,8 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
     })
 }
 
-/// OK: runs the dialog's command; an engine refusal goes to the status line.
+/// OK: runs the dialog's command; an engine refusal goes to the status line. Place Scale Marker on a document that
+/// already holds a marker asks first whether to remove it (#16519).
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let Some(kind) = Kind::of(&result.key) else { return };
     let Some((id, values)) = command(kind, &result.fields) else { return };
@@ -183,14 +185,81 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             None => Err(tl!("No document is open.").to_owned()),
         }
     } else {
+        if kind == Kind::ScaleMarker && ask_existing_marker(app, &values) {
+            return;
+        }
         app.run(id, values)
     };
+    report(app, outcome);
+}
+
+/// Runs `id` with `params`; an engine refusal goes to the status line.
+fn place(app: &mut PhotocraftApp, id: &str, params: Value) {
+    let outcome = app.run(id, params);
+    report(app, outcome);
+}
+
+/// An engine refusal goes to the status line; a cancellation says nothing.
+fn report(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
     if let Err(error) = outcome
         && error != "cancelled"
     {
         app.ui.status = error;
         app.ui.status_error = true;
     }
+}
+
+/// The tag of the question Place Scale Marker asks when the document already holds a marker: the marker settings the
+/// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` is in those units).
+pub(crate) struct ExistingScaleMarker {
+    doc: u64,
+    scale: MeasurementScale,
+    params: Value,
+}
+
+/// When the active document already holds a scale marker, opens the reference's question: Remove (the default)
+/// replaces it, Keep places the new marker beside it, Cancel places nothing. True when the question is open.
+fn ask_existing_marker(app: &mut PhotocraftApp, params: &Value) -> bool {
+    let Some(state) = app.session.active() else { return false };
+    if !analysis_cmds::has_scale_marker(&state.doc) {
+        return false;
+    }
+    let tag = ExistingScaleMarker { doc: state.doc.id.0, scale: state.doc.measurement.scale.clone(), params: params.clone() };
+    let prompt = StandardPrompt::custom(tl!("Remove existing scale markers?").to_owned())
+        .title(tl!("PhotoCraft"))
+        .button(PromptChoice::Proceed, tl!("Remove"))
+        .button(PromptChoice::Alternate, tl!("Keep"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(tag);
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        // Another question is open: this one cannot be asked, so nothing is placed.
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
+    }
+    true
+}
+
+/// The `PROMPTS` entry of that question: Remove runs the marker with `"existing": "remove"`, Keep with `"keep"`,
+/// Cancel places nothing. `false` for another family's answer.
+pub(crate) fn existing_marker_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ExistingScaleMarker { doc, scale, mut params }) = answer.take_tag::<ExistingScaleMarker>() else { return false };
+    let existing = match answer.choice {
+        PromptChoice::Proceed => "remove",
+        PromptChoice::Alternate => "keep",
+        _ => return true,
+    };
+    if app.session.active().map(|st| st.doc.id.0) != Some(doc) {
+        crate::dialogs::alerts::report_error(app, tl!("The document changed. Place the scale marker again."));
+        return true;
+    }
+    // The length is in the units the question was asked under: a scale set while it was open (say over the control
+    // channel) would place 5 mm as 5 cm.
+    if app.session.active().map(|st| &st.doc.measurement.scale) != Some(&scale) {
+        crate::dialogs::alerts::report_error(app, tl!("The measurement scale changed. Place the scale marker again."));
+        return true;
+    }
+    params["existing"] = json!(existing);
+    place(app, Kind::ScaleMarker.command(), params);
+    true
 }
 
 /// The most characters of the scale readout that set its width: about the width of the dialog's fields.
@@ -200,11 +269,13 @@ pub(super) const MAX_PIXEL_LENGTH: f64 = 1e7;
 
 /// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
 /// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
-pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
+/// Blank units read `last_units`, the last units typed (#17413).
+pub(crate) fn scale_readout(f: &DialogFields, decimal: char, last_units: &str) -> String {
     let (pixels, length, units) = if f.text("preset") == Some("default") {
         (1.0, 1.0, "pixels")
     } else {
-        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), f.text("units").unwrap_or("pixels"))
+        let units = f.text("units").filter(|units| !units.trim().is_empty()).unwrap_or(last_units);
+        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), units)
     };
     let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
     format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
@@ -227,6 +298,30 @@ fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
     pairs.iter().map(|(key, name)| ((*key).to_owned(), Label::from((*name).to_owned()))).collect()
 }
 
+fn data_point_bulk_buttons() -> Param {
+    Param::custom("bulkDataPoints", tl!("Data Point Selection"), |ui, fields, _| {
+        // Each data point is a boolean dialog field. Keep bulk edits in the draft until OK.
+        let has = |on| fields.iter().any(|(key, _)| fields.bool(key) == Some(on));
+        let mut target = None;
+        let row = craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+            if Button::new(Label::from(tl!("Select All"))).enabled(has(false)).show(ui).clicked() {
+                target = Some(true);
+            }
+            if Button::new(Label::from(tl!("Deselect All"))).enabled(has(true)).show(ui).clicked() {
+                target = Some(false);
+            }
+        });
+        if let Some(on) = target {
+            let changed: Vec<_> = fields.iter().filter(|(key, _)| fields.bool(key) == Some(!on)).map(|(key, _)| key.to_owned()).collect();
+            for key in changed {
+                fields.set(key, on);
+            }
+        }
+        row.output
+    })
+    .full_width()
+}
+
 /// The dialog of `kind` over `fields`.
 fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
     let key = kind.command();
@@ -239,10 +334,24 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
                 Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(1e7), 1.0, 1.0, 4)).not_remembered(),
                 Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).not_remembered(),
             ];
-            ParamDialog::command(key, tl!("Measurement Scale"), rows).below(move |ui, f| {
+            // Blank units leave OK off, so the dialog stays open with the values typed so far (#17413).
+            let has_units = fields.text("units").is_some_and(|units| !units.trim().is_empty());
+            let ok = fields.text("preset") == Some("default") || has_units;
+            ParamDialog::command(key, tl!("Measurement Scale"), rows).ok_enabled(ok).below(move |ui, f| {
+                // While the units are blank the readout keeps the last units typed; kept out of the form's undo history.
+                let id = ui.make_persistent_id("last_measurement_units");
+                let last_units = ui.data_mut(|data| {
+                    let last = data.get_temp_mut_or_insert_with(id, || "pixels".to_owned());
+                    if let Some(units) = f.text("units").filter(|units| !units.trim().is_empty())
+                        && last.as_str() != units
+                    {
+                        units.clone_into(last);
+                    }
+                    last.clone()
+                });
                 // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
                 // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
-                let text = scale_readout(f, Env::of(ui).format().separators().0);
+                let text = scale_readout(f, Env::of(ui).format().separators().0, &last_units);
                 // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
                 // and long units are cut with "…" instead of widening the dialog.
                 let sample: String = text.chars().take(READOUT_CHARS).collect();
@@ -280,7 +389,7 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
             })
             .full_width();
             let has_points = analysis_cmds::COLUMNS.iter().any(|(key, _)| fields.bool(key) == Some(true));
-            ParamDialog::command(key, tl!("Select Data Points"), vec![row]).ok_enabled(has_points)
+            ParamDialog::command(key, tl!("Select Data Points"), vec![row, data_point_bulk_buttons()]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
             let rows = vec![
@@ -307,9 +416,21 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
 mod data_points_labels_tests;
 
 #[cfg(test)]
+#[path = "data_points_select_all_tests.rs"]
+mod data_points_select_all_tests;
+
+#[cfg(test)]
 #[path = "scale_readout_tests.rs"]
 mod scale_readout_tests;
 
 #[cfg(test)]
+#[path = "scale_marker_existing_tests.rs"]
+mod scale_marker_existing_tests;
+
+#[cfg(test)]
 #[path = "scale_dialog_open_tests.rs"]
 mod scale_dialog_open_tests;
+
+#[cfg(test)]
+#[path = "scale_empty_units_tests.rs"]
+mod scale_empty_units_tests;
