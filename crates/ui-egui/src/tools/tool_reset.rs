@@ -368,7 +368,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Hand => reset!(hand_scroll_all),
         Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type),
-        Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
+        Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace, healing_legacy, healing_diffusion),
         Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
