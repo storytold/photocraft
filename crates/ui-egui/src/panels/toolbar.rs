@@ -29,6 +29,9 @@ mod quick_mask_tip;
 mod tool_cards;
 
 #[cfg(test)]
+#[path = "../toolbar_add_image_show_toggle_tests.rs"]
+mod toolbar_add_image_show_toggle_tests;
+#[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
 #[cfg(test)]
@@ -194,11 +197,11 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
     visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
 }
 
-/// The toolbar's four Show flags (#14622): its "…" slot, then the footer's colour chips, Quick Mask
-/// button and Screen Mode button.
-fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool) {
+/// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
+/// button, Screen Mode button and "Add or generate images" button.
+fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
     let toolbar = &app.session.prefs().toolbar;
-    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
+    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
 }
 
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
@@ -376,11 +379,11 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
     .show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, each drawn only while its Show
-/// flag is on (#14622), and the Add or generate images button (#16880). The flags live in the preferences, whose
+/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
+/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The flags live in the preferences, whose
 /// revision the footer's version holds.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
-    let (_, show_colors, show_quick_mask, show_screen_mode) = shown(app);
+    let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
     if show_colors {
         color_chips(app, ui);
     }
@@ -401,7 +404,9 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         if show_quick_mask || show_screen_mode {
             row().show(ui, |ui, _| modes(ui, app));
         }
-        row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+        if show_add_images {
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+        }
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
@@ -414,7 +419,9 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+            if show_add_images {
+                row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+            }
         });
     }
 }
