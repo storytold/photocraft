@@ -328,6 +328,8 @@ emerge --ask media-gfx/photocraft-bin
 
 ## Documentation
 
+Try the [Craft Essentials layer styles](examples/styles/) to outline captions or give a cutout a paper border. Text stays editable.
+
 Developer, architecture, automation, format, and security documentation is maintained in the [PhotoCraft documentation book](book/).
 
 To self-host the browser version with Docker, see [Docker web hosting](packaging/web/README.md#docker).
