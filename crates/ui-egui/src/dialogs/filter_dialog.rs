@@ -2019,6 +2019,10 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
+    // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
+    if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {
+        crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
+    }
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);

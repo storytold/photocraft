@@ -85,9 +85,25 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 }
 
 /// [`open_form`] with its title already built (File Info's document name, #13824).
-fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
-    if id == crate::dialogs::lens_batch_ui::COMMAND {
+fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, mut fields: DialogFields, mut fixed: Value) -> DialogId {
+    let lens_batch = id == crate::dialogs::lens_batch_ui::COMMAND;
+    if lens_batch {
+        use craft::ui::dialog::StackDialog as _;
+        use craft::ui::patterns::form_dialogs::HostedParamDialog;
+        // Replacing this instance queues an old Cancel under the same capture key. Keep its
+        // actual opening (including generic-editor provenance) rather than erasing its owner.
+        let dialogs = &app.framework.dialogs;
+        if let Some(open) = dialogs.stack().ids().find(|open| dialogs.get_by_id::<HostedParamDialog>(*open).is_some_and(|dialog| dialog.key() == Some(id))) {
+            return open;
+        }
         crate::dialogs::lens_batch_ui::opened(app.ctx());
+        for key in LENS_BATCH_KEPT {
+            if let Some(value) = app.ui.lens_batch_kept.get(key) {
+                fields.set(key, value.clone());
+            }
+        }
+        // Distinguish this menu form from an Actions step editor of the same command.
+        fixed = json!({"lensBatchMenu": true});
     }
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
@@ -95,7 +111,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
-    crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
+    open_form_values(app, id, fields, fixed, !lens_batch, move |fields: &mut DialogFields| {
         derive(&key, fields);
         let rows = rows_for_fields(&key, &params, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
@@ -120,6 +136,23 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             dialog
         }
     })
+}
+
+/// Select form memory while keeping each callback's borrowed fields tied to its returned dialog.
+fn open_form_values(
+    app: &mut PhotocraftApp,
+    id: &str,
+    fields: DialogFields,
+    fixed: Value,
+    remember: bool,
+    build: impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static,
+) -> DialogId {
+    if remember {
+        crate::dialogs::params::open_param(app, id, fields, fixed, build)
+    } else {
+        // The ordinary form memory is persisted; Lens Correction only keeps this run's last OK.
+        crate::dialogs::params::open_param_unsaved(app, id, fields, fixed, build)
+    }
 }
 
 /// Brings a form's shell keys up to date with the values they follow, before each pass, OK and automation write (the
@@ -2187,6 +2220,41 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
     crate::dialogs::alerts::alert(app, message);
     Err(Label::from(message))
 }
+
+/// Only these settings survive the menu dialog closing. Source, destination and their shell keys never do.
+const LENS_BATCH_KEPT: [&str; 9] =
+    ["format", "matchBestProfile", "profilePath", "profileXml", "correctDistortion", "correctCA", "correctVignette", "autoScale", "edge"];
+
+/// Keep values the current controls can display; web profile contents follow the chosen display path.
+fn lens_batch_settings(app: &mut PhotocraftApp, fields: &DialogFields) -> DialogFields {
+    let rows = params_for(app, crate::dialogs::lens_batch_ui::COMMAND).map(|(rows, _)| rows).unwrap_or_default();
+    let mut kept = DialogFields::new();
+    for key in LENS_BATCH_KEPT {
+        let Some(value) = fields.get(key) else { continue };
+        let fits = if matches!(key, "profilePath" | "profileXml") {
+            fields.text(key).is_some_and(|text| text.len() <= photocraft_algo::lcp::MAX_BYTES)
+        } else {
+            rows.iter().any(|row| row.key == key && row.kind.fits(value))
+        };
+        if fits {
+            kept.set(key, value.clone());
+        }
+    }
+    kept
+}
+
+/// Called only after the command succeeds. Generic Actions editors have no menu opening marker.
+pub(crate) fn lens_batch_confirmed(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let captured = crate::dialogs::params::captured(app, crate::dialogs::lens_batch_ui::COMMAND);
+    if captured.get("lensBatchMenu").and_then(Value::as_bool) == Some(true) {
+        let kept = lens_batch_settings(app, fields);
+        app.ui.lens_batch_kept = kept;
+    }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/lens_batch_sticky_tests.rs"]
+mod lens_batch_sticky_tests;
 
 /// Artboards to PDF's Run (#13657): a Destination that does not exist shows the reference's alert and keeps the dialog
 /// open with its values; nothing is written. An empty Destination is left to the engine's error, as before. As in the
