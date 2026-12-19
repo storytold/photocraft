@@ -424,7 +424,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|<saved path name>"? (default active shape layer or vector mask, else Work Path)}"##,
             can_define_shape,
             define_custom_shape
         ),
