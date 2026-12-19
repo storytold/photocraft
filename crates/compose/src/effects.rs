@@ -70,6 +70,12 @@ pub fn has_effects(layer: &Layer) -> bool {
     layer.effects.enabled && layer.effects.items.iter().any(Effect::enabled)
 }
 
+/// A higher-Range linear Precise Outer Glow uses the same ramp through its rounded spread
+/// (#26288). At Range 50% or less, the existing LUT already saturates the spread in full.
+pub fn precise_outer_glow_spread_ramp(g: &Glow, inner: bool) -> bool {
+    !inner && g.technique == GlowTechnique::Precise && matches!(g.contour, Contour::Linear) && (g.size * g.spread).round() > 0.0 && g.range > 0.5
+}
+
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so
 /// growing or shrinking the layer repaints it everywhere, not only where its pixels changed: a
 /// Gradient Overlay, a gradient stroke (its frame is the shape's extent, or with Align with Layer

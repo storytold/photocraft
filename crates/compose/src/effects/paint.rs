@@ -851,18 +851,28 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             m
         }
         GlowTechnique::Precise => {
-            // Coverage falls linearly from 0.5 at the edge to 0 at `size + 1` px (centre to
-            // centre), solid within the spread / choke: after the default 50 % Range that is
-            // Photoshop's 1 − D / (size + 1) beyond the solid part (measured: outer and inner,
-            // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
-            // values are unmeasured). The distances here are 0.5 px short of centre to centre.
+            // Coverage falls linearly from 0.5 at the spread edge to 0 at `size + 1` px (centre to
+            // centre). The default 50 % Range doubles it, saturating the spread / choke.
+            // At a higher Range, a linear outer glow continues the ramp back through the spread
+            // (#26288); the other measured contours and inner glows keep their solid part.
+            // The distances here are 0.5 px short of centre to centre.
             let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
             // The solid part is whole pixels, as `spread_split` rounds it for Softer: an unrounded
             // 6.4 px (Size 16, Spread 40 %) left the falloff brighter than Photoshop's across the band (#24009).
             let solid = (g.size * g.spread).round();
             let soft = (g.size + 1.0 - solid).max(1e-3);
             let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
-            let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            let spread_ramp = super::precise_outer_glow_spread_ramp(g, inner);
+            let coverage = |d: f32| {
+                let ramp = 1.0 - (d - solid) / soft;
+                if spread_ramp {
+                    (0.5 * ramp).clamp(0.0, 1.0)
+                } else if d <= solid {
+                    1.0
+                } else {
+                    0.5 * ramp.clamp(0.0, 1.0)
+                }
+            };
             if alpha_distance_scale > 0.0 {
                 let lut = glow_paint_lut(g, inner);
                 par_units(
