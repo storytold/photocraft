@@ -2221,6 +2221,29 @@ fn write_keeps_the_mode_of_the_file_it_replaces() {
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+/// The replaced file's group comes along, so its group bits never give another group access.
+#[cfg(unix)]
+#[test]
+fn write_keeps_the_group_of_the_file_it_replaces() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (inside, _, workspace) = roots("keep-group");
+    let target = inside.join("shared.png");
+    std::fs::write(&target, b"old").unwrap();
+    // Another group this process belongs to; without one there is nothing to test.
+    let own = std::fs::metadata(&target).unwrap().gid();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:")).unwrap_or_default();
+    let Some(other) = groups.split_whitespace().filter_map(|g| g.parse::<u32>().ok()).find(|g| *g != own) else { return };
+    if std::os::unix::fs::chown(&target, None, Some(other)).is_err() {
+        return; // a group this user namespace does not map
+    }
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    workspace.write("shared.png", b"new").unwrap();
+    let after = std::fs::metadata(&target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert_eq!((after.gid(), after.permissions().mode() & 0o777), (other, 0o640));
+}
+
 /// A link that leads outside the root has no attributes to carry over: the write replaces the link
 /// as it always did, and never touches the file it points at.
 #[cfg(unix)]
