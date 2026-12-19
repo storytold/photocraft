@@ -67,6 +67,18 @@ fn list_triggers_become_markers_and_enter_continues_the_list() {
     }
 }
 
+/// An input method can commit "1. " as one text event: it becomes a list item as typed keys do. Text ending in a
+/// space that is no trigger from the paragraph start stays text.
+#[test]
+fn a_trigger_typed_in_one_text_event_becomes_a_list_item() {
+    let (mut app, id) = new_layer(true);
+    type_keys(&mut app, "1. ");
+    assert_eq!(paragraphs(&app, id), (String::new(), vec![Some(ListStyle::numbered(Numbering::Decimal, "."))]));
+    let (mut app, id) = new_layer(true);
+    type_keys(&mut app, "x 1. ");
+    assert_eq!(paragraphs(&app, id), ("x 1. ".to_string(), vec![None]), "a trigger after other text stays text");
+}
+
 #[test]
 fn list_triggers_stay_text_with_the_preference_off() {
     for typed in ["1. a\nb", "a) x\ny", "* x\ny", "- x\ny"] {

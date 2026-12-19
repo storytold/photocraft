@@ -36,13 +36,16 @@ pub use options::{options_bar, shape_properties};
 pub(crate) use overlay::selected_saved_path;
 pub(crate) use overlay::selected_saved_path_index;
 pub use path_ops::{
-    active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask, with_active_path,
+    active_path_is_saved, active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask,
+    with_active_path,
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
     free_transform_point_bounds, outline_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask,
     task_bar_free_transform_path, work_path_shown,
 };
+#[cfg(test)]
+pub(crate) use paths_panel::apply as apply_paths_event;
 pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
@@ -184,6 +187,9 @@ mod tests;
 
 #[cfg(test)]
 mod paths_saved_layer_stroke_dialog_tests;
+
+#[cfg(test)]
+mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
 mod paths_symmetry_menu_tests;

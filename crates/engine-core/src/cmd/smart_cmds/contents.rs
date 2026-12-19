@@ -1,6 +1,8 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::rendering::{
+    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
+};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -73,6 +75,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
+    let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = instances(doc, contents_id);
@@ -100,9 +103,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             }
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             if matches!(new, SmartSource::Linked { .. }) {
-                refresh_link_or_fail(doc, instance, false)?;
+                refresh_link_or_fail_in(doc, instance, false, &ctx)?;
             } else {
-                refresh_or_fail(doc, instance)?;
+                super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
         }
         Ok((doc.id, contents_id, changed, warnings))
@@ -458,7 +461,13 @@ pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes
 /// over the new contents. Other instances sharing its contents keep theirs, so the layer gets
 /// contents of its own. The old warp, Distort/Perspective and stack mode belonged to the old
 /// contents and are cleared (not measured in the reference application).
-pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: SmartSource, transform: photocraft_geom::Affine) -> Result<()> {
+pub(crate) fn replace_placed_contents(
+    doc: &mut Document,
+    id: LayerId,
+    source: SmartSource,
+    transform: photocraft_geom::Affine,
+    ctx: &crate::jobs::JobCtx,
+) -> Result<()> {
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
@@ -468,7 +477,7 @@ pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: S
     sm.warp = None;
     sm.stack_mode = None;
     detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
-    refresh_or_fail(doc, id)
+    super::rendering::refresh_or_fail_in(doc, id, ctx)
 }
 
 /// The file name and bytes of smart object `id`'s contents.
