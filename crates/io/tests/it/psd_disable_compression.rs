@@ -38,7 +38,7 @@ fn on_every_channel_is_written_raw_and_reopens_with_the_same_pixels() {
                 channels += 1;
             }
         }
-        assert!(channels >= 2 * 4 + 1, "{depth:?}: the layers' and the mask's channels were checked ({channels})");
+        assert!(channels > 2 * 4, "{depth:?}: the layers' and the mask's channels were checked ({channels})");
 
         let compressed = import("uncompressed.psd", &save(&doc, false)).unwrap().document;
         let raw = import("uncompressed.psd", &bytes).unwrap().document;
@@ -61,5 +61,27 @@ fn on_an_unchanged_reopened_file_keeps_its_merged_pixels_and_writes_them_raw() {
         assert_eq!(file.image_data.compression, Compression::Raw, "{depth:?}: merged image");
         let source = PsdFile::from_bytes(&compressed).unwrap();
         assert_eq!(file.image_data.decode(&file.header).unwrap(), source.image_data.decode(&source.header).unwrap(), "{depth:?}: the stored merged pixels");
+    }
+}
+
+/// With Maximize Compatibility off the merged image is the white placeholder; the issue did not measure it with the
+/// setting on, so it keeps today's compression (a full-canvas white plane is tiny as RLE).
+#[test]
+fn the_white_placeholder_of_a_save_without_maximize_compatibility_keeps_its_compression() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let doc = document(depth);
+        let merged = |maximize: bool, disable: bool| {
+            let opts = ExportOptions { psd_maximize_compatibility: maximize, psd_disable_compression: disable, ..Default::default() };
+            let file = PsdFile::from_bytes(&export(&doc, "uncompressed.psd", &opts).unwrap().bytes).unwrap();
+            (
+                file.image_data.compression,
+                file.layers().iter().all(|r| r.channels.iter().all(|c| c.compression.unwrap_or(Compression::Raw) == Compression::Raw)),
+            )
+        };
+        assert_eq!(merged(true, true), (Compression::Raw, true), "{depth:?}: a real merged image is raw");
+        let (placeholder, layers_raw) = merged(false, true);
+        assert_ne!(placeholder, Compression::Raw, "{depth:?}: the placeholder keeps its compression");
+        assert!(layers_raw, "{depth:?}: the layers are still raw");
+        assert_eq!(merged(false, false).0, placeholder, "{depth:?}: the same as with the setting off");
     }
 }
