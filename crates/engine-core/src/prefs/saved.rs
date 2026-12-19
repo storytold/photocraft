@@ -349,6 +349,13 @@ impl SavedPrefsExt for Session {
             invalid.push(InvalidPref { keys: vec!["colorSettings".into(), "blendTextGamma".into()], value: json!(gamma) });
             self.color_mut().settings.blend_text_gamma = photocraft_compose::psblend::TEXT_GAMMA;
         }
+        // Desaturate Monitor Colors By past 100 % (a hand-edited file) loads as the default, for
+        // the same reason (#14244).
+        let desaturate = self.color().settings.desaturate_monitor_colors;
+        if desaturate > crate::color_cmds::MAX_MONITOR_DESATURATION {
+            invalid.push(InvalidPref { keys: vec!["colorSettings".into(), "desaturateMonitorColors".into()], value: json!(desaturate) });
+            self.color_mut().settings.desaturate_monitor_colors = crate::color_cmds::DEFAULT_MONITOR_DESATURATION;
+        }
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
         self.prefs.edit(|p| *p = prefs);
@@ -363,7 +370,7 @@ impl SavedPrefsExt for Session {
 fn settle_tool_keys(prefs: &mut Preferences) -> Vec<InvalidPref> {
     let mut invalid = Vec::new();
     prefs.shortcuts.retain(|id, key| {
-        if !super::shortcuts::is_tool(id) {
+        if !super::shortcuts::is_tool_key(id) {
             return true;
         }
         if !super::shortcuts::tool_key_allowed(key) {

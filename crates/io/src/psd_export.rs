@@ -34,12 +34,37 @@ pub(crate) use resources::{
     global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
     path_resources, unicode_names_resource,
 };
-use smart::{LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, masked, size_from_layer, smart_keys, upsert};
+use smart::{
+    LINK_KEYS, SmartOut, Source, contents_uuid, effects_unchanged, embed_source_hash, legacy_effects_current, masked, size_from_layer, smart_keys, upsert,
+};
 
 /// Blocks that define a layer's content as something other than pixels: fill (`SoCo`, `GdFl`,
 /// `PtFl`), placed / smart object (`SoLd`, `PlLd`, `SoLE`), type (`TySh`) and shape fill (`vscg`).
 /// A raster layer never writes them, nor adjustment blocks.
 const RASTER_STALE_KEYS: [&[u8; 4]; 8] = [b"SoCo", b"GdFl", b"PtFl", b"SoLd", b"PlLd", b"SoLE", b"TySh", b"vscg"];
+
+/// Photoshop uses this layer record bit to expose saved effects as editable styles (#16908).
+const LAYER_HAS_EFFECTS: u8 = 0x20;
+
+/// Photoshop counts four-byte alignment padding in the layer block's length.
+fn align_layer_block(block: &mut TaggedBlock) {
+    let size = block.data.len();
+    let aligned = size.next_multiple_of(4);
+    if size == aligned {
+        return;
+    }
+    // Metadata readers expect the declared items to fill `shmd`. Count the pad in
+    // the last item's length too, keeping every original byte outside that field.
+    if block.key == *b"shmd"
+        && let Ok(items) = craft_psd::metadata::parse_shmd(&block.data)
+        && let Some(last) = items.last()
+        && let Ok(length) = u32::try_from(last.data.len() + (aligned - size))
+    {
+        let data_start = size - last.data.len();
+        block.data[data_start - 4..data_start].copy_from_slice(&length.to_be_bytes());
+    }
+    block.data.resize(aligned, 0);
+}
 
 /// The largest file written as PSD: past it, the document is saved as PSB (Large Document Format),
 /// as Photoshop does.
@@ -512,22 +537,33 @@ impl Ex<'_> {
                 }
             }
         }
+        // A generated modern style would supersede the legacy block on reopen, losing
+        // effects we cannot decode (such as bevels). Keep the original alone until edited.
+        let multi = extra.iter().any(|b| &b.key == b"lmfx");
+        let legacy = extra.iter().find(|b| &b.key == b"lrFX").and_then(|b| crate::effects_map::parse_lrfx(&b.data));
+        // Groups ignore lrFX on import, even when a copied style happens to match it.
+        let legacy_unchanged =
+            !l.is_group() && fx.psd_raw.is_none() && !multi && legacy.as_ref().is_some_and(|(enabled, items)| *enabled == fx.enabled && *items == fx.items);
         let lfx2 = match effects_unchanged(l) {
+            _ if legacy_unchanged => None,
             Some(true) | None if fx.psd_raw.is_some() => fx.psd_raw.as_ref().map(|r| r.to_vec()),
             _ => (!fx.items.is_empty()).then(|| crate::effects_map::write_lfx2(fx.enabled, &fx.items)),
         };
+        let has_modern_effects = lfx2.is_some() || multi;
+        if has_modern_effects {
+            flags.0 |= LAYER_HAS_EFFECTS;
+        }
         if let Some(d) = lfx2 {
             let key = if l.is_group() { *b"lfxs" } else { *b"lfx2" };
             blocks.push(TaggedBlock::new(key, d));
         }
-        blocks.extend(extra);
-        // Layer-level blocks keep their pad byte inside the length, as Photoshop writes them:
-        // readers such as psd-tools do not skip a pad after an odd length, so a regenerated
-        // odd-length `lfx2` misaligned every block after it (#200).
-        for b in &mut blocks {
-            if b.data.len() % 2 == 1 && b.padding.is_none() {
-                b.data.push(0);
-            }
+        // A cleared legacy style has no modern block or raw style to signal the edit.
+        let cleared = !l.is_group() && fx.items.is_empty() && legacy.is_some_and(|(_, items)| !items.is_empty());
+        let keep_with_modern = !l.is_group() && (fx.psd_raw.is_some() || multi) && legacy_effects_current(l);
+        let drop_legacy = if has_modern_effects { !keep_with_modern } else { cleared };
+        blocks.extend(extra.into_iter().filter(|b| &b.key != b"lrFX" || !drop_legacy));
+        for block in &mut blocks {
+            align_layer_block(block);
         }
         if !l.blend.has_psd_equivalent() {
             self.warnings.push(format!(
@@ -689,6 +725,10 @@ impl Ex<'_> {
         if effects_unchanged(l) == Some(false) {
             raw.retain(|(k, _)| k != b"lmfx");
         }
+        // A stale legacy block is read back when no lfx2 is written, as after Clear Layer Style (#23841).
+        if !legacy_effects_current(l) {
+            raw.retain(|(k, _)| k != b"lrFX");
+        }
         // Regenerate the private preview from its typed, source-bound value. Never retain a
         // stale block after source replacement or rasterization.
         // The compressed-SVG marker this version knows is written from `svgz_as_vector` below; a
@@ -723,10 +763,7 @@ impl Ex<'_> {
             let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
-                // Photoshop pads layer-level blocks to a multiple of 4 inside the length (every
-                // one in its own files is). A fill descriptor of 2 mod 4 bytes, as a pattern
-                // name of the wrong length gives, left the record's extra data unaligned.
-                let (key, mut data) = match shift {
+                let written = match shift {
                     // The file measures the phase from the document origin, not from the corner
                     // of the layer's hide-all mask.
                     Some(by) => {
@@ -736,8 +773,7 @@ impl Ex<'_> {
                     }
                     None => blocks::write_fill(f),
                 };
-                data.resize(data.len().next_multiple_of(4), 0);
-                regenerated.push((key, data));
+                regenerated.push(written);
             }
         };
         match &l.content {

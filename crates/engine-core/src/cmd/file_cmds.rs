@@ -154,6 +154,7 @@ impl crate::DocState {
             Arc::make_mut(self.doc_mut()).file_encoding.source_images = None;
         }
         self.path = Some(path);
+        self.source_filename = None;
         self.saved_revision = self.revision;
         renamed
     }

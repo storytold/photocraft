@@ -167,11 +167,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
-    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+    // 8-bit CMYK compares naive RGB ink triples with the halved-pairs rule (#18066, #19760). The halved-pair rule is
+    // also measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); 32-bit RGB keeps Spread (#18065).
+    let distance = if cmyk8 || (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16)) {
         sel::ColorDistance::HalvedPairs
-    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
@@ -203,14 +203,16 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         };
         sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
     } else if lab_stored {
-        // #18067: the active-layer Lab case compares stored levels with the same metric.
+        // #18067/#23972: the active-layer Lab case compares stored levels with the reference's
+        // halved-pair distance (every channel within T and every halved pair within ⌊T/2⌋), not
+        // Spread: opposite changes do not add up the way spread counts them.
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
         let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
         let data = sel::stored_levels_planes(surf, area);
         let pixels = sel::WandPixels { area, data: &data, channels: surf.channels(), alpha: surf.format().alpha.then_some(3) };
         let mut matcher = sel::WandMatch::new(tolerance, contiguous, anti_alias, sel::WandBound::AtMost);
-        matcher.distance = sel::ColorDistance::Spread;
+        matcher.distance = sel::ColorDistance::HalvedPairs;
         sel::wand_region_on(&pixels, (x, y), &matcher)
     } else {
         let (area, img) = if sample_all {

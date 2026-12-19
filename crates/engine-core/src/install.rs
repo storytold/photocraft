@@ -46,6 +46,7 @@ const TABLES: &[Table] = &[
     ("vector_cmds", crate::vector_cmds::specs),
     ("smartselect_cmds", crate::smartselect_cmds::specs),
     ("cutout_cmds", crate::cutout_cmds::specs),
+    ("subject_model_cmds", crate::subject_model_cmds::specs),
     ("symmetry_cmds", crate::symmetry_cmds::specs),
     ("edit_cmds", crate::edit_cmds::specs),
     ("color_cmds", crate::color_cmds::specs),
@@ -184,6 +185,7 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::print_cmds::journal_params);
+    hooks.run_params.push(crate::presets::tools::journal_params);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {

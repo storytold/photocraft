@@ -368,9 +368,9 @@ fn fired_by(ctx: &egui::Context, id: &str, chord: &Chord) -> Option<craft::ui::r
 /// Every displayed shortcut runs its menu item's command, or the menu shows the item disabled and the shortcut
 /// says why: the keymap's command for each chord is fired into [`super::run_fired`] as a key press, with no key
 /// events and no frames between them. The keyboard's way to the keymap is the same for every chord of a kind, and
-/// [`every_kind_of_shortcut_dispatches_from_where_focus_usually_is`] presses one of each. The view, screen-mode,
-/// momentary, Swatches and Workspace rows run in the runtime, the canvas or the shell instead of `run_fired`; that
-/// test presses one of each kind of key for them. Every tool letter picks a tool of that letter.
+/// the scenarios in [`assert_shortcut_dispatch_at_focus`] press one of each. The view, screen-mode,
+/// momentary, Swatches and Workspace rows run in the runtime, the canvas or the shell instead of `run_fired`; those
+/// scenarios press one of each kind of key for them. Every tool letter picks a tool of that letter.
 #[test]
 fn every_displayed_shortcut_runs_its_menu_item() {
     use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
@@ -433,57 +433,53 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Press one displayed shortcut of each (route, kind of key, modifiers) from each place focus usually is: each
+/// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
 /// row of the table [`every_displayed_shortcut_runs_its_menu_item`] checks. (Dry run: File › Exit, Open, Help
 /// links… resolve and check enablement without running.)
-#[test]
-fn every_kind_of_shortcut_dispatches_from_where_focus_usually_is() {
+fn assert_shortcut_dispatch_at_focus(place: Place) {
     let mut failures = Vec::new();
-    for place in [Place::Canvas, Place::LayersRow, Place::FocusedWidget, Place::OpacityField] {
-        // One app per place: the presses below include the panel toggles the runtime runs itself, so the next
-        // place could not count on the Layers panel still being there.
-        let mut h = harness();
-        set_dry_run(&h.ctx, true);
-        put_focus(&mut h, place);
-        let typing = WindowHost::of(&h.ctx).typing();
-        let items = crate::menus::menu_rows(h.state());
-        for (id, sc, chord) in representatives(h.state()) {
-            // A press the focused component holds (the Layers rows' stacking and visibility keys)
-            // is the component's and reaches no app command.
-            let held = focus_holds(&h.ctx, chord);
-            press(&mut h, &sc);
-            let log = take_log(&h.ctx);
-            if typing && !chord.has_command() && !chord.is_function_key() {
-                // A focused text field keeps its typing / editing keys: nothing may fire.
-                if !log.is_empty() {
-                    failures.push(format!("{place:?}: {sc} ({id}) fired {log:?} into a focused field"));
-                }
-                continue;
+    // Panel toggles may change the layout, so each focus scenario starts with a fresh app.
+    let mut h = harness();
+    set_dry_run(&h.ctx, true);
+    put_focus(&mut h, place);
+    let typing = WindowHost::of(&h.ctx).typing();
+    let items = crate::menus::menu_rows(h.state());
+    for (id, sc, chord) in representatives(h.state()) {
+        // A press the focused component holds (the Layers rows' stacking and visibility keys)
+        // is the component's and reaches no app command.
+        let held = focus_holds(&h.ctx, chord);
+        press(&mut h, &sc);
+        let log = take_log(&h.ctx);
+        if typing && !chord.has_command() && !chord.is_function_key() {
+            // A focused text field keeps its typing / editing keys: nothing may fire.
+            if !log.is_empty() {
+                failures.push(format!("{place:?}: {sc} ({id}) fired {log:?} into a focused field"));
             }
-            let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
-            match log.as_slice() {
-                [] if held || typing => {}
-                [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
-                [(bound, Outcome::Disabled(why))] if same(&id, bound) && !enabled && !why.is_empty() => {}
-                other => failures.push(format!("{place:?}: {sc} ({id}, menu enabled: {enabled}) -> {other:?}")),
-            }
+            continue;
         }
-        // Tool letters from the tools panel tooltips ("Brush Tool  (B)"): a letter of one tool and a letter its group
-        // shares take different picks (`pick_tool`); the table checks every letter's tool. In a focused text field the
-        // letter is typed and the tool stays.
-        let shared = |t: &Tool| Tool::ALL.iter().filter(|o| o.key() == t.key()).count() > 1;
-        let one = Tool::ALL.into_iter().find(|t| t.key() != '\0' && !shared(t));
-        let many = Tool::ALL.into_iter().find(|t| t.key() != '\0' && shared(t));
-        for t in one.into_iter().chain(many) {
-            let start = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
-            h.state_mut().ui.tool = start;
-            press(&mut h, &t.key().to_string());
-            let want = if typing { start } else { t };
-            if h.state().ui.tool.key() != want.key() {
-                failures.push(format!("{place:?}: tool key {} left {:?}, expected a {} tool", t.key(), h.state().ui.tool, want.key()));
-            }
+        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
+        match log.as_slice() {
+            [] if held || typing => {}
+            [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
+            [(bound, Outcome::Disabled(why))] if same(&id, bound) && !enabled && !why.is_empty() => {}
+            other => failures.push(format!("{place:?}: {sc} ({id}, menu enabled: {enabled}) -> {other:?}")),
+        }
+    }
+    // Tool letters from the tools panel tooltips ("Brush Tool  (B)"): a letter of one tool and a letter its group
+    // shares take different picks (`pick_tool`); the table checks every letter's tool. In a focused text field the
+    // letter is typed and the tool stays.
+    let shared = |t: &Tool| Tool::ALL.iter().filter(|o| o.key() == t.key()).count() > 1;
+    let one = Tool::ALL.into_iter().find(|t| t.key() != '\0' && !shared(t));
+    let many = Tool::ALL.into_iter().find(|t| t.key() != '\0' && shared(t));
+    for t in one.into_iter().chain(many) {
+        let start = if t.key() == 'H' { Tool::Move } else { Tool::Hand };
+        h.state_mut().ui.tool = start;
+        press(&mut h, &t.key().to_string());
+        let want = if typing { start } else { t };
+        if h.state().ui.tool.key() != want.key() {
+            failures.push(format!("{place:?}: tool key {} left {:?}, expected a {} tool", t.key(), h.state().ui.tool, want.key()));
         }
     }
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
@@ -557,6 +553,26 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_focused_widge
 #[test]
 fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_opacity_field() {
     every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(Place::OpacityField);
+}
+
+#[test]
+fn shortcut_kinds_dispatch_over_the_canvas() {
+    assert_shortcut_dispatch_at_focus(Place::Canvas);
+}
+
+#[test]
+fn shortcut_kinds_dispatch_with_a_layers_row_selected() {
+    assert_shortcut_dispatch_at_focus(Place::LayersRow);
+}
+
+#[test]
+fn shortcut_kinds_respect_a_focused_widget() {
+    assert_shortcut_dispatch_at_focus(Place::FocusedWidget);
+}
+
+#[test]
+fn shortcut_kinds_respect_the_opacity_field() {
+    assert_shortcut_dispatch_at_focus(Place::OpacityField);
 }
 
 #[test]
@@ -1428,6 +1444,30 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #23946: on a solo additional alpha channel, both fill keys fill the selection with their
+/// colour's grey (the channel's Rec.601 conversion, as for any colour into a gray surface).
+#[test]
+fn fill_keys_fill_a_solo_alpha_channel_with_their_colours_grey() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 6})).unwrap();
+    app.run("channel.new", json!({"fill": "selection"})).unwrap();
+    app.run("select.rect", json!({"x": 2, "y": 1, "width": 3, "height": 2})).unwrap();
+    // Preset the channel at half grey so a fill that writes nothing shows as no change.
+    app.run("edit.fill", json!({"color": "#808080", "target": {"channel": 0}})).unwrap();
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    h.run_steps(2);
+    let chan = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.channels[0].surface.rgba(3, 2)[0];
+    assert!((chan(&h) - 128.0 / 255.0).abs() < 0.01, "preset: {}", chan(&h));
+    press(&mut h, "Alt+Backspace");
+    assert_eq!(logged(&h), ["edit.fillForeground"]);
+    assert!((chan(&h) * 255.0 - 76.0).abs() <= 1.0, "foreground red into the channel: {}", chan(&h) * 255.0);
+    press(&mut h, "Cmd+Backspace");
+    assert_eq!(logged(&h), ["edit.fillBackground"]);
+    assert!((chan(&h) * 255.0 - 29.0).abs() <= 1.0, "background blue into the channel: {}", chan(&h) * 255.0);
 }
 
 /// A shortcut whose command is greyed, as New Layer… is in Indexed Color, runs nothing and says why on the status bar

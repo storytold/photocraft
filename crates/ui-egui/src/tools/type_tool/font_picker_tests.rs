@@ -230,6 +230,142 @@ fn options_bar_hover_previews_with_the_character_picker_also_shown() {
     let _ = Role::ComboBox;
 }
 
+/// #23896: hiding the options bar while a font is hovered in its list ends the canvas preview and
+/// never resurrects it when the bar returns.
+#[test]
+fn hiding_options_bar_ends_hovered_font_preview_without_resurrecting() {
+    use photocraft_doc::LayerContent;
+
+    let theme = crate::theme::AppTheme::pro();
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_max_steps(SETTLE_STEPS).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.ui.theme = theme;
+        app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+        app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 28, "x": 20, "y": 60})).unwrap();
+        app.ui.tool = crate::state::Tool::Type;
+        super::edit_active(&mut app, &cc.egui_ctx).unwrap();
+        if let Some(ed) = app.ui.text_edit.as_mut() {
+            ed.anchor = 0;
+            ed.caret = 6;
+        }
+        app.sync_views();
+        app
+    });
+    h.run_steps(8);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let shown_font = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        let LayerContent::Text(t) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
+        t.char_runs()[0].style.font_family.clone()
+    };
+    let rendered_pixels = |h: &mut Harness<'static, Box<PhotocraftApp>>| -> Vec<f32> {
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        photocraft_compose::composite_to_surface(&shown, shown.bounds(), photocraft_doc::PixelFormat::RGBA8, None).try_read_region(shown.bounds()).unwrap()
+    };
+
+    let committed_pixels = rendered_pixels(&mut h);
+    assert_eq!(shown_font(&mut h), "Inter");
+
+    // Pick the options-bar font field (highest on screen).
+    let options_field = h.query_all_by_label("Font family").min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("options bar font field");
+    options_field.click();
+    h.run();
+    h.query_all_by_label("Font family").min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).unwrap().type_text("JetBrains Mono");
+    h.run();
+    // The search lists the family's faces as "Family Style" rows (#17345).
+    h.get_by_role_and_label(Role::ListBoxOption, "JetBrains Mono Regular").hover();
+    h.run();
+    assert_eq!(shown_font(&mut h), "JetBrains Mono", "hover previews the family");
+    assert_ne!(rendered_pixels(&mut h), committed_pixels, "the rendered canvas changes for the previewed font");
+
+    // Hide the options bar through the window command while the preview is active.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.toggle.options", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.panels.options_bar, "options bar is hidden");
+    assert_eq!(shown_font(&mut h), "Inter", "hiding the options bar ends its font preview");
+    assert_eq!(crate::type_font_preview::canvas_key(h.state()), None, "canvas key drops the ended preview");
+    assert_eq!(rendered_pixels(&mut h), committed_pixels, "canvas pixels return to the committed font");
+    assert!(h.state().ui.text_edit.is_some(), "text edit session stays open");
+
+    // Showing the options bar again must not resurrect the stale hovered preview.
+    crate::menus::invoke(h.state_mut(), &ctx, "window.toggle.options", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.panels.options_bar, "options bar returns");
+    assert_eq!(shown_font(&mut h), "Inter", "reopening the options bar does not resurrect the old preview");
+    assert_eq!(rendered_pixels(&mut h), committed_pixels);
+}
+
+/// #23896 / #5152: hiding the options bar leaves a preview owned by the Properties or Character
+/// panel intact, and hiding that owning panel ends its preview without resurrecting it.
+#[test]
+fn hiding_a_panel_ends_only_the_font_preview_it_owns() {
+    use photocraft_doc::LayerContent;
+
+    for (panel_id, open_panel) in [("properties", false), ("character", true)] {
+        let theme = crate::theme::AppTheme::pro();
+        let mut h = Harness::builder().with_size(vec2(1600.0, 1200.0)).with_max_steps(SETTLE_STEPS).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+            app.ui.theme = theme;
+            app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+            app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 28, "x": 20, "y": 60})).unwrap();
+            app.ui.tool = crate::state::Tool::Type;
+            for other in ["color", "swatches", "gradients", "patterns", "layers", "channels", "paths"] {
+                let _ = crate::panel_docking::show_panel(&mut app, other, Some(false));
+            }
+            if open_panel {
+                for other in ["properties", "adjustments"] {
+                    let _ = crate::panel_docking::show_panel(&mut app, other, Some(false));
+                }
+                crate::panel_docking::show_panel(&mut app, panel_id, Some(true)).unwrap();
+            }
+            app.sync_views();
+            app
+        });
+        h.run_steps(8);
+        let layer = h.state().session.active().unwrap().active_layer.unwrap();
+        let shown_font = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+            let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+            let LayerContent::Text(t) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
+            t.char_runs()[0].style.font_family.clone()
+        };
+
+        // Pick the panel's font field (lower on screen than the options bar).
+        assert_eq!(h.query_all_by_label("Font family").count(), 2, "{panel_id}: options bar and panel both show Font family");
+        fn panel_field<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> egui_kittest::Node<'a> {
+            h.query_all_by_label("Font family").max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("panel font field")
+        }
+        // Move the keyboard lead in the panel's font list so shifting the dock when the options bar
+        // hides does not move a hovered row out from under the pointer.
+        panel_field(&h).click();
+        h.run();
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        if shown_font(&mut h) == "Inter" {
+            h.key_press(egui::Key::ArrowDown);
+            h.run();
+        }
+        let previewed = shown_font(&mut h);
+        assert_ne!(previewed, "Inter", "{panel_id}: keyboard lead in panel previews another font");
+
+        // Hiding the options bar must not disturb a preview owned by the panel (#5152).
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "window.toggle.options", json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown_font(&mut h), previewed, "{panel_id}: hiding the options bar keeps the panel's preview");
+
+        // Hiding the owning panel ends the preview and reopening it does not resurrect it.
+        crate::panel_docking::show_panel(h.state_mut(), panel_id, Some(false)).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown_font(&mut h), "Inter", "{panel_id}: hiding the owning panel ends its preview");
+        crate::panel_docking::show_panel(h.state_mut(), panel_id, Some(true)).unwrap();
+        h.run_steps(4);
+        assert_eq!(shown_font(&mut h), "Inter", "{panel_id}: reopening the panel does not resurrect the preview");
+    }
+}
+
 fn history_len(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.entries().len()
 }
@@ -393,4 +529,58 @@ fn preview_prefix_preserves_whitespace_unicode_and_character_ranges() {
     let prefix = super::fonts::preview_line(text.chars().inspect(|_| read += 1)).unwrap();
     assert_eq!(prefix, "🙂".repeat(60));
     assert_eq!(read, 60, "a complete prefix does not read the remaining text");
+}
+
+/// #23896: targeting the type layer's mask swaps the Properties panel's Character controls for the mask's, which ends
+/// a font preview those controls own.
+#[test]
+fn targeting_the_mask_ends_the_properties_font_preview() {
+    use photocraft_doc::LayerContent;
+
+    let theme = crate::theme::AppTheme::pro();
+    let mut h = Harness::builder().with_size(vec2(1600.0, 1200.0)).with_max_steps(SETTLE_STEPS).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.ui.theme = theme;
+        app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+        app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 28, "x": 20, "y": 60})).unwrap();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.ui.tool = crate::state::Tool::Type;
+        for other in ["color", "swatches", "gradients", "patterns", "layers", "channels", "paths"] {
+            let _ = crate::panel_docking::show_panel(&mut app, other, Some(false));
+        }
+        app.sync_views();
+        app
+    });
+    let ctx = h.ctx.clone();
+    let set = |h: &mut Harness<'static, Box<PhotocraftApp>>, params: serde_json::Value| {
+        let (req, _reply) = crate::control::ControlRequest::new("ui.set", params);
+        assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &req), crate::control::Reply::Done(v) if v["ok"] == true));
+    };
+    set(&mut h, json!({"maskTarget": false}));
+    h.run_steps(8);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    let shown_font = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        let LayerContent::Text(t) = &shown.layer(layer).unwrap().content else { panic!("type layer") };
+        t.char_runs()[0].style.font_family.clone()
+    };
+    // The Properties panel's font field is lower on screen than the options bar's.
+    let panel_field = h.query_all_by_label("Font family").max_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("Properties font field");
+    panel_field.click();
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    if shown_font(&mut h) == "Inter" {
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+    }
+    assert_ne!(shown_font(&mut h), "Inter", "the keyboard lead in the Properties font list previews another font");
+
+    set(&mut h, json!({"maskTarget": true}));
+    h.run_steps(4);
+    assert_eq!(shown_font(&mut h), "Inter", "the mask's controls replaced the font list: its preview ends");
+    set(&mut h, json!({"maskTarget": false}));
+    h.run_steps(4);
+    assert_eq!(shown_font(&mut h), "Inter", "targeting the layer again does not bring the preview back");
 }
