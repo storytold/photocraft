@@ -75,6 +75,8 @@ mod gradient_overlay_last_values_tests;
 #[cfg(test)]
 mod gradient_overlay_reset_alignment_tests;
 #[cfg(test)]
+mod inner_shadow_last_values_tests;
+#[cfg(test)]
 mod inner_shadow_local_angle_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))] // `crate::control`, which the tests drive, is native only.
@@ -739,9 +741,9 @@ pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 /// Effects whose new instances start from the last successful OK. Drop Shadow, Gradient Overlay,
-/// Inner Glow and Color Overlay use saved memory; Stroke (#25702) remembers only this app session.
+/// Inner Glow, Color Overlay and Inner Shadow (#14932) use saved memory; Stroke (#25702) remembers only this app session.
 const STARTS_FROM_LAST: &[EffectKind] =
-    &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay, EffectKind::Stroke];
+    &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay, EffectKind::InnerShadow, EffectKind::Stroke];
 
 /// The memory key for an effect's last committed values.
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -1444,7 +1446,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::BevelEmboss {
                             set_run_value(app.ctx(), &BEVEL_SESSION, Some(values));
                         }
-                        if matches!(kind, EffectKind::ColorOverlay | EffectKind::Stroke) {
+                        if matches!(kind, EffectKind::ColorOverlay | EffectKind::InnerShadow | EffectKind::Stroke) {
                             // A Make Default after the last OK is the newer choice for new instances.
                             set_last_committed_values(app, kind, None);
                         }
