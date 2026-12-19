@@ -3042,6 +3042,19 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb#af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb"
 
 [[package]]
+name = "craft-exr"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb#af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb"
+dependencies = [
+ "exr",
+ "flate2",
+ "half",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-file-formats"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb#af81ae11a00df835a43ee38d31f0fbe0f3c1f2cb"
@@ -10406,6 +10419,7 @@ dependencies = [
  "craft-cms",
  "craft-crs",
  "craft-docpath",
+ "craft-exr",
  "craft-file-formats",
  "craft-image-codecs",
  "craft-jpeg",

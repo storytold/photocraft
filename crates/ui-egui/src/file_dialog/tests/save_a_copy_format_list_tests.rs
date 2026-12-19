@@ -122,3 +122,29 @@ fn a_disallowed_suggestion_falls_back_to_psd_in_the_same_folder() {
     assert!(request.filters[0].extensions.iter().any(|ext| ext == "psd"));
     assert!(request.filters.iter().all(|filter| filter.extensions.iter().all(|ext| ext != "jpg")));
 }
+
+#[test]
+fn exr_is_a_save_as_and_save_copy_format_of_32_bit_documents_only() {
+    for (depth, offered) in [(8, false), (16, false), (32, true)] {
+        let (mut app, files, written) = app();
+        let ctx = app.ctx().clone();
+        new_document(&mut app, "rgb", depth);
+        for command in ["file.saveAs", "file.saveACopy"] {
+            menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+            assert_eq!(formats(&files).iter().any(|ext| ext == "exr"), offered, "{command} at {depth} bits");
+            // Typed past the list, the extension is refused all the same.
+            answer(&files, chose("/pics/flat.exr"));
+            app.poll_file_dialog();
+            if offered {
+                // OpenEXR Save Options ask first; OK writes the file.
+                let id = crate::new_layer_ui::testing::top(&app);
+                crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            }
+        }
+        let expected: &[&str] = if offered { &["/pics/flat.exr", "/pics/flat.exr"] } else { &[] };
+        assert_eq!(*written.borrow(), expected, "{depth} bits");
+        if !offered {
+            assert!(app.session.execute("file.saveACopy", json!({"path": "/pics/flat.exr"})).is_err(), "automation at {depth} bits");
+        }
+    }
+}

@@ -6,7 +6,7 @@ use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
     preset_files_ui, saved_revision_after_write,
 };
-use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
+use crate::{camera_raw_ui, dds_options_ui, exr_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -339,6 +339,11 @@ impl PhotocraftApp {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
+        // OpenEXR is a Save As format of 32-bit documents only; saving back to the document's own
+        // file is File › Save, which this doesn't change.
+        if self.session.active().is_some_and(|st| st.path.as_deref() != Some(path.as_str()) && photocraft_engine::file_cmds::exr_needs_32_bit(&st.doc, &path)) {
+            return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
+        }
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
         // for its quality and format, unless the caller chose them; the save continues from the
         // prompt (still a copy when it would be one without the prompt), which records the step
@@ -363,6 +368,12 @@ impl PhotocraftApp {
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        // An RGB 32-bit OpenEXR asks for its OpenEXR Save Options.
+        if choices.exr.is_none() && exr_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            exr_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
@@ -414,6 +425,12 @@ impl PhotocraftApp {
         if choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             tiff_options_ui::park(self, path.clone(), copy, "file.save")?;
+            return Ok(serde_json::json!({"path": path, "warnings": []}));
+        }
+        // So does an RGB 32-bit OpenEXR, so its options aren't reset to the defaults.
+        if choices.exr.is_none() && exr_options_ui::wants_prompt(self, &path) {
+            let copy = self.saves_copy(&path, None)?;
+            exr_options_ui::park(self, path.clone(), copy, "file.save")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
         self.save_in_place(path, choices)
@@ -521,6 +538,13 @@ impl PhotocraftApp {
                         | "tiffCompression"
                         | "tiffTransparency"
                         | "tiffPyramid"
+                        | "exrCompression"
+                        | "exrTiles"
+                        | "exrTileSize"
+                        | "exrPremultiplied"
+                        | "exrHalf"
+                        | "exrLayers"
+                        | "exrMetadata"
                 )
             })
         {

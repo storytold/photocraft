@@ -17,7 +17,7 @@ use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use photocraft_automation::args::{AutomationArgs, ControlArgs, blank_env_is_unset, conflict, control_port, name_env_vars};
 use photocraft_codecs::{JpegFormat, TiffCompression};
-use photocraft_io::{DdsCompression, DpxBits, TgaBits};
+use photocraft_io::{DdsCompression, DpxBits, ExrCompression, TgaBits};
 use serde_json::Value;
 
 /// photocraft-cli: headless PhotoCraft
@@ -100,6 +100,27 @@ pub(crate) struct ExportArgs {
     /// Also write a DDS texture's full mip chain
     #[arg(long)]
     pub(crate) dds_mipmaps: bool,
+    /// An OpenEXR's compression: none, rle, zips, zip (the default) or piz; pxr24, b44, b44a,
+    /// dwaa or dwab for RGB 32-bit documents
+    #[arg(long, value_name = "none|rle|zips|zip|piz|pxr24|b44|b44a|dwaa|dwab", value_parser = exr_compression)]
+    pub(crate) exr_compression: Option<ExrCompression>,
+    /// Write an OpenEXR in tiles instead of scanlines (RGB 32-bit documents)
+    #[arg(long)]
+    pub(crate) exr_tiles: bool,
+    /// The edge of an OpenEXR tile in pixels: 16, 32, 64 (the default), 128, 256, 512, 1024, 2048
+    /// or 4096
+    #[arg(long, value_name = "PIXELS", value_parser = exr_tile_size, requires = "exr_tiles")]
+    pub(crate) exr_tile_size: Option<u32>,
+    /// Write an OpenEXR's chromaticities (the linear sRGB primaries it stores)
+    #[arg(long)]
+    pub(crate) exr_metadata: bool,
+    /// Store an OpenEXR's colour multiplied by alpha instead of straight (RGB 32-bit documents)
+    #[arg(long)]
+    pub(crate) exr_premultiplied: bool,
+    /// Store an OpenEXR's samples as 16-bit half floats instead of 32-bit floats (RGB 32-bit
+    /// documents)
+    #[arg(long)]
+    pub(crate) exr_half: bool,
     /// A JPEG's scans, as JPEG Options picks them: baseline (the default), optimized (Huffman
     /// tables fitted to the image; RGB is written 4:2:0 and keeps the standard tables, so only Gray
     /// and CMYK shrink) or progressive
@@ -383,6 +404,10 @@ enum ValueError {
     DdsCompression,
     #[error("expected none, lzw or zip")]
     TiffCompression,
+    #[error("expected none, rle, zips, zip, piz, pxr24, b44, b44a, dwaa or dwab")]
+    ExrCompression,
+    #[error("expected 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096")]
+    ExrTileSize,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
     #[error("expected all, none or scrub")]
@@ -448,6 +473,14 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
     photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
+}
+
+fn exr_compression(s: &str) -> Result<ExrCompression, ValueError> {
+    photocraft_io::ExrOptions::compression_from_name(s).ok_or(ValueError::ExrCompression)
+}
+
+fn exr_tile_size(s: &str) -> Result<u32, ValueError> {
+    s.parse().ok().filter(|n| photocraft_io::ExrOptions::TILE_SIZES.contains(n)).ok_or(ValueError::ExrTileSize)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {

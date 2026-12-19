@@ -321,7 +321,14 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
+        self.pick_save_in(
+            suggested,
+            SaveKind::Document,
+            None,
+            if listed { Listed::KeepingLayers } else { Listed::Compatible },
+            title.map(PickerTitle::Command),
+            then,
+        )
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -404,7 +411,11 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let formats = self.listed_formats(listed);
+        let exr = matches!(listed, Listed::All) || self.session.active().is_none_or(|st| st.doc.depth == SampleType::F32);
+        let mut formats = self.listed_formats(listed);
+        if !exr && let Some(formats) = &mut formats {
+            formats.enabled.retain(|id| id != "exr");
+        }
         let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
@@ -423,7 +434,8 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
-            if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
+            let typed_exr = Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exr"));
+            if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) || (!exr && typed_exr) {
                 return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
             }
             // The web answers a download name, which has no folder to remember.
@@ -896,7 +908,9 @@ mod place_title_tests;
 /// Which save types a document save dialog offers (#18241).
 #[derive(Clone, Copy)]
 enum Listed {
-    /// Every type (Export, File › Save asking for a name, non-document saves).
+    /// All formats compatible with the document depth (File › Save asking for a name).
+    Compatible,
+    /// Every type (Export and non-document saves).
     All,
     /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
     Enabled,
@@ -910,6 +924,7 @@ impl PhotocraftApp {
     fn listed_formats(&self, listed: Listed) -> Option<SaveFormats> {
         let mut formats = match listed {
             Listed::All => return None,
+            Listed::Compatible => SaveFormats::default(),
             Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
         };
         if matches!(listed, Listed::KeepingLayers)

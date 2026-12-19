@@ -50,6 +50,10 @@ pub struct SaveOpts {
     /// DDS: the compression and whether to write the mip chain (`"ddsCompression"`,
     /// `"ddsMipmaps"`); unset, uncompressed without mipmaps.
     pub dds: photocraft_io::DdsOptions,
+    /// OpenEXR: compression, tiles and their size, premultiplied alpha, half samples, layers and
+    /// chromaticities ([`exr_param`]); unset, the composite as ZIP scanlines with straight alpha in
+    /// 32-bit float.
+    pub exr: photocraft_io::ExrOptions,
     /// PDF: spot channels as overprinting Separation plates (`"pdfSpotPlates"`); on unless the
     /// params say `false`.
     pub pdf_spot_plates: bool,
@@ -81,6 +85,7 @@ impl Default for SaveOpts {
             preserve_alpha: false,
             tiff_pyramid: false,
             dds: photocraft_io::DdsOptions::default(),
+            exr: photocraft_io::ExrOptions::default(),
             pdf_spot_plates: true,
             image_previews: true,
             psd_maximize_compatibility: true,
@@ -114,6 +119,7 @@ impl SaveOpts {
             preserve_alpha: false,
             tiff_pyramid: tiff_bool_param(p, "tiffPyramid", cmd)?.unwrap_or(false),
             dds: dds_param(p, cmd)?.unwrap_or_default(),
+            exr: exr_param(p, cmd)?.unwrap_or_default(),
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
@@ -263,6 +269,54 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
     Ok(Some(photocraft_io::DdsOptions { compression: compression.unwrap_or_default(), mipmaps: mipmaps.unwrap_or(false) }))
 }
 
+/// The OpenEXR options in `p` (`"exrCompression"`: one of `none`, `rle`, `zips`, `zip`, `piz`,
+/// `pxr24`, `b44`, `b44a`, `dwaa` or `dwab`; `"exrTileSize"`: 16, 32, ... 4096; `"exrTiles"`,
+/// `"exrPremultiplied"`, `"exrHalf"`, `"exrLayers"` and `"exrMetadata"` as booleans; a tile size
+/// only with `"exrTiles": true`); `None` when
+/// none is given, and the default for each one left out. Anything else is a bad parameter of
+/// command `cmd`.
+pub fn exr_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::ExrOptions>> {
+    let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
+    let compression = match p.get("exrCompression") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().and_then(photocraft_io::ExrOptions::compression_from_name).ok_or_else(|| {
+            let names: Vec<&str> = photocraft_io::ExrOptions::COMPRESSIONS.iter().map(|(n, _)| *n).collect();
+            bad(format!("`exrCompression` must be one of {}, got {v}", names.join(", ")))
+        })?),
+    };
+    let tile_size = match p.get("exrTileSize") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| photocraft_io::ExrOptions::TILE_SIZES.contains(n))
+                .ok_or_else(|| bad(format!("`exrTileSize` must be 16, 32, 64, 128, 256, 512, 1024, 2048 or 4096, got {v}")))?,
+        ),
+    };
+    let flag = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(format!("`{key}` must be true or false, got {v}"))),
+    };
+    let (tiles, premultiplied, half) = (flag("exrTiles")?, flag("exrPremultiplied")?, flag("exrHalf")?);
+    let (layers, metadata) = (flag("exrLayers")?, flag("exrMetadata")?);
+    if tile_size.is_some() && tiles != Some(true) {
+        return Err(bad("`exrTileSize` needs `\"exrTiles\": true`".into()));
+    }
+    if compression.is_none() && tile_size.is_none() && [tiles, premultiplied, half, layers, metadata].iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let default = photocraft_io::ExrOptions::default();
+    Ok(Some(photocraft_io::ExrOptions {
+        compression: compression.unwrap_or(default.compression),
+        tiles: tiles.unwrap_or(default.tiles),
+        tile_size: tile_size.unwrap_or(default.tile_size),
+        premultiplied: premultiplied.unwrap_or(default.premultiplied),
+        half: half.unwrap_or(default.half),
+        layers: layers.unwrap_or(default.layers),
+        chromaticities: metadata.unwrap_or(default.chromaticities),
+    }))
+}
+
 /// Encodes `doc` for `path`'s extension.
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
     encode_with_interrupt(doc, path, save, &Interrupt::NONE)
@@ -282,6 +336,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         image_previews: save.image_previews,
         psd_maximize_compatibility: save.psd_maximize_compatibility,
         pcraft_full_composite: save.pcraft_full_composite,
+        exr: save.exr,
         // Linked files a PSD embeds are resolved against the document being worked on.
         document_path: crate::doc_path::current(),
         // An untrusted session's stored paths are document data: embed none of them.
@@ -335,6 +390,12 @@ pub(crate) fn save_doc_as(doc: &Document, path: &str, format: &str, save: impl I
     Ok(warnings)
 }
 
+/// Whether saving `doc` to `path` asks for OpenEXR from a document that isn't 32-bit: Save As and
+/// Save a Copy offer OpenEXR only for 32-bit documents, as the reference application does.
+pub fn exr_needs_32_bit(doc: &Document, path: &str) -> bool {
+    doc.depth != photocraft_color::SampleType::F32 && super::paths::extension(path).as_deref() == Some("exr")
+}
+
 pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.saveACopy")?.to_string();
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -347,19 +408,31 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
+    if exr_needs_32_bit(&d.doc, &path) {
+        return Err(EngineError::BadParams {
+            cmd: "file.saveACopy".into(),
+            msg: "OpenEXR needs a 32-bit document: convert it with Image > Mode > 32 Bits/Channel, or choose another format".into(),
+        });
+    }
     // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
     if let Some(index) = s.active_index() {
         s.own_mask_overlay(index);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = (*d.doc).clone();
-    if p.get("layers").and_then(Value::as_bool) == Some(false) {
+    let layers = p.get("layers").and_then(Value::as_bool) != Some(false);
+    if !layers {
         // "Layers" unchecked in Save a Copy: write the flattened image.
         let fmt = doc.pixel_format();
         let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
         doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
     }
-    let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    let mut save = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    // An OpenEXR copy of an RGB 32-bit document with Layers writes each layer as its own channel
+    // group, as Save a Copy's Layers option does; without it, and for other documents, the
+    // composite. An explicit `exrLayers` wins.
+    let rgb32 = doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32;
+    save.exr.layers = p.get("exrLayers").and_then(Value::as_bool).unwrap_or(layers && rgb32);
     // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
     // them (#19865). Only the copy changes; the open document stays as it is.
     let alpha_channels = match p.get("alphaChannels") {
@@ -369,8 +442,8 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
     };
     if !alpha_channels {
-        photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
+        photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, save.tiff_layers);
     }
-    let warnings = save_doc(&doc, &path, opts)?;
+    let warnings = save_doc(&doc, &path, save)?;
     Ok(json!({"path": path, "warnings": warnings}))
 }

@@ -232,6 +232,7 @@ pub(crate) mod params {
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
+        ParamFamily { cancel: Some(crate::exr_options_ui::cancel), ..ParamFamily::new(crate::exr_options_ui::owns, crate::exr_options_ui::run) },
         crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
@@ -1065,6 +1066,7 @@ mod duplicate_layer_other_document_name_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
+pub mod exr_options_ui;
 pub(crate) mod fade_modes;
 pub(crate) mod fade_opacity;
 pub mod file_forms;

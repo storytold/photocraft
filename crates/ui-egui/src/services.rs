@@ -1,15 +1,16 @@
 #[cfg(target_arch = "wasm32")]
 use super::FileDialogFn;
-use super::{Document, OsEvent, Value, dds_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
+use super::{Document, OsEvent, Value, dds_options_ui, exr_options_ui, jobs_ui, jpeg_options_ui, monitor_status, targa_options_ui, tiff_options_ui};
 
 /// The error a save gets while another save waits on its format prompt.
-pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS or JPEG Options before starting another save";
+pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or OpenEXR Save Options before starting another save";
 
 /// The format answers a save takes instead of asking: PDF spot plates (`"pdfSpotPlates"`),
 /// the Targa bits per pixel (`"tgaBits"`),
 /// the DDS options (`"ddsCompression"`, `"ddsMipmaps"`), JPEG Options (`"quality"` 0–12,
 /// `"jpegFormat"`), TIFF Options (`"tiffCompression"`, `"tiffTransparency"`, `"tiffPyramid"`,
-/// `"tiffLayers"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
+/// `"tiffLayers"`), OpenEXR Save Options (`"exrCompression"`, `"exrTiles"`, `"exrTileSize"`,
+/// `"exrPremultiplied"`, `"exrHalf"`, `"exrLayers"`, `"exrMetadata"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
 /// Compatibility: Preferences › File Handling decides).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,6 +19,7 @@ pub struct FormatChoices {
     pub dds: Option<photocraft_io::DdsOptions>,
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
+    pub exr: Option<photocraft_io::ExrOptions>,
     pub maximize_compatibility: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
 }
@@ -30,6 +32,7 @@ impl FormatChoices {
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
+            exr: exr_options_ui::options_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
@@ -43,6 +46,7 @@ impl FormatChoices {
             dds: dds_options_ui::options_param(params, cmd)?,
             jpeg: jpeg_options_ui::recorded_choice(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
+            exr: exr_options_ui::options_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
@@ -53,6 +57,7 @@ impl FormatChoices {
         let settings = ExportSettings {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
+            exr: self.exr.unwrap_or(settings.exr),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
             pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
             ..settings
@@ -80,6 +85,9 @@ impl FormatChoices {
         }
         if let Some(t) = self.tiff {
             t.record(step);
+        }
+        if let Some(exr) = self.exr {
+            exr_options_ui::record(exr, step);
         }
         if let Some(maximize) = self.maximize_compatibility {
             step["maximizeCompatibility"] = maximize.into();
@@ -145,6 +153,9 @@ pub struct ExportSettings {
     /// DDS: the compression and mip chain from DDS Options (uncompressed without mipmaps unless
     /// chosen).
     pub dds: photocraft_io::DdsOptions,
+    /// OpenEXR: the answer of OpenEXR Save Options (unless chosen, the composite as ZIP scanlines
+    /// with straight alpha in 32-bit float).
+    pub exr: photocraft_io::ExrOptions,
     /// PSD/PSB: embed a thumbnail (Preferences › File Handling › Image Previews; see
     /// [`PhotocraftApp::save_settings`]).
     pub image_previews: bool,
@@ -194,6 +205,7 @@ impl Default for ExportSettings {
             xmp_contact: false,
             tga_bits: None,
             dds: photocraft_io::DdsOptions::default(),
+            exr: photocraft_io::ExrOptions::default(),
             image_previews: true,
             psd_maximize_compatibility: true,
             pdf_spot_plates: true,
@@ -236,6 +248,7 @@ impl ExportSettings {
         };
         opts.tga_bits = self.tga_bits;
         opts.encode.dds = self.dds;
+        opts.exr = self.exr;
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
         opts.pdf_spot_plates = self.pdf_spot_plates;

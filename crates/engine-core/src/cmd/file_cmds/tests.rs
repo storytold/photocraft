@@ -2030,6 +2030,40 @@ fn save_a_copy_writes_the_dpx_bits_asked_for() {
     }
 }
 
+/// The OpenEXR options reach the file: `exrTiles` writes a tiled file (its header describes the
+/// tiles) and unset options write scanlines. Save a Copy's Layers option writes the layer as its
+/// own channel group and `"layers": false` the composite, unless `exrLayers` says otherwise. A
+/// bad value, or a tile size without tiles, is refused before anything is written.
+#[test]
+fn save_a_copy_writes_the_exr_options_asked_for() {
+    let dir = tmp("exr-options");
+    let mut s = session(80, 70, 32);
+    let mut saved = |params: Value| {
+        let out = join(&dir, "a.exr");
+        let mut p = params.clone();
+        p["path"] = json!(out);
+        s.execute("file.saveACopy", p).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(photocraft_io::import("a.exr", &bytes).unwrap().document.size, photocraft_geom::Size::new(80, 70), "{params}");
+        let has = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+        // A grouped channel name ends its layer's name with a dot before the channel.
+        (has(b"tiledesc"), has(b".R\0"))
+    };
+    assert_eq!(saved(json!({})), (false, true));
+    assert_eq!(saved(json!({"layers": false})), (false, false));
+    // An explicit `exrLayers` wins over `layers`.
+    assert_eq!(saved(json!({"layers": false, "exrLayers": true})), (false, true));
+    assert_eq!(saved(json!({"exrTiles": true, "exrTileSize": 256, "exrCompression": "dwab", "exrPremultiplied": true, "exrHalf": true})), (true, true));
+    for bad in [json!({"exrCompression": "htj2k"}), json!({"exrTiles": "yes"}), json!({"exrTileSize": 100}), json!({"exrTileSize": 256})] {
+        let out = join(&dir, "bad.exr");
+        let mut p = bad.clone();
+        p["path"] = json!(out);
+        let r = s.execute("file.saveACopy", p);
+        assert!(matches!(r, Err(EngineError::BadParams { .. })), "{bad}: {r:?}");
+        assert!(!std::path::Path::new(&out).exists(), "{bad}: nothing written");
+    }
+}
+
 /// `ddsCompression` picks the DDS FourCC (or none, uncompressed) and `ddsMipmaps` the mip count
 /// in the header; unset, an uncompressed texture without mipmaps. Bad values are refused before
 /// anything is written.

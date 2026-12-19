@@ -253,7 +253,10 @@ fn gray_exr_and_hdr_store_linear_light() {
                 let r = export(&mid_gray(mode, depth), ext, &ExportOptions::default()).expect("export");
                 let img = photocraft_codecs::decode(&r.bytes).expect("decode");
                 let samples = img.to_normalized();
-                let worst = samples.iter().map(|v| (v - linear).abs()).fold(0.0f32, f32::max);
+                // The colour samples; an OpenEXR also carries an opaque A channel.
+                let n = img.layout().channels();
+                let colour = |i: &usize| !img.layout().has_alpha() || i % n != n - 1;
+                let worst = samples.iter().enumerate().filter(|(i, _)| colour(i)).map(|(_, v)| (v - linear).abs()).fold(0.0f32, f32::max);
                 assert!(worst <= tol, "{mode:?} {depth:?} .{ext}: stored samples differ from {linear} by {worst}");
             }
         }

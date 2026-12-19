@@ -189,6 +189,7 @@ impl Headless {
                 };
                 opts.encode.dpx_bits = photocraft_engine::file_cmds::dpx_bits_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?;
                 opts.encode.dds = photocraft_engine::file_cmds::dds_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?.unwrap_or_default();
+                opts.exr = photocraft_engine::file_cmds::exr_param(&p, "doc.save").map_err(|e| bad(e.to_string()))?.unwrap_or_default();
                 if let Some(c) = photocraft_engine::file_cmds::tiff_compression_param(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
                     opts.encode.tiff_compression = c;
                 }

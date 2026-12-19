@@ -2110,6 +2110,18 @@ pub fn export_flat_with_renderer(
     if format == Format::Png && streams_png(doc) {
         return export_png_streamed_with_renderer(doc, opts, ctl, 0, renderer);
     }
+    // Save As offers OpenEXR for RGB 32-bit documents; their file is written a band of rows at a
+    // time. A custom renderer keeps the whole-image path below, unless the options ask for what
+    // only the banded writer writes (tiles, premultiplied alpha, half samples, layers, or PXR24,
+    // B44 or DWA compression).
+    if format == Format::OpenExr && (renderer.is_none() || opts.exr.whole_image().is_none()) && exr_stream::streams(doc) {
+        let mut r = exr_stream::export(doc, opts, ctl, 0)?;
+        if let Some(renderer) = &mut renderer {
+            renderer.push_diagnostic("custom renderer unsupported: these OpenEXR options use the CPU compositor; falling back to CPU".into());
+            r.warnings.extend(renderer.drain_diagnostics());
+        }
+        return Ok(r);
+    }
 
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
@@ -2689,13 +2701,42 @@ fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &
 /// every flat export, and of a layered TIFF (whose composite is a flat image to other readers),
 /// so export-wide policies on the image's metadata apply to both.
 pub(crate) fn encode_image(img: &Image, format: Format, opts: &ExportOptions, mut warnings: Vec<String>) -> Result<ExportResult, IoError> {
-    for w in codecs::fidelity_warnings_with(img, format, &opts.encode) {
+    // An OpenEXR always carries its A channel, also for an opaque image, as the banded writer
+    // writes it.
+    let widened;
+    let img = match (format, img.layout()) {
+        (Format::OpenExr, ChannelLayout::Rgb) => {
+            widened = img.convert(ChannelLayout::Rgba, img.sample_type());
+            &widened
+        }
+        (Format::OpenExr, ChannelLayout::Gray) => {
+            widened = img.convert(ChannelLayout::GrayA, img.sample_type());
+            &widened
+        }
+        _ => img,
+    };
+    let exr;
+    let encode = if format == Format::OpenExr {
+        // Tiles, premultiplied alpha, half samples, layers and PXR24, B44 or DWA compression are
+        // written by the banded OpenEXR save of RGB 32-bit documents only.
+        let Some(compression) = opts.exr.whole_image() else {
+            return Err(IoError::Unsupported(
+                "OpenEXR tiles, premultiplied alpha, half samples, layers and PXR24, B44 or DWA compression need an RGB 32-bit document".into(),
+            ));
+        };
+        let chromaticities = if opts.exr.chromaticities { Some(exr_stream::LINEAR_SRGB_CHROMATICITIES) } else { opts.encode.exr_chromaticities };
+        exr = codecs::EncodeOptions { exr_compression: compression, exr_chromaticities: chromaticities, ..opts.encode.clone() };
+        &exr
+    } else {
+        &opts.encode
+    };
+    for w in codecs::fidelity_warnings_with(img, format, encode) {
         if w.is_fatal() {
             return Err(IoError::Unsupported(w.to_string()));
         }
         warnings.push(w.to_string());
     }
-    let bytes = codecs::encode(img, format, &opts.encode)?;
+    let bytes = codecs::encode(img, format, encode)?;
     Ok(ExportResult { bytes, warnings })
 }
 
@@ -3782,6 +3823,14 @@ mod fused_tile_tests {
             let _ = import_flat("t", png.get(..cut).unwrap_or_default());
         }
     }
+}
+
+mod exr_stream;
+
+/// The channels an OpenEXR save of `doc` writes: R, G, B and A of the composite, or with
+/// `layers` of each layer with pixels of its own (see [`crate::ExrOptions::block_fits`]).
+pub fn exr_channel_count(doc: &Document, layers: bool) -> usize {
+    exr_stream::channel_count(doc, layers)
 }
 
 #[cfg(test)]

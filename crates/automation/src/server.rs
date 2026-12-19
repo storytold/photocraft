@@ -245,6 +245,30 @@ pub struct SaveParams {
     /// DDS: also write the full mip chain, each level a box filter of the one above.
     #[serde(default, rename = "ddsMipmaps")]
     pub dds_mipmaps: bool,
+    /// OpenEXR: compression, "none", "rle", "zips", "zip" (the default) or "piz"; "pxr24",
+    /// "b44", "b44a", "dwaa" or "dwab" for RGB 32-bit documents only.
+    #[serde(default, rename = "exrCompression")]
+    pub exr_compression: Option<String>,
+    /// OpenEXR: write tiles instead of scanlines. RGB 32-bit documents only.
+    #[serde(default, rename = "exrTiles")]
+    pub exr_tiles: Option<bool>,
+    /// OpenEXR: the tile edge in pixels, 16, 32, 64 (the default), 128, 256, 512, 1024, 2048 or
+    /// 4096; only with `exrTiles: true`.
+    #[serde(default, rename = "exrTileSize")]
+    pub exr_tile_size: Option<u32>,
+    /// OpenEXR: write each layer as a channel group named after it under its groups' names
+    /// instead of the composite. RGB 32-bit documents only.
+    #[serde(default, rename = "exrLayers")]
+    pub exr_layers: Option<bool>,
+    /// OpenEXR: write the chromaticities of the stored primaries.
+    #[serde(default, rename = "exrMetadata")]
+    pub exr_metadata: Option<bool>,
+    /// OpenEXR: store the colour multiplied by alpha instead of straight. RGB 32-bit documents only.
+    #[serde(default, rename = "exrPremultiplied")]
+    pub exr_premultiplied: Option<bool>,
+    /// OpenEXR: store 16-bit half floats instead of 32-bit floats. RGB 32-bit documents only.
+    #[serde(default, rename = "exrHalf")]
+    pub exr_half: Option<bool>,
     /// PDF: write the spot channels as overprinting Separation plates after the flattened image
     /// (a Multichannel document as plates alone). On by default; false writes the image only.
     #[serde(default, rename = "pdfSpotPlates")]
@@ -1393,6 +1417,19 @@ impl PhotocraftMcp {
             Ok(c) => c,
             Err(e) => return Ok(fail_coded(&e, e.automation_code())),
         };
+        let exr_params = json!({
+            "exrCompression": p.exr_compression,
+            "exrTiles": p.exr_tiles,
+            "exrTileSize": p.exr_tile_size,
+            "exrPremultiplied": p.exr_premultiplied,
+            "exrHalf": p.exr_half,
+            "exrLayers": p.exr_layers,
+            "exrMetadata": p.exr_metadata,
+        });
+        let exr = match photocraft_engine::file_cmds::exr_param(&exr_params, "save") {
+            Ok(exr) => exr,
+            Err(e) => return Ok(fail(e.to_string())),
+        };
         if let Some(q) = p.quality.filter(|q| !(1..=100).contains(q)) {
             return Ok(invalid_parameters(format!("`quality` must be a whole number from 1 to 100, got {q}")));
         }
@@ -1448,6 +1485,10 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            // The app's OpenEXR options, as its Save As takes them.
+            for (key, value) in exr_params.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+                params[key] = value.clone();
+            }
             return to_result(b.call("app.save", params).await);
         }
         let Some(r) = self
@@ -1466,6 +1507,7 @@ impl PhotocraftMcp {
                 }
                 opts.encode.tiff_pyramid = p.tiff_pyramid;
                 opts.encode.dds = photocraft_io::DdsOptions { compression: dds_compression.unwrap_or_default(), mipmaps: p.dds_mipmaps };
+                opts.exr = exr.unwrap_or_default();
                 if let Some(maximize) = p.maximize_compatibility {
                     opts.psd_maximize_compatibility = maximize;
                 }
