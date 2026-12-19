@@ -121,9 +121,15 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         return None;
     }
     // The box Free Transform opens on them: a lone point type layer's text box, else the
-    // content's frames joined (#20036).
+    // content's frames joined (#20036). Several layers frame them whole, which a selection does not clip (#25373).
+    // A layer's linked layers count, as in `begin`: one linked layer opens the box on its whole link group.
     let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+    let ids = photocraft_engine::transform_cmds::box_targets(&st.doc, &ids);
+    let b = if ids.len() > 1 {
+        photocraft_engine::transform_cmds::whole_frame_of(&st.doc, &ids)
+    } else {
+        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+    };
     if b.is_empty() {
         return None;
     }

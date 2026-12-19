@@ -496,6 +496,16 @@ pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
+/// [`transform_frame_of`] for several layers (#25373): their whole bounds joined, which a selection
+/// does not clip, as the reference application's Free Transform opens its box over them.
+pub fn whole_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| whole_layer_bounds(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
+}
+
 /// The source bounds of a transform command on the layers `ids` together; a lone point type
 /// layer's text box (#20036).
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
