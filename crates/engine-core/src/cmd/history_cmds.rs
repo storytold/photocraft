@@ -30,6 +30,7 @@ pub struct Snapshot {
     pub name: String,
     pub doc: Arc<Document>,
     pub layers: LayerTarget,
+    pub(crate) resample_scale: [f64; 4],
 }
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -174,7 +175,8 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("replaceExisting").and_then(Value::as_bool) == Some(true) {
         st.snapshots_mut().retain(|snap| snap.name != name);
     }
-    st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers });
+    let resample_scale = st.resample_scale;
+    st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers, resample_scale });
     Ok(json!({ "snapshot": id, "name": name }))
 }
 
@@ -186,7 +188,7 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active_job().is_some() {
         return Err(EngineError::Other("the document is busy with a background job".into()));
     }
-    let snap = s.active().and_then(|st| st.snapshots().get(i).cloned()).ok_or(EngineError::NoDocument)?;
+    let (snap, scale_before) = s.active().and_then(|st| st.snapshots().get(i).cloned().map(|snap| (snap, st.resample_scale))).ok_or(EngineError::NoDocument)?;
     s.edit(&snap.name, |doc, active| {
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         let (id, name) = (doc.id, doc.name.clone());
@@ -202,6 +204,8 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         crate::fix_selection(st);
     }
     crate::symmetry_cmds::follow_restored_document(st);
+    st.resample_scale = snap.resample_scale;
+    st.record_resample_scale(st.edit_from, scale_before);
     Ok(json!({ "snapshot": snap.id, "name": snap.name }))
 }
 

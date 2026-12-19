@@ -434,6 +434,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     // affine sampler map can't express: mapped here once the crop has gone through (#7760).
     let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let removed = s.samplers_removed;
+    let scale_map = nearest_affine(&q, f64::from(w), f64::from(h));
     crate::analysis_cmds::compound(s, "Perspective Crop", |s| {
         if !rasterize.is_empty() && !keeps_vectors {
             crate::extra_cmds::rasterize_all(s)?;
@@ -450,7 +451,13 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.resolution_dpi = r;
             }
             Ok(())
-        })
+        })?;
+        // Perspective Crop maps samplers through its homography rather than `set_sampler_map`, so
+        // record its affine resample factor here before `compound` stores the state's scale.
+        if let Some(st) = s.active_mut() {
+            st.apply_canvas_scale(&scale_map);
+        }
+        Ok(())
     })?;
     let kept = map_samplers(&samplers, &map, (w, h));
     s.samplers_removed = removed + (samplers.len() - kept.len());

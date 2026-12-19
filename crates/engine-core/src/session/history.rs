@@ -157,6 +157,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                st.restore_resample_scale();
                 crate::extra_cmds::restore_show_only_after_undo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
@@ -206,6 +207,7 @@ impl Session {
                 channel_cmds::restore_view_after_redo(st, left);
                 restore_target(st, layers);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                st.restore_resample_scale();
                 crate::extra_cmds::restore_show_only_after_redo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
@@ -260,6 +262,7 @@ impl Session {
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
         crate::symmetry_cmds::restore_state_symmetry(st);
+        st.restore_resample_scale();
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();
