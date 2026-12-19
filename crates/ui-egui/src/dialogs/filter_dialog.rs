@@ -2048,6 +2048,13 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // Conditional Mode Change keeps the settings of a run that converted the document, before the playing action resumes
+    // and can fail after the conversion.
+    if let Ok(r) = &outcome
+        && cmd == super::conditional_mode_change_dialog::COMMAND
+    {
+        super::conditional_mode_change_dialog::remember(app, &params, r);
+    }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
     if let Ok(r) = &outcome
         && cmd == "file.automate.createDroplet"
