@@ -108,6 +108,8 @@ mod stroke_fill;
 #[cfg(test)]
 mod stroke_fill_tests;
 #[cfg(test)]
+mod stroke_last_values_tests;
+#[cfg(test)]
 mod stroke_max_ten_tests;
 
 /// The Styles preset gallery page id.
@@ -498,6 +500,18 @@ pub fn channel_names(mode: photocraft_color::ColorMode) -> Vec<&'static str> {
     }
 }
 
+/// The colour both Blend If bars ramp to from black, per entry of a `mode` document's Blend If list in order (#14860):
+/// an RGB document's Gray, Red, Green and Blue ramp to white and pure red, green and blue. Other modes give none, so
+/// every entry keeps the black to white ramp (their ramp colours are not measured).
+fn blend_if_ramp_ends(mode: photocraft_color::ColorMode) -> Vec<Srgba> {
+    match mode {
+        photocraft_color::ColorMode::Rgb => {
+            vec![Srgba::WHITE, Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(0.0, 1.0, 0.0), Srgba::rgb(0.0, 0.0, 1.0)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The number of colour channels the Blending Options of a `mode` document cover: one per Channels flag, and the
 /// Blend If entries after Gray.
 fn blending_channels(mode: photocraft_color::ColorMode) -> usize {
@@ -642,6 +656,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
         .blending_options_modes(blending_options_modes(&layer))
+        .blend_if_ramp_ends(blend_if_ramp_ends(mode))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
         .pattern_picker(pattern_field::settings(&ctx))
         .group_titles(pattern_field::group_titles())
@@ -723,15 +738,29 @@ pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-/// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow; #14899, Gradient Overlay; #14870, Color Overlay). Inner Glow (#14919)
-/// follows the same rule: the reference reuses its last OK in the session, and whether that survives a restart is not
-/// measured.
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay];
+/// Effects whose new instances start from the last successful OK. Drop Shadow, Gradient Overlay,
+/// Inner Glow and Color Overlay use saved memory; Stroke (#25702) remembers only this app session.
+const STARTS_FROM_LAST: &[EffectKind] =
+    &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay, EffectKind::Stroke];
 
-/// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
+/// The memory key for an effect's last committed values.
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
     craft::ui::runtime::memory::SaveKey::named(format!("photocraft.layerStyle.lastCommitted.{}", kind.key()))
+}
+
+/// Stroke's starting values are session-only. The other kinds retain their existing saved memory.
+fn last_committed_values(app: &PhotocraftApp, kind: EffectKind) -> Option<Value> {
+    let key = last_committed_key(kind);
+    if kind == EffectKind::Stroke { run_value(app.ctx(), &key) } else { craft::ui::runtime::memory::saved_value(app.ctx(), &key) }
+}
+
+fn set_last_committed_values(app: &PhotocraftApp, kind: EffectKind, values: Option<Value>) {
+    let key = last_committed_key(kind);
+    if kind == EffectKind::Stroke {
+        set_run_value(app.ctx(), &key, values);
+    } else {
+        craft::ui::runtime::memory::set_saved_value(app.ctx(), &key, values);
+    }
 }
 
 /// A new instance of the [`STARTS_FROM_LAST`] kinds starts from the last committed values over the usual defaults; an
@@ -740,7 +769,7 @@ fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
 /// new instance as a loaded effect's does; one that does not read as an effect is dropped.
 fn start_from_last_committed(app: &PhotocraftApp, specs: &mut [EffectSpec], light: f32) {
     for spec in specs.iter_mut().filter(|s| STARTS_FROM_LAST.contains(&s.kind)) {
-        let Some(mut last) = craft::ui::runtime::memory::saved_value::<Option<Value>>(app.ctx(), &last_committed_key(spec.kind)) else { continue };
+        let Some(mut last) = last_committed_values(app, spec.kind) else { continue };
         let fx = last.as_object_mut().and_then(|o| o.remove("fx")).and_then(|fx| serde_json::from_str::<Value>(fx.as_str()?).ok());
         let fx = fx.filter(|fx| serde_json::from_value::<Effect>(fx.clone()).is_ok());
         let mut values = style_params_json(&spec.defaults);
@@ -837,7 +866,7 @@ fn keep_last_committed(app: &PhotocraftApp, style: &LayerStyle, loaded: &[(Effec
                 _ => {}
             }
         }
-        craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(*kind), Some(values));
+        set_last_committed_values(app, *kind, Some(values));
     }
 }
 
@@ -1415,9 +1444,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::BevelEmboss {
                             set_run_value(app.ctx(), &BEVEL_SESSION, Some(values));
                         }
-                        if kind == EffectKind::ColorOverlay {
-                            // A Make Default after the last OK is the newer choice: new overlays start from it.
-                            craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(kind), None);
+                        if matches!(kind, EffectKind::ColorOverlay | EffectKind::Stroke) {
+                            // A Make Default after the last OK is the newer choice for new instances.
+                            set_last_committed_values(app, kind, None);
                         }
                         if kind == EffectKind::Stroke {
                             // The loaded snapshot still has the link the stroke was opened with: a stroke added from
@@ -1828,6 +1857,8 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
+#[cfg(test)]
+mod blend_if_color_tests;
 #[cfg(test)]
 mod drop_shadow_hint_tests;
 #[cfg(test)]
