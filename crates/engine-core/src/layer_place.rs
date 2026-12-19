@@ -45,6 +45,8 @@ pub enum Place {
     /// group (or an artboard the content is on), else directly above it. A locked group takes the
     /// layer too, as in Photoshop (checked with Lock All): the layer is locked through it.
     Auto,
+    /// New adjustment layers also enter a selected collapsed plain group.
+    Adjustment,
     /// Canonical New Layer inside an expanded, visible, unlocked artboard: its optional neutral
     /// fill covers the document, so its centre must not disqualify that board.
     NewPlain,
@@ -121,8 +123,8 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     let locks = &target.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
     match place {
-        Place::Auto | Place::AutoEditable | Place::NewPlain
-            if takes_new_layers(target, path.len(), layer, place == Place::NewPlain) && (place != Place::AutoEditable || editable) =>
+        Place::Auto | Place::Adjustment | Place::AutoEditable | Place::NewPlain
+            if takes_new_layers(target, path.len(), layer, place) && (place != Place::AutoEditable || editable) =>
         {
             (path.clone(), target.children().map_or(0, <[Layer]>::len))
         }
@@ -210,11 +212,11 @@ pub(crate) fn centre(bounds: photocraft_geom::Rect) -> (i32, i32) {
 /// takes a layer with content only when that content is centred on the board, as callers place
 /// it for the canvas (Place, Paste, a Type or Shape click): elsewhere the board would clip it.
 /// Only canonical New Layer opts out of that centre test for its full-canvas neutral fill.
-fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, new_plain: bool) -> bool {
+fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, place: Place) -> bool {
     let LayerContent::Group(g) = &target.content else { return false };
     let open = match &g.artboard {
-        Some(board) => new_plain || on_board(layer, board.rect),
-        None => g.expanded,
+        Some(board) => place == Place::NewPlain || on_board(layer, board.rect),
+        None => g.expanded || place == Place::Adjustment,
     };
     // A frame holds its image only (`layer.frame.set`/`setContent`), never new layers.
     open && target.frame.is_none() && layer.artboard().is_none() && depth + subtree_depth(layer) <= MAX_GROUP_DEPTH
@@ -254,7 +256,7 @@ fn above_board(doc: &Document, board: usize, layer: &Layer) -> (LayerPath, usize
     let Some((i, cover)) = cover else { return above };
     let locks = &cover.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard);
-    if editable && takes_new_layers(cover, 1, layer, false) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
+    if editable && takes_new_layers(cover, 1, layer, Place::AutoEditable) { (vec![i], cover.children().map_or(0, <[Layer]>::len)) } else { (Vec::new(), i + 1) }
 }
 
 /// Group nesting inside `layer` itself: 0 for a layer or an empty group, as
