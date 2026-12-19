@@ -27,6 +27,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::display::Text;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -1804,6 +1805,8 @@ fn menus_body(
     if ui.button(tl!("Show All Menu Items")).clicked() {
         draft.hidden.clear();
     }
+    // Where the colours are switched off (#25065): the tab keeps showing and setting them either way.
+    Text::new(tl!("To turn off menu colors, go to the Interface Preference panel and uncheck Show Menu Colors.")).show(ui);
     let nodes = match menus_for {
         MenusFor::Application => menus_tree(lists.application),
         MenusFor::Panels => panel_menus_tree(lists.panels),

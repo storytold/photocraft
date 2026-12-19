@@ -354,7 +354,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                // Entries are numbered from 0, like the reference application (#25912).
+                let label = format!("{i} {name}");
                 Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();

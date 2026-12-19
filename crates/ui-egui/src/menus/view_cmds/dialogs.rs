@@ -107,9 +107,11 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles" | "file.export.layersToFiles") {
-            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files, #13971 for
-            // Layers to Files).
+        } else if key == "file.export.layersToFiles" {
+            // Run (default) and Cancel at the top right, beside Destination and File Name Prefix (#13971, #15884).
+            dialog.ok_label(Label::from(tl!("Run"))).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles") {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else if key == "file.automate.fitImage" {
             // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
@@ -474,7 +476,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("dontEnlarge", tl!("Don't Enlarge"), ParamKind::bool(enlarge)).not_remembered(),
             ])
         }
-        crate::dialogs::conditional_mode_change_dialog::COMMAND => plain(crate::dialogs::conditional_mode_change_dialog::rows()),
+        crate::dialogs::conditional_mode_change_dialog::COMMAND => plain(crate::dialogs::conditional_mode_change_dialog::rows(app)),
         "file.export.layersToFiles" => {
             let (_, _, name) = doc?;
             // An unsaved document starts with an empty Destination, as the reference does (#13969).
@@ -483,11 +485,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // File Type dropdown and its options sit inside a framed File Type group box (#15884).
+                Param::framed(tl!("File Type")),
+                // The frame title names the dropdown, so the row's caption is hidden; the label stays its accessible name.
+                choice("format", tl!("File Type"), export_formats(), "png").hide_caption(),
                 export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
+                Param::section_end("__fileTypeEnd"),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
@@ -722,16 +728,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(app)),
         "file.scripts.imageProcessor" => {
             let mut rows = vec![
-                choice(
-                    "source",
-                    tl!("Source"),
-                    opts(&[("current", tl!("Current document")), ("open", tl!("All open documents")), ("folder", tl!("Folder"))]),
-                    if doc.is_some() { "current" } else { "folder" },
-                ),
-                folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
-                Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
+                Param::section(tl!("1. Select the images to process")),
+                image_processor_source(),
+                Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Also process images in nested source folders")),
+                image_processor_folder(),
+                Param::section(tl!("2. Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
-                Param::section(tl!("File Type")),
+                Param::section(tl!("3. File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
                 Param::new("jpeg/quality", tl!("Quality"), ParamKind::number(Some(1.0), Some(12.0), 5.0, 1.0, 2)).enabled_when("jpeg/enabled", true),
@@ -759,6 +764,61 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
+/// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
+fn image_processor_source() -> Param {
+    use craft::ui::choice::{Radio, RadioGroup};
+    Param::custom("source", Label::Empty, move |ui, fields, _| {
+        let current = fields.text("source").unwrap_or("folder").to_owned();
+        let has_open = image_processor_ui::has_open_documents(ui.ctx());
+        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                if current == "current" {
+                    Text::new(tl!("Using the current document from loaded settings.")).show(ui);
+                }
+            });
+        });
+        if let Some(picked) = group.output.value() {
+            fields.set("source", FieldValue::Text(picked.clone()));
+        }
+        group.output.response.clone()
+    })
+    .full_width()
+    .opens_with("folder")
+    .on_set(|fields, key, value| {
+        let Some(source) = value.as_str().filter(|source| matches!(*source, "current" | "open" | "folder")) else {
+            return Err("source must be current, open or folder".into());
+        };
+        fields.set(key, FieldValue::Text(source.to_owned()));
+        Ok(())
+    })
+}
+
+/// A display-only folder path; the existing hosted pick lifecycle supplies its value.
+fn image_processor_folder() -> Param {
+    Param::custom("input", Label::Empty, |ui, fields, _| {
+        source_row_body(ui, |ui| {
+            if clicked(&Button::new(tl!("Select Folder…")).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
+                image_processor_ui::request_source_folder(ui.ctx());
+            }
+            let shown = fields
+                .text("input")
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+            Text::new(shown).show(ui);
+        })
+    })
+    .full_width()
+    .opens_with("")
+    .enabled_when("source", "folder")
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
+}
+
 /// The Run Action rows of the Image Processor: a checkbox, then the Actions panel's sets and actions in panel order.
 /// Both dropdowns wait for the checkbox. `nest` keeps `set` and `action` only while it is ticked.
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
@@ -775,7 +835,7 @@ fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
     }
     let first = actions.first();
-    let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+    let mut rows = vec![Param::section(tl!("4. Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
         // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
         let mut choices = named(&sets);
@@ -1537,10 +1597,8 @@ fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels
     fields
 }
 
-/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
-/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
-/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
-/// unticked box pass through.
+/// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
+/// id from recorded actions so playback resolves the selection again.
 pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
     if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
         return Ok(());
@@ -1548,7 +1606,7 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
     let Some(id) = crate::panels::comps_ui::target(app) else {
         return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
     };
-    params["comps"] = json!([id]);
+    params["_panelComp"] = json!(id);
     Ok(())
 }
 
@@ -2618,11 +2676,13 @@ pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String],
 /// The name Save a Copy suggests: "<name> copy.psd" for a document with a file, or with
 /// Preferences › File Handling › Do not append "copy" to filename (`copy_suffix` empty) the
 /// document's own name (only the extension may change), as in Photoshop (#8080). A document that
-/// was never saved suggests its own name without " copy" either way (#14169).
-pub(super) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str) -> String {
+/// was never saved suggests its own name without " copy" either way (#14169). The extension is
+/// upper case with Preferences › File Handling › File Extension set to Use Upper Case (#25909).
+pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str, lowercase_extension: bool) -> String {
     let stem = doc_name.rsplit_once('.').map_or(doc_name, |(a, _)| a);
     let suffix = if has_file { copy_suffix } else { "" };
-    format!("{stem}{suffix}.psd")
+    let extension = if lowercase_extension { "psd" } else { "PSD" };
+    format!("{stem}{suffix}.{extension}")
 }
 
 /// File › Save a Copy: pick a name, encode with the export service, write; the document's path
@@ -2633,7 +2693,10 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     crate::type_tool::commit_before_reading(app);
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
-    let suggested = suggested_copy_name(&doc.name, has_file, app.session.prefs().file_handling.copy_suffix());
+    let handling = &app.session.prefs().file_handling;
+    // The web build's download name keeps its lower-case extension (#25909).
+    let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
+    let suggested = suggested_copy_name(&doc.name, has_file, handling.copy_suffix(), lowercase_extension);
     // The copy is of the document as it was when asked.
     app.pick_save_copy(&suggested, doc.mode, doc.depth, move |app, path| {
         // An RGB Targa asks for its bits per pixel first, a DDS texture for its compression, a

@@ -165,7 +165,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
-    if command == "file.automate.batch" {
+    if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
+        crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
+    } else if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
@@ -174,6 +176,10 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
     {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
+    } else if command == "layer.frame.convert" {
+        // The step converts the layer it names, so its Height's `%` reads that layer (#20578).
+        let layer = photocraft_engine::cmd::explicit_layer(&app.session, values).ok().flatten();
+        crate::filter_dialog::open_for_layer(app, command, layer)
     } else {
         crate::filter_dialog::open(app, command)
     }
@@ -617,6 +623,13 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            "file.export.layerCompsToFiles" if interactive => {
+                let mut params = p;
+                match crate::view_cmds::dialogs::add_selected_comp(app, id, &mut params) {
+                    Ok(()) => app.session.execute(id, params),
+                    Err(error) => Err(EngineError::Other(error)),
+                }
+            }
             // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
             // Headless action playback retains the engine's session-only semantics.
             "tool.presets.select" => {
