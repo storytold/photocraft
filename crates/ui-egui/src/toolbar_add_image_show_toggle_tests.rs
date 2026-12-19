@@ -105,6 +105,40 @@ fn screen_mode(h: &H) -> Rect {
         .rect()
 }
 
+/// The flyout's "Add from device" row, if it is open.
+fn flyout_entry(h: &H) -> Option<Rect> {
+    h.query_all_by_role(Role::MenuItemCheckBox)
+        .chain(h.query_all_by_role(Role::MenuItem))
+        .find(|row| row.accesskit_node().label().as_deref() == Some("Add from device"))
+        .map(|row| row.rect())
+}
+
+/// Turning the toggle off while the flyout is open must not leave the flyout open for the next time the button is
+/// shown: its open flag is dropped with the button, as a closed flyout's is (autocraft-bot review of #26260).
+#[test]
+fn a_flyout_open_when_the_button_is_hidden_is_closed_when_it_comes_back() {
+    for columns in [1, 2] {
+        let mut h = footer_harness(app(), columns);
+        let at = add_button(&h).expect("the button is drawn").center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(4);
+        assert!(flyout_entry(&h).is_some(), "{columns} columns: the click opened the flyout");
+
+        store(h.state_mut(), false);
+        h.run_steps(4);
+        assert!(add_button(&h).is_none(), "{columns} columns: the button is hidden");
+        store(h.state_mut(), true);
+        h.run_steps(4);
+        assert!(add_button(&h).is_some(), "{columns} columns: the button is back");
+        assert!(flyout_entry(&h).is_none(), "{columns} columns: the flyout is closed, not open by itself");
+    }
+}
+
 #[test]
 fn the_show_row_has_a_fifth_toggle_after_screen_mode_on_by_default() {
     let (h, id) = dialog_harness(app());

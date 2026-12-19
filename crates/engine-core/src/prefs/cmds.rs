@@ -234,7 +234,7 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
+/// groups), the older flat `hidden` list, and the five Show flags. `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as

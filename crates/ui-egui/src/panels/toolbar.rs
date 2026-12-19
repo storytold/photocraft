@@ -289,7 +289,7 @@ fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
 /// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
-fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool) {
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
     let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
         .label(tip.to_owned())
@@ -302,7 +302,6 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool)
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
     }
-    let key = button.id.with("add-image-flyout");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     // The button only senses the primary button; the right click reads the frame's pointer.
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
@@ -384,6 +383,13 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
 /// revision the footer's version holds.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
     let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
+    // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
+    // that stops drawing the button (its Show flag off) can drop the flag: switched on again, the button comes back
+    // with its flyout closed.
+    let flyout_key = ui.scope_id().with("add-image-flyout");
+    if !show_add_images {
+        ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
+    }
     if show_colors {
         color_chips(app, ui);
     }
@@ -405,7 +411,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             row().show(ui, |ui, _| modes(ui, app));
         }
         if show_add_images {
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
         }
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
@@ -420,7 +426,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                 });
             }
             if show_add_images {
-                row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+                row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
             }
         });
     }

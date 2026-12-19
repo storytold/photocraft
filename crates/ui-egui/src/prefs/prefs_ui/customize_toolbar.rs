@@ -1062,7 +1062,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
-/// for its file. Done makes the two lists the toolbar's layout and writes the four Show flags as the Show row shows them
+/// for its file. Done makes the two lists the toolbar's layout and writes the five Show flags as the Show row shows them
 /// (all on after Restore Defaults), with a loaded preset's letters; the single-tool `hidden` list is cleared, so the
 /// lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
 /// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift
