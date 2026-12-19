@@ -191,6 +191,7 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
+pub use dialogs::subject_model_prompt;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -334,6 +335,10 @@ pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<phot
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
+    /// The scratch disk message the status bar last showed (see `app::show_scratch_status`).
+    shown_scratch_error: Option<String>,
+    /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
+    blocked_scratch_status: Option<String>,
     pub services: Services,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
@@ -626,7 +631,7 @@ pub struct PhotocraftApp {
     transform_preparing: Option<crate::transform_tool::Preparing>,
     /// The smart-filter notice of a Free Transform that a held press opened (the Move tool's transform controls, the
     /// Frame tool): shown once the button is let go, so the modal does not open in the middle of the drag (#17909).
-    held_notice: Option<&'static str>,
+    held_notice: Option<crate::transform_tool::HeldNotice>,
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
@@ -1310,6 +1315,8 @@ mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_group_tile_tests;
+#[cfg(test)]
 mod layers_hidden_eye_box_tests;
 #[cfg(test)]
 mod layers_lock_icon_tests;
@@ -1372,6 +1379,8 @@ mod doc_tracked_trials;
 mod drag_settle_trials;
 #[cfg(test)]
 mod layer_thumb_bounds_tests;
+#[cfg(test)]
+mod layers_settle_trials;
 #[cfg(test)]
 mod mask_thumb_refresh_tests;
 #[cfg(test)]
@@ -1554,6 +1563,8 @@ mod layer_comps_to_files_remember_tests;
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod layers_to_files_labels_tests;
+#[cfg(test)]
+mod layers_to_files_layout_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]

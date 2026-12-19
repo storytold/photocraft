@@ -71,6 +71,9 @@ impl PhotocraftApp {
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::subject_model_prompt::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -805,6 +808,12 @@ impl PhotocraftApp {
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
         crate::menus::retain_transform_modes(self);
+        // The Navigator's texture for the layers over a Free Transform box lasts as long as the box (#17186).
+        let boxed = self.transform_preview.as_ref().map(|pv| pv.doc.id);
+        let ctx = self.ctx().clone();
+        for id in ids.iter().filter(|id| Some(**id) != boxed) {
+            crate::transform_tool::forget_navigator_above(&ctx, *id);
+        }
         crate::menus::remember_type_convert(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
@@ -859,6 +868,9 @@ impl PhotocraftApp {
         let closed: Vec<DocId> = self.view_docs.iter().filter(|d| !ids.contains(d)).cloned().collect();
         if !closed.is_empty() {
             let ctx = self.ctx().clone();
+            for doc in &closed {
+                crate::transform_tool::forget_navigator_above(&ctx, *doc);
+            }
             crate::dialogs::cancel_for_closed(self, &ctx, &closed);
         }
         self.view_docs = ids;
