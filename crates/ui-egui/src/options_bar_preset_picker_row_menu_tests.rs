@@ -200,3 +200,23 @@ fn a_right_click_below_the_rows_opens_nothing_and_keeps_the_picker_open() {
     assert_eq!(gradient_style(&h), style, "nothing applied");
     assert_eq!(selected(&h).as_deref(), Some("Reflected Gradient"), "the selection stays");
 }
+
+#[test]
+fn picker_menu_targets_the_second_same_named_tool_preset() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 20.0}}) },
+        ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": 80.0}}) },
+    ];
+    let icon = tool_icon(&h, Tool::Brush);
+    click(&mut h, icon.center(), PointerButton::Primary);
+    let popover = picker(&h).expect("picker open");
+    let mut rows: Vec<_> = h.query_all_by_label_contains("Ink").map(|n| n.rect()).filter(|r| popover.contains(r.center())).collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(rows.len(), 2);
+    click(&mut h, rows[1].center(), PointerButton::Secondary);
+    assert_eq!(selected(&h).as_deref(), Some(r#"tool-row:["Ink",1]"#));
+    let convert = menu_rows(&h).into_iter().find(|(label, ..)| label == "Convert to Brush Preset").expect("convert menu");
+    click(&mut h, convert.2.center(), PointerButton::Primary);
+    assert_eq!(h.state().session.tools.presets.last().unwrap().brush.size, 80.0);
+}

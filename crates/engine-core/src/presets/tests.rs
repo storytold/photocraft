@@ -690,8 +690,8 @@ fn damaged_tool_presets_skip_only_the_bad_entries() {
     let mut t = crate::session();
     t.load_prefs_json(&prefs.to_string()).unwrap();
     let names: Vec<&str> = t.presets().tool_presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Good", "Odd options"]);
-    assert!(t.presets().tool_presets[1].options.is_object());
+    assert_eq!(names, ["Good", "Good", "Odd options"]);
+    assert!(t.presets().tool_presets[2].options.is_object());
     assert!(t.presets().gradients.iter().any(|g| g.items.iter().any(|p| p.name == "Kept")), "other presets still load");
     // Not an array at all: no tool presets, still no crash.
     prefs["presets"]["tool_presets"] = json!({"a": 1});
