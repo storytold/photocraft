@@ -141,6 +141,24 @@ fn an_alt_click_returns_the_control_to_sampled_and_pattern_picked_after_it_paint
 }
 
 #[test]
+fn a_tool_switched_to_before_the_release_keeps_the_pattern_source() {
+    // A tool key pressed while the Healing button is held switches the app's tool before the
+    // release arrives; the stroke's press tool is still Healing, so the Source control must be
+    // read for the stroke's tool, as Aligned and Behind already are in `clone_params_for`.
+    let mut a = app(Tool::Healing);
+    a.ui.tool_options.healing_source = "pattern".into();
+    a.ui.tool_options.healing_pattern = first_pattern(&a);
+    a.ui.tool = Tool::CloneStamp;
+    let pat = first_pattern(&a);
+    let before = a.session.active().unwrap().history.past_len();
+    crate::retouch_ui::finish_stroke(&mut a, Tool::Healing, &[[16.0, 16.0, 1.0]], Default::default(), false);
+    assert_eq!(a.session.active().unwrap().history.past_len(), before + 1, "the stroke ran");
+    let (_, params) = a.session.journal.iter().rev().find(|(id, _)| id == "paint.healingBrush").expect("the stroke ran as Healing");
+    assert_eq!(params["sourceMode"], json!("pattern"), "the pattern source survives the switch: {params}");
+    assert_eq!(params["pattern"], json!(pat), "{params}");
+}
+
+#[test]
 fn switching_back_to_sampled_greys_the_picker_and_keeps_the_pattern() {
     let mut h = bar(app(Tool::Healing));
     h.query_all_by_role(Role::RadioButton).find(|n| n.accesskit_node().label().as_deref() == Some("Pattern")).expect("the Pattern segment").click();

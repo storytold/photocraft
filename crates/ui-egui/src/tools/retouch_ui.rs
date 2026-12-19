@@ -64,8 +64,10 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     }
     // The Healing Brush's Source: Pattern (#12104). The control alone decides: an Alt-click puts
     // it back to Sampled (`set_source`), and Pattern picked after that paints the pattern again.
+    // The stroke's press tool speaks for it, as Aligned and Behind already do: a tool key pressed
+    // while the Healing button is held must not drop the pattern source at the release.
     let mut pattern_source = false;
-    if app.ui.tool == Tool::Healing && o.healing_source == "pattern" {
+    if stroke_tool == Tool::Healing && o.healing_source == "pattern" {
         pattern_source = true;
         p["sourceMode"] = json!("pattern");
         // The tool's last pick while the library still has it, as the bar's swatch shows.
