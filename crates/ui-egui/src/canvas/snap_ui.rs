@@ -483,7 +483,8 @@ pub(crate) fn lined_up_boards(app: &PhotocraftApp, by: [f64; 2]) -> Vec<[f64; 4]
         let r = [board.rect.x0, board.rect.y0, board.rect.x1, board.rect.y1].map(f64::from);
         if moving.contains(&id) {
             dragged.push([r[0] + by[0], r[1] + by[1], r[2] + by[0], r[3] + by[1]]);
-        } else {
+        } else if st.doc.layer(id).is_some_and(|l| l.visible) {
+            // A hidden board is no snap target, so lining up with it is not outlined.
             still.push(r);
         }
     }
