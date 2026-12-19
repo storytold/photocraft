@@ -78,7 +78,7 @@ fn has_histogram(kind: &str) -> bool {
 
 /// Consecutive field edits and Reset share one step. Color Balance keeps its existing per-layer
 /// history; for other adjustments, showing a different target or leaving Properties ends the group.
-fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
+pub(crate) fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
     let key = format!("properties-adjustment:layer-{}", id.0);
     if kind == "colorBalance" { key } else { format!("{key}:{}:{}", app.session.active_layer_changes(), app.properties_hidden) }
 }
@@ -151,8 +151,7 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params["layer"] = json!(id.0);
     if reset_is_own_step(kind) {
         params["historyName"] = json!("Reset");
-    // These kinds have no settings handled by this editor.
-    } else if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
+    } else if !matches!(adj, Adjustment::Invert | Adjustment::Unsupported { .. }) {
         params["coalesce"] = json!(layer_key(app, id, kind));
     }
     params
