@@ -100,11 +100,21 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "brightnessContrast" => |s| {
+                "brightnessContrast" | "levels" | "curves" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "photoFilter" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -309,3 +319,11 @@ fn lookup_defaults(p: &Value) -> Value {
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../curves_layer_bitmap_tests.rs"]
+mod curves_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../levels_layer_bitmap_tests.rs"]
+mod levels_layer_bitmap_tests;

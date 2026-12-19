@@ -34,7 +34,7 @@ pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_pres
 pub(crate) mod rows;
 mod warp_text_styles;
 pub(crate) use color_settings_presets::{
-    COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
+    COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
@@ -504,8 +504,15 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
+            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
+            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            if command == "layer.frame.convert"
+                && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
+            {
+                return row;
+            }
+            // Frame from Layers uses plain pixel fields without sliders (#17323).
+            if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
@@ -1127,9 +1134,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
+/// dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND {
+    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -1155,7 +1163,20 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command))
+    open_as(app, command, previews(command), None)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    if layer.is_none() {
+        return open(app, command);
+    }
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_as(app, command, previews(command), layer)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1178,12 +1199,15 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true)
+    open_as(app, command, true, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
+fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    if command == "layer.frame.convert" && layer.is_some() {
+        params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
+    }
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };

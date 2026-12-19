@@ -375,7 +375,19 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
         let sample = if indexed { Bind::bound(&mut greyed) } else { clone_sample };
         choose(ui, tl!("Sample"), sample, &samples, !indexed, clone_stamp.then(|| tl!("Choose which layers to sample")));
     }
-    let alert = if app.ui.tool == Tool::Healing { healing_brush_controls(ui, app) } else { None };
+    let alert = if app.ui.tool == Tool::Healing {
+        let enabled = matches!(app.ui.tool_options.clone_sample.as_str(), "currentAndBelow" | "all");
+        let ignore_adjustments = bind_tracked!(app.ui.tool_options => healing_ignore_adjustments);
+        ToggleButton::new(tl!("Ignore adjustment layers"), ignore_adjustments)
+            .icon(IconId::new("ban"))
+            .icon_only()
+            .enabled(enabled)
+            .tooltip(tl!("Turn on to ignore adjustment layers when healing").to_owned())
+            .show(ui);
+        healing_brush_controls(ui, app)
+    } else {
+        None
+    };
     if source_unset {
         Divider::vertical().show(ui);
         hint(ui, crate::i18n::fmt(tl!("{key}-click to set the source"), &[("key", &crate::shortcuts::pretty("Alt"))]));

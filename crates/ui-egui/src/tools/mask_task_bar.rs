@@ -226,7 +226,7 @@ fn mask_properties(ui: &mut egui::Ui, t: &Target, open: &mut bool, run: &mut Run
     let _ = Popover::new(tl!("Mask properties"), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
         run.edits.extend(density_feather(ui, "mask-task-bar", t.doc, t.layer, t.density, t.feather));
         Divider::horizontal().show(ui);
-        Button::command(CommandRef::new("select.selectAndMask")).show(ui);
+        Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
     });
 }
 

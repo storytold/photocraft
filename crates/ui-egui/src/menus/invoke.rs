@@ -160,6 +160,35 @@ fn frame_convert_rows(units: &craft::ui::runtime::env::Units, extent: (f64, f64)
     vec![Param::new("name", tl!("Name"), ParamKind::text("")), size("width", tl!("Width"), extent.0), size("height", tl!("Height"), extent.1)]
 }
 
+/// The layer's frame size in pixels and the document's resolution, which the size rows read
+/// `%` and the length units against.
+fn frame_convert_basis(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> ((f64, f64), f64) {
+    let b = photocraft_engine::transform_cmds::content_frame(doc, layer);
+    ((f64::from(b.width().max(1)), f64::from(b.height().max(1))), document_ppi(doc))
+}
+
+/// The document's resolution, or 72 ppi when it has none the length units can read.
+fn document_ppi(doc: &photocraft_doc::Document) -> f64 {
+    let ppi = f64::from(doc.resolution_dpi);
+    if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 }
+}
+
+/// The Convert to Frame dialog's `key` row (`width` or `height`) for `layer`, else the active
+/// layer, so action playback and Record Again open the same 4 to 32000 px fields with units as
+/// the menu (#20578), `%` reading the layer the step converts. `None` for another key; without a
+/// layer `%` reads against a 1 px extent and the length units still at the document's resolution.
+pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_doc::LayerId>, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+    use craft::ui::runtime::env::Env;
+    let (extent, ppi) = match app.session.active() {
+        Some(st) => match layer.or(st.active_layer).and_then(|id| st.doc.layer(id)) {
+            Some(layer) => frame_convert_basis(&st.doc, layer),
+            None => ((1.0, 1.0), document_ppi(&st.doc)),
+        },
+        None => ((1.0, 1.0), 72.0),
+    };
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key && key != "name")
+}
+
 /// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
 /// 85.04 px) or with a fraction (`10.6`) rounds to the nearest pixel (#18316).
 fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
@@ -171,17 +200,14 @@ fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields
     }
 }
 
-/// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
+/// Convert to Frame without params, from either menu: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value> {
     use craft::ui::contract::Bind;
     use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, ParamDialog, ParamLayout};
     use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or_else(|| no_document("no document"))?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| EngineError::Other("select a shape or type layer".into()))?;
-    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, layer);
-    let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
-    let ppi = f64::from(st.doc.resolution_dpi);
-    let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    let ((w, h), ppi) = frame_convert_basis(&st.doc, layer);
     let mut fields = DialogFields::new();
     fields.set("layer", FieldValue::Json(json!(layer.id.0)));
     // The layer's own name (#17323); an empty name falls back to it on OK.
@@ -439,7 +465,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 // that says why, and nothing changes (#13923).
                 if let Some(problem) = photocraft_engine::data_sets_problem(&app.session, &text, &params) {
                     let reason = problem_text(&problem);
-                    let message = format!("{} {reason}", tl!("This file can't be imported as data sets."));
+                    let message = format!("{} {reason}", tl!("Could not parse the file contents as a data set."));
                     crate::dialogs::alerts::alert(app, message.clone());
                     return Err(message);
                 }
@@ -920,12 +946,12 @@ fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
     use photocraft_engine::ImportProblem as P;
     match problem {
         P::EmptyFile => tl!("The file is empty: it has no first line of variable names.").to_owned(),
-        P::TooManyNames => tl!("The first line lists more names than the document has variables.").to_owned(),
-        P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
-        P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),
+        P::TooManyNames => tl!("There were too many variable names in the first line of the text file.").to_owned(),
+        P::TooFewNames => tl!("There were not enough variable names in the first line of the text file.").to_owned(),
+        P::UnknownName(name) => crate::i18n::fmt(tl!("The name '{name}' is not a variable in the current document."), &[("name", name)]),
         P::DuplicateName(name) => crate::i18n::fmt(tl!("'{name}' appears more than once in the first line."), &[("name", name)]),
-        P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} lacks a value for at least one variable."), &[("set", &set.to_string())]),
-        P::ExtraValues(set) => crate::i18n::fmt(tl!("Data set {set} has more values than the first line has names."), &[("set", &set.to_string())]),
+        P::MissingValue(set) => crate::i18n::fmt(tl!("Data set {set} was incomplete."), &[("set", &set.to_string())]),
+        P::ExtraValues(set) => crate::i18n::fmt(tl!("Too many values were listed for data set {set}."), &[("set", &set.to_string())]),
     }
 }
 
@@ -1259,7 +1285,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
                     return Ok(dialog_reply(prompt));
                 }
-                crate::transform_tool::begin(app, ctx)?;
+                if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
+                    crate::transform_tool::begin_distorting(app, ctx)?;
+                } else {
+                    crate::transform_tool::begin(app, ctx)?;
+                }
             }
             // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
             crate::transform_tool::hold_warp(app);

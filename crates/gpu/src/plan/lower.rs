@@ -1,5 +1,5 @@
 use super::types::Unsupported;
-use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
+use super::{Adjustment, BlendMode, Fill, Gradient, Layer, LayerContent, Pattern, Rect, StrokePosition, ToneSpace, Transfer, adjust, lut3d_len};
 use photocraft_color::SampleType;
 
 /// Paint source of an effect.
@@ -32,6 +32,12 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(photocraft_compose::pattern::MIN_PLACEMENT_SCALE) } else { 1.0 };
     let a = f64::from(angle).to_radians();
     Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+}
+
+/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment.
+pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle).parts();
+    Placement { origin, cs, inv_scale }
 }
 
 /// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples

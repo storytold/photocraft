@@ -81,6 +81,13 @@ fn preview_falloff(sampled_at_press: bool, radius: f32, hardness: f32) -> TipFal
     TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
 }
 
+/// The hardness the HUD preview draws. While the vertical drag drives the opacity of a round tip the disc is solid out
+/// to its edge, whatever the brush hardness (#25341); while it drives the hardness, and for a sampled tip (not
+/// measured), the disc keeps the falloff.
+fn preview_hardness(hardness_at_press: bool, sampled: bool, hardness: f32) -> f32 {
+    if hardness_at_press || sampled { hardness } else { 1.0 }
+}
+
 /// Whether the live tip is a sampled (image) tip.
 fn sampled_tip(app: &PhotocraftApp) -> bool {
     app.session.tools.brush.tip.bitmap().is_some()
@@ -319,7 +326,7 @@ impl PaintResize {
     pub(crate) fn show_preview(&self, ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
         // The brush already holds the resize's current values: each step is applied as it comes.
         let brush = &app.session.tools.brush;
-        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, brush.hardness);
+        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, preview_hardness(self.hardness_at_press, sampled_tip(app), brush.hardness));
         if let Some(preview) = self.resize.preview(&falloff) {
             preview.show_at(ui, rect);
         }
@@ -461,3 +468,7 @@ mod brush_hud_tint_opacity_tests;
 #[cfg(test)]
 #[path = "brush_resize_sampled_tip_tests.rs"]
 mod brush_resize_sampled_tip_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_disc_tests.rs"]
+mod brush_resize_opacity_disc_tests;

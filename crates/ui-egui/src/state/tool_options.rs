@@ -488,6 +488,8 @@ pub struct ToolOptions {
     pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
+    /// Healing Brush: sample the composite with adjustment layers hidden.
+    pub healing_ignore_adjustments: bool,
     /// Healing Brush › Mode: Replace, which copies the source without healing (#12101). Like the
     /// painting tools' Clear flags it is tool-only: the stroke params carry it, not the brush.
     pub healing_replace: bool,
@@ -529,6 +531,8 @@ pub struct ToolOptions {
     pub blur_mode: photocraft_color::BlendMode,
     /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
+    /// Sharpen › Mode (#12943): the same seven Painting Modes, the Sharpen tool's own value.
+    pub sharpen_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
     /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
@@ -1066,6 +1070,7 @@ impl Default for ToolOptions {
             pattern_stamp_angle: 0.0,
             pattern_stamp_pattern: None,
             clone_sample: "current".into(),
+            healing_ignore_adjustments: false,
             healing_replace: false,
             spot_type: "contentAware".into(),
             patch_mode: "source".into(),
@@ -1089,6 +1094,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
+            sharpen_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,

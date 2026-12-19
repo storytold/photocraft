@@ -43,6 +43,8 @@ pub(super) mod path_control_color_rows;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
+pub(super) const HISTORY_STATES: &str = "performance.historyStates";
+pub(super) const CACHE_LEVELS: &str = "performance.cacheLevels";
 const RENDERING_MODE: &str = "performance.renderingMode";
 const USE_GPU: &str = "performance.useGpu";
 const GPU_BACKEND: &str = "performance.gpuBackend";
@@ -64,9 +66,16 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
+const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+const GUTTER: &str = "unitsAndRulers.gutter";
+const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
+pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
+const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
+const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -145,6 +154,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
+            HISTORY_STATES | CACHE_LEVELS => performance_count_row(ui, draft, key),
             RENDERING_MODE => rendering_mode_row(ui, draft),
             super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
@@ -176,9 +186,18 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
+            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
+            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
+            PRINT_RESOLUTION => {
+                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
+            }
+            SCREEN_RESOLUTION => {
+                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
+            }
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
+            GRID_COLORS => grid_colors_row(ui, draft),
             path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
             path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
@@ -453,6 +472,43 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     });
 }
 
+/// Leave the reference application's "Preferences" alert for a whole number typed past `lo` … `hi` (#25960): "An
+/// integer between `lo` and `hi` is required. Closest value inserted.", with the error icon and one OK. A fraction
+/// whose whole part is in the range (2.5 for Cache Levels) raises none: it was not measured, and the field rounds it
+/// as before.
+fn whole_range_alert(ui: &egui::Ui, typed: f64, lo: f64, hi: f64) {
+    if (lo..=hi).contains(&typed.trunc()) {
+        return;
+    }
+    let env = Env::of(ui);
+    let (low, high) = (env.units().number_ungrouped(lo, 0..=0), env.units().number_ungrouped(hi, 0..=0));
+    let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+    let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+    ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+}
+
+/// Performance › History States and Cache Levels: whole numbers within their saved range. A value typed past it keeps
+/// the closest end and leaves [`whole_range_alert`]'s message, as the reference application does (#25960).
+fn performance_count_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str) {
+    let Some((lo, hi)) = prefs::range(key) else { return };
+    let defaults = prefs::Performance::default();
+    let (label, fallback) = match key {
+        HISTORY_STATES => (Word::keyed("setting.performance.historyStates", "History states"), defaults.history_states),
+        _ => (Word::keyed("setting.performance.cacheLevels", "Cache levels"), defaults.cache_levels),
+    };
+    let stored: u32 = draft.get(key).unwrap_or(fallback);
+    let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(key, &(next.clamp(lo, hi).round() as u32));
+    }
+    if let Some(alert) = &shown.out_of_range {
+        whole_range_alert(ui, alert.typed, lo, hi);
+    }
+}
+
 fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
     let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
@@ -633,7 +689,27 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64), decimals: usize) -> Option<f64> {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+    let Some(range) = prefs::range(key) else { return };
+    let stored = draft.get(key).unwrap_or(default);
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+        let value = if value == 0.0 { 0.0 } else { value };
+        draft.set(key, &value);
+    }
+}
+
+fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+}
+
+fn ranged_number(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: f64,
+    (lo, hi): (f64, f64),
+    decimals: usize,
+    alert_decimals: std::ops::RangeInclusive<usize>,
+) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
@@ -646,8 +722,8 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };
-        let low = units.number_ungrouped(lo, decimals..=decimals);
-        let high = units.number_ungrouped(hi, decimals..=decimals);
+        let low = units.number_ungrouped(lo, alert_decimals.clone());
+        let high = units.number_ungrouped(hi, alert_decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }
@@ -715,6 +791,81 @@ fn hover_panel_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if let Some(Some(color)) = choice {
         draft.set(HOVER_PANEL, &color);
     }
+}
+
+/// Grid Colors entries in the reference order (#25986); `None` marks the two separators.
+fn grid_color_entries() -> Vec<Entry<prefs::CheckerColors>> {
+    use prefs::CheckerColors as C;
+    [
+        Some((C::Custom, tl!("Custom…"))),
+        None,
+        Some((C::Light, tl!("Light"))),
+        Some((C::Medium, tl!("Medium"))),
+        Some((C::Dark, tl!("Dark"))),
+        None,
+        Some((C::Red, tl!("Red"))),
+        Some((C::Orange, tl!("Orange"))),
+        Some((C::Green, tl!("Green"))),
+        Some((C::Blue, tl!("Blue"))),
+        Some((C::Purple, tl!("Purple"))),
+    ]
+    .into_iter()
+    .map(|entry| entry.map_or_else(Entry::separator, |(value, label)| Entry::new(value, label)))
+    .collect()
+}
+
+/// Transparency & Gamut › Grid Colors (#25986): Custom…, a separator, Light / Medium / Dark, a
+/// separator, and the five colour presets, each with a small checker icon in its two colours.
+fn grid_colors_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let current: prefs::CheckerColors = draft.get(GRID_COLORS).unwrap_or_default();
+    let defaults = prefs::TransparencyAndGamut::default();
+    let custom_light: String = draft.get(GRID_CUSTOM_LIGHT).unwrap_or(defaults.custom_light);
+    let custom_dark: String = draft.get(GRID_CUSTOM_DARK).unwrap_or(defaults.custom_dark);
+    let custom = prefs::TransparencyAndGamut { grid_colors: prefs::CheckerColors::Custom, custom_light, custom_dark, ..Default::default() }.colors();
+    let entries = grid_color_entries();
+    let picked = Select::new(tl!("Grid colors"), Bind::given(current), &entries)
+        .id_salt(GRID_COLORS)
+        .picture(move |choice, cx, rect| {
+            let pair = if *choice == prefs::CheckerColors::Custom {
+                custom
+            } else {
+                prefs::TransparencyAndGamut { grid_colors: *choice, ..Default::default() }.colors()
+            };
+            paint_checker_icon(cx, rect, pair);
+        })
+        .show(ui)
+        .events
+        .committed()
+        .copied();
+    if let Some(picked) = picked
+        && picked != current
+    {
+        draft.set(GRID_COLORS, &picked);
+    }
+}
+
+/// Paints a small checkerboard icon in `[light, dark]` inside `rect`, framed with the theme's well.
+fn paint_checker_icon(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: egui::Rect, [light, dark]: [[u8; 3]; 2]) {
+    let inner = cx.plot_frame(rect);
+    if !inner.is_finite() || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    const CELLS: usize = 4;
+    let light = egui::Color32::from_rgb(light[0], light[1], light[2]);
+    let dark = egui::Color32::from_rgb(dark[0], dark[1], dark[2]);
+    let (w, h) = (inner.width() / CELLS as f32, inner.height() / CELLS as f32);
+    let mut shapes = Vec::with_capacity(CELLS * CELLS);
+    for row in 0..CELLS {
+        for col in 0..CELLS {
+            let x0 = inner.left() + col as f32 * w;
+            let y0 = inner.top() + row as f32 * h;
+            let x1 = if col + 1 == CELLS { inner.right() } else { x0 + w };
+            let y1 = if row + 1 == CELLS { inner.bottom() } else { y0 + h };
+            let color = if (row + col).is_multiple_of(2) { light } else { dark };
+            shapes.push(egui::Shape::rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, color));
+        }
+    }
+    cx.data_shapes(shapes);
 }
 
 /// One width end as the reference words it in the alert: "0.5000 Pixels".
@@ -805,8 +956,12 @@ impl PrefsCustom {
         let stored: u64 = draft.get(MEMORY_MB).unwrap_or(8192);
         let mut mb = Some(stored as f64);
         Text::new(tl!("Memory Usage").to_string()).role(TypeRole::BodyStrong).show(ui);
-        NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(256.0..=1_048_576.0).unit(" MB").show(ui);
-        let mb = mb.unwrap_or(stored as f64).clamp(256.0, 1_048_576.0).round() as u64;
+        let (lo, hi) = prefs::range(MEMORY_MB).unwrap_or((256.0, 1_048_576.0));
+        let shown = NumberField::new(tl!("Per-document RAM limit (MB)"), Bind::bound(&mut mb)).range(lo..=hi).unit(" MB").show(ui);
+        if let Some(alert) = &shown.out_of_range {
+            whole_range_alert(ui, alert.typed, lo, hi);
+        }
+        let mb = mb.unwrap_or(stored as f64).clamp(lo, hi).round() as u64;
         if mb != stored {
             draft.set(MEMORY_MB, &mb);
         }
@@ -962,6 +1117,11 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     help(ui, tl!("Applies at next launch."));
 }
 
+/// An enabled disk may be unticked only while another entry stays enabled, so spilling is not switched off by accident.
+fn scratch_disk_may_untick(disks: &[Value]) -> bool {
+    disks.iter().filter(|d| d.get("enabled").and_then(Value::as_bool).unwrap_or(false)).count() > 1
+}
+
 /// Per disk a checkbox and a path, an Add disk button, and the warning when the scratch directory reports no free space.
 fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();
@@ -972,7 +1132,7 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         Row::new().show(ui, |ui, _| {
             let mut next = on;
             Checkbox::new(Bind::bound(&mut next)).label(tl!("Enabled")).id_salt(("disk-enabled", i)).show(ui);
-            if next != on {
+            if next != on && (next || scratch_disk_may_untick(&disks)) {
                 draft.set(&format!("{SCRATCH_DISKS}[{i}].enabled"), &next);
             }
             // The system's temporary folder is named, not browsed for.
@@ -1306,6 +1466,10 @@ fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: boo
 }
 
 #[cfg(test)]
+#[path = "../scratch_disks_last_active_tests.rs"]
+mod scratch_disks_last_active_tests;
+
+#[cfg(test)]
 #[path = "cursors_preview_tests.rs"]
 mod cursors_preview_tests;
 
@@ -1327,3 +1491,7 @@ mod recent_fonts_range_tests;
 #[cfg(test)]
 #[path = "type_page_labels_tests.rs"]
 mod type_page_labels_tests;
+
+#[cfg(test)]
+#[path = "performance_range_alert_tests.rs"]
+mod performance_range_alert_tests;

@@ -57,6 +57,9 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    if stroke_tool == Tool::Healing {
+        p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
+    }
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -145,7 +148,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
     let o = &app.ui.tool_options;
     Some(match tool {
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
-        Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
+        Tool::Sharpen => (
+            "paint.sharpen",
+            json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
+        ),
         Tool::Smudge => (
             "paint.smudge",
             json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
@@ -250,13 +256,13 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     true
 }
 
-/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge
-/// stroke whose brush has Airbrush build-up on carries each point's time as well, in the
+/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge or
+/// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if (tool == Tool::Dodge && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
+    if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
         json!(app.stylus.stroke_points(points))
     } else {
         json!(points)
@@ -1406,6 +1412,10 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../healing_aligned_default_tests.rs"]
 mod healing_aligned_default_tests;
+
+#[cfg(test)]
+#[path = "../healing_ignore_adjustments_bar_tests.rs"]
+mod healing_ignore_adjustments_bar_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]

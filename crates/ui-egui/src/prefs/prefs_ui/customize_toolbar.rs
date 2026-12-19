@@ -30,11 +30,11 @@
 //! Keyboard Shortcuts dialog uses; Cancel drops them. The `letters` field (tool name to letter, `""` for none) reads and
 //! sets them over the control channel.
 //!
-//! The "Show:" row under the lists (#20034) holds four toggle buttons, all on by default: the "…" slot, the
-//! foreground/background colour chips, the Quick Mask button and the Screen Mode button. Each is an icon-only toggle
-//! whose tooltip is also its accessible name, reported toggled or not; on, its icon sits on a filled plate, off, the icon
-//! stands alone. Done writes the four with the lists (`showMore`, `showColors`, `showQuickMask`, `showScreenMode` of
-//! `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
+//! The "Show:" row under the lists (#20034) holds five toggle buttons, all on by default: the "…" slot, the
+//! foreground/background colour chips, the Quick Mask button, the Screen Mode button and the "Add or generate images"
+//! button (#25470). Each is an icon-only toggle whose tooltip is also its accessible name, reported toggled or not; on,
+//! its icon sits on a filled plate, off, the icon stands alone. Done writes the five with the lists (`showMore`,
+//! `showColors`, `showQuickMask`, `showScreenMode`, `showAddImages` of `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
 //! them over the control channel.
 
 use std::borrow::Cow;
@@ -83,11 +83,12 @@ const LETTER_SLOT: f32 = 30.0;
 
 /// The Show row's toggles in the order the dialog shows them: the `edit.toolbar` flag each writes, its icon, and its
 /// tooltip, which is also its accessible name.
-pub(super) const SHOW: [(&str, &str, &str); 4] = [
+pub(super) const SHOW: [(&str, &str, &str); 5] = [
     ("showMore", "ellipsis", "Toggle showing extra tools in the last toolbar slot"),
     ("showColors", "fg-bg-colors", "Show Foreground/Background Colors"),
     ("showQuickMask", "quick-mask-off", "Show Quick Mask Mode"),
     ("showScreenMode", "app_window", "Show Screen Mode"),
+    ("showAddImages", "image-plus", "Add or generate images"),
 ];
 
 /// The footer index of Restore Defaults: the extra buttons count from 2, after Done and Cancel.
@@ -105,14 +106,14 @@ fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The two lists the dialog edits, each a list of groups of tool names, the Show row's four toggles, and the last preset
+/// The two lists the dialog edits, each a list of groups of tool names, the Show row's five toggles, and the last preset
 /// Load Preset… read (base64), whose letters Done keeps too, with the letters every preset loaded since the open set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
     /// The Show toggles as set in the dialog, in [`SHOW`] order; while `restored`, they all show on.
-    pub show: [bool; 4],
+    pub show: [bool; 5],
     pub preset: Option<String>,
     /// The letters the presets loaded since the open set, by tool name (`""`: none), a later preset's over an earlier
     /// one's: Done keeps them all, unchecked as a preset's letters are, so loading a preset that doesn't name a tool keeps
@@ -126,7 +127,7 @@ pub struct ToolLists {
 impl ToolLists {
     fn of(toolbar: &ToolbarCustomization) -> Self {
         let ToolbarLayout { toolbar: groups, extras } = toolbar.layout();
-        let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode];
+        let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images];
         ToolLists { toolbar: groups, extras, show, preset: None, preset_letters: BTreeMap::new(), restored: false }
     }
 
@@ -155,8 +156,8 @@ impl ToolLists {
     }
 
     /// The Show toggles as the dialog shows them and Done writes them, in [`SHOW`] order.
-    pub(crate) fn shown(&self) -> [bool; 4] {
-        if self.restored { [true; 4] } else { self.show }
+    pub(crate) fn shown(&self) -> [bool; 5] {
+        if self.restored { [true; 5] } else { self.show }
     }
 
     /// Turns the Show toggle at `at` ([`SHOW`] order) on or off; the others keep what they show.
@@ -1061,7 +1062,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
-/// for its file. Done makes the two lists the toolbar's layout and writes the four Show flags as the Show row shows them
+/// for its file. Done makes the two lists the toolbar's layout and writes the five Show flags as the Show row shows them
 /// (all on after Restore Defaults), with a loaded preset's letters; the single-tool `hidden` list is cleared, so the
 /// lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
 /// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift
