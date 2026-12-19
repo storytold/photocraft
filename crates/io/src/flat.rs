@@ -3154,6 +3154,26 @@ mod assumed_profile_tests {
         codecs::decode(&r.bytes).unwrap().icc.map(|b| Profile::parse(&b).unwrap().description)
     }
 
+    /// A Display P3-tagged document's flat export writes the document's own values tagged
+    /// Display P3, on the single-layer and composite paths alike: no conversion in either
+    /// direction (photocraft#23985, whose two cases both reduce to this).
+    #[test]
+    fn a_p3_document_exports_its_values_tagged_p3() {
+        let px = [31.0 / 255.0, 151.0 / 255.0, 211.0 / 255.0, 1.0];
+        let mut one = doc(ColorMode::Rgb);
+        one.icc_profile = Some(Arc::new(Builtin::DisplayP3.profile().to_bytes().to_vec()));
+        let bounds = one.bounds();
+        one.layers[0].surface_mut().unwrap().fill_rect(bounds, &px);
+        let mut two = one.clone();
+        two.layers.push(Layer::new("top", LayerContent::Raster(Surface::new(one.pixel_format()))));
+        for d in [&one, &two] {
+            let r = export_flat(d, Format::Png, &ExportOptions::default()).unwrap();
+            let img = codecs::decode(&r.bytes).unwrap();
+            assert_eq!(&img.data()[..3], &[31, 151, 211], "the document's own values, unconverted");
+            assert_eq!(img.icc.as_ref().map(|b| Profile::parse(b).unwrap().description).as_deref(), Some(Builtin::DisplayP3.description()));
+        }
+    }
+
     #[test]
     fn exif_removal_does_not_generate_cmyk_jpeg_resolution_tags() {
         let mut doc = doc(ColorMode::Cmyk);

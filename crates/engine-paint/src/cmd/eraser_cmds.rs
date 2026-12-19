@@ -167,11 +167,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
-    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+    // 8-bit CMYK compares naive RGB ink triples with the halved-pairs rule (#18066, #19760). The halved-pair rule is
+    // also measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); 32-bit RGB keeps Spread (#18065).
+    let distance = if cmyk8 || (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16)) {
         sel::ColorDistance::HalvedPairs
-    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
