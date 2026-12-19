@@ -96,7 +96,8 @@ fn cutout_layer(app: &PhotocraftApp) -> Option<LayerId> {
         return None;
     }
     let ours = app.ui.task_bar_track.context == TaskBarContext::Cutout { doc: st.doc.id.0, layer: id.0 };
-    (ours || st.history.undo_label() == Some(REMOVE_BACKGROUND)).then_some(*id)
+    // `undo_label` is `None` when History States = 1 leaves no past state; the current state's label then names it.
+    (ours || st.history.undo_label().unwrap_or(st.history.current_label()) == REMOVE_BACKGROUND).then_some(*id)
 }
 
 /// Whether the bar can show now.
