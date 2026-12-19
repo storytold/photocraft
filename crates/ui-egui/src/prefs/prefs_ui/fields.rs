@@ -751,6 +751,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "rasterizeSvgGroupsDeeperThan",
         "recentFiles",
         "lutFolder",
+        "scriptsFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
