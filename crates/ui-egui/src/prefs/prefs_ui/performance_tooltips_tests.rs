@@ -113,3 +113,14 @@ fn the_tooltips_switch_off_hides_the_performance_tooltips() {
         assert!(shown.is_empty(), "{which:?} shows no tooltip with Tooltips off: {shown:?}");
     }
 }
+
+/// Every Linux-only Performance row the window draws from its rule has a tip in the table, so the page is covered on
+/// Linux too, where these rows show (the harness above runs on every platform and lists only the rows all of them
+/// show). The GPU adapter is drawn by `custom_rows` with its own tip.
+#[test]
+fn the_linux_only_rows_drawn_from_their_rules_have_a_tip_in_the_table() {
+    for path in photocraft_engine::prefs::LINUX_ONLY.iter().filter(|path| **path != "performance.gpuAdapter") {
+        let key = path.strip_prefix("performance.").expect("a Performance row");
+        assert!(super::PERFORMANCE_HELP.iter().any(|(k, _)| *k == key), "{path} has no entry in PERFORMANCE_HELP");
+    }
+}

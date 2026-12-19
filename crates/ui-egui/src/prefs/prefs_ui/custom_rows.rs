@@ -832,7 +832,9 @@ fn memory_percent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut on = stored.is_some();
     let mut percent = Some(f64::from(stored.unwrap_or(70)));
     let (was_on, was) = (on, percent);
-    let tip = tl!("Limits all of PhotoCraft to this share of the computer's memory, instead of a limit per document. Applies at once.");
+    let tip = tl!(
+        "Limits all of PhotoCraft to this share of the computer's memory; the per-document limit above still applies to each document's History. At the default 70% with the default limit, PhotoCraft sizes itself to the memory it finds free. Applies at once."
+    );
     Row::new().show(ui, |ui, _| {
         Checkbox::new(Bind::bound(&mut on)).label(tl!("Memory Usage Percent")).tooltip(tip).show(ui);
         NumberField::new(tl!("Memory Usage Percent"), Bind::bound(&mut percent)).range(1.0..=95.0).unit("%").enabled(on).tooltip(tip).show(ui);
@@ -1011,7 +1013,8 @@ fn rendering_mode_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         ("cpu".to_string(), tl!("CPU / Compatibility").to_string()),
     ];
     let current = rendering_mode_value(draft);
-    let tip = tl!("Whether the canvas draws on the graphics card or on the processor, or picks for you. Applies at next launch.");
+    let tip =
+        tl!("Whether the canvas draws on the graphics card or on the processor, or picks for you. The canvas changes at next launch; RAW Develop at once.");
     if let Some(next) = choose_with_tip(ui, tl!("Rendering Mode"), "rendering-mode", current.clone(), &options, Some(tip))
         && next != current
     {

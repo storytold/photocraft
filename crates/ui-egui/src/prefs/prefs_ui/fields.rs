@@ -148,7 +148,7 @@ impl Default for NotificationsPage {
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 /// Preferences › Performance: the hover tip of each row the window draws from its rule (#25968). The rows PhotoCraft
 /// draws itself carry theirs in `custom_rows.rs`.
-const PERFORMANCE_HELP: [(&str, &str); 5] = [
+const PERFORMANCE_HELP: [(&str, &str); 6] = [
     (
         "cacheTileSize",
         "The size of the tiles the GPU canvas draws the image in: larger tiles suit large images, smaller ones small images with many layers. Applies at next launch.",
@@ -163,6 +163,7 @@ const PERFORMANCE_HELP: [(&str, &str); 5] = [
     ),
     ("gpuMemoryMb", "How much graphics memory the canvas may keep for layers and effects, in MB; 0 picks an amount for you. Applies at once."),
     ("effectCacheMb", "How much memory layer effects may keep so they redraw faster, in MB. Applies at once."),
+    ("linuxDisplayServer", "Which display server the window opens on: X11 runs it through XWayland on a Wayland session. Applies at next launch."),
 ];
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
