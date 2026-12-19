@@ -118,6 +118,19 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Black & White works on RGB only: greyed and refused in CMYK, Grayscale, Lab, Indexed, Bitmap and Multichannel (#25553).
+                "blackWhite" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 // Color Balance needs colour channels: greyed in Grayscale, refused in Indexed, Bitmap and Multichannel (#25598).
                 "colorBalance" => |s| {
                     has_doc(s)?;
@@ -403,6 +416,10 @@ mod channel_mixer_layer_modes_tests;
 #[cfg(test)]
 #[path = "../../exposure_layer_mode_refusal_tests.rs"]
 mod exposure_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../black_white_layer_modes_tests.rs"]
+mod black_white_layer_modes_tests;
 
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
