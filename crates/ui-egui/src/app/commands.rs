@@ -219,6 +219,10 @@ impl PhotocraftApp {
     }
 
     fn run_command_typed_with_target(&mut self, id: &str, params: Value, target: Option<DocId>) -> EngineResult<Value> {
+        if id == "file.scripts.browse" {
+            let ctx = self.ctx().clone();
+            crate::tool_memory::persist_accepted_profiles(self, &ctx);
+        }
         // View › Snap To belongs to the document active now, also between commands of one batch
         // with no frame in between, so a document this command creates starts with its targets (#19610).
         // `run` reaches here past `run_command`, so the sync sits on the path both take.
@@ -229,6 +233,9 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
+        if id == "tools.swapColors" && r.is_ok() {
+            crate::tool_memory::colors_swapped(self);
+        }
         if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }
@@ -514,6 +521,7 @@ impl PhotocraftApp {
             // New path text becomes the editable target; its source work path stays intact.
             let _ = self.session.execute("channel.target.composite", json!({}));
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
             self.ui.vector_mask_target = false;
             self.ui.mask_target = false;
         }
@@ -603,6 +611,7 @@ impl PhotocraftApp {
             // The new layer's vector mask becomes the active path, as in Photoshop: the path it
             // was made from is no longer selected, so the next fill layer isn't masked by it too.
             self.ui.selected_path = Some("layer".into());
+            self.ui.selected_path_saved = false;
         }
         if result.is_ok() && creates_active_mask {
             // Adding a mask selects its thumbnail: the next brush or footer Delete targets it.
@@ -617,6 +626,7 @@ impl PhotocraftApp {
             self.ui.mask_target = false;
             if matches!(id, "layer.vectorMask.currentPath" | "layer.vectorMask.fromPath") {
                 self.ui.selected_path = Some("layer".into());
+                self.ui.selected_path_saved = false;
             }
         }
         // A copy that runs as a background job is mirrored when it lands (`jobs_ui`).
@@ -767,6 +777,7 @@ impl PhotocraftApp {
         };
         if !same_document {
             self.ui.selected_path = None;
+            self.ui.selected_path_saved = false;
             self.ui.canvas_tool_menu = None;
         }
         // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).

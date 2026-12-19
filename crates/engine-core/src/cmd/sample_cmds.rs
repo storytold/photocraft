@@ -176,7 +176,9 @@ fn sampled_document(doc: &Document, active: Option<LayerId>, which: SampleLayers
             layer.fill_opacity = 1.0;
             layer.blend = photocraft_color::BlendMode::Normal;
             let mut solo = doc.clone();
+            let id = layer.id;
             solo.layers = vec![layer].into();
+            solo.mark_from_artboard(doc, [id]);
             return Some(Cow::Owned(solo));
         }
         _ => {}

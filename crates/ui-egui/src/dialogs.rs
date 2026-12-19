@@ -1003,6 +1003,8 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+#[cfg(test)]
+mod calculations_source2_group_tests;
 pub(crate) mod calculations_ui;
 pub(super) mod camera_raw_detail_ui;
 pub(super) mod camera_raw_gpu;
@@ -1083,6 +1085,8 @@ pub mod hdr_sources_dialog;
 pub(crate) mod history_copy;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
+#[cfg(test)]
+mod image_size_resolution_unit_tests;
 pub mod jpeg_options_ui;
 pub mod layer_from_background_ui;
 pub mod layer_picker;

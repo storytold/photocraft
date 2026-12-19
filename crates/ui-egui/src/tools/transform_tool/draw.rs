@@ -107,8 +107,12 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     match apply {
         // The placement menu's Place (#16732) applies as Enter does.
         Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
+        // A far press applies by its own rule, also when its click ends in the same pass (#25012).
+        _ if let Some(at) = far_press => {
+            commit::apply_far_press(app, at);
+            app.transform_controls_ignore_press = true;
+        }
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
-        _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
     }
     if discard {
@@ -264,9 +268,18 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let boxed = t.session.phase() == TransformPhase::Box;
     // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style or
     // in a clipping group.
-    let source = composited(app).filter(|_| boxed && pv.styled.is_some());
+    // A warp held under a box mode moves with the box (#12493).
+    let held = super::held_warp(t, pv).map(|w| {
+        let b = w.bounds;
+        (SessionWarp::new(w, false).mesh, Rect::new(b[0], b[1], b[2], b[3]))
+    });
+    let source = composited(app).filter(|_| boxed && pv.styled.is_some() && held.is_none());
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
+        // Warp's texels when it made them for an unlinked mask ([`begin::hold_warp`]): the box's leave it to the composite.
+        None if let Some((mesh, frame)) = &held => {
+            (PreviewMap::mesh(mesh, *frame), pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture))
+        }
         None => {
             let live = pv.content_aware.as_ref().filter(|_| source.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
@@ -555,10 +568,11 @@ fn display_image(image: &egui::ColorImage, display: &photocraft_engine::display_
 fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
     let path = pv.path.as_ref()?;
     let source = crate::vector_ui::edit_path(path, OUTLINE_KEY);
-    let (map, bends): (Box<dyn Fn(Point) -> Option<Point>>, bool) = match t.session.warp() {
+    let warp = t.session.warp().map(|w| w.warp.clone()).or_else(|| super::held_warp(t, pv));
+    let (map, bends): (Box<dyn Fn(Point) -> Option<Point>>, bool) = match warp {
         Some(w) => (
             Box::new(move |p| {
-                let (x, y) = w.warp.map(p.x, p.y);
+                let (x, y) = w.map(p.x, p.y);
                 Some(Point::new(x, y))
             }),
             true,
@@ -699,10 +713,11 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         return None;
     }
     let t = app.ui.transform.as_ref()?;
-    if let Some(w) = t.session.warp() {
+    let held = app.transform_preview.as_ref().and_then(|pv| super::held_warp(t, pv));
+    if let Some(w) = t.session.warp().map(|w| w.warp.clone()).or(held) {
         return Some(
             PointMap::new(move |p| {
-                let (x, y) = w.warp.map(p.x, p.y);
+                let (x, y) = w.map(p.x, p.y);
                 Some(Point::new(x, y))
             })
             .bends(),

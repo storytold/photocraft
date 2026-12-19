@@ -380,9 +380,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
                 if owner.is_none_or(|o| o.valid(app)) {
-                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
+                    super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
                 }
             }
         }

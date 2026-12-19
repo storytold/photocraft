@@ -571,7 +571,17 @@ async fn bridge_doc_save_forwards_tiff_options() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true})).await);
-    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+    assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffLayers": false, "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
+
+    let flat = json_of(&call(&client, "doc_export", json!({"path": "flat.tiff", "tiffLayers": false})).await);
+    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false}}));
+
+    let layered = json_of(&call(&client, "doc_save", json!({"path": "layered.tif", "tiffLayers": true})).await);
+    assert_eq!(layered, json!({"saved": {"path": "layered.tif", "tiffLayers": true}}));
+
+    let other_format = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(other_format, json!({"saved": {"path": "out.png"}}));
+
     for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
         let r = call(&client, "doc_save", bad.clone()).await;
         assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));

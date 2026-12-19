@@ -513,6 +513,22 @@ fn preset_rows_nest_presets_in_panel_order() {
     assert_eq!(out.last().map(String::as_str), Some(format!("{}:Deep", max + 1).as_str()));
 }
 
+/// Two presets sharing a name (Define Brush Preset can append one) are two rows with keys of their own: one id for
+/// both rows broke the list (#25070), and a pick of the second selects that one, not the first.
+#[test]
+fn presets_sharing_a_name_have_their_own_rows_and_picks() {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    let keys: Vec<BrushKey> = rows_of(app, PresetView::List).into_iter().map(|r| r.key).filter(|k| k.preset_name().is_some()).collect();
+    let unique: std::collections::HashSet<&BrushKey> = keys.iter().collect();
+    assert_eq!(unique.len(), keys.len(), "every row has its own key: {keys:?}");
+    let second = keys.iter().find(|k| k.preset_name() == Some(("dup", 1))).expect("the second of the name is its own row").clone();
+    let mut app = self::app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    apply_events(&mut app, vec![PresetEvent::select(second, Mods::default())], &keys);
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the pick selects the second Dup");
+}
+
 fn fixture() -> Box<PhotocraftApp> {
     let mut app = app();
     *app.session.tools.presets = std::sync::Arc::new(vec![
@@ -993,7 +1009,7 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
     let keys: Vec<String> = rows_of(app, PresetView::List)
         .into_iter()
         .filter_map(|r| match r.key {
-            BrushKey::Preset(name) => Some(name),
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => Some(name),
             BrushKey::Folder { .. } => None,
         })
         .collect();

@@ -752,7 +752,10 @@ pub fn spread_split(size: f32, spread: f32) -> (f32, f32) {
 
 pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bool, origin: (i32, i32)) -> Map {
     let angle = if s.use_global_light { light.angle } else { s.angle };
-    let (dx, dy) = offset(angle, s.distance);
+    shadow_map_shifted(shape, s, offset(angle, s.distance), inner, origin)
+}
+
+pub(super) fn shadow_map_shifted(shape: &Map, s: &Shadow, (dx, dy): (f32, f32), inner: bool, origin: (i32, i32)) -> Map {
     // #14934 (Inner Shadow) and #14881 (Drop Shadow): an Anti-aliased shadow builds its map from
     // the shape off-centre (`aa_shift`); both measured the same third of a pixel. `aa_shift`
     // leaves every Choke / Spread that dilates and every Size whose blur is the identity.
@@ -854,7 +857,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
             // values are unmeasured). The distances here are 0.5 px short of centre to centre.
             let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
-            let solid = g.size * g.spread;
+            // The solid part is whole pixels, as `spread_split` rounds it for Softer: an unrounded
+            // 6.4 px (Size 16, Spread 40 %) left the falloff brighter than Photoshop's across the band (#24009).
+            let solid = (g.size * g.spread).round();
             let soft = (g.size + 1.0 - solid).max(1e-3);
             let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
             let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
@@ -919,8 +924,11 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
     // band: Noise 50 leaves 343 of 1620 px without glow, Noise 100 490). The square root keeps
     // Noise 0 and Noise 100 where they are and lifts Noise 50 to the law's 0.71 (about 340 px).
     // Only the measured Softer, Edge-sourced case; Centre and Precise keep the shared law.
-    let measured = inner && g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge;
-    if measured {
+    // #24914: Outer Glow uses bounded additive speckle so low Noise cannot erase strong coverage.
+    let measured_inner = inner && g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge;
+    if !inner {
+        outer_glow_noise(&mut m, g.noise, origin);
+    } else if measured_inner {
         inner_glow_noise(&mut m, g.noise, origin);
     } else {
         noise(&mut m, g.noise, origin.0, origin.1);
@@ -931,6 +939,36 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         }
     }
     m
+}
+
+/// Slope tapering positive Outer Glow noise near zero coverage (`1 / 0.24 - 1`, capped at 1):
+/// at 100 % Noise, outer rows with coverage `v` peak near `v / 0.24` (matching Photoshop 28's
+/// measured peaks 21, 64, 127, 213 on baseline 5, 15, 30, 51 in #24914), while near-zero blur
+/// tails stay faint instead of lighting up the whole effect box (#7833).
+const OUTER_GLOW_DARKEN_SLOPE: f32 = 1.0 / 0.24 - 1.0;
+
+/// Outer Glow noise (#14952, #24914): uniform additive speckle `±amount` in coverage so low
+/// Noise changes pixels by at most `amount` instead of erasing strong coverage to zero, with
+/// positive (darkening) steps tapered near the outer edge by [`OUTER_GLOW_DARKEN_SLOPE`].
+pub(super) fn outer_glow_noise(m: &mut Map, amount: f32, origin: (i32, i32)) {
+    if !amount.is_finite() || amount <= 0.0 {
+        return;
+    }
+    let a = amount.min(1.0);
+    for y in 0..m.h {
+        for x in 0..m.w {
+            let v = &mut m.v[y * m.w + x];
+            if *v <= 0.0 {
+                continue;
+            }
+            let n = hash_noise(i64::from(origin.0) + x as i64, i64::from(origin.1) + y as i64);
+            let mut d = a * (2.0 * n - 1.0);
+            if d > 0.0 {
+                d *= (*v * OUTER_GLOW_DARKEN_SLOPE).min(1.0);
+            }
+            *v = (*v + d).clamp(0.0, 1.0);
+        }
+    }
 }
 
 /// The Inner Glow's noise: the shared dropout at `sqrt(noise)` (#14926), and a surviving falloff

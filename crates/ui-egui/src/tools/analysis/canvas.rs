@@ -177,7 +177,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             Some((built, size)) => {
                 *samplers = built;
                 let samplers: &'a ColorSamplers = samplers;
-                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, size, shift })
+                Box::new(SamplerTool { inner: sampler.pass(samplers, size), samplers, shift })
             }
             None => Box::new(NoTool),
         },
@@ -221,12 +221,13 @@ fn shift_target(press: [f64; 2], anchor: [f64; 2], p: [f64; 2]) -> [f64; 2] {
 /// measured and stays the Move tool's, as the Eyedropper's ⌘ press does (#11749).
 ///
 /// Shift (#11730): a drag with Shift reaches the pass at the point held to a horizontal or vertical line, for an
-/// existing point and for a new one. Whether the drag ends on or off the document is still decided by the pointer
-/// itself, so a Shift drag off the document removes the point and places none, as without Shift.
+/// existing point and for a new one. Whether the drag ends on or off the document is decided by that constrained
+/// point, the one the marker shows: a sideways Shift drag whose pointer drifts past the edge keeps the point on
+/// its row inside the document, and a Shift drag whose constrained point is off the document removes the point
+/// and places none, as without Shift (#23965).
 struct SamplerTool<'a> {
     inner: ColorSamplerPass<'a>,
     samplers: &'a ColorSamplers,
-    size: [u32; 2],
     shift: &'a mut SamplerShift,
 }
 
@@ -242,14 +243,12 @@ impl SamplerTool<'_> {
         self.inner.hit(cx, pointer.pos)
     }
 
-    /// `pointer` moved to the constrained point when Shift is held and a drag is running.
+    /// `pointer` moved to the constrained point when Shift is held and a drag is running. The constraint
+    /// applies off the document too: the release decides on or off by the constrained point, so what the
+    /// marker showed during the drag is what lands (#23965).
     fn constrained(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> ToolPointer {
         let (Some(press), true) = (self.shift.press, pointer.mods.shift) else { return *pointer };
         let (Some(space), Some(raw)) = (cx.space(), doc_at(cx, pointer.pos)) else { return *pointer };
-        let inside = (0.0..f64::from(self.size[0])).contains(&raw[0]) && (0.0..f64::from(self.size[1])).contains(&raw[1]);
-        if !inside {
-            return *pointer;
-        }
         let to = shift_target(press, self.shift.anchor, raw);
         let mut moved = *pointer;
         // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
