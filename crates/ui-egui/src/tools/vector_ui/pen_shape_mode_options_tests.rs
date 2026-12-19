@@ -183,6 +183,22 @@ fn shape_mode_bar_shows_fill_stroke_wh_and_align_edges_in_measured_order() {
     }
 }
 
+/// #16704: the Pen, Freeform Pen and Curvature Pen Shape-mode rows show a link button between W
+/// and H; Path mode, with no W / H, shows none.
+#[test]
+fn shape_mode_bars_show_a_link_button_between_w_and_h() {
+    for tool in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
+        let mut h = bar(tool);
+        pick_mode(&mut h, "Shape");
+        let w = field(&h, "W:").rect();
+        let hh = field(&h, "H:").rect();
+        let link = h.query_by_label("Maintain aspect ratio").unwrap_or_else(|| panic!("{tool:?} Shape mode: the link button")).rect();
+        assert!(w.max.x <= link.min.x && link.max.x <= hh.min.x, "{tool:?}: the link sits between W {w:?} and H {hh:?}, at {link:?}");
+        pick_mode(&mut h, "Path");
+        assert!(h.query_by_label("Maintain aspect ratio").is_none(), "{tool:?} Path mode: no link button");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Done when 1: a fill picked in the Pen bar paints the next Pen shape, whatever the foreground
 
