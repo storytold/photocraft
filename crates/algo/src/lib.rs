@@ -1322,6 +1322,11 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
+    if let FilterParams::SurfaceBlur { radius, threshold } = *params {
+        let tw = u64::from(area.width()).min(tile);
+        let th = u64::from(area.height()).min(tile);
+        return windows.saturating_add(blur::surface_histogram::Plan::new(radius, threshold).scratch_bytes(tw, th, channels as u64, threads));
+    }
     windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
 }
 
@@ -1489,6 +1494,8 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    let surface_blur = blur::surface_histogram::Plan::for_filter(params);
+    let byte_surface_blur = surface_blur.as_ref().filter(|_| selection.is_none());
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1590,6 +1597,10 @@ fn apply_tiled_with_impl(
             // The last few percent are the writes after each group.
             ctl.progress(0.98 * n as f32 / total as f32);
         };
+        if let Some(bytes) = byte_surface_blur.and_then(|plan| plan.encoded(surface, *t, extent)) {
+            tick();
+            return (*t, TileData::Encoded(bytes));
+        }
         let prepared = match *params {
             #[cfg(not(target_arch = "wasm32"))]
             FilterParams::SmartSharpen { .. } => match &sharpen {
@@ -1637,6 +1648,7 @@ fn apply_tiled_with_impl(
                 None => Some(kernel(params, src, *t, &ctx)),
             },
             (None, None) => match *params {
+                FilterParams::SurfaceBlur { .. } => surface_blur.as_ref().map(|plan| plan.filter(src, *t, &ctx)),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
                     let fast = preview_scale
