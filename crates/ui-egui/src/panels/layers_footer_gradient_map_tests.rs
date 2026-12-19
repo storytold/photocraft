@@ -1,5 +1,5 @@
-//! #25658: the Layers panel footer's Gradient Map entry follows the command's enabled state, so it is greyed in the
-//! documents the command refuses, and the other adjustment entries stay enabled.
+//! #25658: the Layers panel footer's Gradient Map entry follows the command's enabled state, so it is greyed with the
+//! command's reason in the documents the command refuses, and the other adjustment entries stay enabled.
 
 use craft::layers::ui::tree::LayerTree;
 use serde_json::json;
@@ -8,19 +8,29 @@ use crate::PhotocraftApp;
 
 const GRADIENT_MAP: &str = "layer.newAdjustmentLayer.gradientMap";
 
-/// The footer's Gradient Map entry and the Invert entry, enabled or not, over a new document.
-fn entries_enabled(mode: &str, depth: u32) -> (bool, bool) {
+fn app(depth: u32) -> PhotocraftApp {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 64, "height": 48, "mode": mode, "depth": depth})).unwrap();
-    let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
-    let footer = tree.footer();
-    let enabled = |id: &str| footer.adjustment_menu.iter().find(|e| e.value().is_some_and(|v| v == id)).is_some_and(|e| e.is_enabled());
-    assert_eq!(enabled(GRADIENT_MAP), app.session.is_enabled(GRADIENT_MAP), "{mode}@{depth}: the entry follows the command");
-    (enabled(GRADIENT_MAP), enabled("layer.newAdjustmentLayer.invert"))
+    app.run("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": depth})).unwrap();
+    app
+}
+
+/// Why the footer's Gradient Map entry is greyed, `None` while it is enabled. The Invert entry is always enabled.
+fn refusal(app: &PhotocraftApp) -> Option<String> {
+    let tree = super::layers_tree::PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
+    let menu = tree.footer().adjustment_menu;
+    let entry = |id: &str| menu.iter().find(|e| e.value().is_some_and(|v| v.as_str() == id)).unwrap();
+    assert!(entry("layer.newAdjustmentLayer.invert").is_enabled());
+    let gradient_map = entry(GRADIENT_MAP);
+    let why = gradient_map.why_disabled().map(|why| why.as_str().to_string());
+    assert_eq!(gradient_map.is_enabled(), why.is_none(), "a greyed entry says why");
+    why
 }
 
 #[test]
-fn the_gradient_map_entry_is_greyed_in_32_bit_rgb_only() {
-    assert_eq!(entries_enabled("rgb", 8), (true, true));
-    assert_eq!(entries_enabled("rgb", 32), (false, true));
+fn the_gradient_map_entry_is_greyed_with_the_commands_reason() {
+    assert_eq!(refusal(&app(8)), None);
+    assert_eq!(refusal(&app(32)).as_deref(), Some("not available in 32-bit RGB documents"));
+    let mut indexed = app(8);
+    indexed.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    assert_eq!(refusal(&indexed).as_deref(), Some("not available in Indexed Color mode"));
 }

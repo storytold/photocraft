@@ -102,8 +102,8 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     new_layer_enabled: bool,
-    /// Gradient Map layers are refused in Bitmap, Indexed Color, Multichannel and 32-bit RGB documents (#25658).
-    gradient_map_enabled: bool,
+    /// Why the footer's Gradient Map entry is greyed, `None` while the command can run (#25658).
+    gradient_map_refusal: Option<String>,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -153,7 +153,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-        gradient_map_enabled: app.session.is_enabled(GRADIENT_MAP_LAYER),
+        gradient_map_refusal: app.session.disabled_reason(GRADIENT_MAP_LAYER),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -221,8 +221,8 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     new_layer_enabled: bool,
-    /// Gradient Map layers are refused in Bitmap, Indexed Color, Multichannel and 32-bit RGB documents (#25658).
-    gradient_map_enabled: bool,
+    /// Why the footer's Gradient Map entry is greyed, `None` while the command can run (#25658).
+    gradient_map_refusal: Option<String>,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -285,7 +285,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
-        gradient_map_enabled: app.session.is_enabled(GRADIENT_MAP_LAYER),
+            gradient_map_refusal: app.session.disabled_reason(GRADIENT_MAP_LAYER),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -668,12 +668,9 @@ impl LayerTree for PhotoLayers {
         });
         footer.adjustment_menu = adjustments
             .into_iter()
-            .map(|entry| {
-                if entry.value().is_some_and(|v| v.as_str() == GRADIENT_MAP_LAYER) {
-                    entry.enabled(self.gradient_map_enabled)
-                } else {
-                    entry
-                }
+            .map(|entry| match &self.gradient_map_refusal {
+                Some(why) if entry.value().is_some_and(|v| v.as_str() == GRADIENT_MAP_LAYER) => entry.disabled_reason(tl!(why).to_string()),
+                _ => entry,
             })
             .collect();
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
