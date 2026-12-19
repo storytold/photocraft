@@ -235,7 +235,7 @@ fn placing_frame_content_updates_the_tool_target_and_undo_restores_the_frame() {
 
     let image = Document::with_background("Import", Size::new(60, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.0, 0.0, 1.0));
     let png = photocraft_io::export(&image, "png", &Default::default()).unwrap().bytes;
-    let placed = app.place_bytes("import.png", png, None).unwrap();
+    let placed = app.place_bytes("import.png", png, None, None).unwrap();
     assert_eq!(placed["frame"], id.0);
     assert_eq!(placed["scale"], 100.0);
     let bounds: [f64; 4] = serde_json::from_value(placed["bounds"].clone()).unwrap();

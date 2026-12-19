@@ -57,6 +57,59 @@ pub fn page_count(_bytes: &[u8]) -> Option<usize> {
     None
 }
 
+/// A PDF page rendered small, for choosing a page: `width` x `height` RGBA8 pixels, opaque.
+#[derive(Clone, Debug)]
+pub struct PageThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Renders the pages of the PDF `bytes` in page order, each with its longest side `max_side`
+/// pixels on white, and hands each to `each` with its 0-based index (`None` for a page that does
+/// not render). The file is read once for every page. Stops when `cancelled` is set, also in the
+/// middle of a page. False when the file can't be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn page_thumbnails(bytes: &[u8], max_side: u32, cancelled: &Arc<AtomicBool>, mut each: impl FnMut(usize, Option<PageThumbnail>)) -> bool {
+    let Ok(pdf) = craft_pdf::open_slice_with_options(bytes, None, &craft_pdf::OpenOptions::default()) else { return false };
+    let settings = InterpreterSettings { cancelled: Some(Arc::clone(cancelled)), ..InterpreterSettings::default() };
+    for (index, page) in pdf.pages().iter().enumerate() {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let (width_pt, height_pt) = page.render_dimensions();
+        let longest = f64::from(width_pt.max(height_pt));
+        let thumbnail = (longest.is_finite() && longest > 0.0 && max_side > 0).then(|| {
+            let scale = f64::from(max_side) / longest;
+            let side = |points: f32| ((f64::from(points) * scale).round() as u32).clamp(1, max_side);
+            let (width, height) = (side(width_pt), side(height_pt));
+            let options = raster::Options {
+                scale: [scale as f32; 2],
+                size: Some([width, height]),
+                offset: [0.0, 0.0],
+                background: [255, 255, 255, 255],
+                color_replacement: None,
+                max_coverage: None,
+            };
+            let cache = RenderCache::new();
+            raster::render(page, &cache, &settings, &options).ok().map(|rendered| PageThumbnail { width, height, rgba: rendered.bytes().to_vec() })
+        });
+        each(index, thumbnail.flatten());
+    }
+    true
+}
+
+/// The web build reads no PDF.
+#[cfg(target_arch = "wasm32")]
+pub fn page_thumbnails(
+    _bytes: &[u8],
+    _max_side: u32,
+    _cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _each: impl FnMut(usize, Option<PageThumbnail>),
+) -> bool {
+    false
+}
+
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
