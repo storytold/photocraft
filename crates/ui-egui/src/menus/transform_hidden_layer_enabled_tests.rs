@@ -119,8 +119,8 @@ fn a_path_or_the_quick_mask_over_a_hidden_smart_object_keeps_transforming_them()
     app.ui.selected_path = Some("Path 1".into());
     app.ui.tool = crate::state::Tool::PathSelection;
     assert!(in_menu(&app, "edit.freeTransform"), "Free Transform Path is not blocked");
-    assert!(in_menu(&app, "edit.transform.scale"), "the Transform items are not blocked");
-    for id in ["edit.puppetWarp", "edit.perspectiveWarp", "edit.transform.again"] {
+    assert!(in_menu(&app, "edit.transform.scale"), "the Transform items that open a box are not blocked");
+    for id in ["edit.puppetWarp", "edit.perspectiveWarp", "edit.transform.again", "edit.transform.rotate180"] {
         assert!(!in_menu(&app, id), "{id} still acts on the hidden layer");
     }
     app.ui.tool = crate::state::Tool::Move;
