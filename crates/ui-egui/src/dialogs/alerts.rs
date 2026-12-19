@@ -180,6 +180,21 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
+/// [`alert_once_in`] titled "Preferences" with the warning icon, for a warning a Preferences row opens over the window
+/// (#25907). `None` once the box was ticked for `pref`.
+pub(crate) fn preferences_warning_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
+    if dismissed(app, pref) {
+        return None;
+    }
+    let prompt = StandardPrompt::custom(message.into())
+        .title(tl!("Preferences").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
+    open_prompt_under(app, prompt, Some(parent)).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+}
+
 /// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the
 /// questions drawn outside the dialog host, which [`feed_restored_warning`] does not reach.
 pub(crate) fn take_restored(app: &mut PhotocraftApp, pref: &str) -> bool {
