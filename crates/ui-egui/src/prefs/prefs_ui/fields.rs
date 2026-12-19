@@ -380,11 +380,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
-    // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
-    // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
-    for (key, text) in TOOLS_HELP {
-        tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
-    }
+    page_tooltips(&mut rules);
 
     // Rows the app draws itself (`PrefsCustom`).
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
@@ -583,6 +579,26 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];
+
+/// English hover text of the Workspace rows the window draws.
+const WORKSPACE_HELP: [(&str, &str); 6] = [
+    ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
+    ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
+    ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
+    ("largeTabs", "Increases the size of document tabs."),
+    ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
+    ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),
+];
+
+/// A rule's help is the control's translated hover text and accessible description. Rows the app
+/// draws itself (such as Pressure Curve) put their tips on their own controls.
+fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
+    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice())] {
+        for (key, text) in rows {
+            tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
+        }
+    }
+}
 
 /// The group of the Type page's reference rows (#17392).
 const TYPE_OPTIONS_GROUP: &str = "Type Options";
