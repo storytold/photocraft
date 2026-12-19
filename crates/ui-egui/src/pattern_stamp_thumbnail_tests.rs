@@ -45,3 +45,14 @@ fn the_pattern_dropdown_face_shows_the_picked_patterns_thumbnail() {
     let found = (4..28).any(|dx| reddish(rect.min.x + dx as f32, y));
     assert!(found, "the picked pattern's magenta thumbnail is on the dropdown face: {rect:?}");
 }
+
+/// The options bar replays its last run while its version holds: a pattern tile that failed to read and reads
+/// again must move the version so the bar draws the face again (#23957 review).
+#[test]
+fn the_options_bar_version_follows_a_scratch_read_error_transition() {
+    let h = bar();
+    let before = crate::panels::region_versions::options_bar(h.state());
+    assert_eq!(crate::panels::region_versions::options_bar(h.state()), before, "nothing changed: the same version");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    assert_ne!(crate::panels::region_versions::options_bar(h.state()), before, "the bar redraws its pattern faces");
+}

@@ -102,7 +102,13 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
+    // The Pattern Stamp's pattern pictures and the style swatches draw from pattern tiles: a tile that failed to
+    // read and reads again repaints the bar through this, without a command or a revision (#23957 review).
+    let scratch = crate::scratch_reads::generation();
+    version(
+        app,
+        (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, scratch, app.session.prefs().workspace.narrow_options_bar()),
+    )
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
