@@ -10,6 +10,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::retouch_cmds::LiveRetouchExt;
 
 const MODES: [&str; 7] = ["normal", "darken", "lighten", "hue", "saturation", "color", "luminosity"];
 /// The fixture's own two grey levels (both neutral: r == g == b).
@@ -259,8 +260,13 @@ fn one_click_matches_the_measured_rows() {
 #[test]
 fn the_mode_applies_in_every_colour_mode_and_depth() {
     // Not measured beyond 8-bit RGB: those documents keep today's sharpening and apply the chosen
-    // Mode, as the Blur tool's Mode does (#12642). The colour round trip allows 2 levels.
+    // Mode, as the Blur tool's Mode does (#12642). The colour round trip allows 2 levels, except
+    // 8-bit CMYK: its inks are stored at 8 bits, and the managed CMYK round trip through RGB drifts
+    // up to the colour crate's own bound for it (`convert::tests::managed_cmyk` pins 0.03, about
+    // 8 levels at 8 bits); the worst measured on this fixture is 7, so 8 leaves it pinned with the
+    // storage noise it carries and nothing wider.
     for (depth, colour) in [(16, "rgb"), (32, "rgb"), (8, "gray"), (16, "gray"), (8, "cmyk"), (8, "lab"), (16, "lab")] {
+        let tol = if colour == "cmyk" && depth == 8 { 8 } else { 2 };
         let before = image(&two_tone(depth, colour, RED, BLUE));
         let normal = image(&sharpened(depth, colour, RED, BLUE, None));
         assert_ne!(normal, before, "{depth}-bit {colour}: sharpened");
@@ -270,8 +276,8 @@ fn the_mode_applies_in_every_colour_mode_and_depth() {
         assert_ne!(darken, normal, "{depth}-bit {colour}: Darken applies");
         assert_ne!(lighten, normal, "{depth}-bit {colour}: Lighten applies");
         for ((d, l), o) in darken.iter().zip(&lighten).zip(&before) {
-            assert!(darker_or_equal(*d, o.map(|v| v + 2)), "{depth}-bit {colour}: Darken lightens {o:?} to {d:?}");
-            assert!(lighter_or_equal(*l, o.map(|v| v - 2)), "{depth}-bit {colour}: Lighten darkens {o:?} to {l:?}");
+            assert!(darker_or_equal(*d, o.map(|v| v + tol)), "{depth}-bit {colour}: Darken lightens {o:?} to {d:?}");
+            assert!(lighter_or_equal(*l, o.map(|v| v - tol)), "{depth}-bit {colour}: Lighten darkens {o:?} to {l:?}");
         }
     }
     // A Grayscale pixel has no hue or saturation, so those Modes leave it as it was.
@@ -293,7 +299,10 @@ fn native(doc: &Document, layer: LayerId, x: i32) -> [f32; 4] {
 fn a_cmyk_document_blends_through_its_own_profile() {
     // The Mode's round trip through RGB reads and writes a CMYK document's inks with the document's
     // own profile, in the commit and in the live preview: the dabs run on worker threads, where
-    // nothing names that profile unless the stroke carries it there.
+    // nothing names that profile unless the stroke carries it there. The preview runs the way the
+    // canvas ends a stroke - `offer_live_dab` runs the finishing dabs and the commit takes the
+    // shown pixels over (`fromLive`) - so the pixels compared here are the ones the canvas showed.
+    // Before the stroke ends, a single-point click has no finishing dab yet and shows nothing.
     let tagged = || {
         let mut s = two_tone(8, "cmyk", RED, BLUE);
         std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
@@ -309,12 +318,17 @@ fn a_cmyk_document_blends_through_its_own_profile() {
     built_in.execute("paint.sharpen", stroke(Some("darken"))).unwrap();
     let apart = XS.iter().flat_map(|&x| (0..4).map(move |i| (x, i))).map(|(x, i)| (at(&own, x)[i] - at(&built_in, x)[i]).abs()).fold(0.0f32, f32::max);
     assert!(apart > 0.01, "the same inks give the same Darken with and without the document's profile: it was not used");
-    let s = tagged();
+    let mut s = tagged();
     let live = LiveDab::begin(&s, "paint.sharpen", &stroke(Some("darken"))).unwrap();
-    let layer = s.active().unwrap().active_layer.unwrap();
+    s.offer_live_dab(live).unwrap();
+    let result = s.execute("paint.sharpen", stroke(Some("darken"))).unwrap();
+    assert_eq!(result.get("fromLive"), Some(&json!(true)), "the commit took the live preview's pixels over");
     for x in XS {
-        let (shown, stored) = (native(&live.doc, layer, x), at(&own, x));
-        assert!(shown.iter().zip(stored).all(|(a, b)| (a - b).abs() <= 1.5 / 255.0), "the preview at {x} shows {shown:?}, the commit stores {stored:?}");
+        let (shown, stored) = (at(&s, x), at(&own, x));
+        assert!(
+            shown.iter().zip(stored).all(|(a, b)| (a - b).abs() <= 1.5 / 255.0),
+            "the live stroke at {x} shows {shown:?}, an independent commit stores {stored:?}"
+        );
     }
 }
 
