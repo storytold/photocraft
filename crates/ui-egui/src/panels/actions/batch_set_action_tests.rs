@@ -82,6 +82,8 @@ fn batch_shows_the_set_dropdown_for_an_action_outside_any_set_and_runs_it() {
     let shown = fields(&app, id);
     assert_eq!((shown["set"].as_str(), shown["action"].as_str()), (Some(""), Some("Solo")), "the ungrouped entry is shown with its action");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert_eq!(names_in(&output).len(), 1, "the loose action ran through the ungrouped entry");
@@ -156,6 +158,8 @@ fn batch_runs_the_first_action_of_the_set_switched_to_in_the_form() {
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     set(&mut app, &ctx, id, "set", json!("B"));
     frame(&mut app, &ctx);
@@ -181,6 +185,8 @@ fn batch_runs_the_action_at_the_index_the_form_sends() {
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     set(&mut app, &ctx, id, "action", json!(1));
     frame(&mut app, &ctx);
@@ -209,6 +215,8 @@ fn batch_ok_with_an_action_index_lagging_the_set_switch_runs_the_new_sets_first_
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     set(&mut app, &ctx, id, "set", json!("B"));
     set(&mut app, &ctx, id, "action", json!(0));
@@ -233,6 +241,8 @@ fn batch_ok_on_an_empty_set_runs_nothing() {
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     set(&mut app, &ctx, id, "set", json!("Zed"));
     frame(&mut app, &ctx);
@@ -255,6 +265,8 @@ fn batch_ok_after_the_chosen_set_vanished_runs_nothing() {
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     // Set A held its only action, so the entry the row opened on is gone and index 0 is B's now.
     app.session.actions_mut().list.delete_action(0).unwrap();
@@ -328,6 +340,8 @@ fn batch_ok_runs_the_shown_action_after_an_earlier_one_was_deleted() {
     app.ui.actions.panel.selected = Some(craft::automation::ui::actions::ActionSelection::Action(1));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
+    // The form opens on Destination None (#13659); these runs write their copies into `output`.
+    set(&mut app, &ctx, id, "destination", json!("folder"));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     app.session.actions_mut().list.delete_action(0).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();

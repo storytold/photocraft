@@ -197,7 +197,13 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     let log = temp.path().join("errors.txt");
     let mut h = harness(None);
     let id = open(&mut h);
-    for (key, value) in [("input", json!(input)), ("output", json!(output)), (super::BATCH_ERRORS, json!("log")), ("errorLog", json!(log.to_string_lossy()))] {
+    for (key, value) in [
+        ("destination", json!("folder")),
+        ("input", json!(input)),
+        ("output", json!(output)),
+        (super::BATCH_ERRORS, json!("log")),
+        ("errorLog", json!(log.to_string_lossy())),
+    ] {
         set(&mut h, id, key, value);
     }
     let ctx = h.ctx.clone();
@@ -222,13 +228,33 @@ fn logged_dialog_run_tries_non_images_and_ends_with_a_dismissible_summary() {
     assert!(alerts(h.state()).is_empty());
 }
 
+/// Destination None (#13659) with Log Errors to File: the form's log choice sends `includeNonImages`, and the run
+/// still plays the folder's image on a tab and logs the file it could not open, writing no result.
+#[test]
+fn logged_destination_none_run_logs_non_images_and_writes_no_result() {
+    let (temp, input, output) = source(true);
+    let log = temp.path().join("errors.txt");
+    let mut h = harness(None);
+    let id = open(&mut h);
+    assert_eq!(params(&h, id)["destination"], "none", "the form opens on None");
+    for (key, value) in [("input", json!(input)), (super::BATCH_ERRORS, json!("log")), ("errorLog", json!(log.to_string_lossy()))] {
+        set(&mut h, id, key, value);
+    }
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(log_text(&log).contains("notes.txt"), "the file that would not open is logged");
+    assert!(!std::path::Path::new(&output).exists(), "None writes no result");
+    assert!(h.state().session.documents().iter().any(|doc| doc.path.as_deref().is_some_and(|path| path.ends_with("a.png"))), "the image is open");
+}
+
 #[test]
 fn stop_skips_non_images_and_never_writes_the_stale_log_path() {
     let (temp, input, output) = source(true);
     let log = temp.path().join("stale.txt");
     let mut h = harness(None);
     let id = open(&mut h);
-    for (key, value) in [("input", json!(input)), ("output", json!(output)), ("errorLog", json!(log.to_string_lossy()))] {
+    for (key, value) in [("destination", json!("folder")), ("input", json!(input)), ("output", json!(output)), ("errorLog", json!(log.to_string_lossy()))] {
         set(&mut h, id, key, value);
     }
     let ctx = h.ctx.clone();
@@ -278,9 +304,13 @@ fn an_error_log_write_failure_is_not_reported_as_an_all_good_run() {
     let (temp, input, output) = source(true);
     let mut h = harness(None);
     let id = open(&mut h);
-    for (key, value) in
-        [("input", json!(input)), ("output", json!(output)), (super::BATCH_ERRORS, json!("log")), ("errorLog", json!(temp.path().to_string_lossy()))]
-    {
+    for (key, value) in [
+        ("destination", json!("folder")),
+        ("input", json!(input)),
+        ("output", json!(output)),
+        (super::BATCH_ERRORS, json!("log")),
+        ("errorLog", json!(temp.path().to_string_lossy())),
+    ] {
         set(&mut h, id, key, value);
     }
     let ctx = h.ctx.clone();
