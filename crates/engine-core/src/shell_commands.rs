@@ -12,6 +12,10 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // Right-click the options bar's tool icon (#2825); `tool.resetAll` asks first.
     ("tool.reset", "Reset Tool", &[], None),
     ("tool.resetAll", "Reset All Tools", &[], None),
+    // A screen colour pick as a command of its own, so it can have a key: the picked pixel becomes
+    // the foreground colour (Alt-click: the background), with no dialog. No default key; Edit ›
+    // Keyboard Shortcuts lists it under Tools.
+    ("tools.pickScreenColor", "Pick Screen Color", &[], None),
     ("window.panel.group", "Change Panel Group", &[], None),
     ("window.panel.layout", "Change Panel Layout", &[], None),
     ("window.panel.move", "Move Panel", &[], None),
