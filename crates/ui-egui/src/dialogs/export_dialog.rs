@@ -1168,7 +1168,7 @@ fn poll_or_start_exact_preview(
     fields: &Map<String, Value>,
     source_profile: Arc<Profile>,
 ) -> Option<Option<ExactPreview>> {
-    let slot = egui::Id::new("export-exact-preview");
+    let slot = egui::Id::unique("export-exact-preview");
     let texture_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
     let cached: Option<ExactPreviewEntry> = ctx.data(|data| data.get_temp(slot));
     if let Some(entry) = cached {
