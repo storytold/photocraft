@@ -9,6 +9,10 @@
 use photocraft_doc::text::{TextShape, TextWarp};
 use photocraft_doc::vector::Subpath;
 use photocraft_geom::warp::{StyleWarp, WarpStyle};
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::Surface;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use crate::layout::{LineInfo, TextLayout};
 
@@ -90,18 +94,19 @@ pub fn covers(t: &photocraft_doc::TextLayer, x: f64, y: f64) -> bool {
     !c.format().alpha || c.sample_channel(px, py, c.channels() - 1) > 0.0
 }
 
-/// Whether `t`'s hit is the pixels it shows ([`covers`]) rather than its laid-out lines, because those pixels can sit
+/// Whether `t`'s hit uses the pixels it shows rather than its laid-out lines, because those pixels can sit
 /// off the lines: text set on a path or warped, or imported type that still shows the pixels read from its file
 /// (#24476) where they lie off `laid` (its layout and text → document transform; none to be had counts as off), as
 /// when a font was substituted. Imported type whose layout agrees with its pixels keeps its line boxes, so a press
-/// between its letters still lands on it. The Type tool and `type.hitTest` pick layers by this one rule.
+/// between its letters still lands on it. Warped type uses [`covers`], while imported off-layout type uses
+/// [`covers_imported_line`].
 pub fn hits_by_pixels(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
     deforms(t) || shown_off_layout(t, laid)
 }
 
 /// Whether `t` is imported type, not warped or on a path, that still shows the pixels read from its file where they lie
 /// off `laid` (its layout and text → document transform; none to be had counts as off). Its layout is then drawn
-/// nowhere, so neither its lines nor its bounds are a hit; only the pixels it shows and their bounds are (#24476).
+/// nowhere, so neither its lines nor its bounds are a hit; the shown line bands and raster bounds are (#24476, #25623).
 pub fn shown_off_layout(t: &photocraft_doc::TextLayer, laid: Option<(&crate::TextLayout, &photocraft_geom::Affine)>) -> bool {
     if deforms(t) || t.cache_from_file == Some(false) {
         return false;
@@ -112,14 +117,20 @@ pub fn shown_off_layout(t: &photocraft_doc::TextLayer, laid: Option<(&crate::Tex
     !laid.is_some_and(|(l, aff)| layout_matches_pixels(l, aff, &t.text, ink))
 }
 
-/// How many caches' shown-ink bounds [`shown_ink`] remembers on a thread.
+/// How many caches of shown ink or line bands to remember on a thread.
 const SHOWN_INK_MEMO: usize = 64;
+
+/// Pixel and scratch read-error generations of a scanned surface.
+type ScanGeneration = (u64, u64);
 
 thread_local! {
     /// The covered bounds of recently classified caches, by their pixels' generation and the scratch read-error
     /// generation they were scanned in, oldest first.
-    static SHOWN_INK: std::cell::RefCell<std::collections::VecDeque<((u64, u64), photocraft_geom::Rect)>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    static SHOWN_INK: std::cell::RefCell<VecDeque<(ScanGeneration, Rect)>> =
+        const { std::cell::RefCell::new(VecDeque::new()) };
+    /// Bands of retained imported pixels, with the same invalidation as covered bounds.
+    static SHOWN_LINES: std::cell::RefCell<VecDeque<(ScanGeneration, Arc<[Rect]>)>> =
+        const { std::cell::RefCell::new(VecDeque::new()) };
 }
 
 #[cfg(test)]
@@ -152,6 +163,77 @@ fn shown_ink(c: &photocraft_raster::Surface) -> photocraft_geom::Rect {
         memo.push_back((generation, r));
     });
     r
+}
+
+/// Line bands of the retained imported pixels, in document coordinates (#25623). A run of adjacent
+/// occupied rows makes one band spanning the leftmost to rightmost ink in those rows, including gaps
+/// between letters. A cache without alpha has one band; a non-clear default has no finite ink support
+/// independent of content bounds, so keep its existing pixel hit instead.
+pub fn imported_line_bands(t: &photocraft_doc::TextLayer) -> Option<Arc<[Rect]>> {
+    let c = t.cache.as_ref()?;
+    if c.format().alpha && c.default_pixel().last().is_some_and(|&a| a > 0.0) {
+        return None;
+    }
+    let scratch = photocraft_raster::spill::read_error_generation();
+    let generation = (c.generation(), scratch);
+    if let Some(bands) = SHOWN_LINES.with_borrow(|memo| memo.iter().find(|(g, _)| *g == generation).map(|(_, r)| r.clone())) {
+        return Some(bands);
+    }
+    let bands = scan_line_bands(c);
+    if photocraft_raster::spill::check_since(scratch).is_ok() {
+        SHOWN_LINES.with_borrow_mut(|memo| {
+            if memo.len() >= SHOWN_INK_MEMO {
+                memo.pop_front();
+            }
+            memo.push_back((generation, bands.clone()));
+        });
+    }
+    Some(bands)
+}
+
+/// The high-priority hit for imported type whose visible lines and substituted layout disagree.
+pub fn covers_imported_line(t: &photocraft_doc::TextLayer, x: f64, y: f64) -> bool {
+    imported_line_bands(t).map_or_else(
+        || covers(t, x, y),
+        |bands| {
+            let i = bands.partition_point(|r| f64::from(r.y1) <= y);
+            bands.get(i).is_some_and(|r| x >= f64::from(r.x0) && x < f64::from(r.x1) && y >= f64::from(r.y0) && y < f64::from(r.y1))
+        },
+    )
+}
+
+/// Scan stored tiles only, so empty space between sparse lines or letters costs no raster work.
+fn scan_line_bands(c: &Surface) -> Arc<[Rect]> {
+    let format = c.format();
+    if !format.alpha {
+        let bounds = c.content_bounds();
+        return if bounds.is_empty() { Arc::from([]) } else { Arc::from([bounds]) };
+    }
+    let mut rows = BTreeMap::<i32, Rect>::new();
+    let bpp = format.bytes_per_pixel();
+    let alpha = format.channels() - 1;
+    for (coord, tile) in c.tiles() {
+        let Ok(bytes) = tile.try_bytes() else { continue };
+        let origin = coord.rect();
+        for (dy, row) in bytes.chunks_exact(bpp * TILE_SIZE as usize).take(origin.height() as usize).enumerate() {
+            let mut pixels = row.chunks_exact(bpp).take(origin.width() as usize);
+            let covered = |px: &[u8]| photocraft_color::read_sample(px, format.sample, alpha) > 0.0;
+            let Some(left) = pixels.clone().position(covered) else { continue };
+            let right = pixels.rposition(covered).unwrap_or(left) + 1;
+            let y = origin.y0.saturating_add(dy as i32);
+            let span = Rect::new(origin.x0.saturating_add(left as i32), y, origin.x0.saturating_add(right as i32), y.saturating_add(1));
+            rows.entry(y).and_modify(|r| *r = r.union(&span)).or_insert(span);
+        }
+    }
+    let mut bands = Vec::<Rect>::new();
+    for row in rows.into_values() {
+        if let Some(last) = bands.last_mut().filter(|last| last.y1 == row.y0) {
+            *last = last.union(&row);
+        } else {
+            bands.push(row);
+        }
+    }
+    bands.into()
 }
 
 /// Whether a layout's ink in the document and the bounds of the pixels shown for it (`ink`, x0, y0, x1, y1) agree to
@@ -954,6 +1036,34 @@ mod tests {
         let Some(cache) = layer.cache.as_ref() else { return };
         assert_eq!(shown_ink(cache), Rect::new(0, 0, 30, 30), "changed pixels are scanned again");
         assert_eq!(SHOWN_INK_SCANS.get() - before, 2);
+    }
+
+    #[test]
+    fn imported_bands_join_glyphs_across_tiles_but_leave_the_space_between_lines() {
+        use photocraft_color::PixelFormat;
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let mut cache = Surface::new(format);
+            let ink = [1.0, 0.0, 0.0, 0.5];
+            cache.fill_rect(Rect::new(-8, -3, -2, 4), &ink);
+            cache.fill_rect(Rect::new(260, 0, 264, 6), &ink);
+            cache.fill_rect(Rect::new(15, 20, 25, 30), &ink);
+            // Clear pixels with stored colour cannot extend or join visible bands.
+            cache.fill_rect(Rect::new(-30, 7, 280, 20), &[1.0, 0.0, 0.0, 0.0]);
+            let mut layer = photocraft_doc::TextLayer { cache: Some(cache), cache_from_file: Some(true), ..Default::default() };
+            assert!(covers_imported_line(&layer, 130.0, 2.0));
+            assert!(!covers(&layer, 130.0, 2.0));
+            assert!(!covers_imported_line(&layer, -9.0, 2.0));
+            assert!(!covers_imported_line(&layer, 264.0, 2.0));
+            assert!(!covers_imported_line(&layer, 20.0, -4.0));
+            assert!(!covers_imported_line(&layer, 20.0, 12.0));
+            assert!(covers_imported_line(&layer, 20.0, 25.0));
+            assert!(!covers_imported_line(&layer, 130.0, 25.0));
+            assert!(!covers_imported_line(&layer, 20.0, 30.0));
+            let before = imported_line_bands(&layer).unwrap();
+            assert!(Arc::ptr_eq(&before, &imported_line_bands(&layer).unwrap()), "unchanged raster reuses the scanned bands");
+            layer.cache.as_mut().unwrap().fill_rect(Rect::new(15, 6, 25, 20), &ink);
+            assert!(covers_imported_line(&layer, 130.0, 12.0), "new ink joins the lines and invalidates their cached bands");
+        }
     }
 
     /// Verifies sampling and perpendicular projection along linear and flipped path geometries, rejecting non-finite coordinates.
