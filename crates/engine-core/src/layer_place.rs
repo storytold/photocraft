@@ -11,13 +11,26 @@ use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerPath, MAX_GROU
 
 /// Topmost of several selected root layers when none of them is a group.
 pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    topmost_selected_sibling(&doc.layers, selected)
+}
+
+/// New Group follows the topmost selected layer only when all are non-group siblings.
+pub(crate) fn new_group_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    let siblings = match doc.layers.index().parent(*selected.first()?) {
+        Some(parent) => doc.layer(parent)?.children()?,
+        None => &doc.layers,
+    };
+    topmost_selected_sibling(siblings, selected)
+}
+
+fn topmost_selected_sibling(siblings: &[Layer], selected: &[LayerId]) -> Option<LayerId> {
     if selected.len() < 2 {
         return None;
     }
     let ids: HashSet<LayerId> = selected.iter().copied().collect();
-    let mut root = doc.layers.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
-    let top = root.next()?;
-    (root.count() + 1 == ids.len()).then_some(top.id)
+    let mut layers = siblings.iter().rev().filter(|layer| layer.children().is_none() && ids.contains(&layer.id));
+    let top = layers.next()?;
+    (layers.count() + 1 == ids.len()).then_some(top.id)
 }
 
 /// New Layer follows the topmost selected panel row, including a selection across
