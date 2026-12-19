@@ -78,8 +78,8 @@ fn a_source_of_another_bit_depth_is_refused() {
 }
 
 /// Not measured, so these keep today's behaviour: RGB to CMYK or Lab, and a change of both the
-/// colour mode and the bit depth, convert the source; Indexed Color flattens the document, so the
-/// source lacks the new layer, as before.
+/// colour mode and the bit depth, convert the source. (Indexed Color is refused with the colour
+/// mode text since #17841.)
 #[test]
 fn unmeasured_mode_pairs_keep_converting() {
     for mode in ["image.mode.cmyk", "image.mode.lab"] {
@@ -87,9 +87,6 @@ fn unmeasured_mode_pairs_keep_converting() {
         s.execute(mode, json!({})).unwrap();
         paints(&mut s, json!({}), mode);
     }
-    let mut s = session("rgb", 8);
-    s.execute("image.mode.indexedColor", json!({})).unwrap();
-    assert!(refused(&mut s, json!({}), "indexed").starts_with("the target did not exist"));
     let mut s = session("rgb", 8);
     s.execute("image.mode.bits16", json!({})).unwrap();
     s.execute("image.mode.grayscale", json!({})).unwrap();
@@ -133,21 +130,24 @@ fn the_live_preview_is_refused_too() {
         s.execute(change, json!({})).unwrap();
         let e = LiveRetouch::begin(&s, "paint.historyBrush", &params(json!({}))).err().map(|e| e.to_string());
         assert_eq!(e.as_deref(), Some(text), "{change}");
-        assert!(LiveRetouch::begin(&s, "paint.historyBrush", &params(json!({"eraseToHistory": true}))).is_ok(), "{change}: Erase to History");
+        let eraser = LiveRetouch::begin(&s, "paint.historyBrush", &params(json!({"eraseToHistory": true}))).err().map(|e| e.to_string());
+        assert_eq!(eraser.as_deref(), (change == "image.mode.grayscale").then_some(super::ERASER_MODE_MISMATCH));
     }
 }
 
-/// Only the History Brush refuses: the Eraser's Erase to History and Fill › History were not
-/// measured and keep converting the source.
+/// Erase to History refuses a colour mode change, but continues converting a depth-only change.
 #[test]
 fn other_history_painting_keeps_todays_behaviour() {
     for change in ["image.mode.grayscale", "image.mode.bits16"] {
         let mut s = session("rgb", 8);
         s.execute(change, json!({})).unwrap();
         let n = steps(&s);
-        s.execute("paint.historyBrush", params(json!({"eraseToHistory": true}))).unwrap();
-        s.execute("edit.fill", json!({"contents": "history", "state": 1})).unwrap();
-        assert_eq!(steps(&s), n + 2, "{change}");
+        if change == "image.mode.grayscale" {
+            assert_eq!(refused(&mut s, json!({"eraseToHistory": true}), change), super::ERASER_MODE_MISMATCH);
+        } else {
+            s.execute("paint.historyBrush", params(json!({"eraseToHistory": true}))).unwrap();
+            assert_eq!(steps(&s), n + 1, "{change}");
+        }
         // Only the absence of this tool's texts: the Art History Brush gets its own colour mode
         // refusal in #12826.
         if let Err(e) = s.execute("paint.artHistoryBrush", params(json!({}))) {

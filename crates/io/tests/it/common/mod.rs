@@ -153,7 +153,14 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
             Adjustment::Threshold { level: g(100) },
             Adjustment::Posterize { levels: 5 },
             Adjustment::BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false },
-            Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+            Adjustment::HueSaturation {
+                hue: 30.0,
+                saturation: -20.0,
+                lightness: 5.0,
+                colorize: false,
+                ranges: photocraft_doc::adjust::HueRange::defaults(),
+                inactive: None,
+            },
             Adjustment::Exposure { exposure: 0.5, offset: 0.0, gamma: 1.0 },
             Adjustment::Levels {
                 master: LevelsChannel { in_black: g(10), in_white: g(240), gamma: 1.2, out_black: 0.0, out_white: 1.0 },
@@ -177,7 +184,7 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
         // Colour adjustments (Photoshop offers them for colour documents only: they would tint
         // a grayscale composite).
         let colour = vec![
-            Adjustment::Vibrance { vibrance: 40.0, saturation: -10.0 },
+            Adjustment::Vibrance { vibrance: 40.0, saturation: -10.0, temperature: 0.0, tint: 0.0, use_legacy: true },
             Adjustment::ColorBalance { shadows: [10.0, 0.0, -5.0], midtones: [0.0, 20.0, 0.0], highlights: [-30.0, 0.0, 15.0], preserve_luminosity: true },
             Adjustment::BlackWhite { weights: [50.0, 60.0, 40.0, 60.0, 20.0, 70.0], tint: Some([1.0, 0.8, 0.6]) },
             Adjustment::PhotoFilter { color: [1.0, f32::from(32768u16) / 65535.0, 0.0], density: 0.25, preserve_luminosity: false },
@@ -319,7 +326,10 @@ pub fn assert_docs_eq(a: &Document, b: &Document) {
     assert_eq!(a.depth, b.depth);
     assert!((a.resolution_dpi - b.resolution_dpi).abs() < 1e-3, "dpi");
     assert_eq!(a.icc_profile, b.icc_profile, "icc");
-    assert_eq!(a.metadata, b.metadata, "metadata");
+    // A document opened from a layered PSD also holds the file's merged image for its next save
+    // (#4089), which a document made here has no file for.
+    let unkept = |d: &Document| Metadata { psd_merged: None, ..d.metadata.clone() };
+    assert_eq!(unkept(a), unkept(b), "metadata");
     assert_eq!(a.guides, b.guides, "guides");
     assert_eq!(a.channels.len(), b.channels.len(), "alpha channels");
     for (x, y) in a.channels.iter().zip(&b.channels) {

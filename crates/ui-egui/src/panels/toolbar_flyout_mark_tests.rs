@@ -35,6 +35,15 @@ fn open_shape_flyout(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.run_steps(4);
 }
 
+/// Inspect leaf paint shapes whether built directly or retained as a chunk.
+fn leaf_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| leaf_shapes(shape, out)),
+        egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| leaf_shapes(&clipped.shape, out)),
+        shape => out.push(shape),
+    }
+}
+
 #[test]
 fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
     let mut h = harness();
@@ -49,10 +58,12 @@ fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
     // What each row paints in its mark column, the room before its tool icon (the row's image): the shown tool's
     // check (a stroked path), nothing at all for the others. The accessible state alone would not catch a row that
     // paints a mark it does not report.
-    let shapes = &h.output().shapes;
+    let mut shapes = Vec::new();
+    for clipped in &h.output().shapes {
+        leaf_shapes(&clipped.shape, &mut shapes);
+    }
     for (name, _, row) in &rows {
-        let inside: Vec<&egui::Shape> =
-            shapes.iter().map(|clipped| &clipped.shape).filter(|shape| row.contains(shape.visual_bounding_rect().center())).collect();
+        let inside: Vec<&egui::Shape> = shapes.iter().copied().filter(|shape| row.contains(shape.visual_bounding_rect().center())).collect();
         let icon = inside.iter().find(|shape| matches!(shape, egui::Shape::Mesh(_))).map(|shape| shape.visual_bounding_rect());
         let icon = icon.unwrap_or_else(|| panic!("the {name} row paints its tool icon"));
         let marks: Vec<&&egui::Shape> =
@@ -65,11 +76,9 @@ fn the_shape_flyout_checks_the_shown_tool_and_marks_no_other() {
     }
     // No empty ring (a stroked circle without fill) inside the flyout's rows.
     let flyout = rows.iter().fold(Rect::NOTHING, |all, (_, _, rect)| all.union(*rect));
-    let rings = h
-        .output()
-        .shapes
+    let rings = shapes
         .iter()
-        .filter(|clipped| match &clipped.shape {
+        .filter(|shape| match shape {
             egui::Shape::Circle(circle) => circle.stroke.width > 0.0 && circle.fill == egui::Color32::TRANSPARENT && flyout.contains(circle.center),
             _ => false,
         })

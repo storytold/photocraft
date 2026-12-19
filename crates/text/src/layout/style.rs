@@ -11,19 +11,24 @@ pub(super) const SYNTHETIC_SMALL_CAPS_SCALE: f32 = 0.7;
 /// Photoshop's default superscript / subscript size and position (Type preferences, stored in a
 /// PSD's text resources as `SuperscriptSize` .583, `SuperscriptPosition` .333 and their
 /// `Subscript` twins): the run is drawn at 58.3% of its size and moved by 33.3% of its size.
-const SCRIPT_SIZE: f32 = 0.583;
+pub(super) const SCRIPT_SIZE: f32 = 0.583;
 
 const SCRIPT_POSITION: f32 = 0.333;
 
+pub(super) fn script_shift(baseline: FontBaseline, size_pt: f32) -> f32 {
+    match baseline {
+        FontBaseline::Normal => 0.0,
+        FontBaseline::Superscript => SCRIPT_POSITION * size_pt,
+        FontBaseline::Subscript => -SCRIPT_POSITION * size_pt,
+    }
+}
+
 /// The style a run is drawn with: superscript and subscript shrink it and shift its baseline.
 pub(super) fn drawn_style(s: &mut CharStyle) {
-    let dir = match s.baseline {
-        FontBaseline::Normal => return,
-        FontBaseline::Superscript => 1.0,
-        FontBaseline::Subscript => -1.0,
-    };
-    s.baseline_shift_pt += dir * SCRIPT_POSITION * s.size_pt;
-    s.size_pt *= SCRIPT_SIZE;
+    if s.baseline != FontBaseline::Normal {
+        s.baseline_shift_pt += script_shift(s.baseline, s.size_pt);
+        s.size_pt *= SCRIPT_SIZE;
+    }
 }
 
 /// The rendering path for a `SmallCaps` character style.
@@ -54,9 +59,10 @@ pub(super) fn small_caps_mode(caps: Caps, face_has_smcp: bool) -> SmallCapsMode 
     }
 }
 
-/// A style's horizontal scale; unset (zero or negative) is 100%.
-pub(super) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
-    if st.horizontal_scale > 0.0 && st.horizontal_scale.is_finite() { st.horizontal_scale } else { 1.0 }
+/// A style's horizontal scale; a negative or non-finite value (unset) is 100 %, while an explicit
+/// 0 % is kept so the glyphs vanish instead of drawing at full width (#17962).
+pub(crate) fn effective_horizontal_scale(st: &CharStyle) -> f32 {
+    if st.horizontal_scale.is_finite() && st.horizontal_scale >= 0.0 { st.horizontal_scale } else { 1.0 }
 }
 
 /// OpenType feature settings of a character style (CSS `font-feature-settings` items).
@@ -85,6 +91,19 @@ pub(super) fn feature_list(st: &CharStyle, small_caps: SmallCapsMode) -> Vec<Str
     feats
 }
 
+/// The OpenType feature that sets CJK characters on their proportional widths.
+pub(super) const PALT: &str = "\"palt\" 1";
+
+/// Whether horizontal type in this style takes the font's proportional CJK widths (`palt`).
+/// Photoshop's Metrics kerning does: Photoshop 2026 closes up 月, 日, kana and full-width
+/// punctuation (、。！？) of a Japanese OpenType face by exactly their `palt` values, while "0"
+/// (manual) leaves them on full-width cells. Vertical type would take `vpal`, which is not done
+/// yet. A character with a manual kern is manually kerned whatever its mode, as for `kern`; an
+/// explicit `palt` setting in the style's features wins.
+pub(super) fn proportional_metrics(st: &CharStyle) -> bool {
+    st.kerning == Kerning::Metrics && st.kern == 0.0 && !st.features.iter().any(|f| f.tag == "palt")
+}
+
 /// The font variations for a run: the explicit axis values, plus `opsz` at the type size when the
 /// style doesn't set it (as CSS `font-optical-sizing: auto`). A font without an `opsz` axis
 /// ignores it.
@@ -97,8 +116,37 @@ pub(super) fn variation_list(st: &CharStyle) -> Vec<String> {
     vars
 }
 
-pub(super) fn style_props(st: &CharStyle, k: f32, fallback: &[String], idx: u32, small_caps: SmallCapsMode) -> Vec<StyleProperty<'static, RunBrush>> {
-    let px = (st.size_pt * k).max(0.01);
+/// What faux bold adds to every character's advance, in ems: Photoshop widens each glyph (space
+/// and paragraph return included) by the same amount, whatever its shape, as tracking would. Its
+/// record of `photoshop/text/faux-bold-italic-runs.psd` (Arial, 20 px) has each glyph of the
+/// faux-bold run exactly 55/2048 em wider than plain, and each glyph of the faux bold and italic
+/// run 59/2048 em; faux italic alone adds nothing. A justified Arial paragraph at 51.67 px and 98%
+/// measures the same 55/2048 em once its horizontal scale is applied, as it is to the advance.
+pub(super) fn faux_bold_spacing_em(st: &CharStyle) -> f32 {
+    match (st.faux_bold, st.faux_italic) {
+        (false, _) => 0.0,
+        (true, false) => 55.0 / 2048.0,
+        (true, true) => 59.0 / 2048.0,
+    }
+}
+
+/// The letter spacing (px, before horizontal scale) after each character of `st` at `px`: its
+/// tracking, plus faux bold's widening in horizontal type. Vertical type keeps tracking alone:
+/// there is no Photoshop reference for faux bold along a column.
+pub(super) fn letter_spacing(st: &CharStyle, px: f32, vertical: bool) -> f32 {
+    let bold = if vertical { 0.0 } else { faux_bold_spacing_em(st) * px };
+    st.tracking / 1000.0 * px + bold
+}
+
+pub(super) fn style_props(
+    st: &CharStyle,
+    k: f32,
+    fallback: &[String],
+    idx: u32,
+    small_caps: SmallCapsMode,
+    vertical: bool,
+) -> Vec<StyleProperty<'static, RunBrush>> {
+    let px = (st.size_pt * k).max(0.001);
     let mut fam: Vec<String> = Vec::new();
     if !st.font_family.is_empty() {
         fam.push(quote(&st.font_family));
@@ -119,7 +167,7 @@ pub(super) fn style_props(st: &CharStyle, k: f32, fallback: &[String], idx: u32,
         StyleProperty::FontStyle(if st.italic { FontStyle::Italic } else { FontStyle::Normal }),
         StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))),
         StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(vars.join(", ")))),
-        StyleProperty::LetterSpacing(st.tracking / 1000.0 * px),
+        StyleProperty::LetterSpacing(letter_spacing(st, px, vertical)),
         StyleProperty::Underline(st.underline),
         StyleProperty::Strikethrough(st.strikethrough),
         StyleProperty::Brush(RunBrush(idx, 0)),
@@ -140,8 +188,10 @@ fn is_opening(c: char) -> bool {
 /// Basic Japanese punctuation squeeze (JIS X 4051 style) for one line in line space: between a
 /// closing mark and a following opening or closing mark, the closing mark's trailing half-em
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
-/// glyphs from the squeezed point on move back. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph]) -> f32 {
+/// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
+/// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
+/// squeezed characters keep whole-pixel spacing. Returns the total length removed.
+pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -160,6 +210,7 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
         } else {
             0.0
         };
+        let cut = whole_pixel.map_or(cut, |px| (cut / px).round() * px);
         if cut.is_finite() && cut > 0.0 {
             total += cut;
         }
