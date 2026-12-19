@@ -8,7 +8,9 @@
 //!    through 4-connected neighbours that stay likely-sky and change colour gradually.
 //! 3. Sky seen through gaps (between branches) is not connected to the top: likely-sky pixels
 //!    that fit a colour model (GMM) of the grown sky are added too. Small holes are filled.
-//! 4. The binary working-resolution mask is upsampled and refined at full resolution with a
+//! 4. Ground the growth reached through a faint stretch of the skyline (snow, haze, water) is cut
+//!    off again, see `cut_leaks`.
+//! 5. The binary working-resolution mask is upsampled and refined at full resolution with a
 //!    guided filter (He, Sun & Tang, "Guided Image Filtering", ECCV 2010) on the luminance, tile
 //!    by tile and only where the mask is mixed, which gives soft edges around foliage.
 
@@ -122,6 +124,7 @@ pub fn sky_mask_low(img: &RgbImage, threshold: f32) -> Option<Vec<bool>> {
             }
         }
     }
+    let seeds = mask.clone();
     // Region growing with a gradual-change constraint.
     while let Some(i) = stack.pop() {
         let (x, y) = (i % w, i / w);
@@ -151,11 +154,185 @@ pub fn sky_mask_low(img: &RgbImage, threshold: f32) -> Option<Vec<bool>> {
             }
         }
     }
+    let mask = cut_leaks(img, mask, &seeds);
     let mask = clean_mask(&mask, w, h, 0.002, 0.01);
     if is_backdrop(img, &mask, top) {
         return None;
     }
     mask.iter().any(|v| *v).then_some(mask)
+}
+
+/// Gradient magnitude over all three channels (Sobel, per pixel step). Unlike the luma texture
+/// in [`likelihood`] it is not smoothed, so it also sees thin edges and pure colour changes.
+fn colour_gradient(img: &RgbImage) -> Vec<f32> {
+    let (w, h) = (img.w, img.h);
+    let at = |x: usize, y: usize| img.px.get(y * w + x).copied().unwrap_or_default();
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let (y0, y1) = (y.saturating_sub(1), (y + 1).min(h - 1));
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+            let (nw, n, ne) = (at(x0, y0), at(x, y0), at(x1, y0));
+            let (we, ea) = (at(x0, y), at(x1, y));
+            let (sw, s, se) = (at(x0, y1), at(x, y1), at(x1, y1));
+            let mut sum = 0.0f32;
+            for c in 0..3 {
+                let gx = (ne[c] + 2.0 * ea[c] + se[c]) - (nw[c] + 2.0 * we[c] + sw[c]);
+                let gy = (sw[c] + 2.0 * s[c] + se[c]) - (nw[c] + 2.0 * n[c] + ne[c]);
+                sum += gx * gx + gy * gy;
+            }
+            out.push(sum.sqrt() / 8.0);
+        }
+    }
+    out
+}
+
+/// Grows `mask` by one pixel in all eight directions, staying inside `within`.
+fn dilate_within(mask: &[bool], within: &[bool], w: usize, h: usize) -> Vec<bool> {
+    let set = |x: usize, y: usize| mask.get(y * w + x).copied().unwrap_or(false);
+    within
+        .iter()
+        .enumerate()
+        .map(|(i, inside)| {
+            let (x, y) = (i % w, i / w);
+            *inside && (y.saturating_sub(1)..=(y + 1).min(h - 1)).any(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|xx| set(xx, yy)))
+        })
+        .collect()
+}
+
+/// For every pixel, whether `sky` has a pixel in the same column at or below it.
+fn sky_at_or_below(sky: &[bool], w: usize, h: usize) -> Vec<bool> {
+    let mut out = sky.to_vec();
+    for i in (0..w * h.saturating_sub(1)).rev() {
+        let below = out.get(i + w).copied().unwrap_or(false);
+        if let Some(o) = out.get_mut(i) {
+            *o |= below;
+        }
+    }
+    out
+}
+
+/// The pixels that have `sky` above them in their column and, in their row, on both sides no more
+/// than `max_gap` pixels apart.
+fn between_sky(sky: &[bool], w: usize, h: usize, max_gap: usize) -> Vec<bool> {
+    let mut out = vec![false; w * h];
+    let mut above = vec![false; w];
+    for (row, o) in sky.chunks_exact(w).zip(out.chunks_exact_mut(w)) {
+        let mut last = None;
+        for (x, _) in row.iter().enumerate().filter(|(_, s)| **s) {
+            if let Some(l) = last
+                && x - l <= max_gap
+                && let (Some(gap), Some(above)) = (o.get_mut(l..x), above.get(l..x))
+            {
+                gap.copy_from_slice(above);
+            }
+            last = Some(x);
+        }
+        for (a, s) in above.iter_mut().zip(row) {
+            *a |= *s;
+        }
+    }
+    out
+}
+
+/// How many pixels of each of the `n` regions labelled in `lab` are set in `set`.
+fn count_in_regions(lab: &[u32], n: usize, set: impl Iterator<Item = bool>) -> Vec<usize> {
+    let mut out = vec![0usize; n];
+    for (l, _) in lab.iter().zip(set).filter(|(_, s)| *s) {
+        if let Some(c) = out.get_mut(*l as usize) {
+            *c += 1;
+        }
+    }
+    out
+}
+
+/// Takes out of `mask` what the region growing reached by leaking through a faint stretch of the
+/// skyline: snow, haze, water and pale buildings are as smooth and sky-coloured as the sky, and a
+/// gap of one pixel in the edge around them is enough.
+///
+/// The calm parts of the mask (no edge by the sky's own standard) are shrunk, which closes narrow
+/// gaps, and split into connected regions. The regions holding `seeds` are sky. So are those with
+/// the colours of the sky found so far (blue behind a cloud bank or between branches), those with
+/// sky below them (a cloud has that, ground does not) and the sun's disc. The rest is a leak.
+fn cut_leaks(img: &RgbImage, mask: Vec<bool>, seeds: &[bool]) -> Vec<bool> {
+    /// Gaps in the skyline up to twice this wide are closed.
+    const SHRINK: usize = 2;
+    /// Gradient a clear sky may have.
+    const CALM: f32 = 0.02;
+    /// Gradient no sky may have, however cloudy it is.
+    const CALM_MAX: f32 = 0.06;
+    let (w, h) = (img.w, img.h);
+    let grad = colour_gradient(img);
+    // A cloudy sky has stronger gradients of its own: measure them near the top.
+    let band = (h / 10).max(1) * w;
+    let mut top: Vec<f32> = grad.iter().zip(&mask).take(band).filter(|(_, m)| **m).map(|(g, _)| *g).collect();
+    top.sort_by(f32::total_cmp);
+    let own = top.get(top.len() * 9 / 10).copied().unwrap_or(0.0);
+    let limit = (2.0 * own).clamp(CALM, CALM_MAX);
+    let all = vec![true; w * h];
+    let mut rough: Vec<bool> = grad.iter().zip(&mask).map(|(g, m)| !*m || *g >= limit).collect();
+    for _ in 0..SHRINK {
+        rough = dilate_within(&rough, &all, w, h);
+    }
+    let core: Vec<bool> = rough.iter().map(|r| !r).collect();
+    let (lab, sizes) = super::components4(&core, w, h);
+    let in_regions = |set: &mut dyn Iterator<Item = bool>| count_in_regions(&lab, sizes.len(), set);
+    let pixels = |sky: &[bool]| -> Vec<bool> { lab.iter().map(|l| sky.get(*l as usize).copied().unwrap_or(false)).collect() };
+    // Region 0 is everything outside the core; it never becomes sky.
+    let mut sky: Vec<bool> = in_regions(&mut seeds.iter().copied()).iter().enumerate().map(|(l, n)| l != 0 && *n > 0).collect();
+    // Nothing calm enough to tell sky from ground by: leave the mask as it is.
+    if !sky.contains(&true) {
+        return mask;
+    }
+    // Each round can add the colours of the regions found in the one before.
+    for _ in 0..8 {
+        let found = pixels(&sky);
+        let samples: Vec<[f32; 3]> = img.px.iter().zip(&found).filter(|(_, f)| **f).map(|(p, _)| *p).collect();
+        let Some(g) = Gmm::fit(&subsample(&samples, 4000), 3, 1e-4) else { break };
+        let mut nl: Vec<f32> = subsample(&samples, 2000).iter().map(|p| g.neg_log(*p)).collect();
+        nl.sort_by(f32::total_cmp);
+        let Some(cut) = nl.get(nl.len() * 99 / 100) else { break };
+        let open = |i: usize| core.get(i) == Some(&true) && found.get(i) == Some(&false);
+        let alike = in_regions(&mut img.px.iter().enumerate().map(|(i, p)| open(i) && g.neg_log(*p) <= *cut));
+        let floating = in_regions(&mut sky_at_or_below(&found, w, h).into_iter());
+        let mut grew = false;
+        for (l, s) in sky.iter_mut().enumerate().skip(1).filter(|(_, s)| !**s) {
+            let count = |v: &[usize]| v.get(l).copied().unwrap_or(0);
+            let size = count(&sizes);
+            if count(&alike) * 10 >= size * 3 || count(&floating) * 2 >= size {
+                *s = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // The sun: small, burnt out and with sky on both sides and above, cut off by its own glow.
+    let found = pixels(&sky);
+    let around = in_regions(&mut between_sky(&found, w, h, w).into_iter());
+    let white = in_regions(&mut img.px.iter().map(|p| p.iter().all(|c| *c >= 0.9)));
+    for (l, s) in sky.iter_mut().enumerate().skip(1) {
+        let count = |v: &[usize]| v.get(l).copied().unwrap_or(0);
+        let size = count(&sizes);
+        *s |= size * 50 <= w * h && count(&around) * 2 >= size && count(&white) * 10 >= size * 9;
+    }
+    let mut reached = pixels(&sky);
+    // Undo the shrinking, and take in the edge pixels themselves.
+    for _ in 0..SHRINK + 2 {
+        reached = dilate_within(&reached, &mask, w, h);
+    }
+    // The glow between the sun and the horizon.
+    let glow = between_sky(&reached, w, h, w / 40);
+    for ((r, g), m) in reached.iter_mut().zip(glow).zip(&mask) {
+        *r |= g && *m;
+    }
+    let rest: Vec<bool> = mask.iter().zip(&reached).map(|(m, r)| *m && !*r).collect();
+    let (lab, sizes) = super::components4(&rest, w, h);
+    let floating = count_in_regions(&lab, sizes.len(), sky_at_or_below(&reached, w, h).into_iter());
+    let speck = mask.iter().filter(|m| **m).count() / 1000;
+    let keep: Vec<bool> = floating.iter().zip(&sizes).enumerate().map(|(l, (n, size))| l != 0 && (*size <= speck || *n * 2 >= *size)).collect();
+    reached.iter().zip(&lab).map(|(r, l)| *r || keep.get(*l as usize).copied().unwrap_or(false)).collect()
 }
 
 /// Without border evidence, require a connected patch of at least 0.5% of the image (and
@@ -454,6 +631,94 @@ mod tests {
         let img = RgbImage::from_fn(150, 100, |x, y| if disc(x, y) { [0.12, 0.3, 0.1] } else { [0.35, 0.6, 0.95] });
         let r = select_sky(&ImageSampler { img: &img, origin: (0, 0) }, Rect::new(0, 0, 150, 100), SkyParams::default()).expect("blue sky");
         assert!(r.at(5, 95) > 0.9 && r.at(75, 50) < 0.1);
+    }
+
+    /// A smooth pale mountain or a lake is as sky-like in colour as the sky, so only the edge
+    /// between them keeps it out, also where haze leaves a gap in that edge.
+    #[test]
+    fn smooth_sky_coloured_ground_behind_a_skyline_is_not_sky() {
+        let (w, h) = (240, 150);
+        for ground in [[0.86, 0.85, 0.88], [0.36, 0.6, 0.74]] {
+            let img = RgbImage::from_fn(w, h, |x, y| {
+                let t = y as f32 / h as f32;
+                let sky = [0.3 + 0.5 * t, 0.52 + 0.35 * t, 0.86 + 0.08 * t];
+                if y < 80 {
+                    return sky;
+                }
+                // Haze fades the skyline away around x = 120.
+                let haze = (1.0 - (x as f32 - 120.0).abs() / 12.0).clamp(0.0, 1.0);
+                let below = (1.0 - (y as f32 - 80.0) / 30.0).clamp(0.0, 1.0);
+                std::array::from_fn(|c| ground[c] + (sky[c] - ground[c]) * haze * below)
+            });
+            let mask = sky_mask_low(&img, 50.0).expect("sky");
+            assert!(mask[40 * w + 20] && mask[70 * w + 200], "sky above the skyline: {ground:?}");
+            for (x, y) in [(20, 100), (200, 100), (120, 135), (60, 145)] {
+                assert!(!mask[y * w + x], "ground at ({x}, {y}): {ground:?}");
+            }
+        }
+    }
+
+    /// Blue sky under a hard-edged cloud bank that spans the picture is still sky: an edge alone
+    /// does not end it.
+    #[test]
+    fn sky_below_a_cloud_bank_is_kept() {
+        let (w, h) = (240, 150);
+        let img = RgbImage::from_fn(w, h, |x, y| {
+            let wave = (x as f32 * 0.08).sin() * 5.0;
+            let y = y as f32;
+            if y > 120.0 {
+                [0.2, 0.25, 0.1]
+            } else if y > 35.0 + wave && y < 65.0 + wave {
+                [0.93, 0.93, 0.95]
+            } else {
+                [0.4, 0.62, 0.92]
+            }
+        });
+        let mask = sky_mask_low(&img, 50.0).expect("sky");
+        for y in [10, 100] {
+            assert!(mask[y * w + 120], "row {y}");
+        }
+        assert!(!mask[140 * w + 120], "ground");
+    }
+
+    /// The sun's disc is cut off from the sky by the steep glow around it, with no more than a
+    /// strip of sky below it, but it belongs to the sky.
+    #[test]
+    fn the_sun_low_over_the_horizon_is_sky() {
+        let (w, h) = (240, 150);
+        let img = RgbImage::from_fn(w, h, |x, y| {
+            if y >= 100 {
+                return [0.86, 0.8, 0.8];
+            }
+            let d = ((x as f32 - 120.0).powi(2) + (y as f32 - 84.0).powi(2)).sqrt();
+            let glow = (1.0 - (d - 9.0) / 9.0).clamp(0.0, 1.0);
+            [0.72, 0.78, 0.86].map(|c: f32| c + (1.0 - c) * glow)
+        });
+        let mask = sky_mask_low(&img, 50.0).expect("sky");
+        assert!(mask[84 * w + 120], "sun");
+        assert!(mask[40 * w + 120] && mask[84 * w + 40], "sky around it");
+        assert!(!mask[130 * w + 120], "ground");
+    }
+
+    /// A cloud that stands on the horizon looks like a snowy hill, except that other clouds have
+    /// its colour and sky below them.
+    #[test]
+    fn a_cloud_on_the_horizon_is_sky_when_others_float() {
+        let (w, h) = (240, 150);
+        let img = RgbImage::from_fn(w, h, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            if y >= 110.0 {
+                return [0.2, 0.25, 0.1];
+            }
+            // Two round clouds with a soft rim: one floating, one standing on the horizon.
+            let cloud = |cx: f32, cy: f32, r: f32| ((r - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()) / 12.0 + 0.5).clamp(0.0, 1.0);
+            let c = cloud(170.0, 50.0, 22.0).max(cloud(50.0, 105.0, 35.0));
+            [0.45, 0.66, 0.93].map(|v: f32| v + (0.9 - v) * c)
+        });
+        let mask = sky_mask_low(&img, 50.0).expect("sky");
+        assert!(mask[50 * w + 170], "floating cloud");
+        assert!(mask[95 * w + 50], "cloud on the horizon");
+        assert!(!mask[130 * w + 50], "ground");
     }
 
     #[test]
