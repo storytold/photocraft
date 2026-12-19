@@ -100,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "brightnessContrast" => |s| {
+                "brightnessContrast" | "levels" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
@@ -324,3 +324,7 @@ mod brightness_contrast_layer_bitmap_tests;
 #[cfg(test)]
 #[path = "../../posterize_layer_mode_refusal_tests.rs"]
 mod posterize_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../levels_layer_bitmap_tests.rs"]
+mod levels_layer_bitmap_tests;
