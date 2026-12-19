@@ -1,5 +1,5 @@
 use super::clone_sampling::{self, CloneFrom};
-use super::heal::{history_eraser_renderer, history_source};
+use super::heal::{history_eraser_renderer, history_source_past_end};
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint,
@@ -304,12 +304,15 @@ struct HistoryPaint {
     /// The box `converted` covers: every tile of `src` inside it is converted. A read inside it
     /// converts nothing and walks no tiles (`src` never changes during the stroke).
     covered: Rect,
+    /// An Indexed source was repainted with an index past the end of the current colour table
+    /// (#17840), which a Threshold restore keeps.
+    past_end: bool,
 }
 
 impl HistoryPaint {
     fn new(src: Surface, fmt: photocraft_color::PixelFormat) -> Self {
         let converted = (src.format() != fmt).then(|| super::heal::convert_source(&src, fmt, Rect::EMPTY));
-        Self { src, converted, covered: Rect::EMPTY }
+        Self { src, converted, covered: Rect::EMPTY, past_end: false }
     }
 
     /// The source over `r`, in the layer's format.
@@ -381,6 +384,18 @@ pub struct LiveRetouch {
     /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
     timed_history_eraser: bool,
     point_bounds: PointBounds,
+    /// When the History Brush paints as Threshold (#17837) in an Indexed Color or Bitmap
+    /// document: always (Flow 100 %), or only while the stroke is a single click (lower Flow).
+    threshold: Threshold,
+}
+
+/// Which strokes of a live History Brush paint as Threshold, as `heal::history_brush` commits them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Threshold {
+    Never,
+    /// A single click; a drag keeps the blended restore.
+    Click,
+    Always,
 }
 
 impl LiveRetouch {
@@ -417,11 +432,10 @@ impl LiveRetouch {
                     behind,
                 }
             }
-            "paint.historyBrush" => LivePaint::History(HistoryPaint {
-                src: history_source(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?,
-                converted: None,
-                covered: Rect::EMPTY,
-            }),
+            "paint.historyBrush" => {
+                let (src, past_end) = history_source_past_end(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?;
+                LivePaint::History(HistoryPaint { src, converted: None, covered: Rect::EMPTY, past_end })
+            }
             other => return Err(bad(other, "live retouching strokes are the Clone Stamp, Healing Brush, History Brush and Pattern Stamp")),
         };
         Self::with_paint(s, cmd, p, stroke, id, paint, mode)
@@ -439,9 +453,19 @@ impl LiveRetouch {
         let pre_surf = surf.clone();
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
+        let threshold = if cmd != "paint.historyBrush" || !super::heal::threshold_eligible(s, p, mode) {
+            Threshold::Never
+        } else if stroke.brush.flow >= 1.0 {
+            Threshold::Always
+        } else {
+            Threshold::Click
+        };
         // Use the same coverage policy as the command's replay path.
         let renderer = match cmd {
             "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
+            "paint.historyBrush" if threshold == Threshold::Always => {
+                photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush, false))
+            }
             "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
             _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
@@ -450,7 +474,7 @@ impl LiveRetouch {
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
-            LivePaint::History(h) => LivePaint::History(HistoryPaint::new(h.src, pre_surf.format())),
+            LivePaint::History(h) => LivePaint::History(HistoryPaint { past_end: h.past_end, ..HistoryPaint::new(h.src, pre_surf.format()) }),
             other => other,
         };
         let mut live = Self {
@@ -475,6 +499,7 @@ impl LiveRetouch {
             points: Vec::new(),
             timed_history_eraser,
             point_bounds: PointBounds::EMPTY,
+            threshold,
         };
         let first_damage = live.push(&stroke.points)?;
         live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
@@ -622,14 +647,27 @@ impl LiveRetouch {
         }
         let r = self.renderer.take_dirty_rect();
         let cov = self.renderer.coverage_in(r);
-        dmg = dmg.union(&self.composite(r, &cov)?);
+        let hard = self.threshold == Threshold::Always;
+        dmg = dmg.union(&self.composite(r, &cov, hard)?);
         if let Some(mut tail) = self.renderer.tail_preview() {
             if self.timed_history_eraser && tail.budget_exhausted() {
                 return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
             }
             let r = tail.take_dirty_rect();
             let cov = tail.coverage_in(r);
-            self.tail = self.composite(r, &cov)?;
+            self.tail = self.composite(r, &cov, hard)?;
+            dmg = dmg.union(&self.tail);
+        }
+        if self.threshold == Threshold::Click && self.points.len() == 1 {
+            // Released now, the click commits as a full-Flow hard dab (#17837): show that over
+            // everything the low-Flow renderer drew. It is the tail, so the next point puts the
+            // blended drag back.
+            let mut click = photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&self.brush, true));
+            click.push(&self.points);
+            click.finish();
+            let r = click.bounds().union(&self.renderer.bounds()).union(&self.tail);
+            let cov = click.coverage_in(r);
+            self.tail = self.composite(r, &cov, true)?;
             dmg = dmg.union(&self.tail);
         }
         Ok(dmg)
@@ -662,7 +700,8 @@ impl LiveRetouch {
     }
 
     /// Redraw `r` from the pre-stroke pixels with the clone source through coverage `cov`.
-    fn composite(&mut self, r: Rect, cov: &[f32]) -> Result<Rect> {
+    /// `hard`: the History Brush's Threshold (#17837), painted as `heal::history_brush` commits it.
+    fn composite(&mut self, r: Rect, cov: &[f32], hard: bool) -> Result<Rect> {
         if r.is_empty() {
             return Ok(r);
         }
@@ -675,6 +714,7 @@ impl LiveRetouch {
         };
         let clone = matches!(self.paint, LivePaint::Clone { .. });
         let history = matches!(self.paint, LivePaint::History(_));
+        let past_end = matches!(&self.paint, LivePaint::History(h) if h.past_end);
         // The stamps' and History Brush's Behind go beneath the pixels, as their commits lay them.
         let behind = match &self.paint {
             LivePaint::Clone { behind, .. } | LivePaint::Pattern { behind, .. } => *behind,
@@ -682,7 +722,11 @@ impl LiveRetouch {
         };
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         surf.write_region(r, &self.pre_surf.read_region(r));
-        let damage = if clone && behind {
+        let damage = if history && hard {
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };
+            super::heal::restore_threshold(&self.pre, &self.pre_surf, surf, &mix, &paint, self.mode, past_end)
+        } else if clone && behind {
             pattern_stamp::lay_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode, true)
         } else if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)

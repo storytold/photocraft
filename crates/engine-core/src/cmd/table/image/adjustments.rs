@@ -100,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "brightnessContrast" => |s| {
+                "brightnessContrast" | "levels" | "curves" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
@@ -149,12 +149,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 _ => None,
             },
             params,
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // Brightness/Contrast and Levels refuse a hidden pixel layer (#14359, #25749). Channel Mixer refuses
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
             // a hidden layer and a layer mask (#14749).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "levels" => crate::adjust_cmds::levels_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
@@ -165,6 +166,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "levels" {
+                    crate::adjust_cmds::levels_empty_refusal(s, p)?;
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
@@ -309,3 +313,11 @@ fn lookup_defaults(p: &Value) -> Value {
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../curves_layer_bitmap_tests.rs"]
+mod curves_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../levels_layer_bitmap_tests.rs"]
+mod levels_layer_bitmap_tests;

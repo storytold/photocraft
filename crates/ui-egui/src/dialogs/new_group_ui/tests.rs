@@ -49,6 +49,25 @@ fn ok_creates_the_group_with_the_options_in_one_step_and_cancel_changes_nothing(
 }
 
 #[test]
+fn group_dialogs_trim_outer_spaces_but_direct_commands_keep_them() {
+    let padded = "  Sky  blue  ";
+    for command in [NEW_GROUP, FROM_LAYERS] {
+        for (typed, expected) in [(padded, "Sky  blue"), ("   ", "Group 1"), ("", "Group 1")] {
+            let (mut app, _, _) = app();
+            let ctx = app.ctx().clone();
+            let id = open(&mut app, command);
+            set(&mut app, id, "name", json!(typed)).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert_eq!(groups(&app)[0].name, expected, "{command} with {typed:?}");
+        }
+
+        let (mut app, _, _) = app();
+        app.run(command, json!({"name": padded})).unwrap();
+        assert_eq!(groups(&app)[0].name, padded, "{command} without a dialog");
+    }
+}
+
+#[test]
 fn ok_from_layers_groups_the_selection_collapsed() {
     let (mut app, a, b) = app();
     let ctx = app.ctx().clone();

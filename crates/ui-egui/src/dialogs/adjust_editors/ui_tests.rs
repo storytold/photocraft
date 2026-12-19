@@ -16,10 +16,14 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "black_white_layer_history_merge_tests.rs"]
+mod black_white_layer_history_merge_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
+#[path = "photo_filter_layer_history_merge_tests.rs"]
+mod photo_filter_layer_history_merge_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
@@ -813,6 +817,7 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
     h.run_steps(4);
     let (_, original) = layer(&h);
     let Adjustment::BlackWhite { tint: original_tint, .. } = &original else { panic!("{original:?}") };
+    let history = history_len(&h);
 
     for (name, expected) in [
         ("Darker", [22.0, 38.0, 25.0, 36.0, 10.0, 50.0]),
@@ -829,18 +834,29 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
         ("Infrared Foliage", [58.0, 89.0, 97.0, 38.0, 8.0, 33.0]),
         ("Default", [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]),
     ] {
-        let history = history_len(&h);
         h.get_by_role_and_label(Role::ComboBox, "Preset").click();
-        h.run_steps(3);
+        for _ in 0..3 {
+            h.run_steps(1);
+            if h.query_by_role_and_label(Role::ListBoxOption, name).is_some() {
+                break;
+            }
+        }
         h.get_by_role_and_label(Role::ListBoxOption, name).click();
-        h.run_steps(4);
+        for _ in 0..4 {
+            h.run_steps(1);
+            let shows_preset =
+                h.query_by_role_and_label(Role::ComboBox, "Preset").is_some_and(|preset| preset.accesskit_node().value().as_deref() == Some(name));
+            if shows_preset && history_len(&h) == history + 1 && h.state().live_adjust.is_none() {
+                break;
+            }
+        }
 
         let (_, applied) = layer(&h);
         let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
         assert_eq!(weights, expected, "{name} applies the authored mix");
         assert_black_white_preset(&h, name);
         assert_eq!(&tint, original_tint, "{name} preserves Tint");
-        assert_eq!(history_len(&h), history + 1, "{name} is one history step");
+        assert_eq!(history_len(&h), history + 1, "{name} joins the preset edits in one history step");
         assert!(h.state().live_adjust.is_none(), "{name} finishes the preview");
     }
     assert_eq!(layer(&h).1, original, "Default restores the original mix");
@@ -885,15 +901,10 @@ fn black_white_presets_apply_through_properties_and_undo() {
     crate::dialogs::confirm(h.state_mut(), &ctx, picker).expect("OK is enabled");
     h.run_steps(4);
     assert_black_white_preset(&h, "Custom");
-    assert_eq!(history_len(&h), history + 2);
-
+    assert_eq!(history_len(&h), history + 1, "the tint pick merges with the preset pick");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(4);
-    assert_eq!(layer(&h).1, after);
-    assert_black_white_preset(&h, "Darker");
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(4);
-    assert_eq!(layer(&h).1, before);
+    assert_eq!(layer(&h).1, before, "one Undo restores both the preset and the tint");
     assert_black_white_preset(&h, "Default");
 }
 

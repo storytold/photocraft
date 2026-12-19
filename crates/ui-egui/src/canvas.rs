@@ -45,6 +45,7 @@ mod guide_snap_selected_layer_tests;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
+mod open_fit;
 pub mod outline;
 pub mod paint_mouse;
 mod paint_thread;
@@ -271,6 +272,9 @@ mod canvas_settle_trials;
 mod doc_window_dialog_tests;
 
 #[cfg(test)]
+mod lasso_floating_window_tests;
+
+#[cfg(test)]
 mod document_window_title_tests;
 
 #[cfg(test)]
@@ -319,6 +323,9 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod live_stroke_control_edit_tests;
 
 #[cfg(test)]
 mod warp_context_menu_tests;
