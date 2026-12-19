@@ -93,7 +93,7 @@ impl<'a> PickerInput<'a> {
             .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
-            .resizable(SaveKey::new("photocraft.brush_picker.layout_v2"))
+            .resizable(SaveKey::new("photocraft.brush_picker"))
             .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
             .recent_source(&self.recent)
     }
@@ -520,7 +520,11 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
     // The full picker opens about 360 x 420, centred under the chip, until the user resizes it (#25074); the compact forms keep
     // their own size.
-    let picker = if props.size_and_hardness || props.compact.is_some() { picker } else { picker.centered_size(CHIP_POPUP_SIZE) };
+    let picker = if props.size_and_hardness || props.compact.is_some() {
+        picker
+    } else {
+        picker.resizable(SaveKey::new("photocraft.brush_picker.layout_v2")).centered_size(CHIP_POPUP_SIZE)
+    };
     let out = with_rows(picker, compact.as_mut()).show(ui);
     // The closed chip's tooltip, for every tool that shows the chip (#25080).
     if !out.open {

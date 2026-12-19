@@ -46,6 +46,6 @@ fn the_chip_picker_opens_centred_under_the_chip_at_a_default_size() {
     let pop = popover(&h);
     assert!((pop.center().x - chip.center().x).abs() < 2.0, "centred on the chip: {pop:?} under {chip:?}");
     assert!(pop.min.y >= chip.max.y - 1.0, "it hangs below the chip: {pop:?} under {chip:?}");
-    assert!(pop.height() < 420.0, "about 360 high, not down to the window's bottom: {pop:?}");
-    assert!(pop.width() < 340.0, "about 280 wide, not the 378 of before: {pop:?}");
+    assert!((pop.height() - 420.0).abs() < 20.0, "about 420 points high: {pop:?}");
+    assert!((pop.width() - 360.0).abs() < 20.0, "about 360 points wide: {pop:?}");
 }
