@@ -1121,8 +1121,12 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // Choose… and the folder it answered, then the four Source check boxes: one row each, so the form
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
+    // Only the interactive form remembers its Output Folder: a recorded step's editor opens under the same
+    // memory key and keeps the folder stored in the step.
+    let output = folder("output", tl!("Output Folder"), format!("{dir}/batch"));
+    let output = if recorded.is_none() { output.remember_text() } else { output };
     rows.extend([
-        folder("output", tl!("Output Folder"), format!("{dir}/batch")),
+        output,
         batch_format_row(batch_pdf_action_options(app, recorded.is_none())),
         Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
@@ -2737,3 +2741,7 @@ mod merge_hdr_local_controls_tests;
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]
 mod export_data_sets_folder_tests;
+
+#[cfg(test)]
+#[path = "batch_sticky_settings_tests.rs"]
+mod batch_sticky_settings_tests;
