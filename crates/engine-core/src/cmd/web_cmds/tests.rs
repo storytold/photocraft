@@ -1513,8 +1513,8 @@ fn pixel_size(exif: &[u8]) -> Option<(u32, u32)> {
     Some((find(40962)?, find(40963)?))
 }
 
-/// The camera EXIF names the sensor's pixel size; Save for Web (JPEG, WebP) and Quick Export (JPEG)
-/// write the exported file's own.
+/// Save for Web writes the exported JPEG or WebP dimensions into the camera EXIF.
+/// Quick Export drops the camera EXIF even with the legacy "all" preference (#13788).
 #[test]
 fn web_exports_write_the_outputs_own_pixel_size_not_the_sensors() {
     let dir = tmp("exif_pixel_size");
@@ -1527,10 +1527,15 @@ fn web_exports_write_the_outputs_own_pixel_size_not_the_sensors() {
         assert_eq!(pixel_size(&exif.unwrap_or_else(|| panic!("{format}: EXIF"))), Some((40, 30)), "{format} Save for Web");
         assert_eq!(decode(&path).dimensions(), (40, 30));
     }
+    let original = format!("{dir}/original.jpg");
+    s.execute("file.export.saveForWebLegacy", json!({"format": "jpeg", "metadata": "all", "path": original})).unwrap();
+    assert_eq!(pixel_size(&exif_app1(&std::fs::read(&original).unwrap()).expect("EXIF")), Some((64, 48)), "Save for Web at document size");
+
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "metadata": "all"})).unwrap();
     let path = format!("{dir}/quick.jpg");
     s.execute("file.export.quickExport", json!({"path": path})).unwrap();
-    assert_eq!(pixel_size(&exif_app1(&std::fs::read(&path).unwrap()).expect("EXIF")), Some((64, 48)), "Quick Export");
+    assert_eq!(decode(&path).dimensions(), (64, 48), "Quick Export");
+    assert_eq!(exif_app1(&std::fs::read(&path).unwrap()), None, "Quick Export strips camera EXIF");
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
