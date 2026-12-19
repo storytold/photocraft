@@ -75,7 +75,7 @@ fn later_normal_run_makes_all_caps_mixed_in_the_character_panel_and_menu() {
     use serde_json::json;
 
     let (mut app, ids) = fixture();
-    // Both selected layers begin All Caps. Only a later run in the bottom layer differs.
+    // Both selected layers begin All Caps. Only a later run in the top selected layer differs.
     app.run("type.setStyle", json!({"layer": ids[2].0, "caps": "allCaps"})).unwrap();
     app.run("type.setStyle", json!({"layer": ids[2].0, "range": [1, 2], "caps": "normal"})).unwrap();
     select(&mut app, &[ids[2], ids[1]]);

@@ -446,7 +446,8 @@ pub(super) fn layer_caps(app: &PhotocraftApp) -> Option<(Caps, bool)> {
     Some((shown, caps.any(|value| value != first)))
 }
 
-/// The target layer's anti-aliasing method, else the tool default.
+/// The bottommost selected type layer's anti-aliasing method for an ordinary multi-layer selection.
+/// Otherwise use the target text layer. Use the tool default when the relevant layer is unavailable.
 pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
     let bottom = if ordinary_layer_selection(app) { super::defaults::formatting_targets(app).first().map(|(t, _)| *t) } else { target_text(app) };
     let name = match bottom {
