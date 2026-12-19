@@ -156,9 +156,7 @@ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
     if app.updates_rt.updater.is_none() {
         // The snapshot harness can offer a synthetic release without enabling live checks.
         app.updates_rt.updater = stable_updater(Some(crate::os_window::identity()), || {
-            let mut updater = craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION);
-            updater.set_checks_enabled(false);
-            updater
+            craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(std::sync::Arc::new(|| Ok(None)))
         });
     }
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
