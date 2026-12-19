@@ -528,6 +528,49 @@ fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
     assert_eq!(clicked(&mut app, ink_pt.0, ink_pt.1), Some(upper));
 }
 
+/// #24476: with the lower text open for editing, a press on the visible pixels of an imported layer above, over the
+/// edited line, is the Type tool's press that switches to the imported layer, as the hover and a click with no edit
+/// open find it; the edit does not keep it.
+#[test]
+fn with_the_lower_text_open_a_press_on_an_imported_upper_layers_pixels_over_its_line_switches() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let lower = text(&mut app, "Shadow line", 60.0, 200.0);
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Imported", 60.0, 120.0);
+    let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
+    let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
+    let far_rect = Rect::new(lx1.ceil() as i32 + 12, ly0.floor() as i32, lx1.ceil() as i32 + 24, ly1.ceil() as i32);
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(ink_rect, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(far_rect, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let ink_pt = (f64::from(ink_rect.x0 + ink_rect.x1) / 2.0, f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "no edit open: the imported layer's pixels win");
+
+    // Open the lower layer through the clear gap, then press on the imported layer's ink over its line. No task bar
+    // covers the gap.
+    app.ui.panels.context_task_bar = false;
+    let gap_pt = (f64::from(mid_x + 4), ink_pt.1);
+    click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the imported layer's visible pixels claim the press");
+    super::commit(&mut app);
+}
+
 /// #24476: imported type whose layout agrees with its shown pixels (the font is installed) keeps its line boxes: a
 /// click between its letters, where no ink sits, still edits it, not a lower text whose line is under the gap.
 #[test]
