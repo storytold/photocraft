@@ -72,7 +72,7 @@ fn opaque_png_of_untagged_rgb32_blends_in_linear_light_like_the_jpg() {
     // transfer encodes as about 188; blending after the transfer would give 128.
     let dir = tempfile::tempdir().unwrap();
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "transparent", "profile": "none"})).unwrap();
     s.edit("paint", |doc, _| {
         let fmt = doc.pixel_format();
         let mut l = photocraft_doc::Layer::raster("Black", fmt);

@@ -14,7 +14,10 @@ fn mask_doc(mode: &str, depth: u8) -> crate::Session {
 /// The mask level at the middle of a flat `hex` → `hex` draw (100,10) → (700,10), dither off, in the document's
 /// depth units (0..255 or 0..65535).
 fn flat(mode: &str, depth: u8, hex: &str, extra: Value) -> f32 {
-    let mut s = mask_doc(mode, depth);
+    flat_in(&mut mask_doc(mode, depth), depth, hex, extra)
+}
+
+fn flat_in(s: &mut crate::Session, depth: u8, hex: &str, extra: Value) -> f32 {
     let mut p = json!({"from": [100, 10], "to": [700, 10], "dither": false, "target": "mask", "stops": [[0, hex], [1, hex]]});
     for (k, v) in extra.as_object().unwrap() {
         p[k] = v.clone();
@@ -62,4 +65,16 @@ fn gradient_mode_in_an_rgb_document_keeps_luma() {
         let got = flat("rgb", 16, hex, json!({"method": "classic", "classic": false}));
         assert!((got - luma * 257.0).abs() <= 260.0, "{hex} RGB 16: {got:.0}, luma {}", luma * 257.0);
     }
+}
+
+/// A new document captures the working gray. Only a matching space takes the measured conversion path.
+#[test]
+fn tagged_gray_mask_keeps_luma_when_the_working_space_changes() {
+    let mut s = mask_doc("grayscale", 8);
+    let draw = |s: &mut crate::Session| flat_in(s, 8, "#ff0000", json!({"method": "smooth", "classic": false}));
+    let matching = draw(&mut s);
+    assert!((matching - 107.3).abs() <= 1.0, "red through the embedded working gray: {matching}");
+    s.execute("edit.colorSettings", json!({"workingGray": "gray-gamma-2.2"})).unwrap();
+    let different = draw(&mut s);
+    assert!((different - 76.2).abs() <= 1.0, "red luma with a different working gray: {different}");
 }
