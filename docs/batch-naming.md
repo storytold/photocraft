@@ -56,7 +56,10 @@ The same options are available on `file.automate.batch` through the engine comma
 ```
 
 The CLI has matching `batch --recursive`, `--naming`, `--start-serial`, `--stop-on-error`, and
-`--error-log` flags. Droplets use Batch's flat output and naming behavior.
+`--error-log` flags. `batch --dry-run` runs the same input, naming and destination checks, prints
+each input with the path it would write (`plan  <input> -> <result>`), and stops: no image is
+opened, no folder is created and no result or error log is written. Droplets use Batch's flat
+output and naming behavior.
 
 ## Image Processor sources
 
