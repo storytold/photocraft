@@ -77,15 +77,29 @@ pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option
     (request, shown)
 }
 
+/// The focused Calculations or Color Table dialog owns Alt+P while it is on top.
+fn toggle_preview_shortcut(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let dialogs = &app.framework.dialogs;
+    let Some(dialog) = dialogs.stack().top().and_then(|id| dialogs.get_by_id::<HostedParamDialog>(id)) else { return };
+    if !matches!(dialog.key(), Some(crate::dialogs::calculations_ui::COMMAND | "image.mode.colorTable"))
+        || !ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::P))
+    {
+        return;
+    }
+    let (id, on) = (dialog.id(), !dialog.is_previewing());
+    if app.framework.dialogs.set_json_field(ctx, id, "preview", serde_json::Value::Bool(on)).is_ok() {
+        ctx.request_repaint();
+    }
+}
+
 /// Live preview for an open filter dialog: run the filter on the proxy and upload it. With
 /// background jobs (the desktop app) it computes on one background worker
 /// (`filter_preview_worker`); otherwise (web, tests, `PHOTOCRAFT_INLINE_JOBS`) it keeps the
 /// deterministic inline path (#1676), which also lets headless/CPU tests inspect previews
 /// without a GPU texture.
 pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &egui::Context) -> Option<(u32, u64, [u32; 2])> {
-    // Alt+P toggles the Calculations dialog's Preview box: the pinned framework draws the box but keys no
-    // shortcut to it, and the canvas pass is where a live preview is asked for (#14530).
-    crate::dialogs::calculations_ui::preview_shortcut(app, ctx);
+    // Apply the shortcut before reading the dialog, including while Preview is off.
+    toggle_preview_shortcut(app, ctx);
     if let Some(held) = committed_filter_preview(app, idx) {
         return held;
     }
