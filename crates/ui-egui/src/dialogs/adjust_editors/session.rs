@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
 use super::{
-    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, curve_field_levels, editor, gradient_presets, is_gray,
+    preset_pick_label, swatches,
 };
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
@@ -224,7 +225,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         _ => {}
     }
     let kind = photocraft_engine::commands::adjustment_kind(adj);
-    let Some((doc, mode)) = app.session.active().map(|s| (s.doc.id.0, s.doc.mode)) else { return };
+    let Some((doc, mode, depth)) = app.session.active().map(|s| (s.doc.id.0, s.doc.mode, s.doc.depth)) else { return };
     let committed_params = adjust_params::to_params(adj);
     let vcx = value_cx(mode, &committed_params);
     let committed = match values::from_params(kind, &committed_params, &vcx) {
@@ -284,6 +285,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         tone: record.tone,
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
+        curve_field_levels: curve_field_levels(depth),
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
