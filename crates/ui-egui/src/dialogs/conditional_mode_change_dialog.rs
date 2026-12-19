@@ -76,17 +76,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let params = crate::filter_dialog::command_params(COMMAND, &result.fields);
     let record_again = crate::actions::record_again::owns_dialog(app, result.id);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
-        Ok(r) => {
-            // Record Again wraps the executed command reply; ordinary OK returns it directly.
-            let conversion = if record_again { r.get("result").unwrap_or(&Value::Null) } else { &r };
-            remember(app, &params, conversion);
-        }
+        // An ordinary OK is remembered by `filter_dialog::finish`, before a playing action resumes. Record Again never
+        // reaches it and wraps the executed command reply.
+        Ok(r) if record_again => remember(app, &params, r.get("result").unwrap_or(&Value::Null)),
+        Ok(_) => {}
         Err(error) => crate::notices::error(app, error),
     }
 }
 
 /// Keeps a run's sources and target in the preferences' dialogs map, when the run converted the document.
-fn remember(app: &mut PhotocraftApp, params: &Value, result: &Value) {
+pub(crate) fn remember(app: &mut PhotocraftApp, params: &Value, result: &Value) {
     if result.get("changed").and_then(Value::as_bool) != Some(true) {
         return;
     }
