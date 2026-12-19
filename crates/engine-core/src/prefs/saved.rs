@@ -363,7 +363,7 @@ impl SavedPrefsExt for Session {
 fn settle_tool_keys(prefs: &mut Preferences) -> Vec<InvalidPref> {
     let mut invalid = Vec::new();
     prefs.shortcuts.retain(|id, key| {
-        if !super::shortcuts::is_tool(id) {
+        if !super::shortcuts::is_tool_key(id) {
             return true;
         }
         if !super::shortcuts::tool_key_allowed(key) {
