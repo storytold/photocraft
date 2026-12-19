@@ -820,10 +820,15 @@ impl Para<'_> {
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.justify_avail(f) - (adv + state.extra);
             let at = (c0, g0, d0);
-            // Fractional widths off: the word spaces take the slack, so the letters keep their
-            // whole-pixel advances; a line without one moves its letters by whole pixels.
-            let spread = if env.whole_pixel.is_some() { justify_spaces(out, at, &state.owners, env.vertical, slack, env.text) } else { 0.0 };
-            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel) };
+            // Expand interword gaps before moving letters. Keep the existing
+            // cluster fallback for unbroken text, including scripts without
+            // spaces. Outer blanks and tabs are not justification opportunities.
+            let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
+            state.extra += if spread == 0.0 && !self.text_of(line.text_range()).contains([' ', '\t']) {
+                justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel)
+            } else {
+                spread
+            };
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
