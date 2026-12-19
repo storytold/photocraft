@@ -519,6 +519,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
+            // The naming form opens ready to replace its fixed UI suggestion. Scripting
+            // defaults and name validation remain the engine's existing behavior.
+            if command == "edit.defineCustomShape" && p.key == "name" {
+                p = Param::new(p.key, p.label, ParamKind::text("Shape 1")).select_on_focus();
+            }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
                 p = p.select_on_focus();
             }
@@ -974,6 +979,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "edit.defineCustomShape" {
+        return Label::from(tl!("Shape Name"));
+    }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
     }
@@ -1025,6 +1033,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.defineCustomShape" {
+            dialog = dialog.opens_on_field(true);
+        }
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
@@ -2637,6 +2648,10 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../define_custom_shape_dialog_tests.rs"]
+mod define_custom_shape_dialog_tests;
 
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
