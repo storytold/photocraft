@@ -201,3 +201,28 @@ fn another_open_question_fails_the_call() {
     assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().map(|p| p.id()), Some(other), "the other question stays");
     assert_eq!((text(&h), steps(&h)), before);
 }
+
+/// The toggle's paragraph branch drops the same hidden text, so it asks the same question first (#11645).
+#[test]
+fn the_toggle_on_an_overflowing_box_asks_first_and_cancel_changes_nothing() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(asking(&h), "the overflow warning opens");
+    assert_eq!((text(&h), steps(&h)), before, "nothing changes before the answer");
+    answer(&mut h, false, true);
+    let (kept, point) = text(&h);
+    assert!(point && kept.chars().count() < TEXT.chars().count(), "OK converts: {kept:?}");
+    assert_eq!(steps(&h), before.1 + 1, "one history step");
+}
+
+#[test]
+fn the_toggle_on_a_fitting_box_converts_without_asking() {
+    let mut h = harness_with(json!({"x": 100.0, "y": 280.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 200.0]}));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(!asking(&h) && text(&h).1, "a fitting box converts at once");
+}

@@ -441,3 +441,183 @@ fn with_the_upper_text_open_the_nearer_text_takes_a_press_between_them() {
     assert!(!regions.iter().any(|r| inside(r, x, near_upper)), "nearer the edited text the press stays the edit's");
     assert!(regions.iter().any(|r| inside(r, x, near_lower)), "nearer the lower text it commits the edit");
 }
+
+/// #24476: an imported PSD type layer keeps Photoshop's pixels until edited, which can sit off our
+/// substituted layout. Clicking on those visible pixels edits the upper imported layer, not a lower
+/// text layer whose line happens to sit beneath them, while clear pixels inside the upper layer's
+/// bounds still let a lower line win and an invisible shifted layout does not steal clicks.
+#[test]
+fn a_click_on_imported_upper_layers_visible_pixels_edits_the_upper_layer() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let lower = text(&mut app, "Shadow line under the imported words", 60.0, 200.0);
+    let [lx0, ly0, lx1, ly1] = line_box(&mut app, lower, 0);
+    let upper = text(&mut app, "Imported", 60.0, 120.0);
+    let [ux0, uy0, ux1, uy1] = line_box(&mut app, upper, 0);
+    assert!(uy1 < ly0, "the upper layer's substituted layout sits above the lower line");
+
+    // Place another lower layer where the upper layer's invisible substituted layout sits.
+    let under_layout = text(&mut app, "Under layout", 60.0, 120.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": under_layout.0})).unwrap();
+
+    // Give `upper` file-sourced pixels whose left ink block covers the left half of `lower`'s line
+    // and whose far-right ink block extends `shown_bounds` across a clear gap over `lower`'s line.
+    let mid_x = ((lx0 + lx1) / 2.0).round() as i32;
+    let ink_rect = Rect::new(lx0.floor() as i32, ly0.floor() as i32, mid_x - 8, ly1.ceil() as i32);
+    let far_rect = Rect::new(lx1.ceil() as i32 + 12, ly0.floor() as i32, lx1.ceil() as i32 + 24, ly1.ceil() as i32);
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(ink_rect, &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(far_rect, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let ink_pt = (f64::from(ink_rect.x0 + ink_rect.x1) / 2.0, f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert!(ink_pt.0 > lx0 && ink_pt.0 < lx1 && ink_pt.1 > ly0 && ink_pt.1 < ly1, "ink sits on the lower line");
+    assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(upper), "visible pixels of the imported upper layer win");
+
+    // Clear gap inside `upper`'s shown_bounds, over `lower`'s line: `lower` still wins.
+    let gap_pt = (f64::from(mid_x + 4), f64::from(ink_rect.y0 + ink_rect.y1) / 2.0);
+    assert!(gap_pt.0 > f64::from(ink_rect.x1) && gap_pt.0 < lx1, "gap is clear inside upper shown_bounds on lower line");
+    assert_eq!(hit_layer(&mut app, gap_pt.0, gap_pt.1), Some(lower), "clear gap inside upper bounds yields to lower line");
+
+    // `type.hitTest` names the layer the Type tool picks.
+    let named = |app: &mut PhotocraftApp, (x, y): (f64, f64)| app.run("type.hitTest", json!({"x": x, "y": y})).unwrap()["layer"].as_u64().map(LayerId);
+    assert_eq!(named(&mut app, ink_pt), Some(upper), "type.hitTest on the visible pixels");
+    assert_eq!(named(&mut app, gap_pt), Some(lower), "type.hitTest in the clear gap");
+
+    // With `lower` open for editing, the upper layer's visible pixels on its line commit the edit, as they win
+    // `hit_layer`, while the clear gap further than a pointer's reach from them stays the edit's. No task bar covers
+    // the gap.
+    app.ui.panels.context_task_bar = false;
+    click(&mut app, gap_pt.0, gap_pt.1, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(lower));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(regions.iter().any(|r| inside(r, ink_pt.0, ink_pt.1)), "the upper pixels on the edited line commit the edit");
+    let clear_pt = ((f64::from(ink_rect.x1) + lx1) / 2.0, gap_pt.1);
+    let reach = app.tool_reach().ceil();
+    assert!(
+        clear_pt.0 - f64::from(ink_rect.x1) > 3.0 * reach,
+        "the point is clear of the ink by more than the pointer's reach: {clear_pt:?} {ink_rect:?} {reach}"
+    );
+    assert_eq!(hit_layer(&mut app, clear_pt.0, clear_pt.1), Some(lower));
+    assert!(!regions.iter().any(|r| inside(r, clear_pt.0, clear_pt.1)), "the clear gap on the edited line stays the edit's");
+    super::commit(&mut app);
+
+    // On `upper`'s shifted substituted layout where `upper` draws no pixels: `under_layout` wins.
+    let shifted_pt = ((ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0);
+    assert_eq!(hit_layer(&mut app, shifted_pt.0, shifted_pt.1), Some(under_layout), "invisible shifted layout does not steal clicks");
+
+    // With `under_layout` open for editing, `upper`'s invisible shifted layout does not commit it.
+    click(&mut app, shifted_pt.0, shifted_pt.1, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(under_layout));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, shifted_pt.0, shifted_pt.1)), "shifted layout does not claim the edited lower line");
+    super::commit(&mut app);
+
+    // Real click on `upper`'s visible ink opens `upper` for editing.
+    assert_eq!(clicked(&mut app, ink_pt.0, ink_pt.1), Some(upper));
+}
+
+/// #24476: imported type whose layout agrees with its shown pixels (the font is installed) keeps its line boxes: a
+/// click between its letters, where no ink sits, still edits it, not a lower text whose line is under the gap.
+#[test]
+fn a_click_between_the_letters_of_aligned_imported_text_edits_the_imported_layer() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let upper = text(&mut app, "Aligned words", 60.0, 120.0);
+    let [x0, y0, x1, y1] = line_box(&mut app, upper, 0);
+    // A lower copy shifted right, so its line lies under the middle of the upper line's box.
+    let lower = text(&mut app, "Aligned words", 60.0 + (x1 - x0) * 0.3, 120.0);
+    app.run("layer.arrange.sendBackward", json!({"layer": lower.0})).unwrap();
+
+    // Ink at both ends of the line box with a clear gap between, as the glyphs of the layout leave.
+    let (left, right) = (Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + (x1 - x0) * 0.3) as i32, y1.ceil() as i32), {
+        Rect::new((x0 + (x1 - x0) * 0.7) as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32)
+    });
+    let [lx0, _, lx1, _] = line_box(&mut app, lower, 0);
+    let gap = (x0 + (x1 - x0) * 0.5, (y0 + y1) / 2.0);
+    assert!(gap.0 > f64::from(left.x1) && gap.0 < f64::from(right.x0), "the point is in the gap between the ink");
+    assert!(gap.0 > lx0 && gap.0 < lx1, "the lower line lies under the gap");
+
+    // The same shown pixels, then with clear pixels that keep a colour (as a file can) reaching four line heights past
+    // every side: they show nothing, so the layer is aligned either way.
+    let pad = (4.0 * (y1 - y0)).ceil() as i32;
+    let padded = Rect::new(left.x0 - pad, left.y0 - pad, right.x1 + pad, right.y1 + pad);
+    for clear_colour in [false, true] {
+        app.session
+            .edit("imported pixels", |doc, _| {
+                let LayerContent::Text(t) = &mut doc.layer_mut(upper).unwrap().content else { panic!("text") };
+                let mut surf = Surface::new(PixelFormat::RGBA8);
+                if clear_colour {
+                    surf.fill_rect(padded, &[1.0, 1.0, 1.0, 0.0]);
+                }
+                surf.fill_rect(left, &[1.0, 1.0, 1.0, 1.0]);
+                surf.fill_rect(right, &[1.0, 1.0, 1.0, 1.0]);
+                t.cache = Some(surf);
+                t.cache_from_file = Some(true);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(hit_layer(&mut app, gap.0, gap.1), Some(upper), "the line box of aligned imported text takes the click ({clear_colour})");
+        let named = app.run("type.hitTest", json!({"x": gap.0, "y": gap.1})).unwrap()["layer"].as_u64().map(LayerId);
+        assert_eq!(named, Some(upper), "type.hitTest names the aligned imported text ({clear_colour})");
+    }
+    assert_eq!(clicked(&mut app, gap.0, gap.1), Some(upper));
+}
+
+/// #24476: imported type whose file pixels sit off its layout draws nothing on that layout, so the empty layout box is
+/// no hit: a click there with no other text near starts new text, `type.hitTest` names no layer, and with another text
+/// open for editing a press there stays that edit's.
+#[test]
+fn the_empty_layout_box_of_imported_type_shown_elsewhere_takes_no_click() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::LayerContent;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    let mut app = app();
+    let slop = 6.0 / f64::from(app.point_zoom());
+    let edited = text(&mut app, "Edited words", 60.0, 200.0);
+    let [ex0, top, ex1, bottom] = line_box(&mut app, edited, 0);
+    // The imported layer's layout ends half a slop above the edited line; its pixels are far to the right.
+    let imported = text(&mut app, "Imported", 60.0, 200.0 - (bottom - top) - slop / 2.0);
+    let [ix0, iy0, ix1, iy1] = line_box(&mut app, imported, 0);
+    let ink = Rect::new((ex1 + 200.0) as i32, top.floor() as i32, (ex1 + 260.0) as i32, bottom.ceil() as i32);
+    app.session
+        .edit("imported pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(imported).unwrap().content else { panic!("text") };
+            let mut surf = Surface::new(PixelFormat::RGBA8);
+            surf.fill_rect(ink, &[1.0, 1.0, 1.0, 1.0]);
+            t.cache = Some(surf);
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+
+    let ink_pt = (f64::from(ink.x0 + ink.x1) / 2.0, f64::from(ink.y0 + ink.y1) / 2.0);
+    assert_eq!(hit_layer(&mut app, ink_pt.0, ink_pt.1), Some(imported), "the shown pixels are its hit");
+    let empty = ((ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0);
+    assert!(top - empty.1 > slop && empty.0 > ex0 && empty.0 < ex1, "the point is above the edited line, beyond its slop");
+    assert_eq!(hit_layer(&mut app, empty.0, empty.1), None, "the empty layout box takes no click");
+    assert!(app.run("type.hitTest", json!({"x": empty.0, "y": empty.1})).is_err(), "type.hitTest finds no layer there");
+
+    click(&mut app, (ex0 + ex1) / 2.0, (top + bottom) / 2.0, Modifiers::NONE);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| LayerId(ed.layer)), Some(edited));
+    let regions = super::layout::claimed_regions(&mut app);
+    assert!(!regions.iter().any(|r| inside(r, empty.0, empty.1)), "the empty layout box does not commit the edit");
+    super::commit(&mut app);
+}

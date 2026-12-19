@@ -36,12 +36,16 @@ pub use options::{options_bar, shape_properties};
 pub(crate) use overlay::selected_saved_path;
 pub(crate) use overlay::selected_saved_path_index;
 pub use path_ops::{
-    active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask, with_active_path,
+    active_path_is_saved, active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask,
+    with_active_path,
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask, work_path_shown,
+    free_transform_point_bounds, outline_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask,
+    task_bar_free_transform_path, work_path_shown,
 };
+#[cfg(test)]
+pub(crate) use paths_panel::apply as apply_paths_event;
 pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
@@ -74,10 +78,10 @@ fn copy_arrow_to_tool_defaults(app: &mut PhotocraftApp, id: photocraft_doc::Laye
                     Some((
                         *start,
                         *end,
-                        bounded(*width, 1.0, 4096.0),
-                        bounded(*length, 1.0, 4096.0),
+                        bounded(*width, 0.1, 10_000.0),
+                        bounded(*length, 0.1, 50_000.0),
                         bounded(*concavity, -50.0, 50.0),
-                        bounded(*weight, 1.0, 10000.0),
+                        bounded(*weight, 0.0, 1000.0),
                     ))
                 }
             }
@@ -185,6 +189,9 @@ mod tests;
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
+mod saved_layer_path_keyboard_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
 
 #[cfg(test)]
@@ -240,6 +247,9 @@ mod triangle_properties_fields_tests;
 mod pen_resume_tests;
 
 #[cfg(test)]
+mod stroke_path_tool_brush_tests;
+
+#[cfg(test)]
 mod pen_enter_deselects_tests;
 
 #[cfg(test)]
@@ -270,6 +280,8 @@ mod shape_draw_canvas_snap_tests;
 mod ellipse_shift_circle_tests;
 
 #[cfg(test)]
+mod pen_path_options_gear_tests;
+#[cfg(test)]
 mod polygon_align_edges_tests;
 #[cfg(test)]
 mod rectangle_align_edges_tests;
@@ -294,6 +306,12 @@ mod rectangle_click_in_shape_tests;
 
 #[cfg(test)]
 mod custom_shape_live_box_tests;
+
+#[cfg(test)]
+mod ellipse_click_in_shape_tests;
+
+#[cfg(test)]
+mod freeform_indexed_shape_tests;
 
 #[cfg(test)]
 use pen_resume::pen_finish_on_redo;

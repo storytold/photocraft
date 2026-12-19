@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -111,6 +111,12 @@ pub(crate) struct RulerRows {
     pub(crate) size: Option<[f64; 2]>,
 }
 
+/// Keep the existing one-decimal angle formatting, but avoid displaying negative zero.
+fn ruler_angle_readout(angle: f64) -> String {
+    let formatted = format!("{angle:.1}");
+    format!("{}°", if formatted == "-0.0" { "0.0" } else { formatted.as_str() })
+}
+
 /// [`RulerRows`] for the active document, or `None` with another tool or no ruler. Lengths are in
 /// the ruler unit with 2 decimals and the angle has 1 decimal and "°"; the options bar's Use
 /// Measurement Scale never changes them, as measured.
@@ -119,7 +125,7 @@ pub(crate) fn ruler_rows(app: &PhotocraftApp) -> Option<RulerRows> {
         return None;
     }
     let doc = &app.session.active()?.doc;
-    let r = doc.measurement.ruler?;
+    let r = crate::analysis::canvas::live_ruler(app)?;
     // A unit scale: the Info panel reads pixels converted to the ruler unit, never the scale.
     let info = photocraft_engine::analysis_cmds::ruler_info(&r, &Default::default());
     let g = |k: &str| info[k].as_f64();
@@ -129,7 +135,7 @@ pub(crate) fn ruler_rows(app: &PhotocraftApp) -> Option<RulerRows> {
         let v = units.rulers.from_px(px, dpi, f64::from(doc.size.width), units.point_size.per_inch());
         format!("{v:.2}")
     };
-    let angle = format!("{:.1}°", g("angle")?);
+    let angle = ruler_angle_readout(g("angle")?);
     match r.protractor {
         None => Some(RulerRows { measure: InfoMeasure::line(angle, length(g("l1")?)), point: r.start, size: Some([g("w")?, g("h")?]) }),
         Some(q) => Some(RulerRows { measure: InfoMeasure::protractor(angle, length(g("l1")?), length(g("l2")?)), point: q, size: None }),
@@ -159,6 +165,28 @@ fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConve
 pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let mask = app.session.active()?.doc.quick_mask.as_ref()?;
     Some(byte(mask.surface.sample_channel(x, y, 0)))
+}
+
+/// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
+/// recorded with the pixels while it holds, so entries of one colour stay apart, else the nearest
+/// entry to the pixel's colour (the transparent entry for a clear pixel). `None` without a Color
+/// Table. Indexed documents have one layer: the recorded one, or the first with pixels.
+pub(crate) fn pointer_index(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
+    let doc = &app.session.active()?.doc;
+    let table = doc.color_table.as_ref()?;
+    let known = doc.color_indices.as_ref();
+    let has_pixels = |l: &&photocraft_doc::Layer| l.surface().is_some();
+    let layer = known.and_then(|k| doc.layers.iter().filter(has_pixels).find(|l| l.id == k.layer)).or_else(|| doc.layers.iter().find(has_pixels))?;
+    let surf = layer.surface()?;
+    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    if let Some(&i) = known.and_then(|k| k.known(layer.id, surf, at)).as_deref().and_then(<[u8]>::first) {
+        return Some(i);
+    }
+    let c = surf.rgba(x, y);
+    if c[3] <= 0.0 {
+        return table.transparent;
+    }
+    u8::try_from(table.nearest([c[0], c[1], c[2]])).ok()
 }
 
 /// The Info panel's first colour readout under the pointer: RGB out of Quick Mask, one K row in Quick Mask (#17797).
@@ -268,6 +296,9 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         None => hover_pixel(app),
     };
     let rgba = pointer.and_then(|p| pointer_sample(app, p));
+    // Indexed Color: an Idx row under R / G / B, blank off the canvas like them (#17538).
+    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
+    let index = indexed.then(|| pointer.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
         // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
         // pointer, as today (*not measured* for Quick Mask).
@@ -304,7 +335,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         _ => ruler.map(|r| r.measure),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
-    InfoReadings::new().color(color).position(position).extent(extent_labels).measure(measure).document(Some([size.width, size.height])).samplers(samplers)
+    InfoReadings::new()
+        .color(color)
+        .position(position)
+        .extent(extent_labels)
+        .measure(measure)
+        .document(Some([size.width, size.height]))
+        .samplers(samplers)
+        .index(index)
 }
 
 /// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
@@ -354,9 +392,11 @@ pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
 }
 
 /// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
-/// its new colour (#19717). The longer text the 32-bit picker first shows is not measured, so it is left out.
+/// its new colour (#19717), and so does Edit › Fill (#14654). The longer text the 32-bit picker first shows is not measured, so it is left out.
 pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
-    tool_color_picker_open(app).then(|| Label::from(tl!("Click image to choose new color")))
+    // Edit › Fill open: the Eyedropper it shows picks the Foreground colour with a click (#14654).
+    let fill_pick = crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::FillForeground);
+    (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
@@ -369,16 +409,31 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
-    if in_quick_mask {
-        let picked = show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current);
-        apply_ruler_unit(app, picked, current);
-    } else {
-        let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
-        let readings = readings.document_sizes(sizes);
-        let (_, picked) =
-            InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
-        apply_ruler_unit(app, picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind)), current);
-    }
+    // Use the reference application's English spellings only in the Info panel.
+    // Preserve translated unit names supplied by the surrounding environment.
+    let names = Env::of(ui).words::<UnitWords>();
+    let english_names = names.centimetres_name.as_str() == "Centimetres" && names.millimetres_name.as_str() == "Millimetres";
+    let words = english_names.then(|| {
+        WordRows::new()
+            .row(Word::keyed("units.centimetresName", "Centimetres"), "Centimeters")
+            .row(Word::keyed("units.millimetresName", "Millimetres"), "Millimeters")
+    });
+    let show = |ui: &mut Ui| {
+        if in_quick_mask {
+            show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color), sizes.as_ref(), &units, current)
+        } else {
+            let sizes = sizes.map(|[flat, layered]| InfoDocumentSizes::new(flat, layered));
+            let readings = readings.document_sizes(sizes);
+            let (_, picked) =
+                InfoPanel::new(tl!("Info"), &readings).show_with_ruler_units(ui, &units.map(crate::prefs::unit_kind), crate::prefs::unit_kind(current));
+            picked.and_then(|kind| units.into_iter().find(|&unit| crate::prefs::unit_kind(unit) == kind))
+        }
+    };
+    let picked = match words {
+        Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
+        None => show(ui),
+    };
+    apply_ruler_unit(app, picked, current);
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
@@ -573,6 +628,11 @@ pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
     (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
 }
 
+/// A held Hand or a Move press supersedes the Rotate View hint.
+pub(crate) fn rotate_view_hint_blocked_by_canvas_tool(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::RotateView && (crate::hold_keys::reposition_held(app) || app.canvas_tools.mover.has_active_press())
+}
+
 /// Whether a Zoom tool click in direction `inward` changes the active view's zoom: not at the greatest zoom inward
 /// or at the document's least zoom outward (#17964).
 fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
@@ -683,6 +743,16 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             [Some(hint), None]
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
+            let hint = if mods.alt || mods.ctrl || mods.cmd || rotate_view_hint_blocked_by_canvas_tool(app) {
+                None
+            } else if cfg!(target_os = "macos") {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Option or Command for more options."))
+            } else {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Alt or Ctrl for more options."))
+            };
+            [hint, None]
+        }
         crate::state::Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(crate::state::Tool::Brush, mods) && !mods.cmd => {
             [Some(temporary_eyedropper_hint()), None]
         }
@@ -742,6 +812,10 @@ fn polygon_lasso_hint() -> &'static str {
         tl!("Click to place the selection's points; Shift, Alt and Ctrl add options.")
     }
 }
+
+#[cfg(test)]
+#[path = "../info_rotate_view_hint_tests.rs"]
+mod info_rotate_view_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
@@ -907,3 +981,7 @@ mod info_color_picker_hint_tests;
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]
 mod info_quick_mask_tests;
+
+#[cfg(test)]
+#[path = "../info_indexed_idx_tests.rs"]
+mod info_indexed_idx_tests;

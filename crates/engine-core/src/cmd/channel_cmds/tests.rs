@@ -2,13 +2,16 @@ use super::*;
 use crate::color_cmds::ColorExt;
 use photocraft_color::SampleType;
 
+#[path = "calculations_new_channel_view_tests.rs"]
+mod calculations_new_channel_view_tests;
+
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "depth": depth})).unwrap();
     s
 }
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     session_depth(8)
 }
 
@@ -469,6 +472,25 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
 }
 
 #[test]
+fn switching_a_channel_to_spot_color_keeps_the_gray_it_shows() {
+    let mut s = session();
+    rect(&mut s, 0, 0, 10, 10, "replace");
+    s.execute("channel.new", json!({"fill": "selection"})).unwrap();
+    let (white, black) = (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15));
+    assert!(white > black, "the selected part shows white");
+    // The ink prints where the stored density is high, which is where the channel shows black.
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot"})).unwrap();
+    assert!(chan(&s, 0, 20, 15) > chan(&s, 0, 5, 5), "the ink is on the black pixels");
+    s.execute("channel.options", json!({"channel": 0, "indicates": "masked"})).unwrap();
+    assert_eq!((chan(&s, 0, 5, 5), chan(&s, 0, 20, 15)), (white, black), "back to a plain channel shows the same gray");
+    // Changing the ink of a channel that already is spot leaves the plane alone.
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot"})).unwrap();
+    let plane = (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15));
+    s.execute("channel.options", json!({"channel": 0, "indicates": "spot", "solidity": 30})).unwrap();
+    assert_eq!(plane, (chan(&s, 0, 5, 5), chan(&s, 0, 20, 15)));
+}
+
+#[test]
 fn channel_options_and_spot_channels() {
     let mut s = session();
     rect(&mut s, 0, 0, 10, 10, "replace");
@@ -579,8 +601,9 @@ fn calculations_results() {
         .unwrap();
     assert_eq!(r["document"], 1);
     let d = doc(&s);
-    assert_eq!(d.mode, ColorMode::Grayscale);
-    let v = d.layers[0].surface().unwrap().pixel(5, 5)[0];
+    // A Multichannel document whose one channel stores the result as ink (#14515).
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let v = 1.0 - d.channels[0].surface.pixel(5, 5)[0];
     assert!((v - 0.5).abs() < 0.01, "{v}");
     s.set_active(0);
     assert!(s.execute("image.calculations", json!({"source1": {"channel": 0}, "source2": {"channel": 1}, "result": "x"})).is_err());
