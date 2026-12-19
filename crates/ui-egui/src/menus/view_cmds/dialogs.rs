@@ -1125,7 +1125,10 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when_in("destination", ["folder"]),
         folder("output", tl!("Output Folder"), format!("{dir}/batch")).enabled_when("destination", "folder"),
         batch_format_row(batch_pdf_action_options(app, recorded.is_none())).enabled_when("destination", "folder"),
-        Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)").enabled_when("destination", "folder"),
+        Param::new("naming", tl!("File Naming"), ParamKind::text(""))
+            .hint("{name}")
+            .tooltip("{name} · {serial} · {date} (UTC)")
+            .enabled_when("destination", "folder"),
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)).enabled_when("destination", "folder"),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)).enabled_when("destination", "folder"),

@@ -1816,15 +1816,7 @@ impl OpenedBatch {
         Self::plan(s, p, output, format, policy, save, originals)
     }
 
-    fn plan(
-        s: &Session,
-        p: &Value,
-        output: &str,
-        format: &str,
-        policy: &BatchPolicy,
-        save: SaveOpts,
-        originals: Vec<(u64, String, String)>,
-    ) -> Result<Self> {
+    fn plan(s: &Session, p: &Value, output: &str, format: &str, policy: &BatchPolicy, save: SaveOpts, originals: Vec<(u64, String, String)>) -> Result<Self> {
         if originals.is_empty() {
             return Err(EngineError::NoDocument);
         }
