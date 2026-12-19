@@ -568,7 +568,7 @@ fn start_save_typed(
         Started::Done(v) => {
             let warnings = warnings_of(&v);
             if automation {
-                app.saved_automation(doc, revision, location.as_deref().unwrap_or(&path), &warnings, copy);
+                app.saved_automation(doc, revision, &path, location.as_deref(), &warnings, copy);
             } else {
                 app.saved(doc, crate::services::saved_revision_after_write(!app.services.write_unconfirmed, revision, previous), &path, &warnings, copy);
             }
@@ -620,7 +620,7 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
         JobOutcome::Done(v) => {
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
-                app.saved_automation(save.doc, save.revision, save.location.as_deref().unwrap_or(&save.path), &warnings_of(&v), save.copy);
+                app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
             } else {
                 // A writer that can't confirm the bytes were stored leaves the document unsaved,
                 // as an inline save does (#4962).

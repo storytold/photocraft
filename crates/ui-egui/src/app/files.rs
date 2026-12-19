@@ -744,8 +744,31 @@ impl PhotocraftApp {
     }
 
     /// [`Self::saved`] for automation saves: no user-configured hooks (docs/control-protocol.md).
-    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool) {
-        self.saved_inner(doc, revision, path, warnings, copy, SaveKind::Automation);
+    /// `path` is the request path and `location` the file it wrote below the write root
+    /// ([`crate::Services::automation_write_location`]), which the document records (#21863). Without a
+    /// write-location service the request path is the file. With one that names no location (the
+    /// file's path isn't lossless text), the document records no file and keeps none it held: the
+    /// request path could name another file to a later File › Save, so that Save asks where to save.
+    pub(crate) fn saved_automation(&mut self, doc: DocId, revision: u64, path: &str, location: Option<&str>, warnings: &[String], copy: bool) {
+        let file = match location {
+            Some(location) => location,
+            None if self.services.automation_write_location.is_none() => path,
+            None => {
+                self.saved_inner(doc, revision, path, warnings, true, SaveKind::Automation);
+                if !copy {
+                    let _ = self.with_document(doc, |app| {
+                        let st = app.session.active_mut().ok_or("no document")?;
+                        if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
+                            st.path = None;
+                        }
+                        Ok(())
+                    });
+                    self.disk_stamps.remove(&doc);
+                }
+                return;
+            }
+        };
+        self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
     fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {
@@ -975,7 +998,7 @@ impl PhotocraftApp {
             message: "automation write authority is not configured".into(),
         })?;
         write(&target, &bytes)?;
-        self.saved_automation(doc, revision, location.as_deref().unwrap_or(&target), &warnings, copy);
+        self.saved_automation(doc, revision, &target, location.as_deref(), &warnings, copy);
         Ok(reply(&target, &warnings))
     }
 }
@@ -1138,6 +1161,58 @@ mod tests {
             crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
             assert_eq!(*user.lock().unwrap(), ["/write-root/t.psd"], "background={background}: File › Save writes the file below the write root");
             assert!(!app.session.active().unwrap().is_dirty(), "background={background}");
+        }
+    }
+
+    /// A layered automation save that writes its file but whose location below the write root has no
+    /// lossless path leaves the document with no file, not with the root-relative request path (which
+    /// File › Save would resolve against the working directory) nor with the file it held before. File ›
+    /// Save then writes nowhere by itself (#21863).
+    #[test]
+    fn file_save_after_an_automation_save_with_no_recordable_location_writes_no_file() {
+        use std::sync::{Arc, Mutex};
+        for background in [false, true] {
+            let automation: Arc<Mutex<Vec<String>>> = Arc::default();
+            let user: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (inline, worker, interactive) = (automation.clone(), automation.clone(), user.clone());
+            let services = crate::Services {
+                export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+                write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    interactive.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_write: Some(Box::new(move |path: &str, _: &[u8]| {
+                    inline.lock().unwrap().push(path.to_owned());
+                    Ok(())
+                })),
+                automation_save: Some(Arc::new(move |_: &photocraft_doc::Document, path: &str, _: &ExportSettings, _: &jobs_ui::SaveCtl| {
+                    worker.lock().unwrap().push(path.to_owned());
+                    Ok(Vec::new())
+                })),
+                automation_write_location: Some(Box::new(|_: &str| None)),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = background;
+            let ctx = app.ctx().clone();
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            app.session.saved_to("/write-root/old.psd".to_string());
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.save_automation(Some("t.psd".into())).unwrap();
+            for _ in 0..200 {
+                if !app.saving() {
+                    break;
+                }
+                jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(!app.saving(), "background={background}: the save finished");
+            assert_eq!(*automation.lock().unwrap(), ["t.psd"], "background={background}: the file was written");
+            assert!(!app.ui.status_error, "background={background}: the save is reported as done: {}", app.ui.status);
+            assert_eq!(app.session.active().unwrap().path, None, "background={background}: the document records no file");
+
+            let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+            assert!(user.lock().unwrap().is_empty(), "background={background}: File › Save wrote {:?} by itself", user.lock().unwrap());
         }
     }
 
