@@ -178,3 +178,22 @@ fn a_pen_stroke_cancelled_with_escape_leaves_the_next_stroke_a_step_of_its_own()
     assert!(app.session.undo());
     assert_eq!((stack(&app).0.len(), last_step(&app)), (layers, "New Layer".to_owned()), "Undo takes the stroke away and keeps the layer");
 }
+
+/// A document switch while the button is down ends the stroke on the document it began on, which is no longer the
+/// active one: that document forgets the open new-layer step too, so its next stroke is a step of its own
+/// (CodeRabbit on #26313).
+#[test]
+fn a_stroke_ended_by_a_document_switch_leaves_its_document_a_step_of_its_own() {
+    let mut app = app(true);
+    crate::canvas::testing::shown(&mut app);
+    press(&mut app, [14.0, 26.0], NONE);
+    move_to(&mut app, [60.0, 26.0], NONE);
+    let first = app.session.active().map(|st| st.doc.id).unwrap();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    assert_ne!(app.session.active().map(|st| st.doc.id), Some(first));
+    for _ in 0..4 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    let held = app.session.document_mut(first).and_then(|st| st.coalesce.clone());
+    assert!(held.as_deref().is_none_or(|key| !key.starts_with("brushNewLayer-")), "the document the stroke began on forgets the step: {held:?}");
+}

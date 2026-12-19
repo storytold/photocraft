@@ -196,13 +196,18 @@ pub(crate) fn brush_new_layer_step(app: &PhotocraftApp, tool: Tool) -> Option<(S
     (tool == Tool::Brush && st.history.undo_label() != Some(BRUSH_STEP)).then(|| (key.to_owned(), st.revision))
 }
 
-/// Forgets the open new-layer step's key when its stroke ends without a commit (a pen stroke cancelled with Escape),
-/// so a later stroke does not join the layer's creation step and one Undo of it takes the layer away too (#25924).
+/// Forgets the open new-layer step's key when its stroke ends without a commit (a pen stroke cancelled with Escape, or a
+/// document switch that ended the stroke), so a later stroke does not join the layer's creation step and one Undo of it
+/// takes the layer away too (#25924). The stroke may belong to a document that is no longer the active one, and only one
+/// gesture runs at a time, so every document's open key goes: a key left on any of them can only be this stroke's.
 pub(crate) fn forget_brush_new_layer_step(app: &mut PhotocraftApp) {
-    if let Some(st) = app.session.active_mut()
-        && st.coalesce.as_deref().is_some_and(|key| key.starts_with(NEW_LAYER_KEY))
-    {
-        st.coalesce = None;
+    let ids = app.session.documents().iter().map(|st| st.doc.id).collect::<Vec<_>>();
+    for id in ids {
+        if let Some(st) = app.session.document_mut(id)
+            && st.coalesce.as_deref().is_some_and(|key| key.starts_with(NEW_LAYER_KEY))
+        {
+            st.coalesce = None;
+        }
     }
 }
 
