@@ -274,6 +274,13 @@ pub fn take_cap<T: Pooled>(cap: usize) -> Vec<T> {
     }
 }
 
+/// Tile storage to overwrite. Reused bytes retain their length so a full buffer
+/// needs no initialization; on a miss the caller appends into reserved capacity.
+pub(crate) fn overwrite_buffer(len: usize) -> Vec<u8> {
+    USES.fetch_add(1, Ordering::Relaxed);
+    pop::<u8>(len, 1).unwrap_or_else(|| Vec::with_capacity(len))
+}
+
 /// Like [`take`] but only reuses a buffer whose capacity is exactly `len`, so
 /// `into_boxed_slice` never reallocates.
 pub fn take_exact<T: Pooled>(len: usize, fill: T) -> Vec<T> {

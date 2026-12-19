@@ -818,7 +818,9 @@ fn tile_content_bounds_match_a_per_pixel_scan() {
     for bpp in [1, 2, 3, 4, 6, 8, 16] {
         let dp: Vec<u8> = (0..bpp).map(|i| (i * 37 + 5) as u8).collect();
         let row = TILE_SIZE as usize * bpp;
-        for spots in [vec![], vec![0], vec![row - 1], vec![63, 64], vec![row * 7 + 127, row * 7 + 128, row * 200 + 5], vec![row * 255 + row / 2]] {
+        for spots in
+            [vec![], vec![0], vec![row - 1], vec![63, 64], vec![row * 7 + 127, row * 7 + 128, row * 200 + 5], vec![row * 255 + row / 2], vec![0, row * 256 - 1]]
+        {
             for byte in 0..bpp {
                 let mut data = dp.repeat(TILE_SIZE as usize * TILE_SIZE as usize);
                 for &s in &spots {
@@ -1747,4 +1749,25 @@ fn the_shared_placeholder_covers_a_tile_of_every_format() {
             }
         }
     }
+}
+
+#[test]
+fn stored_pixel_map_preserves_shared_tiles_and_missing_space() {
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    let first = TileCoord::new(-1, 0);
+    let second = TileCoord::new(1, 0);
+    let shared = surface.solid_tile(&[0.7, 0.5, 0.2, 1.0]);
+    surface.put_tiles([(first, shared.clone()), (second, shared)]);
+    let original = surface.clone();
+    let swap = |[r, g, b, a]: [u8; 4]| [b, g, r, a];
+    assert_eq!(surface.map_stored_pixels(|p: [u8; 2]| p), Ok(false));
+    assert_eq!(surface, original);
+    assert_eq!(surface.map_stored_pixels(swap), Ok(true));
+    let a = surface.tile(first).unwrap();
+    assert!(std::sync::Arc::ptr_eq(a, surface.tile(second).unwrap()));
+    assert!(!std::sync::Arc::ptr_eq(a, original.tile(first).unwrap()));
+    assert!(surface.tile(TileCoord::new(0, 0)).is_none());
+    assert_ne!(surface, original);
+    assert_eq!(surface.map_stored_pixels(swap), Ok(true));
+    assert_eq!(surface, original);
 }

@@ -10,6 +10,7 @@ use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, ToneSpace, lut
 
 use crate::Buffer;
 
+mod byte_hue;
 mod channels;
 mod color;
 pub mod raw_develop;
@@ -17,6 +18,7 @@ pub mod temperature_tint;
 mod tone;
 pub mod vibrance_modern;
 
+pub use byte_hue::ByteHue;
 #[cfg(test)]
 use channels::lab_denorm;
 pub use channels::{
