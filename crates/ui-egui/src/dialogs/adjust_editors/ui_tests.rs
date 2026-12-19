@@ -27,6 +27,9 @@ mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
 mod vibrance_white_balance_ui_tests;
 
+/// Adjustment layers the engine refuses in a Grayscale document.
+const GRAY_REFUSED_LAYERS: [&str; 1] = ["photoFilter"];
+
 const ALL_KINDS: [&str; 16] = [
     "brightnessContrast",
     "levels",
@@ -183,15 +186,21 @@ fn every_adjustment_layer_edits_through_engine_commands() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let prev = s.active().unwrap().active_layer.unwrap();
+        let mut created = None;
+        for kind in ALL_KINDS {
+            if let Some(prev) = created.take() {
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
             let steps_before_add = s.active().unwrap().history.past_len();
+            if mode == "gray" && GRAY_REFUSED_LAYERS.contains(&kind) {
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
+                assert_eq!(s.active().unwrap().history.past_len(), steps_before_add, "{kind} {mode}: refusal adds no history step");
+                continue;
+            }
             s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
             assert_eq!(s.active().unwrap().history.past_len(), steps_before_add + 1, "{kind} {mode}: add adds 1 history step");
             let id = s.active().unwrap().active_layer.unwrap();
+            created = Some(id);
             let color_mode = s.active().unwrap().doc.mode;
             let _ = adjust_params::default_for(kind, color_mode).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: default_for failed: {e}"));
             let before = match &s.active().unwrap().doc.layer(id).unwrap().content {
@@ -253,13 +262,20 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let previous = s.active().unwrap().active_layer.unwrap();
+        let mut created: Option<LayerId> = None;
+        for kind in ALL_KINDS {
+            if let Some(previous) = created.take() {
                 s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
+            }
+            if mode == "gray" && GRAY_REFUSED_LAYERS.contains(&kind) {
+                let steps = s.active().unwrap().history.past_len();
+                assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
+                assert_eq!(s.active().unwrap().history.past_len(), steps, "{kind} {mode}: refusal adds no history step");
+                continue;
             }
             s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
             let id = s.active().unwrap().active_layer.unwrap();
+            created = Some(id);
             let before = adjustment(&s, id);
             let committed = adjust_params::to_params(&before);
             let cx = ValueCx::new(s.active().unwrap().doc.mode, committed.clone());
