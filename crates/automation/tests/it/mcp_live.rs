@@ -290,6 +290,7 @@ async fn the_window_is_used_only_inside_the_commands_roots() {
     let r = call(&client, "ui_inspect", json!({})).await;
     assert_eq!(r.is_error, Some(true));
     assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+    assert!(!text(&r).contains("  "), "the message reads as one line: {}", text(&r));
     assert_eq!(call(&client, "doc_new", json!({"width": 4, "height": 4})).await.is_error, Some(false));
     let r = call(&client, "doc_save", json!({"path": "out.png"})).await;
     assert_eq!(r.is_error, Some(false), "{}", text(&r));
