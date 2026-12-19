@@ -287,6 +287,33 @@ fn alpha_less_tile_free_surface_agrees_between_visibility_check_and_edit() {
     let err = empty_canvas.execute(REPLACE_COLOR_ID, params()).unwrap_err().to_string();
     assert!(err.contains(REPLACE_COLOR_EMPTY), "alpha-less empty canvas: {err}");
     assert_eq!(steps(&empty_canvas), before, "alpha-less empty canvas adds no history step");
+
+    // Other adjustments keep their unchanged behaviour on an opaque alpha-less tile-free layer:
+    // shared `rgba_edit` callers (e.g. Shadows/Highlights) do not expand tile-free surfaces over
+    // the canvas, and Invert / Levels keep their existing output.
+    for (cmd, args) in [
+        ("image.adjustments.shadowsHighlights", json!({"shadowAmount": 50})),
+        ("image.adjustments.invert", json!({})),
+        ("image.adjustments.levels", json!({"inBlack": 0, "inWhite": 255, "gamma": 2.0})),
+    ] {
+        let mut other = crate::session();
+        other.execute("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+        other.execute("layer.new.layer", json!({})).unwrap();
+        other
+            .edit("alpha-less tile-free red layer", |doc, active| {
+                let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let fmt = photocraft_color::PixelFormat { alpha: false, ..surf.format() };
+                *surf = photocraft_raster::Surface::with_default(fmt, &[1.0, 0.0, 0.0]);
+                Ok(())
+            })
+            .unwrap();
+        let before_px = pixel(&other, 4, 4);
+        other.execute(cmd, args).unwrap();
+        let active_id = other.active().unwrap().active_layer.unwrap();
+        let surf = other.active().unwrap().doc.layer(active_id).unwrap().surface().unwrap();
+        assert!(surf.content_bounds().is_empty(), "{cmd} must not expand a tile-free opaque-default surface over the canvas");
+        assert_eq!(pixel(&other, 4, 4), before_px, "{cmd} keeps its prior output on a tile-free alpha-less layer");
+    }
 }
 
 #[test]
