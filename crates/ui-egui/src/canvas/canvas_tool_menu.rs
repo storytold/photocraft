@@ -2066,6 +2066,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             }
             opened
         }
+        // A right-click while the picker is open closes it rather than moving it to the new point (#23076).
+        Some(ContextPopup::BrushPicker) if app.ui.brush_picker.is_some() => {
+            crate::brush_picker::close(app);
+            false
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
@@ -2775,9 +2780,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    // A right press that ended a Gradient drag made the gradient instead (#18703).
     let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
-    if let Some(request) = asked.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
+    if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
         // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
         // holds no key: its right-click is routed like any other modified one.

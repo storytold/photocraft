@@ -621,7 +621,7 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
 
 /// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
 /// shows the whole message as an alert.
-pub const DATA_SET_PARSE_FAILED: &str = "This file can't be imported as data sets.";
+pub const DATA_SET_PARSE_FAILED: &str = "Could not parse the file contents as a data set.";
 
 /// Why a data file does not fit the document's variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -648,12 +648,12 @@ impl ImportProblem {
     pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
         match self {
             Self::EmptyFile => ("The file is empty: it has no first line of variable names.", vec![]),
-            Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
-            Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
-            Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
+            Self::TooManyNames => ("There were too many variable names in the first line of the text file.", vec![]),
+            Self::TooFewNames => ("There were not enough variable names in the first line of the text file.", vec![]),
+            Self::UnknownName(name) => ("The name '{name}' is not a variable in the current document.", vec![("name", name.clone())]),
             Self::DuplicateName(name) => ("'{name}' appears more than once in the first line.", vec![("name", name.clone())]),
-            Self::MissingValue(set) => ("Data set {set} lacks a value for at least one variable.", vec![("set", set.to_string())]),
-            Self::ExtraValues(set) => ("Data set {set} has more values than the first line has names.", vec![("set", set.to_string())]),
+            Self::MissingValue(set) => ("Data set {set} was incomplete.", vec![("set", set.to_string())]),
+            Self::ExtraValues(set) => ("Too many values were listed for data set {set}.", vec![("set", set.to_string())]),
         }
     }
 }
