@@ -1595,6 +1595,48 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
 }
 
 #[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
+}
+
+#[test]
 fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     let mut session = crate::session();
     session.execute("file.new", json!({"name": "First", "width": 8, "height": 6})).unwrap();
@@ -1649,6 +1691,56 @@ fn batch_reports_file_failures_even_if_error_log_cannot_be_written() {
     let planned = join(&dir, &format!("{}.png", doc(&session).name));
     assert_eq!(result["plannedOutputs"], json!([planned]), "{result}");
     assert!(result["errorLogError"].as_str().is_some(), "{result}");
+}
+
+#[test]
+fn opened_batch_rechecks_error_log_after_a_paused_document_save_as() {
+    for continue_next in [true, false] {
+        let dir = tmp("batch-open-live-error-log-conflict");
+        let output = join(&dir, "out");
+        std::fs::create_dir_all(&output).unwrap();
+        let log = join(&dir, "errors.txt");
+        let sentinel = b"keep the document saved while Batch was paused";
+        std::fs::write(&log, sentinel).unwrap();
+
+        let mut session = crate::session();
+        session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+        session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+        assert!(session.set_active(1));
+        let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+        assert!(session.set_active(0));
+        session.set_batch_failure_questions(true);
+
+        let started = session
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "source": "open", "output": output, "format": "png", "stopOnError": true, "errorLog": log,
+                    "steps": [["layer.select", {"layer": b_layer}]]
+                }),
+            )
+            .unwrap();
+        assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+        assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+        // A completed Save As during the prompt updates B's live document path.
+        assert!(session.set_active(1));
+        session.active_mut().unwrap().path = Some(log.clone());
+        assert!(session.set_active(0), "restore the paused action's document before answering");
+        assert_eq!(session.active_index(), Some(0));
+
+        let result = session.answer_opened_batch(continue_next).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+        assert!(result["errorLogError"].as_str().is_some_and(|error| error.contains("errorLog")), "{result}");
+        assert_eq!(std::fs::read(&log).unwrap(), sentinel, "the open document's completed Save As is preserved");
+        if continue_next {
+            assert_eq!(result["files"], json!([join(&output, "B.png")]), "{result}");
+            assert!(result.get("stopped").is_none(), "{result}");
+        } else {
+            assert_eq!(result["files"], json!([]), "{result}");
+            assert_eq!(result["stopped"], json!("A"), "{result}");
+        }
+    }
 }
 
 #[cfg(unix)]
