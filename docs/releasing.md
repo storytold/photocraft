@@ -168,7 +168,8 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   completions (`man/man1/`, `share/`, as in the FreeBSD tarball), written by the
   `man-and-completions` example built for the packaging Mac's own architecture. Without that
   build (a `--skip-build` run whose prebuilt binaries came without
-  `target/<host triple>/release/examples/man-and-completions`, or an `--arch` the Mac can't run),
+  `target/<host triple>/release/examples/man-and-completions`, or an `--arch` whose targets leave
+  out the packaging Mac's own, such as `--arch x86_64` on Apple silicon even with Rosetta),
   `package.sh` warns and leaves them out. Only `.app`, `.dmg` and `.pkg` can hold a stapled
   ticket, not a bare Mach-O, so Gatekeeper looks the CLI's ticket up online the first time a
   downloaded (quarantined) copy runs. Offline, that first run can be refused until the Mac is

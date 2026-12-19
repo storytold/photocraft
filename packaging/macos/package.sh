@@ -194,7 +194,7 @@ mkdir -p "$CLI_DIR"
 cp "$WORK/bin/photocraft-cli" "$CLI_DIR/"
 copy_docs "$CLI_DIR"
 # Man pages and completions, laid out like the FreeBSD tarball's (man/man1, share/...). A build
-# for another Mac's architecture leaves them out, as does a --skip-build run whose prebuilt
+# whose targets leave out this Mac's own leaves them out, as does a --skip-build run whose prebuilt
 # binaries came without the example.
 if [[ ! -x "$CLI_DOCS" ]]; then
   warn "$CLI_DOCS is not built, so photocraft-cli's man pages and completions are left out of $(basename "$CLI_ZIP")"

@@ -101,7 +101,14 @@ This checking is not a security policy layer. Engine commands remain responsible
 
 ### Shell completions and man pages
 
-The Linux `.deb` and `.rpm` packages install `man photocraft-cli` (plus a page per subcommand, such as `man photocraft-cli-convert`) and completions for bash, zsh and fish (zsh's in `/usr/share/zsh/site-functions`, which the `.deb` also links from Debian's `/usr/share/zsh/vendor-completions`); the Linux tarball and the FreeBSD tarball carry the same files, the FreeBSD one under `man/man1` and `share/`. So does the macOS `photocraft-cli-<version>-macos-universal.zip`, beside the binary, laid out like the FreeBSD tarball: put `man/` on `MANPATH` and `share/zsh/site-functions` on zsh's `$fpath`, or let a package manager link them. The pages list each flag's environment variable, as `--help` does. Without a package, generate them from a source checkout:
+The Linux `.deb` and `.rpm` packages install `man photocraft-cli` (plus a page per subcommand, such as `man photocraft-cli-convert`) and completions for bash, zsh and fish (zsh's in `/usr/share/zsh/site-functions`, which the `.deb` also links from Debian's `/usr/share/zsh/vendor-completions`); the Linux tarball and the FreeBSD tarball carry the same files, the FreeBSD one under `man/man1` and `share/`. So does the macOS `photocraft-cli-<version>-macos-universal.zip`, beside the binary, laid out like the FreeBSD tarball, when the release was packaged with them; an older zip, or one packaged without the `man-and-completions` example, holds only the binary. Put `man/` on `MANPATH` and `share/zsh/site-functions` on zsh's `$fpath` before `compinit` runs, since a directory added later is not scanned, or let a package manager link them:
+
+```zsh
+fpath=(/path/to/share/zsh/site-functions $fpath)
+autoload -U compinit && compinit
+```
+
+The pages list each flag's environment variable, as `--help` does. Without a package, or with a zip that lacks them, generate them from a source checkout:
 
 ```sh
 cargo run -p photocraft-cli --example man-and-completions -- out/
