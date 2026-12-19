@@ -652,7 +652,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 18] = [
+const TOOLS_HELP: [(&str, &str); 21] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -661,6 +661,9 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
+    ("zoomWithScrollWheel", "Turning the scroll wheel zooms the document instead of scrolling it."),
+    ("animatedZoom", "Zooming with the wheel eases to the new magnification instead of jumping to it."),
+    ("zoomResizesWindows", "Zooming in or out with the keyboard shortcuts also resizes the document's window to fit."),
     ("enableFlickPanning", "A quick throw with the Hand tool keeps the document gliding after you let go."),
     ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
     ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
