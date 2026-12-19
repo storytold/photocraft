@@ -86,7 +86,7 @@ impl Component for WindowFiles {
 
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
 /// files dropped on the window that no other target took.
-pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
+pub(crate) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
     WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped
 }
 
