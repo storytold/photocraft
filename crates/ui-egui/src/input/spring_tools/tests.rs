@@ -91,6 +91,19 @@ fn a_tap_switches_tools_for_good() {
     assert_eq!(h.state().ui.spring, None);
 }
 
+/// #17669: a stroke made with a held tool is not the Shift-click anchor of the tool it springs back to.
+#[test]
+fn springing_back_forgets_the_held_tools_stroke_end() {
+    let mut h = harness(Tool::Eraser);
+    down(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    assert!(h.state().last_stroke_end.is_some(), "the Brush stroke ended");
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(h.state().last_stroke_end.is_none(), "the Eraser does not Shift-click from the Brush's stroke");
+}
+
 #[test]
 fn a_held_letter_gives_the_previous_tool_back() {
     let mut h = harness(Tool::Brush);
@@ -325,6 +338,9 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
         app
     });
     h.run_steps(6);
+    // The floating view at 100 %, above its Fit, so the bird's eye view has a zoom out to show.
+    h.state_mut().ui.views[0].zoom = 1.0;
+    h.run_steps(3);
     let window = h.state().ui.document_windows.floating[0].0.id;
     let host = CanvasHost { idx: 0, window: Some(window), view: 0 };
     let view = |h: &Harness<'_, Box<PhotocraftApp>>| ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view;

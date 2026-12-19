@@ -18,7 +18,7 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, step_damage};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
@@ -28,7 +28,7 @@ pub use moves::{
     MoveAim, affected_mockups, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, set_position,
     split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{mockup_dependency_order, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};

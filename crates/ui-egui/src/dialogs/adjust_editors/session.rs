@@ -259,7 +259,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         // put while it shows this layer, replays included.
         record.session.track(session_target(doc, id), app.properties_hidden, &committed);
     }
-    follow_color_pick(app, ui, id, &mut record, &committed, &vcx);
+    follow_color_pick(app, ui, id, kind, &mut record, &committed, &vcx);
     let mut value = match &app.live_adjust {
         Some((layer, params)) if *layer == id => match &record.proposed {
             // Only the kind it was proposed for: a layer whose adjustment is replaced during the drag (an automation
@@ -309,12 +309,14 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 app.live_adjust = Some((id, params));
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named preset (any kind's, labelled by `preset_pick_label`), or an editor's
-                // Auto button (the Levels panel sends it as a `Set` labelled "Auto"), is a separate
-                // History action, just like accepting a colour picker.
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`) is a separate
+                // History action, just like accepting a colour picker. Levels Auto joins the current
+                // adjustment edit so the automatic result and the edit it follows undo together.
                 let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
-                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
+                // Photo Filter's preset pick merges with the layer's other edits.
+                let separate = (preset && kind != "photoFilter") || (auto && kind != "levels");
+                let key = (!separate).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
@@ -384,7 +386,7 @@ fn commit(
 
 /// A colour well's Color Picker while it is open: its colour previews on the layer. Once it
 /// closed, OK's colour is one edit and Cancel (or OK without a colour) leaves the layer as it was.
-fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record: &mut PropertiesAdjust, committed: &AdjustValue, vcx: &ValueCx) {
+fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: &str, record: &mut PropertiesAdjust, committed: &AdjustValue, vcx: &ValueCx) {
     let Some(pick) = record.pick.take() else { return };
     match app.framework.dialogs.get_by_id::<ColorPickerDialog>(pick.dialog).map(ColorPickerDialog::current) {
         Some(current) => {
@@ -403,7 +405,9 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, record
                     if answered != *committed {
                         black_white_presets::mark_custom(ui, &answered);
                     }
-                    commit(app, id, record, committed, &answered, vcx, None);
+                    // A Photo Filter colour joins the layer's other edits; other kinds keep a step of their own.
+                    let coalesce = (kind == "photoFilter").then(|| layer_key(app, id, kind));
+                    commit(app, id, record, committed, &answered, vcx, coalesce);
                 } else {
                     app.live_adjust = None;
                 }

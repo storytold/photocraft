@@ -75,6 +75,24 @@ fn edit(headless: &mut Headless, name: &str) {
 }
 
 #[test]
+fn renamed_native_bundle_opens_under_its_filename_in_a_read_root() {
+    let roots = Roots::new("renamed-bundle");
+    let bytes = layered_bytes(11, "white");
+    assert_eq!(photocraft_format::read_manifest(&bytes).unwrap().document.name, "seed.pcraft");
+    let path = roots.library.join("Copy.PCRAFT");
+    std::fs::write(&path, bytes).unwrap();
+    let local = files::open(&path).unwrap();
+    assert_eq!(local.document.name, "Copy.PCRAFT");
+
+    let mut headless = roots.headless();
+    let opened = headless.open(Path::new("Copy.PCRAFT")).unwrap();
+    assert_eq!(opened["name"], local.document.name);
+    let state = headless.session.active().unwrap();
+    assert_eq!(state.doc.name, local.document.name);
+    assert!(state.path.is_none());
+}
+
+#[test]
 fn library_first_open_cannot_overwrite_same_named_work_until_explicit_save_as() {
     let roots = Roots::new("save-identity");
     let (library, work) = roots.seed();

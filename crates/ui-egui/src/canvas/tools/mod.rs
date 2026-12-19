@@ -11,7 +11,9 @@
 pub(crate) mod crop;
 pub(crate) mod dialog;
 pub(crate) mod move_tool;
+pub(crate) mod outline_fill;
 pub(crate) mod retouch;
+mod scrollbar_hover;
 pub(crate) mod selection;
 
 #[cfg(test)]
@@ -26,8 +28,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    CanvasTool, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
-    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
+    CanvasTool, ContextSource, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess,
+    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Env;
@@ -104,6 +106,8 @@ pub(crate) struct CanvasTools {
     pub(crate) slice: craft::draw::ui::slice::SliceTool,
     /// Patch, Content-Aware Move, Red Eye, Object Selection and the Clone Stamp and Healing source pick.
     pub(crate) retouch: retouch::RetouchTools,
+    /// The Outline Fill tool's outline.
+    pub(crate) outline_fill: outline_fill::OutlineFillState,
     /// The Perspective Crop tool.
     pub(crate) perspective: crate::perspective_crop_ui::PerspectiveCrop,
     /// The Crop tool.
@@ -146,6 +150,7 @@ impl Default for CanvasTools {
             frame: Default::default(),
             slice: Default::default(),
             retouch: Default::default(),
+            outline_fill: Default::default(),
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
@@ -221,6 +226,8 @@ pub(crate) enum Family {
     Retouch,
     /// The Edit Toolbar pseudo-tool (#17833): it does nothing on the canvas.
     Inert,
+    /// The Outline Fill tool.
+    OutlineFill,
 }
 
 /// The family `tool` belongs to. Clone Stamp and Healing are painting tools whose Alt press is the retouch source pick;
@@ -249,6 +256,7 @@ pub(crate) fn family(tool: Tool) -> Family {
         Tool::Frame => Family::Frame,
         Tool::Slice | Tool::SliceSelect => Family::Slice,
         Tool::Patch | Tool::ContentAwareMove | Tool::RedEye | Tool::ObjectSelection => Family::Retouch,
+        Tool::OutlineFill => Family::OutlineFill,
         Tool::Pen
         | Tool::FreeformPen
         | Tool::CurvaturePen
@@ -331,8 +339,10 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // The live Gradient makes a new Gradient Fill layer above the target, which Photoshop allows over a hidden
         // layer; only the classic one paints the target itself.
         Tool::Gradient if !app.ui.tool_options.gradient_classic => return None,
+        // Likewise an Outline Fill with New Layer paints a new layer above the target.
+        Tool::OutlineFill if app.ui.tool_options.outline_fill_makes_layer() => return None,
         // Every painting command follows the same target (layer, mask or channel) as a stroke.
-        t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::MagicEraser) => "paint.stroke",
+        t if t.is_brushlike() || matches!(t, Tool::Gradient | Tool::PaintBucket | Tool::OutlineFill | Tool::MagicEraser) => "paint.stroke",
         _ => return None,
     };
     photocraft_engine::hidden_target::refusal(&app.session, cmd, &serde_json::json!({}))
@@ -717,9 +727,10 @@ fn with_rig<R>(
         slice,
         retouch,
         perspective,
+        outline_fill,
         ..
     } = tools;
-    let outline_open = selection.outline_open();
+    let outline_open = selection.outline_open() || outline_fill.outline_open();
     let result = {
         let scope = ToolScope::new(app, ctx.clone());
         let mut boxed: Option<FamilyTool<'_>> = None;
@@ -794,6 +805,7 @@ fn with_rig<R>(
                 },
                 Family::PerspectiveCrop => dynamic(boxed.insert(crate::perspective_crop_ui::tool(&scope, perspective, host))),
                 Family::Inert => dynamic(boxed.insert(Box::new(NoTool))),
+                Family::OutlineFill => dynamic(boxed.insert(outline_fill::tool(&scope, outline_fill, host))),
             }
         };
         if command_wanted
@@ -881,6 +893,11 @@ fn creating_selection(tools: &CanvasTools, tool: Tool, mods: Mods) -> bool {
     }
 }
 
+/// Whether an open popup or modal keeps the canvas behind it from scrolling on hover, as in the tool host.
+fn overlay_blocks_hover(ctx: &egui::Context) -> bool {
+    !craft::ui::runtime::overlay::open_popups(ctx).is_empty() || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::AnyModal)
+}
+
 /// Runs the tool host for the canvas `host` on the canvas's tool input `out`, in the canvas's body after its controls
 /// (`shown` is what they reported) and before its picture, and applies what it reports: the view a tool or the
 /// autoscroll moved (in the response's `view`), the Scroll All Windows follow, and each family's drain, which feeds
@@ -908,6 +925,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);
+        // A canvas hidden by a tab switch or screen mode change can no longer finish its Lasso outline.
+        tools.selection.retain_lasso_canvas(|doc, window| crate::canvas::document_area::canvas_is_shown(app, doc, window));
+        if tool != Tool::OutlineFill {
+            tools.outline_fill.end_outline();
+        }
     }
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
@@ -937,9 +959,40 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let smart = super::snap_ui::smart_guide_color(app);
     // A Zoom tool held by its key (spring-loaded) zooms only its own view: Zoom All Windows is the selected tool's.
     let temporary = crate::spring_tools::holds(app, tool);
-    let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
-        tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
+    let dragging = tools.gradient.from.is_some();
+    // The reposition key as the live state holds it: `app.canvas_tools` was taken for this pass.
+    let reposition = app.ui.text_edit.is_none() && tools.momentary.held() == Some(MomentaryCommands::Hand);
+    // The drag belongs to the canvas whose host holds its gesture: another tile (drawn first, and also its document's
+    // own canvas) would read the press through its own view.
+    let in_gesture = primary && ToolHost::in_gesture(&ctx, host.canvas_id());
+    let mut consumed_secondary = in_gesture && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
+    if !in_gesture {
+        // The left button may have come up first: the press that ended the drag is over once the right one is up too.
+        crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
+    }
+    let (mut response, hover_scrolls) = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
+        let response = tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected);
+        (response, selected.autoscrolls_on_hover())
     });
+    // A secondary press in the pass of the primary press that began the drag comes after the host started it.
+    if primary && !dragging && !consumed_secondary && tools.gradient.from.is_some() {
+        consumed_secondary = crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, true, reposition);
+    }
+    if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
+        response.context = None;
+    }
+    // #23923: the scroll bars take the hover, so over them the host scrolls nothing; the tool's outline still wants it.
+    // An open popup or modal stops it, as it stops the host's own hover scroll.
+    if hover_scrolls && response.scroll.is_none() && tools.momentary.held().is_none() && app.ui.transform.is_none() && !overlay_blocks_hover(&ctx) {
+        let (pos, down, focused, dt) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.any_down(), input.focused, input.stable_dt));
+        if let (Some(pos), Some(space), false, true) = (pos, out.space.as_ref(), down, focused)
+            // Another layer (a floating bar, a panel) over the bars takes the pointer, so the canvas is not under it.
+            && ctx.layer_id_at(pos) == Some(ui.layer_id())
+        {
+            let band = Env::of(ui).tokens.tokens().size.hit.edge;
+            response.scroll = scrollbar_hover::step(space.view.rect, covered, band, pos, dt.min(0.05));
+        }
+    }
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(mut scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         // #13024: Shift accelerates the edge scroll while drawing a new selection.
@@ -1035,12 +1088,13 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
             app.session.active().is_some_and(|state| state.doc.id.0 == document) && ToolHost::in_gesture(app.ctx(), owner.canvas_id())
         });
     crate::type_tool::drain(&mut tools.type_tool, type_gesture);
-    crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
+    crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
+    outline_fill::drain(app, &mut tools.outline_fill, response);
     crate::perspective_crop_ui::drain(app, &mut tools.perspective, response);
     follow_rotation_gesture(app, tools, response);
     // The other views follow the canvas `host` the pass ran on: the main window's canvas or pane showing one view of

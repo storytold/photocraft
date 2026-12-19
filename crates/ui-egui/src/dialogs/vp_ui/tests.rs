@@ -1,6 +1,7 @@
 use craft::behavior::PixelSize;
 use egui::{Color32, ColorImage};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use photocraft_geom::Rect;
 
 use super::*;
@@ -107,6 +108,27 @@ fn a_plane_and_ok_paste_in_one_step() {
     let (x, y) = hm.apply(0.5, 0.35);
     assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "{:?}", l.rgba(x as i32, y as i32));
     assert!(l.rgba(230, 20)[0] < 0.5, "outside the plane");
+}
+
+// The OK button, not only the automation surface's commit, runs the command: the app holds OK, so the workspace must
+// file it for `take` instead of closing with it (#25005).
+#[test]
+fn the_ok_button_pastes_onto_the_plane() {
+    let mut app = app_with_layer();
+    copy_red_square(&mut app);
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let mut h = open(app);
+    set(&mut h, json!({"planes": [floor()]}));
+    let before = h.state().session.active().unwrap().history.past_len();
+    h.get_by_label("OK").click();
+    h.run_steps(6);
+    let app = h.state();
+    assert!(app.vanishing.is_none(), "OK closed the workspace");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "OK is one history step");
+    let l = committed(app, layer, false);
+    let hm = VpPlane { corners: [[70.0, 60.0], [170.0, 60.0], [220.0, 150.0], [20.0, 150.0]] }.homography().unwrap();
+    let (x, y) = hm.apply(0.5, 0.35);
+    assert!(l.rgba(x as i32, y as i32)[0] > 0.9, "the paste landed on the plane: {:?}", l.rgba(x as i32, y as i32));
 }
 
 #[test]
