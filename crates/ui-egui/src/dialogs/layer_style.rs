@@ -656,9 +656,10 @@ pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow; #14899, Gradient Overlay). Inner Glow (#14919) follows the same rule: the
-/// reference reuses its last OK in the session, and whether that survives a restart is not measured.
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow];
+/// the reference's do (#14877, Drop Shadow; #14899, Gradient Overlay; #14870, Color Overlay). Inner Glow (#14919)
+/// follows the same rule: the reference reuses its last OK in the session, and whether that survives a restart is not
+/// measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::GradientOverlay, EffectKind::InnerGlow, EffectKind::ColorOverlay];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -1301,6 +1302,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
+                        if kind == EffectKind::ColorOverlay {
+                            // A Make Default after the last OK is the newer choice: new overlays start from it.
+                            craft::ui::runtime::memory::set_saved_value::<Option<Value>>(app.ctx(), &last_committed_key(kind), None);
+                        }
                         if kind == EffectKind::Stroke {
                             // The loaded snapshot still has the link the stroke was opened with: a stroke added from
                             // these defaults would convert the phase, already converted above, a second time.
@@ -1481,7 +1486,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin) {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin | EffectKind::ColorOverlay) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     } else if kind == EffectKind::Stroke {
@@ -1689,6 +1694,8 @@ mod ok_history_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod color_overlay_last_values_tests;
 #[cfg(test)]
 mod satin_last_values_tests {
     use super::*;
