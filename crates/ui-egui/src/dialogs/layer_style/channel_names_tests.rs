@@ -114,7 +114,7 @@ fn grayscale_shows_the_channels_label_without_a_check_box() {
     let mut h = harness("grayscale");
     let page = open_page(&mut h);
     assert!(page.channels.is_empty(), "{:?}", page.channels);
-    assert!(h.query_all_by_label_contains("Channels").next().is_some(), "the Channels label stays");
+    assert!(h.query_all_by_label("Channels:").next().is_some(), "the Channels label stays");
     assert_eq!(page.entries, ["Gray"]);
     assert_eq!(page.shown.as_deref(), Some("Gray"));
 }
