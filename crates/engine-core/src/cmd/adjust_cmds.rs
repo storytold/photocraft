@@ -605,6 +605,47 @@ pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option
     }
 }
 
+pub(crate) const LEVELS_ID: &str = "image.adjustments.levels";
+
+pub(crate) fn levels_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, LEVELS_ID, Value::Null);
+    levels_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Check the addressed layer, which can differ from the active one. Masks and channels
+/// have their own pixels and keep their usual preconditions.
+pub(crate) fn levels_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => return None,
+        Target::Alpha(_) | Target::QuickMask => return Some(has_adjustable(s)),
+        Target::Pixels if matches!(crate::color_channels::target(s, p), Ok(Some(_))) => return Some(has_adjustable(s)),
+        Target::Pixels => {}
+    }
+    let d = s.active()?;
+    let layer = crate::commands::layer_param(s, p).ok();
+    if layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_))) {
+        return Some(Err("The command \"Levels\" is not currently available.".into()));
+    }
+    Some(adjustable_layer_ok(s, layer))
+}
+
+/// Test for empty pixels only when applying Levels, before recording a history state.
+pub(crate) fn levels_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, doc.bounds())?
+    {
+        return Err(EngineError::Other("Could not complete the Levels command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Channel Mixer's id.
 pub(crate) const CHANNEL_MIXER_ID: &str = "image.adjustments.channelMixer";
 /// The reference application's alert for Channel Mixer on a document or target it refuses.
@@ -1062,7 +1103,21 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     let px: Vec<[f32; 4]> = match layer {
         Some(id) => {
             let l = doc.layer(photocraft_doc::LayerId(id)).ok_or(EngineError::NoLayer(photocraft_doc::LayerId(id)))?;
-            photocraft_compose::render_layer(l, area).into_px()
+            if !l.visible
+                && matches!(l.content, LayerContent::Raster(_))
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && l.effects.items.is_empty()
+                && doc.path_of(l.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))
+            {
+                // Match Color explicitly samples a hidden pixel source with visible ancestors. Render a
+                // clone so the source document's visibility/history/revision remain untouched.
+                let mut source = l.clone();
+                source.visible = true;
+                photocraft_compose::render_layer(&source, area).into_px()
+            } else {
+                photocraft_compose::render_layer(l, area).into_px()
+            }
         }
         None => photocraft_compose::flatten(doc).into_px(),
     };
@@ -1405,3 +1460,11 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+#[path = "levels_refusals_tests.rs"]
+mod levels_refusals_tests;
+
+#[cfg(test)]
+#[path = "adjust_match_color_hidden_source_tests.rs"]
+mod adjust_match_color_hidden_source_tests;

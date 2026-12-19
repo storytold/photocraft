@@ -1446,6 +1446,30 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
 }
 
+/// #23946: on a solo additional alpha channel, both fill keys fill the selection with their
+/// colour's grey (the channel's Rec.601 conversion, as for any colour into a gray surface).
+#[test]
+fn fill_keys_fill_a_solo_alpha_channel_with_their_colours_grey() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 6})).unwrap();
+    app.run("channel.new", json!({"fill": "selection"})).unwrap();
+    app.run("select.rect", json!({"x": 2, "y": 1, "width": 3, "height": 2})).unwrap();
+    // Preset the channel at half grey so a fill that writes nothing shows as no change.
+    app.run("edit.fill", json!({"color": "#808080", "target": {"channel": 0}})).unwrap();
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.session.tools.background = [0.0, 0.0, 1.0, 1.0];
+    h.run_steps(2);
+    let chan = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.channels[0].surface.rgba(3, 2)[0];
+    assert!((chan(&h) - 128.0 / 255.0).abs() < 0.01, "preset: {}", chan(&h));
+    press(&mut h, "Alt+Backspace");
+    assert_eq!(logged(&h), ["edit.fillForeground"]);
+    assert!((chan(&h) * 255.0 - 76.0).abs() <= 1.0, "foreground red into the channel: {}", chan(&h) * 255.0);
+    press(&mut h, "Cmd+Backspace");
+    assert_eq!(logged(&h), ["edit.fillBackground"]);
+    assert!((chan(&h) * 255.0 - 29.0).abs() <= 1.0, "background blue into the channel: {}", chan(&h) * 255.0);
+}
+
 /// A shortcut whose command is greyed, as New Layer… is in Indexed Color, runs nothing and says why on the status bar
 /// (#24231): the runtime reports the press as declined and the app explains it.
 #[test]

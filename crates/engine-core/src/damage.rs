@@ -139,7 +139,7 @@ fn alpha_channels_equal(a: &photocraft_doc::AlphaChannel, b: &photocraft_doc::Al
 /// `Layer` field fails to compile until it is classified: compared, or explicitly ignored
 /// (name, locks, label, `psd_blocks`, `psd_id`, `psd_rect`, link group, XMP — none of them composite; video
 /// bails out earlier in the walk).
-fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
+pub(crate) fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
     layer_pixels_cmp(a, b, &mut |x, y, _| surfaces_equal(x, y))
 }
 
