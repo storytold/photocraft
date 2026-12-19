@@ -818,6 +818,7 @@ mod tests {
                 position: StrokePosition::Inside,
                 paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
                 overprint,
+                fill: Default::default(),
             })
         };
         let quad = rect_quad([60.0, 60.0, 140.0, 140.0]);

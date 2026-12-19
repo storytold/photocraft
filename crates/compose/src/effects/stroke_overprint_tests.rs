@@ -10,7 +10,7 @@
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::{Path, ShapeLayer, Subpath};
-use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerMask, StrokeFx, StrokePosition};
+use photocraft_doc::{Effect, Fill, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerMask, StrokeFill, StrokeFx, StrokePosition};
 use photocraft_geom::{Rect, Size};
 
 use crate::{Buffer, Document, render};
@@ -23,7 +23,7 @@ const SIZE: Size = Size::new(400, 300);
 const INSIDE_BAND: std::ops::RangeInclusive<i32> = 75..=79;
 
 fn stroke(size: f32, position: StrokePosition, blend: BlendMode, opacity: f32, overprint: bool, paint: FxPaint) -> Effect {
-    Effect::Stroke(StrokeFx { common: FxCommon::new(blend, opacity), size, position, paint, overprint })
+    Effect::Stroke(StrokeFx { common: FxCommon::new(blend, opacity), size, position, paint, overprint, fill: StrokeFill::default() })
 }
 
 fn blue_paint() -> FxPaint {

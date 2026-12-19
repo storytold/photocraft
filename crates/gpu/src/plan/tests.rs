@@ -787,6 +787,7 @@ fn inside_stroke_overprint_composites_on_the_cpu() {
             position: StrokePosition::Inside,
             paint: paint.clone(),
             overprint,
+            fill: Default::default(),
         }));
         d.layers.push(l);
         d
@@ -841,6 +842,7 @@ fn inside_stroke_overprint_composites_on_the_cpu() {
         position: StrokePosition::Inside,
         paint: blue.clone(),
         overprint: true,
+        fill: Default::default(),
     }));
     cmyk.layers.push(l);
     if let Err(e) = plan(&cmyk) {

@@ -1320,6 +1320,7 @@ fn inside_stroke_on_a_multiply_layer_matches_cpu_and_gpu() {
             position: StrokePosition::Inside,
             paint: FxPaint::Color(Color::rgb(0.2, 0.1, 0.9)),
             overprint,
+            fill: Default::default(),
         })];
         d.layers.push(l);
         check(&mut g, &d, &format!("inside Normal stroke, Multiply layer, Overprint {overprint}"));
