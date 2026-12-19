@@ -73,25 +73,26 @@ pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightnes
     [px[0][0], px[0][1], px[0][2]]
 }
 
-/// The hue (±180°), saturation and lightness (±100) shift that turns `from` into `to`, as
-/// Photoshop's Result Color Picker sets the sliders. A shift the sliders can't reach (a grey has
-/// no hue to turn, black or white no saturation to give) goes as far as they do.
+/// The hue (±180°), saturation and lightness (±100) shift set when picking `to` as the Result
+/// colour for sample `from`. Hue turns the short way round (a grey target keeps it at 0),
+/// saturation inverts `replace_color_masked`, and lightness is the plain HSL lightness difference
+/// (`(tl - fl) * 100`), clamped to the slider range (#26051).
 pub fn replace_color_shift(from: [f32; 3], to: [f32; 3]) -> (f32, f32, f32) {
     let [fh, fs, fl] = rgb_to_hsl(from);
     let [th, ts, tl] = rgb_to_hsl(to);
     // Hue turns the short way round; a grey target keeps the hue where it is.
     let hue = if ts <= 0.0 { 0.0 } else { ((th - fh + 0.5).rem_euclid(1.0) - 0.5) * 360.0 };
-    // Inverse of the shift in `replace_color_masked`: up moves toward 1, down toward 0.
-    let amount = |from: f32, to: f32| {
-        if to >= from {
-            if from >= 1.0 { 0.0 } else { (to - from) / (1.0 - from) * 100.0 }
-        } else if from <= 0.0 {
-            0.0
-        } else {
-            (to / from - 1.0) * 100.0
-        }
+    // Saturation inverts the shift in `replace_color_masked`: up moves toward 1, down toward 0.
+    let saturation = if ts >= fs {
+        if fs >= 1.0 { 0.0 } else { (ts - fs) / (1.0 - fs) * 100.0 }
+    } else if fs <= 0.0 {
+        0.0
+    } else {
+        (ts / fs - 1.0) * 100.0
     };
-    (hue.clamp(-180.0, 180.0), amount(fs, ts).clamp(-100.0, 100.0), amount(fl, tl).clamp(-100.0, 100.0))
+    // Lightness is the plain HSL lightness difference, not the inverse of `replace_color_masked` (#26051).
+    let lightness = (tl - fl) * 100.0;
+    (hue.clamp(-180.0, 180.0), saturation.clamp(-100.0, 100.0), lightness.clamp(-100.0, 100.0))
 }
 
 /// Replace Color's hue, saturation and lightness shift, applied to each pixel as far as `mask`
@@ -455,17 +456,21 @@ mod hdr_toning_highlight_tests;
 mod tests {
     use super::*;
 
-    /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
-    /// the sliders that give it.
+    /// #6278, #26051: the Result swatch is the sampled colour after the shift; a picked Result
+    /// round-trips hue and saturation and sets lightness to the plain HSL lightness difference.
     #[test]
     fn replace_color_result_and_shift_round_trip() {
         let from = [0.8, 0.2, 0.2];
+        let [_, _, fl] = rgb_to_hsl(from);
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
         assert!(near(replace_color_result(from, 0.0, 0.0, 0.0), from), "no shift, no change");
         for to in [[0.2, 0.3, 0.9], [0.9, 0.85, 0.1], [0.4, 0.1, 0.1], [0.95, 0.6, 0.6], [0.1, 0.6, 0.3]] {
             let (h, s, l) = replace_color_shift(from, to);
             assert!((-180.0..=180.0).contains(&h) && (-100.0..=100.0).contains(&s) && (-100.0..=100.0).contains(&l));
-            assert!(near(replace_color_result(from, h, s, l), to), "{to:?}: ({h}, {s}, {l}) gives {:?}", replace_color_result(from, h, s, l));
+            let [th, ts, tl] = rgb_to_hsl(to);
+            let [rh, rs, _] = rgb_to_hsl(replace_color_result(from, h, s, l));
+            assert!(((rh - th + 0.5).rem_euclid(1.0) - 0.5).abs() < 2e-3 && (rs - ts).abs() < 2e-3, "{to:?}: ({h}, {s}, {l}) gives H={rh}, S={rs}");
+            assert!((l - (tl - fl) * 100.0).abs() < 1e-3, "{to:?}: lightness {l} != {}", (tl - fl) * 100.0);
         }
         // Red to blue turns the short way (−120°, not +240°).
         assert!((replace_color_shift([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).0 + 120.0).abs() < 0.5);
@@ -593,6 +598,9 @@ mod tests {
 
 #[cfg(test)]
 mod hdr_toning_range_tests;
+
+#[cfg(test)]
+mod replace_color_result_picker_tests;
 
 #[cfg(test)]
 #[path = "tone_match_color_flat_source_tests.rs"]
