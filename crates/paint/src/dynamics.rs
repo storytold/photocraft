@@ -624,6 +624,14 @@ pub struct PathWalker {
     /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
     /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
+    /// Maximum steps this stroke may emit (defaults to [`MAX_STEPS_PER_STROKE`]).
+    max_steps: u64,
+    /// Whether any due step was dropped because a step or airbrush budget ran out (not speed
+    /// spacing's [`MIN_SPEED_STEP`] sub-pixel spatial density clamp).
+    dropped: bool,
+    /// Primary brush settings when driven by [`DabGenerator`], used to recognise terminal zero
+    /// Size Fade steps so normal stroke fade-out is not reported as budget truncation.
+    size_fade_brush: Option<std::sync::Arc<BrushSettings>>,
 }
 
 impl PathWalker {
@@ -644,7 +652,27 @@ impl PathWalker {
             cell: None,
             end_step_tolerance: None,
             stepped: None,
+            max_steps: MAX_STEPS_PER_STROKE,
+            dropped: false,
+            size_fade_brush: None,
         }
+    }
+
+    fn would_emit(&self, point: StrokePoint, emitted_step: u64) -> bool {
+        self.size_fade_brush.as_deref().is_none_or(|b| !is_zero_size_fade(b, point, emitted_step))
+    }
+
+    /// Override the total step budget ([`MAX_STEPS_PER_STROKE`]) for this stroke.
+    #[must_use]
+    pub fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.max_steps = max_steps;
+        self
+    }
+
+    /// Whether any due step was dropped because the per-segment or per-stroke step or airbrush
+    /// budget ran out (excluding speed spacing's [`MIN_SPEED_STEP`] spatial density clamp).
+    pub fn dabs_dropped(&self) -> bool {
+        self.dropped
     }
 
     /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
@@ -749,7 +777,10 @@ impl PathWalker {
     }
 
     fn emit_step(&mut self, point: StrokePoint, timed: bool, out: &mut impl FnMut(StepInput)) {
-        if self.step >= MAX_STEPS_PER_STROKE {
+        if self.step >= self.max_steps {
+            if self.would_emit(point, self.step) {
+                self.dropped = true;
+            }
             return;
         }
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
@@ -789,15 +820,22 @@ impl PathWalker {
                 None => {
                     if !self.grid.is_some_and(|g| self.grid_steps(&a, &p, g, out)) {
                         let mut emitted = 0usize;
-                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
+                        while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < self.max_steps {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
                             self.emit(q, out);
                             self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
-                        // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
-                        let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
+                        // Only when a cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
+                        let cut_short = self.next_at <= len + 1e-9;
+                        if cut_short {
+                            let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            let second_due = self.next_at + step_len(&q, self.step).max(self.min_distance_step) <= len + 1e-9;
+                            if self.would_emit(q, self.step) || (second_due && self.would_emit(p, self.step)) {
+                                self.dropped = true;
+                            }
+                        }
                         self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
                 }
@@ -807,11 +845,29 @@ impl PathWalker {
                     self.speed_acc += dt;
                     let max_n = (len / MIN_SPEED_STEP).ceil().max(1.0) as usize;
                     let mut n = 0;
-                    while self.speed_acc >= iv && n < max_n && self.step < MAX_STEPS_PER_STROKE {
+                    while self.speed_acc >= iv && n < max_n && self.step < self.max_steps {
                         self.speed_acc -= iv;
                         let f = ((dt - self.speed_acc) / dt).clamp(0.0, 1.0);
                         self.emit(lerp_pt(&a, &p, f), out);
                         n += 1;
+                    }
+                    // Only flag budget exhaustion; reaching `max_n` is `MIN_SPEED_STEP` spatial
+                    // density clamping on slow strokes, not a truncated stroke.
+                    if self.speed_acc >= iv && n < max_n {
+                        let due = (self.speed_acc / iv).floor();
+                        let remaining = (max_n - n) as f64;
+                        let take = due.min(remaining);
+                        let f_first = ((dt - (self.speed_acc - iv)) / dt).clamp(0.0, 1.0);
+                        let after_last = if take < due { self.speed_acc - take * iv } else { self.speed_acc.rem_euclid(iv) };
+                        let f_last = ((dt - after_last) / dt).clamp(0.0, 1.0);
+                        if self.would_emit(lerp_pt(&a, &p, f_first), self.step) || self.would_emit(lerp_pt(&a, &p, f_last), self.step) {
+                            self.dropped = true;
+                        } else {
+                            // All skipped slots on this segment emit nothing (e.g. zero pressure
+                            // under `pressure_size` or terminal Size Fade); drain them so a stale
+                            // zero-pressure slot does not mask later positive-pressure segments.
+                            self.speed_acc = self.speed_acc.rem_euclid(iv);
+                        }
                     }
                     if n == max_n {
                         self.speed_acc = self.speed_acc.rem_euclid(iv);
@@ -824,14 +880,27 @@ impl PathWalker {
             if dt > 0.0 && dt.is_finite() {
                 if dt > iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64 {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
+                    let prev_acc = self.time_acc;
+                    let step_before = self.step;
                     self.time_acc = 0.0;
                     self.emit_timed(p, out);
+                    let emitted_end = step_before < self.max_steps && self.would_emit(p, step_before);
+                    let check_step = if emitted_end { self.step } else { step_before };
+                    let f_first = ((iv - prev_acc) / dt).clamp(0.0, 1.0);
+                    let rem = (prev_acc + dt).rem_euclid(iv);
+                    let f_penult = ((dt - rem - iv) / dt).clamp(0.0, 1.0);
+                    if self.would_emit(lerp_pt(&a, &p, f_first), check_step)
+                        || self.would_emit(lerp_pt(&a, &p, f_penult), check_step)
+                        || (!emitted_end && self.would_emit(p, check_step))
+                    {
+                        self.dropped = true;
+                    }
                     self.last = Some(p);
                     return;
                 }
                 self.time_acc += dt;
                 let mut n = 0;
-                while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
+                while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT && self.step < self.max_steps {
                     self.time_acc -= iv;
                     let f = ((dt - self.time_acc) / dt).clamp(0.0, 1.0);
                     let q = lerp_pt(&a, &p, f);
@@ -842,6 +911,15 @@ impl PathWalker {
                         self.stepped = stepped;
                     }
                     n += 1;
+                }
+                if self.time_acc >= iv {
+                    let f_first = ((dt - (self.time_acc - iv)) / dt).clamp(0.0, 1.0);
+                    let f_last = ((dt - self.time_acc.rem_euclid(iv)) / dt).clamp(0.0, 1.0);
+                    if self.would_emit(lerp_pt(&a, &p, f_first), self.step) || self.would_emit(lerp_pt(&a, &p, f_last), self.step) {
+                        self.dropped = true;
+                    } else {
+                        self.time_acc = self.time_acc.rem_euclid(iv);
+                    }
                 }
             }
         }
@@ -1034,6 +1112,19 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     nominal_step_len(brush, p, step).max(0.5)
+}
+
+/// Whether Size Fade has reached zero diameter at `emitted_step`, matching
+/// [`DabBuilder::build_step`]'s stroke termination check.
+fn is_zero_size_fade(b: &BrushSettings, point: StrokePoint, emitted_step: u64) -> bool {
+    let sd = &b.shape_dynamics;
+    if !(sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0) {
+        return false;
+    }
+    // Both initial Airbrush dabs share Fade step zero, as in `DabBuilder::build_step`.
+    let step = if b.build_up { emitted_step.saturating_sub(1) } else { emitted_step };
+    let s = StepInput { point, direction: 0.0, initial_direction: 0.0, step, timed: false };
+    base_diameter(b, &s) <= 0.0
 }
 
 fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
@@ -1420,14 +1511,72 @@ struct BackgroundEraserStamp {
 }
 
 impl BackgroundEraserStamp {
+    fn local(&self, at: Point) -> (f64, f64) {
+        let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
+        (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin)
+    }
+
     fn reaches_half_tip(&self, at: Point) -> bool {
         let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
         let distance_squared = dx * dx + dy * dy;
-        let (along, across) = (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin);
+        let (along, across) = self.local(at);
         // Divide the right side by distance_squared to get the ellipse's squared half-extent in this direction.
         // A relative tolerance keeps decimal spacing on the nominal grid at the exact half-tip boundary.
         let extent_times_distance = (self.radius * along).powi(2) + (self.short_radius * across).powi(2);
         distance_squared > 0.0 && distance_squared.powi(2) * Self::EDGE_TOLERANCE >= extent_times_distance
+    }
+
+    /// Whether any point on the straight segment `[from, to]` reaches past the half-tip boundary.
+    /// Along `[from, to]`, `EDGE_TOLERANCE * u(t)^2 - (r^2 a(t)^2 + s^2 b(t)^2)` is a quartic in
+    /// `t` with positive leading term, so any interior maximum on `(0, 1)` is a real root of its
+    /// cubic derivative.
+    fn segment_reaches_half_tip(&self, from: Point, to: Point) -> bool {
+        if self.reaches_half_tip(from) || self.reaches_half_tip(to) {
+            return true;
+        }
+        let (a0, b0) = self.local(from);
+        let (a1, b1) = self.local(to);
+        let (da, db) = (a1 - a0, b1 - b0);
+        let u2 = da * da + db * db;
+        if !u2.is_finite() || u2 <= 0.0 {
+            return false;
+        }
+        let u0 = a0 * a0 + b0 * b0;
+        let u1 = 2.0 * (a0 * da + b0 * db);
+        let e = Self::EDGE_TOLERANCE;
+        let r2 = self.radius * self.radius;
+        let s2 = self.short_radius * self.short_radius;
+        let c3 = 2.0 * e * u2 * u2;
+        if !c3.is_finite() || c3 <= 0.0 {
+            return false;
+        }
+        let c2 = 3.0 * e * u1 * u2;
+        let c1 = e * (2.0 * u0 * u2 + u1 * u1) - (r2 * da * da + s2 * db * db);
+        let c0 = e * u0 * u1 - (r2 * a0 * da + s2 * b0 * db);
+        let (a, b, c) = (c2 / c3, c1 / c3, c0 / c3);
+        let p = b - a * a / 3.0;
+        let q = (2.0 * a * a * a) / 27.0 - (a * b) / 3.0 + c;
+        let disc = (q * 0.5).powi(2) + (p / 3.0).powi(3);
+        if !p.is_finite() || !q.is_finite() || !disc.is_finite() {
+            return false;
+        }
+        let at_root = |y: f64| {
+            let t = y - a / 3.0;
+            t > 0.0 && t < 1.0 && self.reaches_half_tip(Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+        };
+        if disc > 0.0 || p >= 0.0 {
+            let s = disc.max(0.0).sqrt();
+            at_root((-q * 0.5 + s).cbrt() + (-q * 0.5 - s).cbrt())
+        } else {
+            let r = (-p / 3.0).sqrt();
+            let denom = r * r * r;
+            if denom == 0.0 {
+                return at_root(0.0);
+            }
+            let phi = ((-q * 0.5) / denom).clamp(-1.0, 1.0).acos() / 3.0;
+            let step = 2.0 * std::f64::consts::FRAC_PI_3;
+            at_root(2.0 * r * phi.cos()) || at_root(2.0 * r * (phi - step).cos()) || at_root(2.0 * r * (phi + step).cos())
+        }
     }
 
     const EDGE_TOLERANCE: f64 = 1.0 + 4e-6;
@@ -1510,25 +1659,36 @@ impl BackgroundEraserSpacing {
             walker.note_direction(dx, dy);
         }
         self.finish(walker, builder, dabs);
-        if !len.is_finite() || len <= 1e-9 || walker.step >= MAX_STEPS_PER_STROKE {
+        if !len.is_finite() || len <= 1e-9 || (walker.dropped && walker.step >= walker.max_steps) {
             return;
         }
-        let constant = Self::constant_pitch(brush, &from, &point, self.nominal_step);
-        let before = walker.step;
         // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
         // 10 % drifts the summed nominal pitch past an end it divides exactly.
         let end = len + (len * GRID_END_SLACK).max(1e-9);
+        let constant = Self::constant_pitch(brush, &from, &point, self.nominal_step);
+        let before = walker.step;
         for _ in 0..MAX_BACKGROUND_CANDIDATES_PER_SEGMENT {
             if walker.next_at > end {
                 walker.next_at -= len;
                 return;
             }
-            if walker.step >= MAX_STEPS_PER_STROKE || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
-                break;
-            }
             let candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
-            let accepted = self.stamp(walker, builder, candidate, dabs);
+            let reaches = self.last.as_ref().is_none_or(|last| last.reaches_half_tip(Point::new(candidate.x, candidate.y)));
+            let accepted = if reaches {
+                if !walker.would_emit(candidate, self.nominal_step) {
+                    // Terminal zero Size Fade emits no dab and advances one nominal slot.
+                    true
+                } else if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
+                    walker.dropped = true;
+                    walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
+                    return;
+                } else {
+                    self.stamp(walker, builder, candidate, dabs)
+                }
+            } else {
+                false
+            };
             let advance = if !accepted && constant {
                 // Beyond this segment the pointer direction and pitch can both change.
                 let after_end = (((end - walker.next_at) / pitch).floor() as u64).saturating_add(1);
@@ -1545,6 +1705,15 @@ impl BackgroundEraserSpacing {
         }
         // A guarded segment drops its remaining work and restarts from its endpoint, like the ordinary walker.
         if walker.next_at <= end {
+            let next_candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
+            if walker.would_emit(next_candidate, self.nominal_step)
+                && self
+                    .last
+                    .as_ref()
+                    .is_none_or(|last| last.segment_reaches_half_tip(Point::new(next_candidate.x, next_candidate.y), Point::new(point.x, point.y)))
+            {
+                walker.dropped = true;
+            }
             walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
         } else {
             walker.next_at -= len;
@@ -1553,6 +1722,12 @@ impl BackgroundEraserSpacing {
 
     fn finish(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, dabs: &mut Vec<Dab>) {
         if let Some(first) = walker.pending_first.take() {
+            if walker.step >= walker.max_steps {
+                if walker.would_emit(first, 0) {
+                    walker.dropped = true;
+                }
+                return;
+            }
             self.stamp(walker, builder, first, dabs);
             self.nominal_step = 1;
         }
@@ -1584,6 +1759,19 @@ impl DabGenerator {
             self.background_spacing = Some(BackgroundEraserSpacing::default());
         }
         self
+    }
+
+    /// Override the total primary step budget ([`MAX_STEPS_PER_STROKE`]) for this stroke.
+    #[must_use]
+    pub fn with_max_steps(mut self, max_steps: u64) -> Self {
+        self.walker = self.walker.with_max_steps(max_steps);
+        self
+    }
+
+    /// Whether any due primary dab was dropped because the stroke hit a step or airbrush budget
+    /// (#26103); speed spacing's sub-pixel density clamp does not set this.
+    pub fn dabs_dropped(&self) -> bool {
+        self.walker.dabs_dropped()
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
@@ -1622,19 +1810,23 @@ impl DabGenerator {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
         let smoother = Smoother::new(&brush.smoothing, zoom);
+        let builder = DabBuilder::new(&brush);
+        let dual = dual_on.then(|| DualBuilder::new(&brush));
+        let step_brush = std::sync::Arc::new(brush);
+        walker.size_fade_brush = Some(std::sync::Arc::clone(&step_brush));
         Self {
             // Not in Pulled String Mode, whose rounding wasn't measured: its strokes stay as they were.
-            curve: (brush.smoothing.enabled && !(smoother.active() && brush.smoothing.pulled_string))
+            curve: (step_brush.smoothing.enabled && !(smoother.active() && step_brush.smoothing.pulled_string))
                 .then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64), smoother.active())),
             curve_buf: Vec::new(),
             last_input: None,
             smoother,
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
-            builder: DabBuilder::new(&brush),
-            dual: dual_on.then(|| DualBuilder::new(&brush)),
+            builder,
+            dual,
             scratch: Vec::new(),
-            step_brush: std::sync::Arc::new(brush),
+            step_brush,
             stationary_airbrush: None,
             background_spacing: None,
         }
@@ -1878,6 +2070,299 @@ mod walker_budget_tests {
         let before = steps.get();
         walker.push(StrokePoint::new(end + 0.8, 0.0, 1.0), &one, &mut count);
         assert_eq!(steps.get(), before + 1);
+        assert!(!walker.dabs_dropped(), "ending right at the cap dropped nothing");
+    }
+
+    #[test]
+    fn airbrush_hold_exhausting_budget_before_move_reports_dropped_dabs() {
+        let brush = BrushSettings {
+            size: 10.0,
+            spacing: 0.25,
+            spacing_enabled: true,
+            build_up: true,
+            build_up_rate: 20.0,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let pt = |x: f64, t: f64| StrokePoint { time: t, ..StrokePoint::new(x, 10.0, 1.0) };
+        // Hold for 500 ms (2 initial + 10 timed = 12 steps), then move 40 px: cap of 12 drops the move.
+        let mut cut = DabGenerator::new(&brush, 1.0).with_max_steps(12);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        cut.push(&[pt(10.0, 0.0), pt(10.0, 500.0), pt(50.0, 520.0)], &mut dabs, &mut dual);
+        cut.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 12);
+        assert!(cut.dabs_dropped(), "later move dabs were dropped after the hold used the budget");
+        assert!(dabs.iter().all(|d| (d.center.x - 10.0).abs() < 1e-6), "no dabs reached the moved end");
+
+        // Ending right at the cap with no further movement drops nothing.
+        let mut exact = DabGenerator::new(&brush, 1.0).with_max_steps(12);
+        dabs.clear();
+        exact.push(&[pt(10.0, 0.0), pt(10.0, 500.0)], &mut dabs, &mut dual);
+        exact.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 12);
+        assert!(!exact.dabs_dropped(), "ending right at the budget without dropping any due dab stays quiet");
+    }
+
+    #[test]
+    fn background_eraser_budget_exhaustion_advances_spacing_carry() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 1.0,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let run = |xs: &[f64], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0).for_background_eraser();
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let pts: Vec<_> = xs.iter().map(|&x| StrokePoint::new(x, 0.0, 1.0)).collect();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        // Unrestricted stroke emits a second dab at x=2, so x=0,1,2 and x=0,2 both owe a dab past budget 1.
+        let (unrestricted_count, unrestricted_dropped) = run(&[0.0, 1.0, 2.0], None);
+        assert!(unrestricted_count > 1 && !unrestricted_dropped);
+        assert_eq!(run(&[0.0, 2.0], Some(1)), (1, true));
+        assert_eq!(run(&[0.0, 1.0, 2.0], Some(1)), (1, true), "sub-spacing segments must advance carry to report the dropped dab at x=2");
+        assert_eq!(run(&[0.0, 1.0], Some(1)), (1, false), "stopping before the next spacing slot stays quiet");
+    }
+
+    #[test]
+    fn background_eraser_zero_budget_blocks_initial_dab() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 1.0,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let one_pt = [StrokePoint::new(0.0, 0.0, 1.0)];
+
+        let mut zero = DabGenerator::new(&brush, 1.0).for_background_eraser().with_max_steps(0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        zero.push(&one_pt, &mut dabs, &mut dual);
+        zero.finish(&mut dabs, &mut dual);
+        assert!(dabs.is_empty(), "zero budget must not emit the initial dab");
+        assert!(zero.dabs_dropped(), "zero budget must report the blocked initial dab as dropped");
+
+        let mut one = DabGenerator::new(&brush, 1.0).for_background_eraser().with_max_steps(1);
+        dabs.clear();
+        one.push(&one_pt, &mut dabs, &mut dual);
+        one.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 1, "budget 1 still emits the initial dab");
+        assert!(!one.dabs_dropped(), "budget 1 emitting the only due dab stays quiet");
+    }
+
+    #[test]
+    fn slow_speed_spacing_density_clamp_is_not_reported_as_dropped() {
+        let brush = BrushSettings { size: 10.0, spacing_enabled: false, smoothing: Smoothing { enabled: false, ..Default::default() }, ..Default::default() };
+        let pt = |x: f64, t: f64| StrokePoint { time: t, ..StrokePoint::new(x, 0.0, 1.0) };
+        // Slow stroke (< 62 px/s at 16 ms samples): max_n clamps spatial density without hitting the step budget.
+        let mut slow = DabGenerator::new(&brush, 1.0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        slow.push(&[pt(0.0, 0.0), pt(0.4, 16.0), pt(0.8, 32.0)], &mut dabs, &mut dual);
+        slow.finish(&mut dabs, &mut dual);
+        assert!(!dabs.is_empty());
+        assert!(!slow.dabs_dropped(), "normal slow speed-spacing stroke must not report budget truncation");
+
+        // Exhausting the step budget on speed spacing still reports dropped dabs.
+        let mut capped = DabGenerator::new(&brush, 1.0).with_max_steps(1);
+        dabs.clear();
+        capped.push(&[pt(0.0, 0.0), pt(10.0, 40.0)], &mut dabs, &mut dual);
+        capped.finish(&mut dabs, &mut dual);
+        assert_eq!(dabs.len(), 1);
+        assert!(capped.dabs_dropped(), "speed-spacing stroke stopped by step budget reports dropped dabs");
+    }
+
+    #[test]
+    fn background_eraser_half_tip_rejected_candidates_are_not_reported_as_dropped() {
+        let brush = BrushSettings {
+            size: 2.0,
+            spacing: 0.25,
+            spacing_enabled: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        let run = |xs: &[f64], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0).for_background_eraser();
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let pts: Vec<_> = xs.iter().map(|&x| StrokePoint::new(x, 0.0, 1.0)).collect();
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        // At size=2, spacing=0.25 (pitch 0.5, half-tip radius 1.0), x=0.5 is rejected by half-tip.
+        assert_eq!(run(&[0.0, 0.25, 0.5], None), (1, false));
+        assert_eq!(run(&[0.0, 0.25, 0.5], Some(1)), (1, false), "half-tip rejected candidate at x=0.5 must not be flagged as dropped");
+
+        // Reaching x=1.5 passes the due candidate at x=1.0, which clears half-tip and is dropped by budget 1.
+        let (unrestricted_count, unrestricted_dropped) = run(&[0.0, 0.25, 0.5, 1.5], None);
+        assert!(unrestricted_count > 1 && !unrestricted_dropped);
+        assert_eq!(run(&[0.0, 0.25, 0.5, 1.5], Some(1)), (1, true), "reachable candidate at x=1.0 past budget 1 must be flagged as dropped");
+
+        // Flattened tip (pinched hippopede): chords whose endpoints are both inside the rejected region
+        // still detect crossing outside — both across the minor axis and wholly inside Quadrant I.
+        let flat = BackgroundEraserStamp { at: Point::new(0.0, 0.0), radius: 10.0, short_radius: 1.0, sin: 0.0, cos: 1.0 };
+        assert!(!flat.reaches_half_tip(Point::new(-5.0, 2.0)));
+        assert!(!flat.reaches_half_tip(Point::new(5.0, 2.0)));
+        assert!(flat.segment_reaches_half_tip(Point::new(-5.0, 2.0), Point::new(5.0, 2.0)));
+        assert!(!flat.reaches_half_tip(Point::new(2.0, -4.0)));
+        assert!(!flat.reaches_half_tip(Point::new(0.001, -0.999)));
+        assert!(flat.segment_reaches_half_tip(Point::new(2.0, -4.0), Point::new(0.001, -0.999)));
+        assert!(!flat.segment_reaches_half_tip(Point::new(-2.0, 0.2), Point::new(2.0, 0.2)));
+    }
+
+    #[test]
+    fn terminal_size_fade_is_not_reported_as_dropped() {
+        let pts = [StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(2.0, 0.0, 1.0)];
+        let make_brush = |fade_steps: u32| {
+            let mut brush = BrushSettings {
+                size: 2.0,
+                spacing: 1.0,
+                spacing_enabled: true,
+                smoothing: Smoothing { enabled: false, ..Default::default() },
+                ..Default::default()
+            };
+            brush.shape_dynamics.enabled = true;
+            brush.shape_dynamics.size.control = Control::Fade;
+            brush.shape_dynamics.size.fade_steps = fade_steps;
+            brush.shape_dynamics.size.minimum = 0.0;
+            brush
+        };
+        let run = |brush: &BrushSettings, background_eraser: bool, max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(brush, 1.0);
+            if background_eraser {
+                generator = generator.for_background_eraser();
+            }
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        for background_eraser in [false, true] {
+            let fade_one = make_brush(1);
+            assert_eq!(run(&fade_one, background_eraser, None), (1, false));
+            assert_eq!(
+                run(&fade_one, background_eraser, Some(1)),
+                (1, false),
+                "terminal zero Size Fade at step 1 must stay quiet (background_eraser={background_eraser})"
+            );
+
+            let fade_two = make_brush(2);
+            assert_eq!(run(&fade_two, background_eraser, None), (2, false));
+            assert_eq!(
+                run(&fade_two, background_eraser, Some(1)),
+                (1, true),
+                "non-terminal Size Fade blocked by step budget must report dropped (background_eraser={background_eraser})"
+            );
+        }
+    }
+
+    #[test]
+    fn speed_spacing_pressure_size_with_zero_fade_reports_later_positive_pressure_drop() {
+        let mut brush = BrushSettings {
+            size: 10.0,
+            spacing_enabled: false,
+            pressure_size: true,
+            smoothing: Smoothing { enabled: false, ..Default::default() },
+            ..Default::default()
+        };
+        brush.shape_dynamics.enabled = true;
+        brush.shape_dynamics.size.control = Control::Fade;
+        brush.shape_dynamics.size.fade_steps = 1;
+        brush.shape_dynamics.size.minimum = 0.0;
+
+        let pt = |x: f64, pressure: f32, time: f64| StrokePoint { time, ..StrokePoint::new(x, 0.0, pressure) };
+        let run = |pts: &[StrokePoint], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(&brush, 1.0);
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+
+        let recovers = [pt(0.0, 1.0, 0.0), pt(1.0, 0.0, 8.0), pt(2.0, 1.0, 16.0)];
+        let (uncapped_count, uncapped_dropped) = run(&recovers, None);
+        assert!(uncapped_count > 1 && !uncapped_dropped);
+        assert_eq!(run(&recovers, Some(1)), (1, true), "positive-pressure speed-spacing dab after a zero-pressure slot must report dropped");
+
+        let stays_zero = [pt(0.0, 1.0, 0.0), pt(1.0, 0.0, 8.0), pt(2.0, 0.0, 16.0)];
+        assert_eq!(run(&stays_zero, Some(1)), (1, false), "speed-spacing slots that all have zero pressure must stay quiet");
+    }
+
+    #[test]
+    fn airbrush_backlog_and_timed_loop_pressure_size_with_zero_fade() {
+        let make_brush = |build_up_rate: f32, pressure_size: bool| {
+            let mut brush = BrushSettings {
+                size: 10.0,
+                spacing: 0.25,
+                spacing_enabled: true,
+                build_up: true,
+                build_up_rate,
+                pressure_size,
+                smoothing: Smoothing { enabled: false, ..Default::default() },
+                ..Default::default()
+            };
+            brush.shape_dynamics.enabled = true;
+            brush.shape_dynamics.size.control = Control::Fade;
+            brush.shape_dynamics.size.fade_steps = 1;
+            brush.shape_dynamics.size.minimum = 0.0;
+            brush
+        };
+        let pt = |pressure: f32, time: f64| StrokePoint { time, ..StrokePoint::new(10.0, 10.0, pressure) };
+        let run = |brush: &BrushSettings, pts: &[StrokePoint], max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(brush, 1.0);
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+
+        // Backlog branch (dt > 512 * iv, iv = 1 ms): omitted positive-pressure intermediates must flag dropped
+        // even though the endpoint has pressure == 0.
+        let backlog_brush = make_brush(1000.0, true);
+        let (count, dropped) = run(&backlog_brush, &[pt(1.0, 0.0), pt(0.0, 513.0)], None);
+        assert_eq!(count, 2);
+        assert!(dropped, "backlog cap omitting positive-pressure intermediate dabs must report dropped");
+
+        let (zero_count, zero_dropped) = run(&backlog_brush, &[pt(0.0, 0.0), pt(0.0, 513.0)], None);
+        assert_eq!(zero_count, 0);
+        assert!(!zero_dropped, "all-zero-pressure airbrush backlog must stay quiet");
+
+        let terminal_fade_brush = make_brush(1000.0, false);
+        assert_eq!(
+            run(&terminal_fade_brush, &[pt(1.0, 0.0), pt(1.0, 513.0)], None),
+            (2, false),
+            "terminal Size Fade without pressure_size must stay quiet on an airbrush backlog"
+        );
+
+        // Timed loop branch (iv = 10 ms) after budget 2 (consumed by emit_first): zero-pressure slot then positive-pressure slot.
+        let timed_brush = make_brush(100.0, true);
+        let recovers = [pt(1.0, 0.0), pt(0.0, 10.0), pt(1.0, 20.0)];
+        let (uncapped_count, uncapped_dropped) = run(&timed_brush, &recovers, None);
+        assert!(uncapped_count > 2 && !uncapped_dropped);
+        assert_eq!(run(&timed_brush, &recovers, Some(2)), (2, true), "positive-pressure airbrush dab after a zero-pressure slot must report dropped");
+        assert_eq!(
+            run(&timed_brush, &[pt(1.0, 0.0), pt(0.0, 10.0), pt(0.0, 20.0)], Some(2)),
+            (2, false),
+            "zero-pressure airbrush slots past budget must stay quiet"
+        );
     }
 }
 
