@@ -677,6 +677,25 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+/// Preset Manager: renames the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`).
+pub(crate) fn manager_rename(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let from = s.presets().tool_presets.get(at).map(|t| t.name.clone()).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    edit(s, &json!({"action": "rename", "preset": from, "name": name})).map(drop)
+}
+
+/// Preset Manager: deletes the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`).
+pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()> {
+    let name = s.presets().tool_presets.get(at).map(|t| t.name.clone()).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    edit(s, &json!({"action": "delete", "preset": [name]})).map(drop)
+}
+
+/// Preset Manager: moves the tool preset at `at` to `to`.
+pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    presets_changed(s);
+    Ok(())
+}
+
 /// The tools whose presets Convert All turns into brush presets: the ones measured in the
 /// reference application (#19841). Presets of other brush tools, Healing Brush and Background
 /// Eraser among them, are not converted.

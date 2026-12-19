@@ -17,13 +17,10 @@ type Manager = HostedPresetManager<String>;
 /// The command and dialog key of Export/Import Presets.
 const IO: &str = "edit.presets.exportImportPresets";
 
-/// The kinds the manager lists, with their ids in `edit.presets.presetManager`.
+/// The kinds the manager lists, with their ids in `edit.presets.presetManager`. Brushes, custom shapes and patterns
+/// are managed in their own panels.
 fn kinds() -> Vec<Entry<String>> {
-    vec![
-        Entry::new("brushes".to_string(), tl!("Brushes")),
-        Entry::new("customShapes".to_string(), tl!("Custom Shapes")),
-        Entry::new("patterns".to_string(), tl!("Patterns")),
-    ]
+    vec![Entry::new("contours".to_string(), tl!("Contours")), Entry::new("tools".to_string(), tl!("Tools"))]
 }
 
 /// The footer buttons of `kind`: Load… imports Photoshop brushes (.abr), so only Brushes has it.
@@ -41,11 +38,11 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens the Preset Manager on Brushes.
+/// Opens the Preset Manager, on Contours every time.
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
-    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "brushes".to_string());
-    manager.names(load_names(app, "brushes"));
-    manager.actions(actions_for("brushes"));
+    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
+    manager.names(load_names(app, "contours"));
+    manager.actions(actions_for("contours"));
     app.framework.dialogs.open(manager)
 }
 
