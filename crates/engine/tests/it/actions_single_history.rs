@@ -728,6 +728,20 @@ fn grouping_preserves_nonlinear_history_and_a_one_state_limit() {
     }
 }
 
+/// With History States = 1 (#25967), grouped action playback keeps only the current action state
+/// and no past undo row.
+#[test]
+fn grouping_at_limit_one_keeps_only_the_action_state() {
+    let mut s = session();
+    s.active_mut().unwrap().history.max_states = 1;
+    s.actions_mut().list = only("Many", (0..5).map(|i| ("layer.renameLayer".into(), json!({"name": format!("Name{i}")}))).collect());
+    let result = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    assert_eq!(s.active().unwrap().history.entries(), ["Action: Many"]);
+    assert_eq!(s.active().unwrap().history.past_len(), 0);
+    assert!(!s.undo());
+}
+
 /// Check both removed ids and the labels attached to every surviving older row.
 fn assert_delete_rows(s: &Session, originals: &[(u64, String, std::sync::Arc<photocraft_doc::Document>)], removed: &[usize], case: &str, single_state: bool) {
     for (i, (id, label, _)) in originals.iter().enumerate() {

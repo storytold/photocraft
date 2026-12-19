@@ -91,3 +91,53 @@ fn lowering_the_state_limit_trims_on_the_next_recorded_step_not_immediately() {
     assert_eq!(steps, 2);
     assert_eq!(cur.name, "17");
 }
+
+/// Evicting an intermediate state after a pinned History Brush source carries its visibility
+/// metadata forward into its successor (or `current_visibility`), and `rollback()` restores
+/// every touched state's exact pre-merge visibility.
+#[test]
+fn evicting_after_pinned_source_preserves_visibility_and_rollback_restores_it() {
+    use photocraft_doc::LayerId;
+
+    let layer = LayerId(42);
+    // 1. At limit 1 with a pinned source, evicting the intermediate state merges its visibility
+    // into `current_visibility`.
+    let mut h = History::new(1);
+    let mut cur = Arc::new(base());
+    assert!(h.set_brush_source(0));
+    edit(&mut h, &mut cur, "Hide+Opacity", "1");
+    h.add_current_visibility(&[layer]);
+    edit(&mut h, &mut cur, "Rename", "2");
+    assert_eq!(h.entries(), ["Open", "Rename"]);
+    assert_eq!(h.current_visibility(), &[layer], "evicted intermediate state's visibility carries into current_visibility");
+
+    // Rolling back "Rename" puts "Hide+Opacity" back as current with its visibility intact.
+    let (restored, _) = h.rollback().expect("rollback succeeds");
+    cur = restored;
+    assert_eq!(cur.name, "1");
+    assert_eq!(h.entries(), ["Open", "Hide+Opacity"]);
+    assert_eq!(h.current_visibility(), &[layer]);
+
+    // 2. Lowering the limit so two intermediate states after a pinned source are evicted in one
+    // record: rolling back restores exact pre-merge visibility on the surviving/later state.
+    let mut h = History::new(10);
+    let mut cur = Arc::new(base());
+    assert!(h.set_brush_source(0));
+    edit(&mut h, &mut cur, "Mixed", "1");
+    h.add_current_visibility(&[layer]);
+    edit(&mut h, &mut cur, "Clean", "2");
+    assert!(h.current_visibility().is_empty());
+
+    h.max_states = 2;
+    edit(&mut h, &mut cur, "Third", "3");
+    assert_eq!(h.entries(), ["Open", "Third"]);
+    assert_eq!(h.current_visibility(), &[layer]);
+
+    let (restored, _) = h.rollback().expect("rollback succeeds after multi-state eviction");
+    assert_eq!(restored.name, "2");
+    assert_eq!(h.entries(), ["Open", "Mixed", "Clean"]);
+    assert!(h.current_visibility().is_empty(), "pre-merge visibility of Clean is restored on rollback");
+    let (prev, _) = h.undo(restored).expect("undo to Mixed");
+    assert_eq!(prev.name, "1");
+    assert_eq!(h.current_visibility(), &[layer], "Mixed still holds its own visibility");
+}

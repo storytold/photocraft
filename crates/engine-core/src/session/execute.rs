@@ -443,15 +443,16 @@ impl Session {
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
         st.edit_from = from;
+        let can_coalesce = st.history.can_undo() || st.history.recorded_before().is_some();
         if record {
-            let coalesced = key.is_some() && st.coalesce == key && st.history.can_undo();
+            let coalesced = key.is_some() && st.coalesce == key && can_coalesce;
             let limit = st.history.max_states;
             st.type_steps.note(key.as_deref(), coalesced, &before, fold, limit);
         }
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
-        } else if key.is_none() || st.coalesce != key || !st.history.can_undo() {
+        } else if key.is_none() || st.coalesce != key || !can_coalesce {
             st.history.set_current_layers(prior);
             st.history.record(label, before.clone(), layers);
             let changes = visibility_changes(&before, &st.doc);
