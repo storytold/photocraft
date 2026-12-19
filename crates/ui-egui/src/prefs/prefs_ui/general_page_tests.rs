@@ -17,12 +17,20 @@ const RIGHT: [&str; 4] = ["Beep When Done", "Export Clipboard", "Resize Image Du
 const ZOOM: [&str; 3] = ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"];
 
 fn page(name: &str) -> H {
+    page_with(name, json!({}))
+}
+
+/// The page `name` with `values` already saved.
+fn page_with(name: &str, values: serde_json::Value) -> H {
     let name = name.to_string();
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.background_jobs = false;
         app.run("prefs.set", json!({"values": {"interface.language": "en"}})).unwrap();
+        if values.as_object().is_some_and(|v| !v.is_empty()) {
+            app.run("prefs.set", json!({"values": values})).unwrap();
+        }
         crate::prefs_ui::open_preferences(&mut app, &name);
         app
     });
@@ -103,4 +111,35 @@ fn search_finds_the_moved_and_relabelled_settings_on_their_pages() {
         h.run_steps(4);
         assert_eq!(h.query_all_by_role_and_label(Role::CheckBox, row).count(), 1, "searching {query:?} shows {row} on {page_name}");
     }
+}
+
+/// The three zoom settings, each saved as the opposite of its default.
+fn zoom_values_off_default() -> serde_json::Value {
+    let d = photocraft_engine::prefs::General::default();
+    json!({"general.zoomWithScrollWheel": !d.zoom_with_scroll_wheel, "general.animatedZoom": !d.animated_zoom, "general.zoomResizesWindows": !d.zoom_resizes_windows})
+}
+
+fn zoom_settings(h: &H) -> (bool, bool, bool) {
+    let g = &h.state().session.prefs().general;
+    (g.zoom_with_scroll_wheel, g.animated_zoom, g.zoom_resizes_windows)
+}
+
+/// Reset Section on General doesn't touch the zoom settings that show on Tools: their stored keys are hidden on
+/// General, so a reset there would change them with nothing on the page to show it (and the Tools boxes would keep
+/// the old values until Apply). A setting General shows still resets.
+#[test]
+fn reset_section_on_general_leaves_the_zoom_settings_shown_on_tools() {
+    let d = photocraft_engine::prefs::General::default();
+    let mut values = zoom_values_off_default();
+    // A setting that shows on General, to prove the reset ran.
+    values["general.beepWhenDone"] = json!(!d.beep_when_done);
+    let mut h = page_with("general", values);
+    let saved = (!d.zoom_with_scroll_wheel, !d.animated_zoom, !d.zoom_resizes_windows);
+    assert_eq!(zoom_settings(&h), saved, "the three are saved off their defaults");
+    h.get_by_label("Reset Section").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.prefs().general.beep_when_done, d.beep_when_done, "Reset Section on General reset a setting it shows");
+    assert_eq!(zoom_settings(&h), saved, "Reset Section on General left the zoom settings alone");
 }

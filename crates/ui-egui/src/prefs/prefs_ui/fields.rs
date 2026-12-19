@@ -577,7 +577,10 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, RESET_WARNING_DIALOGS_ROW, |r| r.untitled_group("below options"));
     tweak(rules, "general.automaticallyCheckUpdates", |r| r.untitled_group("below options"));
     for (shown, stored, label) in TOOLS_ZOOM_ROWS {
-        tweak(rules, stored, |r| r.hidden());
+        // The stored keys are hidden here, so Reset Section on General must not carry them back to their defaults
+        // unseen (and leave the Tools stand-ins showing the old values until Apply); Reset Section on Tools resets
+        // them through the stand-in rows.
+        tweak(rules, stored, |r| r.hidden().keep_on_reset());
         tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
     }
 }
