@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-mod artboard_from_layers_preset;
+pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
