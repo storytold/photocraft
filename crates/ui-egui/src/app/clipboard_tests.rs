@@ -119,6 +119,35 @@ fn an_actions_copy_step_is_a_copy_too() {
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().width(), 8);
 }
 
+/// Recorded action playback kept its copy in the app before this change; announcing it to the
+/// web clipboard must not start writing it to the OS clipboard.
+#[test]
+fn an_actions_copy_is_not_exported_to_the_os_clipboard() {
+    let copies = Arc::new(Mutex::new(0));
+    let exports = Arc::new(Mutex::new(0));
+    let (heard, exported) = (copies.clone(), exports.clone());
+    let services = Services {
+        clipboard_copied: Some(Box::new(move || *heard.lock().unwrap() += 1)),
+        clipboard_set_image: Some(Box::new(move |_w: u32, _h: u32, _px: &[u8]| {
+            *exported.lock().unwrap() += 1;
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("prefs.set", json!({"values": {"general.exportClipboard": true}})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert_eq!(*copies.lock().unwrap(), 1);
+    assert_eq!(*exports.lock().unwrap(), 0, "recorded action playback never wrote the OS clipboard");
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;

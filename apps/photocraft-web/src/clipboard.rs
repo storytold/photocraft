@@ -22,7 +22,7 @@
 //! so it asks for Ctrl+V until one comes.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use photocraft_ui_egui::{Services, i18n};
@@ -40,8 +40,10 @@ struct State {
     /// The image the last paste event carried; `None` when it carried none (text, nothing) or
     /// before the first paste.
     shown: Option<Shown>,
-    /// Paste events whose image is still being read.
-    reading: usize,
+    /// In-flight image reads: the paste number and the focus generation when it was captured.
+    pending: BTreeMap<u64, u64>,
+    /// Counts focus losses and hides; a read captured before one is stale when it lands.
+    focus: u64,
     /// Counts paste events, so an image that takes longer to read can't replace a newer paste's.
     pastes: u64,
     /// The last copy PhotoCraft made, for as long as it is newer than the system clipboard's
@@ -75,14 +77,17 @@ impl WebClipboard {
     pub fn paste(&self, image: bool, text: bool) -> u64 {
         let mut s = self.0.borrow_mut();
         s.pastes += 1;
+        let number = s.pastes;
+        // eframe turns a paste's text into a paste, and Ctrl+V's key press is one already:
+        // only an image-only menu paste needs the shortcut the shell presses for it.
+        s.press = image && !text && s.keys.is_empty();
         if image {
-            s.reading += 1;
-            // eframe turns a paste's text into a paste, and Ctrl+V's key press is one already.
-            s.press |= !text && s.keys.is_empty();
+            let focus = s.focus;
+            s.pending.insert(number, focus);
         } else {
-            s.show(None);
+            s.show(None, true);
         }
-        s.pastes
+        number
     }
 
     /// A key went down (`down`) or up on the page.
@@ -108,18 +113,18 @@ impl WebClipboard {
     pub fn unsupported(&self, mime: &str, text: bool) {
         let mut s = self.0.borrow_mut();
         s.pastes += 1;
-        s.press |= !text && s.keys.is_empty();
+        s.press = !text && s.keys.is_empty();
         let why = i18n::fmt(i18n::t("{type} isn't supported"), &[("type", mime)]);
-        s.show(Some(Shown { pixels: Err(unreadable(&why)) }));
+        s.show(Some(Shown { pixels: Err(unreadable(&why)) }), true);
     }
 
     /// The image file of paste `number` has been read: its bytes, or why they couldn't be.
     /// It is decoded only while no newer paste has come.
     pub fn read(&self, number: u64, file: Result<Vec<u8>, String>) {
-        let newest = {
+        let (newest, focus) = {
             let mut s = self.0.borrow_mut();
-            s.reading = s.reading.saturating_sub(1);
-            s.pastes == number
+            let focus = s.pending.remove(&number);
+            (s.pastes == number, focus)
         };
         if newest {
             // Decoded with the state unborrowed: the page runs one thing at a time, so no frame
@@ -127,24 +132,32 @@ impl WebClipboard {
             let shown = Shown::from_file(file);
             let mut s = self.0.borrow_mut();
             if s.pastes == number {
-                s.show(Some(shown));
+                let fresh = focus == Some(s.focus);
+                s.show(Some(shown), fresh);
             }
         }
     }
 
-    /// Paste events are still waiting for their image.
+    /// The newest paste is still waiting for its image. Superseded reads don't hold the page up.
     pub fn reading(&self) -> bool {
-        self.0.borrow().reading > 0
+        let s = self.0.borrow();
+        s.pending.contains_key(&s.pastes)
     }
 
     /// A paste from a menu has read its image: true once, when the shell is to press ⌘V for it.
     pub fn take_press(&self) -> bool {
         let mut s = self.0.borrow_mut();
-        let press = s.press && s.reading == 0;
+        let press = s.press && !s.pending.contains_key(&s.pastes);
         if press {
             s.press = false;
         }
         press
+    }
+
+    /// The hold limit expired before the newest image was read: don't press a menu paste for it
+    /// later, after the user may have moved to another document.
+    pub fn hold_timed_out(&self) {
+        self.0.borrow_mut().press = false;
     }
 
     /// `Services::clipboard_copied`: PhotoCraft made a copy, which stays in the app, newer than
@@ -160,16 +173,18 @@ impl WebClipboard {
     pub fn text_copied(&self) {
         let mut s = self.0.borrow_mut();
         s.pastes += 1;
-        s.show(None);
+        s.show(None, true);
         s.copied = None;
         s.press = false;
     }
 
-    /// The page lost focus or was hidden: another app may copy before it is back, and the keys
-    /// held now are let go elsewhere.
+    /// The page lost focus or was hidden: another app may copy before it is back, keys held now
+    /// are let go elsewhere, and a paste read captured before this is stale when it lands.
     pub fn left(&self) {
         let mut s = self.0.borrow_mut();
+        s.focus += 1;
         s.stale = true;
+        s.press = false;
         s.keys.clear();
         if let Some(copied) = &mut s.copied {
             copied.left = true;
@@ -178,12 +193,15 @@ impl WebClipboard {
 
     /// `Services::clipboard_get_image`: the image the last paste showed on the system clipboard,
     /// unless PhotoCraft has copied since and its copy is still the newer one (`Ok(None)`, as
-    /// for a paste without an image). `Err` says why there is nothing to paste: the last paste's
-    /// image couldn't be read or decoded or isn't supported ("Couldn't read the pasted image:
-    /// …"), or the page has lost focus since, so that image may be gone and only a paste event
-    /// shows what is there now ("Press Ctrl+V …").
+    /// for a paste without an image). `Err` says why there is nothing to paste: the newest paste's
+    /// image is still being read, the last paste's image couldn't be read or decoded or isn't
+    /// supported ("Couldn't read the pasted image: …"), or the page has lost focus since, so that
+    /// image may be gone and only a paste event shows what is there now ("Press Ctrl+V …").
     pub fn image(&self) -> Result<Option<Pixels>, String> {
         let s = self.0.borrow();
+        if s.pending.contains_key(&s.pastes) {
+            return Err(i18n::t("The pasted image is still being read").to_owned());
+        }
         match &s.shown {
             _ if s.copied.is_some() => Ok(None),
             Some(_) if s.stale => Err(i18n::t("Press Ctrl+V (⌘V on a Mac) to paste from the system clipboard").to_owned()),
@@ -202,20 +220,30 @@ pub fn wire(clipboard: &WebClipboard, services: Services) -> Services {
 }
 
 impl State {
-    /// A paste showed what the system clipboard holds now.
-    fn show(&mut self, shown: Option<Shown>) {
-        let image = shown.as_ref().and_then(Shown::image);
-        if let Some(copied) = &mut self.copied {
-            if !copied.left {
-                // Nothing else could copy since PhotoCraft did: this was already there.
-                copied.under = image;
-            } else if copied.under != image {
-                // Another app copied after PhotoCraft: its image is the newer one.
+    /// A paste showed what the system clipboard holds now. `fresh` is false for a read captured
+    /// before the page lost focus: that image can't mark the cache current or replace a copy made
+    /// here. An unreadable image is no evidence that the clipboard's contents changed.
+    fn show(&mut self, shown: Option<Shown>, fresh: bool) {
+        if fresh && !matches!(&shown, Some(Shown { pixels: Err(_) })) {
+            let image = shown.as_ref().and_then(Shown::image);
+            let clear = if let Some(copied) = &mut self.copied {
+                if !copied.left {
+                    // Nothing else could copy since PhotoCraft did: this was already there.
+                    copied.under = image;
+                    false
+                } else {
+                    // Another app copied after PhotoCraft: its image is the newer one.
+                    copied.under != image
+                }
+            } else {
+                false
+            };
+            if clear {
                 self.copied = None;
             }
         }
         self.shown = shown;
-        self.stale = false;
+        self.stale = !fresh;
     }
 }
 
@@ -299,6 +327,8 @@ pub struct Held {
     since: Option<f64>,
     /// The read took longer than [`HOLD_SECONDS`]: input goes on until it is done.
     gave_up: bool,
+    /// The hold limit released this frame; the shell can cancel a menu paste waiting for it.
+    timed_out: bool,
 }
 
 impl Held {
@@ -307,6 +337,7 @@ impl Held {
     /// order they came. With `press`, a ⌘V press for a paste from a menu goes first
     /// ([`WebClipboard::take_press`]). Returns whether the events are still held this frame.
     pub fn hold_or_release(&mut self, reading: bool, press: bool, now: f64, events: &mut Vec<egui::Event>) -> bool {
+        self.timed_out = false;
         if press {
             let key = |pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
             self.events.splice(0..0, [key(true), key(false)]);
@@ -318,6 +349,7 @@ impl Held {
                 return true;
             }
             self.gave_up = true;
+            self.timed_out = true;
         }
         self.since = None;
         if !self.events.is_empty() {
@@ -326,6 +358,19 @@ impl Held {
             *events = all;
         }
         false
+    }
+
+    /// How long until the hold limit, while the input is being held.
+    pub fn remaining(&self, now: f64) -> Option<f64> {
+        if self.gave_up {
+            return None;
+        }
+        self.since.map(|since| (since + HOLD_SECONDS - now).max(0.0))
+    }
+
+    /// The hold limit released the input this frame because its image was still being read.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 }
 

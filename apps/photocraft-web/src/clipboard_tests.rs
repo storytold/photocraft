@@ -58,10 +58,84 @@ fn a_slower_read_does_not_replace_a_newer_paste() {
     let older = clipboard.paste(true, false);
     let newer = clipboard.paste(true, false);
     clipboard.read(newer, Ok(png(4, 4, BLUE)));
-    assert!(clipboard.reading(), "the older read is still under way");
+    assert!(!clipboard.reading(), "only the newest paste's read holds the page up");
     clipboard.read(older, Ok(png(3, 2, RED)));
-    assert!(!clipboard.reading());
     assert_eq!(size(&clipboard), Some((4, 4)));
+}
+
+#[test]
+fn a_newer_ready_image_does_not_wait_for_an_older_read() {
+    let clipboard = WebClipboard::default();
+    let older = clipboard.paste(true, false);
+    let newer = clipboard.paste(true, false);
+    clipboard.read(newer, Ok(png(4, 4, BLUE)));
+    assert!(!clipboard.reading(), "the superseded read no longer blocks");
+    assert!(clipboard.take_press(), "the newer menu paste can go on");
+    clipboard.read(older, Ok(png(3, 2, RED)));
+    assert_eq!(size(&clipboard), Some((4, 4)));
+}
+
+#[test]
+fn a_newer_paste_cancels_a_superseded_menu_press() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.paste(false, true);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert!(!clipboard.take_press(), "the text paste replaced the pending menu image paste");
+    assert_eq!(clipboard.image(), Ok(None));
+}
+
+#[test]
+fn a_read_that_lands_after_focus_loss_stays_stale() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.left();
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Err("Press Ctrl+V (⌘V on a Mac) to paste from the system clipboard".into()));
+    assert!(!clipboard.take_press(), "a menu press does not survive focus loss");
+}
+
+/// A failed read is not evidence that the clipboard image changed: a copy made here stays newer.
+#[test]
+fn an_unreadable_reread_keeps_a_copy_made_here() {
+    let clipboard = WebClipboard::default();
+    paste_image(&clipboard, png(3, 2, RED));
+    clipboard.copied();
+    clipboard.left();
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Err("NotReadableError".into()));
+    assert_eq!(clipboard.image(), Ok(None), "no evidence of a different image");
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None), "the same image is still under the copy");
+}
+
+/// While the newest image is being read, a paste must not fall back to the image shown before it,
+/// or to an older internal copy.
+#[test]
+fn a_paste_while_its_image_is_reading_does_not_use_older_content() {
+    let clipboard = WebClipboard::default();
+    paste_image(&clipboard, png(3, 2, RED));
+    let number = clipboard.paste(true, false);
+    assert_eq!(clipboard.image(), Err("The pasted image is still being read".into()));
+    clipboard.read(number, Ok(png(4, 4, BLUE)));
+    assert_eq!(size(&clipboard), Some((4, 4)));
+
+    clipboard.copied();
+    let number = clipboard.paste(true, false);
+    assert_eq!(clipboard.image(), Err("The pasted image is still being read".into()));
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None));
+}
+
+#[test]
+fn a_timed_out_hold_cancels_its_menu_press() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.hold_timed_out();
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert!(!clipboard.take_press());
+    assert_eq!(size(&clipboard), Some((3, 2)));
 }
 
 #[test]
@@ -220,17 +294,22 @@ fn input_waits_no_longer_than_the_hold_limit() {
     let mut events = vec![key(egui::Key::A)];
     assert!(held.hold_or_release(true, false, 1.0, &mut events));
     assert!(events.is_empty());
+    assert_eq!(held.remaining(1.0), Some(HOLD_SECONDS));
+    assert!(!held.timed_out());
     let mut events = vec![key(egui::Key::B)];
     assert!(!held.hold_or_release(true, false, 1.0 + HOLD_SECONDS, &mut events));
     assert_eq!(events, vec![key(egui::Key::A), key(egui::Key::B)], "time is up");
+    assert!(held.timed_out());
     let mut events = vec![key(egui::Key::C)];
     assert!(!held.hold_or_release(true, false, 9.0, &mut events));
     assert_eq!(events, vec![key(egui::Key::C)], "the same read: input goes on");
+    assert!(!held.timed_out(), "the timeout is reported once");
     let mut events = vec![];
     assert!(!held.hold_or_release(false, false, 9.5, &mut events));
     let mut events = vec![key(egui::Key::D)];
     assert!(held.hold_or_release(true, false, 10.0, &mut events));
     assert!(events.is_empty(), "a new read waits again");
+    assert_eq!(held.remaining(10.0), Some(HOLD_SECONDS));
 }
 
 #[test]

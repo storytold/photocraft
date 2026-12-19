@@ -562,7 +562,16 @@ impl eframe::App for WebShell {
         // until the frame that releases them.
         if held {
             self.pasted.borrow_mut().pause();
+            // Wake at the hold limit even if the image read never settles.
+            if let Some(remaining) = self.held.remaining(now) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            }
         } else {
+            if self.held.timed_out() {
+                // The released Ctrl+V would find the image still being read; don't press a menu
+                // paste into whatever document is active when the read finally lands.
+                self.clipboard.hold_timed_out();
+            }
             self.pasted.borrow_mut().begin_frame(raw_input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
         }
         // The browser build has no TCP control server, so `inject_synthetic` finds an empty

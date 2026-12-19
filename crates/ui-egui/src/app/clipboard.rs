@@ -106,16 +106,29 @@ impl PhotocraftApp {
         get().ok().map(|source| source.map(std::sync::Arc::new))
     }
 
-    /// Edit › Copy, Cut or Copy Merged succeeded, from the menu, a shortcut or an action's step
-    /// (an empty selection fails before this): the session clipboard holds PhotoCraft's own copy,
-    /// newer than the OS clipboard's image. `Services::clipboard_copied` hears of it whether or
-    /// not Export Clipboard mirrors it, then it is mirrored when it does.
-    pub(crate) fn copied_to_clipboard(&mut self) {
+    /// Note a copy made in PhotoCraft: the session clipboard holds our copy, newer than the OS
+    /// clipboard's image, and `Services::clipboard_copied` hears of it.
+    fn note_clipboard_copy(&mut self) {
         if let Some(copied) = self.services.clipboard_copied.as_mut() {
             copied();
         }
         self.clip_external = false;
+        self.clip_unmirrored = true;
+    }
+
+    /// Edit › Copy, Cut or Copy Merged succeeded from the menu, a shortcut or a background job
+    /// (an empty selection fails before this): note the copy, then mirror it when Export
+    /// Clipboard is on.
+    pub(crate) fn copied_to_clipboard(&mut self) {
+        self.note_clipboard_copy();
         self.export_os_clipboard();
+    }
+
+    /// A recorded action's copy step is newer than the OS clipboard's image too, but action
+    /// playback keeps the copy in the app, as it did before, instead of writing it to the OS
+    /// clipboard.
+    pub(crate) fn copied_by_action(&mut self) {
+        self.note_clipboard_copy();
     }
 
     /// Mirror the session clipboard onto the OS clipboard (RGBA8).
