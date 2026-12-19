@@ -35,8 +35,8 @@ use tone::LUT_SIZE;
 pub(crate) use tone::apply_tone;
 pub use tone::{
     TONE_SLOPE_SPAN, contour_curve_lut, curve_lut, curve_lut_mode, curve_map_lut, curve_samples, float_tone_extrapolates, float_tone_identity, levels,
-    levels_float, levels_gamma, levels_q, modern_brightness, modern_contrast, modern_lut, posterize, posterize_in, tone_luts, tone_luts_depth,
-    tone_luts_depth_in, tone_luts_q,
+    levels_float, levels_gamma, levels_q, modern_brightness, modern_contrast, modern_lut, posterize, posterize_in, rgb16_tone_tables, tone_luts,
+    tone_luts_depth, tone_luts_depth_in, tone_luts_q,
 };
 use tone::{lut, map_rgb};
 
@@ -356,6 +356,24 @@ pub fn adjust_color(adj: &Adjustment, color: [f32; 4]) -> [f32; 4] {
     let mut buf = Buffer { rect: photocraft_geom::Rect { x0: 0, y0: 0, x1: 1, y1: 1 }, px: vec![color] };
     apply_in(adj, &mut buf, Transfer::Srgb, None, ColorMode::Rgb);
     buf.px[0]
+}
+
+/// Prepare the shared tone tables for a destructive edit spanning multiple regions.
+pub fn prepare_apply(adj: &Adjustment, transfer: Transfer, depth: Option<SampleType>, mode: ColorMode) -> impl Fn(&mut Buffer) + Sync {
+    let tone = match adj {
+        Adjustment::Levels { space: ToneSpace::Rgb, .. } if depth == Some(SampleType::F32) => None,
+        Adjustment::Levels { space, .. } | Adjustment::Curves { space, .. } => {
+            let identity = float_tone_identity(adj, depth);
+            let tables = (identity != [true; 3]).then(|| tone_luts_depth(adj, depth));
+            Some((*space, identity, float_tone_extrapolates(adj, depth, mode), tables))
+        }
+        _ => None,
+    };
+    move |buf| match &tone {
+        Some((space, identity, extrapolate, Some(tables))) => apply_tone(buf, *space, tables, *identity, *extrapolate),
+        Some(_) => {}
+        None => apply_in(adj, buf, transfer, depth, mode),
+    }
 }
 
 /// Applies an adjustment in a document of colour `mode`: [`apply_depth`], except that in Lab
