@@ -85,7 +85,7 @@ pub(crate) fn conv_sep(src: &Image, out: Rect, kx: &[f32], ky: &[f32], alpha: bo
     for ty in 0..th {
         let y = win.y0 + ty as i32;
         let span = Rect::new(win.x0, y, win.x1, y + 1);
-        let row = if src.rect.contains_rect(&span) && !alpha {
+        let row = if src.rect.contains_rect(&span) && (!alpha || opaque_finite(src.row(span), n)) {
             src.row(span)
         } else {
             let covered = src.rect.intersect(&span);
@@ -98,56 +98,65 @@ pub(crate) fn conv_sep(src: &Image, out: Rect, kx: &[f32], ky: &[f32], alpha: bo
                 input[start..start + samples.len()].copy_from_slice(samples);
             }
             premultiply(&mut input, n, alpha);
-            &input[..]
+            &input
         };
         let dst = &mut tmp[ty * ow * n..(ty + 1) * ow * n];
-        match n {
-            1 => conv_row::<1>(row, dst, kx),
-            2 => conv_row::<2>(row, dst, kx),
-            3 => conv_row::<3>(row, dst, kx),
-            4 => conv_row::<4>(row, dst, kx),
-            5 => conv_row::<5>(row, dst, kx),
-            _ => {
-                for ox in 0..ow {
-                    let d = &mut dst[ox * n..(ox + 1) * n];
-                    for (i, kv) in kx.iter().enumerate() {
-                        let s = &row[(ox + i) * n..(ox + i + 1) * n];
-                        for c in 0..n {
-                            d[c] += s[c] * kv;
-                        }
-                    }
-                }
+        convolve_row(row, dst, kx, n);
+    }
+    // Reuse the same narrow strip of intermediate rows as the window moves down.
+    let stride = ow * n;
+    let mut res = scratch::take(stride * oh, 0.0f32);
+    for x in (0..stride).step_by(CONV_SAMPLES) {
+        let len = (stride - x).min(CONV_SAMPLES);
+        for y in 0..oh {
+            let start = y * stride + x;
+            convolve_strip(&tmp[start..], &mut res[start..start + len], ky.iter().enumerate().map(|(tap, &weight)| (tap * stride, weight)), std::ops::Mul::mul);
+        }
+    }
+    if alpha {
+        for row in res.chunks_exact_mut(stride) {
+            if !opaque_finite(row, n) {
+                unpremultiply(row, n, true);
             }
         }
     }
-    // Vertical pass.
-    let mut res = scratch::take(ow * oh * n, 0.0f32);
-    for oy in 0..oh {
-        let d = &mut res[oy * ow * n..(oy + 1) * ow * n];
-        for (i, kv) in ky.iter().enumerate() {
-            let s = &tmp[(oy + i) * ow * n..(oy + i + 1) * ow * n];
-            for (dv, sv) in d.iter_mut().zip(s) {
-                *dv += sv * kv;
-            }
-        }
-    }
-    unpremultiply(&mut res, n, alpha);
     res
 }
 
-// Fixed channel counts let LLVM keep one pixel's accumulators in registers and vectorize
-// channels. The tap order is unchanged; unusual multichannel images keep the generic path.
-fn conv_row<const N: usize>(src: &[f32], dst: &mut [f32], kernel: &[f32]) {
-    let pixels = src.as_chunks::<N>().0;
-    for (x, out) in dst.as_chunks_mut::<N>().0.iter_mut().enumerate() {
-        let mut acc = [0.0f32; N];
-        for (pixel, weight) in pixels.get(x..).unwrap_or(&[]).iter().zip(kernel) {
-            for c in 0..N {
-                acc[c] += pixel[c] * weight;
+// Adjacent samples are independent accumulators. Keeping a strip in registers allows
+// vectorization without changing the multiply and add order within any output sample.
+const CONV_SAMPLES: usize = 32;
+
+fn convolve_strip(src: &[f32], dst: &mut [f32], taps: impl Iterator<Item = (usize, f32)>, product: impl Fn(f32, f32) -> f32) {
+    if let Ok(full) = <&mut [f32; CONV_SAMPLES]>::try_from(&mut *dst) {
+        let mut acc = [0.0f32; CONV_SAMPLES];
+        for (offset, weight) in taps {
+            let samples = &src[offset..][..CONV_SAMPLES];
+            for i in 0..CONV_SAMPLES {
+                acc[i] += product(samples[i], weight);
             }
         }
-        *out = acc;
+        *full = acc;
+    } else {
+        dst.fill(0.0);
+        for (offset, weight) in taps {
+            for (d, s) in dst.iter_mut().zip(&src[offset..]) {
+                *d += product(*s, weight);
+            }
+        }
     }
+}
+
+fn convolve_row(src: &[f32], dst: &mut [f32], kernel: &[f32], channels: usize) {
+    for (i, block) in dst.chunks_mut(CONV_SAMPLES).enumerate() {
+        convolve_strip(&src[i * CONV_SAMPLES..], block, kernel.iter().enumerate().map(|(tap, &weight)| (tap * channels, weight)), std::ops::Mul::mul);
+    }
+}
+
+// Multiplication or division by unit alpha preserves every finite bit pattern, including
+// signed zero. Non-finite colours retain their original arithmetic (a signalling NaN can quiet).
+fn opaque_finite(samples: &[f32], channels: usize) -> bool {
+    samples.chunks_exact(channels).all(|p| p[channels - 1] == 1.0 && p[..channels - 1].iter().all(|v| v.is_finite()))
 }
 
 pub(crate) fn gaussian(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f32> {
@@ -520,70 +529,78 @@ fn motion_offsets(angle: f32, distance: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Motion blur: the mean of bilinear samples along a line centred on the pixel. The offsets are the
-/// same for every pixel, so their bilinear taps are merged once into a fixed kernel, which is
-/// applied tap by tap to whole rows of a premultiplied window (the same premultiplied mean the
-/// per-sample loop takes, summed in another order).
-pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
-    if distance.abs() < 0.5 {
-        return src.crop(out);
-    }
-    let offs = motion_offsets(angle, distance);
-    let k = 1.0 / offs.len() as f32;
-    // Merged taps (dx, dy, weight), in the order first seen.
-    let mut taps: Vec<(i32, i32, f32)> = Vec::new();
-    let mut slot = std::collections::HashMap::new();
-    for &(ox, oy) in &offs {
-        let (x0, y0) = (ox.floor(), oy.floor());
-        let (ax, ay) = (ox - x0, oy - y0);
-        let (x0, y0) = (x0 as i32, y0 as i32);
-        for (dx, dy, w) in [(0, 0, (1.0 - ax) * (1.0 - ay)), (1, 0, ax * (1.0 - ay)), (0, 1, (1.0 - ax) * ay), (1, 1, ax * ay)] {
-            if w <= 0.0 {
-                continue;
-            }
-            let i = *slot.entry((x0 + dx, y0 + dy)).or_insert_with(|| {
-                taps.push((x0 + dx, y0 + dy, 0.0));
-                taps.len() - 1
-            });
-            taps[i].2 += w * k;
+/// Merged bilinear taps in first-seen order, shared by the tiles of the row convolution.
+pub(crate) struct MotionKernel {
+    taps: Vec<(i32, i32, f32)>,
+    reach: i32,
+}
+
+impl MotionKernel {
+    pub(crate) fn new(angle: f32, distance: f32) -> Self {
+        if distance.abs() < 0.5 {
+            return Self { taps: Vec::new(), reach: 0 };
         }
-    }
-    let reach = taps.iter().map(|t| t.0.abs().max(t.1.abs())).max().unwrap_or(0);
-    let n = src.ch;
-    let win = out.inflate(reach);
-    let ww = win.width() as usize;
-    // Premultiplied window; outside the source reads as transparent, as the sampler does.
-    let mut pw = vec![0.0f32; ww * win.height() as usize * n];
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let i = ((y - win.y0) as usize * ww + (x - win.x0) as usize) * n;
-            let a = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
-            for c in 0..n {
-                let v = src.get(x, y, c);
-                pw[i + c] = if ctx.alpha && c < n - 1 { v * a } else { v };
-            }
-        }
-    }
-    let (ow, oh) = (out.width() as usize, out.height() as usize);
-    let mut res = vec![0.0f32; ow * oh * n];
-    let r = reach as usize;
-    for (oy, row) in res.chunks_exact_mut(ow * n).enumerate() {
-        for &(dx, dy, w) in &taps {
-            let start = ((oy + r).wrapping_add_signed(dy as isize) * ww + r.wrapping_add_signed(dx as isize)) * n;
-            for (o, v) in row.iter_mut().zip(&pw[start..start + ow * n]) {
-                *o += w * v;
-            }
-        }
-        if ctx.alpha {
-            for px in row.chunks_exact_mut(n) {
-                let a = px[n - 1];
-                for v in px.iter_mut().take(n - 1) {
-                    *v = if a > 1e-7 { *v / a } else { 0.0 };
+        let offs = motion_offsets(angle, distance);
+        let k = 1.0 / offs.len() as f32;
+        // Merged taps (dx, dy, weight), in the order first seen.
+        let mut taps: Vec<(i32, i32, f32)> = Vec::new();
+        let mut slot = std::collections::HashMap::new();
+        for &(ox, oy) in &offs {
+            let (x0, y0) = (ox.floor(), oy.floor());
+            let (ax, ay) = (ox - x0, oy - y0);
+            let (x0, y0) = (x0 as i32, y0 as i32);
+            for (dx, dy, w) in [(0, 0, (1.0 - ax) * (1.0 - ay)), (1, 0, ax * (1.0 - ay)), (0, 1, (1.0 - ax) * ay), (1, 1, ax * ay)] {
+                if w <= 0.0 {
+                    continue;
                 }
+                let i = *slot.entry((x0 + dx, y0 + dy)).or_insert_with(|| {
+                    taps.push((x0 + dx, y0 + dy, 0.0));
+                    taps.len() - 1
+                });
+                taps[i].2 += w * k;
             }
         }
+        let reach = taps.iter().map(|t| t.0.abs().max(t.1.abs())).max().unwrap_or(0);
+        Self { taps, reach }
     }
-    res
+
+    pub(crate) fn apply(&self, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+        if self.taps.is_empty() || out.is_empty() {
+            return src.crop(out);
+        }
+        let n = src.ch;
+        let win = out.inflate(self.reach);
+        let ww = win.width() as usize;
+        let covered = win.intersect(&src.rect);
+        let mut pw = scratch::Buf::new(ww * win.height() as usize * n, 0.0f32);
+        for y in covered.y0..covered.y1 {
+            let source = src.row(Rect::new(covered.x0, y, covered.x1, y + 1));
+            let start = ((y - win.y0) as usize * ww + (covered.x0 - win.x0) as usize) * n;
+            let row = &mut pw[start..start + source.len()];
+            row.copy_from_slice(source);
+            if ctx.alpha && !opaque_finite(row, n) {
+                premultiply(row, n, true);
+            }
+        }
+        let stride = out.width() as usize * n;
+        let r = self.reach as usize;
+        let offsets: Vec<_> =
+            self.taps.iter().map(|&(dx, dy, w)| ((r.wrapping_add_signed(dy as isize) * ww + r.wrapping_add_signed(dx as isize)) * n, w)).collect();
+        let mut res = scratch::take(stride * out.height() as usize, 0.0f32);
+        for (y, row) in res.chunks_exact_mut(stride).enumerate() {
+            for (i, block) in row.chunks_mut(CONV_SAMPLES).enumerate() {
+                convolve_strip(&pw[y * ww * n + i * CONV_SAMPLES..], block, offsets.iter().copied(), |sample, weight| weight * sample);
+            }
+            if ctx.alpha && !opaque_finite(row, n) {
+                unpremultiply(row, n, true);
+            }
+        }
+        res
+    }
+}
+
+pub(crate) fn motion(src: &Image, out: Rect, ctx: &Ctx, angle: f32, distance: f32) -> Vec<f32> {
+    MotionKernel::new(angle, distance).apply(src, out, ctx)
 }
 
 fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
