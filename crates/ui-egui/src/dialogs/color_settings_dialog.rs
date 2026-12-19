@@ -191,7 +191,7 @@ fn desaturate_rows() -> [Param; 2] {
             .horizontal(|ui| {
                 let field = NumberField::new(label.clone(), Bind::given(Some(value))).commit_decimals(0).range(0.0..=max).step(1.0);
                 let shown = if take { field.request_focus(FocusRequest::Take) } else { field }.show(ui);
-                ui.label("%");
+                ui.label(tl!("%"));
                 shown
             })
             .inner;

@@ -824,8 +824,8 @@ impl ColorState {
     }
 
     /// What the canvas should do for `doc`: `None` when the canvas values go to the screen
-    /// unchanged (the document's display profile matches the monitor and neither Proof Colors,
-    /// Gamut Warning nor a 32-bit preview is on), else an RGBA8 display LUT (`size`³, red fastest)
+    /// unchanged (the document's display profile matches the monitor and none of Proof Colors,
+    /// Gamut Warning, a 32-bit preview and Desaturate Monitor Colors By is on), else an RGBA8 display LUT (`size`³, red fastest)
     /// mapping canvas texture values to the monitor, whose alpha is 255 where the colour is out
     /// of the proof gamut (only with Gamut Warning on).
     pub fn canvas_lut(&self, doc: &Document, size: usize) -> Result<Option<Vec<u8>>> {
@@ -845,8 +845,8 @@ impl ColorState {
     }
 
     /// Accurate GPU representation of RGB matrix/TRC display transforms. Gamut warnings,
-    /// proof simulations beyond profile conversion, and transforms containing a CLUT retain
-    /// the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
+    /// proof simulations beyond profile conversion, Desaturate Monitor Colors By, and transforms
+    /// containing a CLUT retain the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
     /// just as it does before the display LUT.
     pub fn gpu_canvas_matrix_shaper_for(&self, doc: &Document, display: Option<u32>) -> Result<Option<craft_cms::GpuMatrixShaper>> {
         let proof = self.proof(doc.id);

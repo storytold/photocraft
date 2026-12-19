@@ -13,7 +13,8 @@
 //!   platform's main display profile when the app supplied one, else sRGB), a built-in id or
 //!   an `.icc` path.
 //! * When the source and the monitor match (sRGB documents on an sRGB display, the common
-//!   case) the transform is the identity and nothing is applied on either path.
+//!   case) the transform is the identity and no colour transform is applied on either path,
+//!   unless Desaturate Monitor Colors By is on (next item), which then still runs on both.
 //!
 //! * Edit › Color Settings › Desaturate Monitor Colors By (#14244) desaturates the monitor values
 //!   by its percent ([`CanvasDisplay::desaturate`]): each colour moves that share of the way to the
