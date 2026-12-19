@@ -184,10 +184,9 @@ fn synthetic_psd_roundtrip_all_depths() {
             };
             let mut want = named(&d, a);
             if a.name == "One" {
-                // "One" records nothing for Board 1. A PSD can't say "leaves it alone": its entry
-                // has no `enab`, which Photoshop reads as the previous comp's visibility (Both:
-                // shown), and so does the import now (#8093).
-                want.push(("Board 1".to_string(), Some(true), None));
+                // A layer absent from a visibility comp must be written as hidden. Without
+                // explicit `enab`, PSD would inherit visibility from the preceding comp (#8093).
+                want.push(("Board 1".to_string(), Some(false), None));
                 want.sort_by(|x, y| x.0.cmp(&y.0));
             }
             assert_eq!(want, named(&back, b), "{depth:?} comp {}", a.name);
