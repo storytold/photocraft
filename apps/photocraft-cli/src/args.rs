@@ -171,7 +171,9 @@ pub(crate) struct RunArgs {
     pub(crate) params: Vec<Value>,
     /// Read commands from this JSON file, or from standard input with -, and run them where this
     /// flag stands among the --cmd flags: a JSON array or JSON Lines of {"command": ID, "params":
-    /// {…}} steps, [ID, params] pairs or bare IDs, as `batch` reads them. For runs too long for a
+    /// {…}} steps, [ID, params] pairs or bare IDs, as `batch` reads them (a file whose only line is
+    /// [ID, params] is that one step; to run a bare ID and then a step object, put them on separate
+    /// lines or in a multi-line array). A file with no steps is an error. For runs too long for a
     /// command line (Windows stops at 32,767 characters)
     #[arg(long, value_name = "FILE")]
     pub(crate) commands: Option<PathBuf>,

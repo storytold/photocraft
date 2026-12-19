@@ -119,7 +119,10 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
     // Opening, running commands and exporting can all notice the same missing font:
     // one `run` invocation reports each warning line at most once.
     let mut reported_fonts = std::collections::HashSet::<String>::new();
-    // clap's `source` group gives exactly one of the two, and its `work` group a --cmd or --out.
+    // The commands are read first: a missing or malformed --commands file is reported before the
+    // input is opened (or `file.new` runs), and an input that won't open doesn't hide it.
+    let cmds = command_list(a)?;
+    // clap's `source` group gives exactly one of the two, and its `work` group a --cmd, --commands or --out.
     if let Some(new) = &a.new {
         h.command_run("file.new", new.clone()).map_err(CliError::New)?;
     } else if let Some(file) = &a.file {
@@ -132,7 +135,6 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         warn_all(err, &ws);
         reported_fonts.extend(ws);
     }
-    let cmds = command_list(a)?;
     for (id, params) in cmds {
         // A step that is a silent no-op in action playback (Deselect with nothing selected, an Arrange that cannot move the layer) is one in a script too (#8802).
         if photocraft_engine::actions_cmds::noop_step(&h.session, &id, &params) {

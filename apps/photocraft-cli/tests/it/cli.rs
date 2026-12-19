@@ -524,6 +524,13 @@ fn run_refuses_a_bad_commands_file_before_running_anything() {
         ("broken.jsonl", "\"layer.new.layer\"\n\n{\"command\"\n", "line 3"),
         ("array.json", r#"["layer.new.layer", 7]"#, "entry 2"),
         ("binary.json", "\"layer.new.layer\"\n\u{0}\u{ff}", "line 2"),
+        // A pretty-printed array names the line the syntax error is on, not the first line.
+        ("pretty.json", "[\n  \"layer.new.layer\"\n  \"layer.new.layer\"\n]\n", "line 3"),
+        ("truncated.json", "[\n  \"layer.new.layer\",\n  \"layer.new.layer\"\n", "line 4"),
+        // A file with no steps is a failed generator, not a successful empty run.
+        ("empty.json", "", "holds no steps"),
+        ("blank.jsonl", "\n  \n", "holds no steps"),
+        ("none.json", "[]", "holds no steps"),
     ] {
         let file = d.join(name);
         std::fs::write(&file, text).unwrap();
@@ -534,9 +541,22 @@ fn run_refuses_a_bad_commands_file_before_running_anything() {
         assert!(e.contains("--commands") && e.contains(name) && e.contains(expected), "{name}: {e}");
         assert!(!out.exists(), "{name}");
     }
+    // Bytes that aren't UTF-8 (0xFF never occurs in UTF-8).
+    let file = d.join("raw.bin");
+    std::fs::write(&file, b"\"layer.new.layer\"\n\xff\xfe").unwrap();
+    let o = bin().args(["run", "--new", r#"{"width":8,"height":8}"#, "--commands"]).arg(&file).arg("--out").arg(&out).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("raw.bin") && e.contains("not UTF-8 text"), "{e}");
+    assert!(!out.exists());
     let o = bin().args(["run", "--new", "{}", "--commands"]).arg(d.join("missing.json")).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("missing.json"));
+    // The commands are read before the input opens: a missing input doesn't hide a bad commands file.
+    let o = bin().args(["run"]).arg(d.join("no-such-input.png")).arg("--commands").arg(d.join("missing.json")).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("missing.json"), "{e}");
     // `--params` belongs to a `--cmd`, never to the last step of a file: a usage error.
     let o = bin().args(["run", "--new", "{}", "--commands", "steps.json", "--params", "{}"]).output().unwrap();
     assert_eq!(o.status.code(), Some(2));
