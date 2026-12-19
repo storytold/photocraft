@@ -123,6 +123,7 @@ pub struct LabStats {
 pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
     let mut sum = [0.0f64; 3];
     let mut sq = [0.0f64; 3];
+    let mut reference = None;
     let mut wsum = 0.0f64;
     for (i, q) in px.iter().enumerate() {
         let w = f64::from(q[3] * mask.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0)));
@@ -130,16 +131,19 @@ pub fn lab_stats(px: &[[f32; 4]], mask: Option<&[f32]>) -> Option<LabStats> {
             continue;
         }
         let lab = srgb_to_lab([q[0], q[1], q[2]]);
+        let reference = *reference.get_or_insert(lab.map(f64::from));
         for k in 0..3 {
-            sum[k] += w * f64::from(lab[k]);
-            sq[k] += w * f64::from(lab[k]) * f64::from(lab[k]);
+            let delta = f64::from(lab[k]) - reference[k];
+            sum[k] += w * delta;
+            sq[k] += w * delta * delta;
         }
         wsum += w;
     }
     if wsum <= 0.0 {
         return None;
     }
-    let mean: [f32; 3] = std::array::from_fn(|k| (sum[k] / wsum) as f32);
+    let reference = reference?;
+    let mean: [f32; 3] = std::array::from_fn(|k| (reference[k] + sum[k] / wsum) as f32);
     let std = std::array::from_fn(|k| ((sq[k] / wsum - (sum[k] / wsum).powi(2)).max(0.0).sqrt()) as f32);
     Some(LabStats { mean, std })
 }
@@ -170,9 +174,27 @@ pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabSt
     let src = source.copied().unwrap_or(*target);
     let lum = o.luminance / 100.0;
     let inten = o.intensity / 100.0;
-    let fade = (o.fade / 100.0).clamp(0.0, 1.0);
+    let fade = if source.is_some() { (o.fade / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if fade == 1.0 {
+        return;
+    }
+    // A nearly flat source cannot supply useful contrast. Shift that channel's mean but
+    // retain the target's deviations, just as for a nearly flat target. The source's
+    // contrast ratio is phased in only across the numerical low-spread guard. A real but
+    // low-contrast source still supplies its measured ratio instead of being attenuated.
+    const LOW_SPREAD: f32 = 1e-4;
     let scale = |k: usize| {
-        if target.std[k] > 1e-4 { src.std[k] / target.std[k] } else { 1.0 }
+        if target.std[k] > LOW_SPREAD {
+            let ratio = src.std[k] / target.std[k];
+            if src.std[k] >= LOW_SPREAD {
+                ratio
+            } else {
+                let weight = (src.std[k] / LOW_SPREAD).clamp(0.0, 1.0);
+                1.0 + weight * (ratio - 1.0)
+            }
+        } else {
+            1.0
+        }
     };
     let mut dst_mean = src.mean;
     if o.neutralize {
@@ -571,3 +593,11 @@ mod tests {
 
 #[cfg(test)]
 mod hdr_toning_range_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_flat_source_tests.rs"]
+mod match_color_flat_source_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_fade_none_tests.rs"]
+mod match_color_fade_none_tests;
