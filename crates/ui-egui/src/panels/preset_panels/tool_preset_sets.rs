@@ -124,8 +124,9 @@ fn take_in(app: &mut PhotocraftApp, source: &Source, mode: &str) {
     };
     match result {
         Ok(_) => {
-            // Replace and sorted Append can change which row an occurrence names.
-            app.ui.presets_ui.selected.remove("toolPresets");
+            // Keep the same preset row when it remains uniquely identifiable. Reconcile its
+            // occurrence after sorted appends, and discard it when replacement removes it.
+            crate::preset_panels::tool_presets::reconcile_selection(app);
         }
         Err(error) => {
             alerts::alert(app, error);
@@ -140,7 +141,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, mode: &'static str) {
         let data = photocraft_engine::paint::tile::b64_encode(&bytes);
         match app.run("tool.presets.load", json!({"data": data, "mode": mode})) {
             Ok(reply) => {
-                app.ui.presets_ui.selected.remove("toolPresets");
+                crate::preset_panels::tool_presets::reconcile_selection(app);
                 app.ui.status_error = false;
                 app.ui.status = crate::i18n::fmt(tl!("Loaded tool presets from {file}"), &[("file", &crate::file_open::display_name(&name))]);
                 Ok(reply)
