@@ -76,6 +76,8 @@ mod outer_glow_last_values_tests;
 mod panel_live_tests;
 mod pattern_field;
 #[cfg(test)]
+mod pattern_overlay_drag_tests;
+#[cfg(test)]
 mod pattern_overlay_gear_tests;
 #[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
@@ -651,6 +653,8 @@ pub(crate) fn canvas_drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
             Some(tl!("Click and drag to reposition the gradient."))
         }
         EffectKind::DropShadow => Some(tl!("Click and drag to reposition the effect.")),
+        // Measured under the Hand tool only (#14966); the Move tool keeps its own bar.
+        EffectKind::PatternOverlay if tool == Tool::Hand => Some(tl!("Click and drag to reposition the pattern.")),
         _ => None,
     }
 }
