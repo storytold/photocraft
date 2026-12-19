@@ -90,20 +90,23 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         crate::dialogs::lens_batch_ui::opened(app.ctx());
     }
     let key = id.to_owned();
-    let image_processor = id == image_processor_ui::COMMAND;
+    let image_processor = (id == image_processor_ui::COMMAND).then(|| image_processor_ui::ActionChoices::new(app));
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
-    if image_processor {
+    if image_processor.is_some() {
         image_processor_ui::settings_opened(app.ctx());
     }
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
-        let rows = rows_for_fields(&key, &params, fields);
+        let mut rows = rows_for_fields(&key, &params, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
         // Lens Correction greys OK while it has nothing to correct (#13986).
         let ready = (key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty()))
             && (key != crate::dialogs::lens_batch_ui::COMMAND || crate::dialogs::lens_batch_ui::missing(fields).is_none());
+        if let Some(actions) = &image_processor {
+            rows.extend(actions.rows(fields));
+        }
         let dialog = ParamDialog::command(key.clone(), title.clone(), rows).ok_enabled(ready).values(Bind::bound(fields));
-        if image_processor {
+        if image_processor.is_some() {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
@@ -727,7 +730,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(app)),
         "file.scripts.imageProcessor" => {
-            let mut rows = vec![
+            let rows = vec![
                 choice(
                     "source",
                     tl!("Source"),
@@ -756,44 +759,12 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("tiff/width", tl!("W"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
                 Param::new("tiff/height", tl!("H"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
             ];
-            rows.extend(image_processor_action_rows(app));
             plain(rows)
         }
         "file.automate.batch" => batch_form(app, &dir, None),
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
         _ => None,
     }
-}
-
-/// The Run Action rows of the Image Processor: a checkbox, then the Actions panel's sets and actions in panel order.
-/// Both dropdowns wait for the checkbox. `nest` keeps `set` and `action` only while it is ticked.
-fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
-    use photocraft_engine::actions_cmds::ActionsExt;
-    let actions = app.session.actions().list.actions();
-    // Each action name once and each set that holds an action once, in list order.
-    let (mut names, mut sets): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    for action in actions {
-        if !names.contains(&action.name) {
-            names.push(action.name.clone());
-        }
-        if let Some(set) = action.set.as_ref().filter(|set| !sets.contains(*set)) {
-            sets.push(set.clone());
-        }
-    }
-    let first = actions.first();
-    let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
-    if !sets.is_empty() {
-        // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
-        let mut choices = named(&sets);
-        let ungrouped = actions.iter().any(|action| action.set.is_none());
-        if ungrouped {
-            choices.insert(0, (String::new(), Label::from(tl!("No Set"))));
-        }
-        let default = first.map(|action| action.set.clone().unwrap_or_default()).or_else(|| sets.first().cloned());
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(choices, default)).enabled_when("runAction", true));
-    }
-    rows.push(Param::new("action", tl!("Action"), ParamKind::choice(named(&names), names.first().cloned())).enabled_when("runAction", true));
-    rows
 }
 
 /// The Batch Source check boxes in the reference application's order: the key the command gets, and
