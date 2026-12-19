@@ -140,3 +140,15 @@ fn alt_left_taps_alt_onto_the_menu_bar() {
         assert_eq!(held["ok"], false, "{key}: {held}");
     }
 }
+
+/// `agents.settings` answers with the agent folders the window applies now, a Preferences change
+/// included before any save: `mcp` checks them against its roots (#26173), not the saved file.
+#[test]
+fn agents_settings_answer_the_folders_the_window_applies() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"values": {"integrations.readRoot": "/work", "integrations.writeRoot": "/out"}})).unwrap();
+    let reply = call(&mut app, &ctx, "agents.settings", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!((reply["result"]["readRoot"].as_str(), reply["result"]["writeRoot"].as_str()), (Some("/work"), Some("/out")), "{reply}");
+}

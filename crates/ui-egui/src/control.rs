@@ -140,6 +140,7 @@ mod pointer_color_picker_sample_tests;
 mod tests;
 
 pub(super) const METHODS: &[&str] = &[
+    "agents.settings",
     "app.open",
     "app.quit",
     "app.save",

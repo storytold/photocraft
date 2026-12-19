@@ -195,6 +195,7 @@ The transport is the framework's control server (`craft::automation::server` in 
   To set an exact JPEG or lossy WebP percentage, pass `qualityPercent` as an integer from 1 to
   100. Pass either `quality` or `qualityPercent` for JPEG.
 - `app.quit`
+- `agents.settings`: the agent settings the window applies now, saved or not, in their saved form (`readRoot`, `writeRoot`, `controlPort`, `allowAgentControl`, `whenAppClosed`). `photocraft-cli mcp` checks the folders in it against its automation roots before it uses the window
 
 ## Engine commands
 
