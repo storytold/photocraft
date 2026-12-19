@@ -277,14 +277,18 @@ fn several_type_layers(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
-/// [`shown_scale`] as the target would read with an open, changed transform box over several layers applied: the
+/// [`shown_scale`] as the target would read with an open, changed Skew box over several layers applied: the
 /// length of the vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is
 /// skewed by 23.26 degrees read 65.31 pt, as in the reference application (#25390). A Skew corner on type slides its
-/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, for a target
-/// the box does not move, for one layer's box (not measured) and for a box that is not a parallelogram map of the
-/// layers' frame (warp, a placed object, a selection, mask, channel or path).
+/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, outside the
+/// Skew mode (Scale, Rotate and Free Transform boxes were not measured), for a target the box does not move, for one
+/// layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp, a placed
+/// object, a selection, mask, channel or path).
 fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
     let t = app.ui.transform.as_ref()?;
+    if t.session.current_mode() != craft::behavior::geometry::TransformMode::Skew {
+        return None;
+    }
     if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
         return None;
     }
