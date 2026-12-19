@@ -433,15 +433,23 @@ pub fn levels(ch: &LevelsChannel, v: f32) -> f32 {
 /// (psd-tools levels_rgb: 43..48 → 58 through a 0.47 channel gamma and the master's 48..255).
 /// In a LUT the result is a staircase that is exact at every level.
 ///
-/// An empty or reversed input range (a script's threshold, #25750) is a step half a level above
-/// the black point: whole levels up to it stay black either way, and an unquantized table read
-/// between its entries (the destructive command's) no longer gives the level at the point a
-/// fraction of white.
+/// An empty or reversed input range (a script's threshold, #25750) is a step at the black point,
+/// placed halfway between the last sample at or below it and the next one (8-bit levels unless
+/// `quantum` names a finer grid): samples up to the point stay black, those above it turn white,
+/// also for a fractional point, and an unquantized table read between its entries (the
+/// destructive command's) gives no sample a fraction of white.
 pub fn levels_q(ch: &LevelsChannel, v: f32, quantum: Option<f32>) -> f32 {
-    let range = ch.in_white - ch.in_black;
-    let in_black = if range > 1e-6 { ch.in_black } else { ch.in_black + 0.5 / 255.0 };
-    let range = (ch.in_white - in_black).max(1e-6);
     let quantum = quantum.filter(|q| q.is_finite() && *q >= 1.0);
+    let range = ch.in_white - ch.in_black;
+    let in_black = if range > 1e-6 {
+        ch.in_black
+    } else {
+        // The small allowance keeps a whole level that f32 stores a hair low (128 / 255 · 255)
+        // on its own sample.
+        let q = quantum.unwrap_or(255.0);
+        ((ch.in_black * q + 1e-3).floor() + 0.5) / q
+    };
+    let range = (ch.in_white - in_black).max(1e-6);
     let whole = |x: f32| match quantum {
         Some(q) => (x * q + 0.5).floor() / q,
         None => x,

@@ -64,6 +64,14 @@ fn reversed_input_points_outside_the_range_turn_every_level_white() {
 }
 
 #[test]
+fn a_fractional_equal_pair_turns_the_next_level_white() {
+    // Not measured; the threshold sits at 128.75, so 128 is at or below it and 129 above.
+    let out = levels8(128.75, 128.75);
+    assert_levels(&out, 0..=128, 0, "(128.75, 128.75)");
+    assert_levels(&out, 129..=255, 255, "(128.75, 128.75)");
+}
+
+#[test]
 fn a_crossing_pair_in_a_per_channel_record_is_a_threshold_too() {
     let mut s = ramp(8);
     s.execute("image.adjustments.levels", json!({"red": {"inBlack": 200, "inWhite": 50}})).unwrap();

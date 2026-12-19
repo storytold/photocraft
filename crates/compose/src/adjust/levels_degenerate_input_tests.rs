@@ -43,6 +43,26 @@ fn a_threshold_at_50_covers_the_measured_48_to_64_gap() {
 }
 
 #[test]
+fn a_fractional_threshold_turns_the_next_level_white() {
+    // A script can pass 128.75: 128 is at or below it, 129 above.
+    let out = levels8(&threshold(128.75, 1.0));
+    assert!(out[..=128].iter().all(|&v| v == 0), "{out:?}");
+    assert!(out[129..].iter().all(|&v| v == 255), "{out:?}");
+}
+
+#[test]
+fn a_16_bit_threshold_steps_on_16_bit_samples() {
+    // Samples a quarter level either side of 128.75 (16-bit steps are 1/128 level).
+    let adj = threshold(128.75, 1.0);
+    let at = |level: f32| {
+        let mut b = Buffer::filled(Rect::new(0, 0, 1, 1), [level / 255.0, 0.0, 0.0, 1.0]);
+        apply_depth(&adj, &mut b, Transfer::Srgb, Some(SampleType::U16));
+        b.px[0][0]
+    };
+    assert_eq!((at(128.5), at(129.0)), (0.0, 1.0));
+}
+
+#[test]
 fn a_threshold_below_black_turns_every_level_white() {
     let out = levels8(&threshold(-20.0, 1.0));
     assert!(out.iter().all(|&v| v == 255), "{out:?}");
