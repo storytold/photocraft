@@ -1324,6 +1324,7 @@ fn video_layer_frames_survive_roundtrip() {
     }
     let mut vd = VideoData::new(frames, 24.0);
     vd.original_frames = Some(vd.frames.clone());
+    vd.source_frames = Some(std::sync::Arc::new(vec![Some(0), None, Some(1)]));
     vd.source = VideoSource::File { path: "/tmp/seq".into() };
     vd.show_altered = false;
     l.video = Some(vd);
@@ -1335,6 +1336,7 @@ fn video_layer_frames_survive_roundtrip() {
     assert_eq!(v.frames.len(), 3);
     assert_eq!(v.original_frames.as_ref().map(Vec::len), Some(3));
     assert_eq!(v.original_frames.as_ref().unwrap()[2].rgba(1, 1), v.frames[2].rgba(1, 1));
+    assert_eq!(v.source_frames.as_deref(), Some(&vec![Some(0), None, Some(1)]));
     assert_eq!(v.fps, 24.0);
     assert!(!v.show_altered);
     assert_eq!(v.source, VideoSource::File { path: "/tmp/seq".into() });
