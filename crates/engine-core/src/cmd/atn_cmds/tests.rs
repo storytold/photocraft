@@ -3656,7 +3656,8 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.transform", json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"}))]);
     }
-    for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [1, 0, 0, 1, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
+    // A box with no frame to measure from (#17071: a plain move needs none).
+    for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [2, 0, 0, 2, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
         assert!(transform_to("edit.transform", &form).is_none());
     }
 }
