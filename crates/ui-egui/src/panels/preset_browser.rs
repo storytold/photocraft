@@ -1250,7 +1250,7 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7);
     // The picked value comes back through `value`.
     let shown = match at {
-        Some(at) => picker.open_at(at, Bind::bound(&mut open)).show(ui).open,
+        Some(at) => picker.at(at).opened(Bind::bound(&mut open)).show(ui).open,
         None => {
             let _ = picker.show(ui);
             true
@@ -2916,7 +2916,8 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         .tools(|ui: &mut egui::Ui| gear = gradient_gear(ui, picker_view, selected.is_some()).or(gear))
         .browser_id(browser)
         .keep_open()
-        .open_at(at, Bind::bound(open))
+        .at(at)
+        .opened(Bind::bound(open))
         .show(ui);
     app.ui.presets_ui.browsers.insert(key.to_string(), state);
     let ctx = ui.ctx().clone();

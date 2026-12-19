@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 6 test(s).
+//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 7 test(s).
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
@@ -172,4 +172,22 @@ fn a_magic_eraser_click_refused_in_indexed_color_leaves_the_piece_floating() {
     assert_eq!(floating(st).map(|f| f.offset), Some((5, 0)), "the piece still floats");
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15));
     assert_eq!(st.history.past_len(), steps, "no History step");
+}
+
+#[test]
+fn mixer_brush_loads_the_original_opacity_at_zero_float_offset() {
+    let (mut s, id) = session();
+    s.edit("soften", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 30, 30), &[1.0, 0.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    let sample = json!({"points": [[20, 20]], "size": 8});
+    s.execute("brush.mixer.sample", sample.clone()).unwrap();
+    let original = s.tools.mixer.spatial.clone().unwrap();
+    s.execute("select.float", json!({"copy": true})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some(), "the copy floats at the origin before sampling");
+    s.execute("brush.mixer.sample", sample).unwrap();
+    assert!(s.tools.mixer.spatial.as_deref() == Some(original.as_slice()), "the Mixer Brush picked up the original opacity");
+    assert!(floating(s.active().unwrap()).is_none(), "a successful Mixer Brush load drops the copy");
 }

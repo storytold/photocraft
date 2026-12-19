@@ -279,15 +279,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
             }
         }
     }
-    let projected = if mockup { super::mockup::project_onto_plane(cur, doc.map_or(canvas, Document::bounds), &f.params)? } else { None };
-
-    let rendered = if let Some(plane) = projected {
-        // A flat plane has straight projected lines. Its weave and mortar
-        // still affect lighting below, so they do not warp the contour.
-        Some(plane)
-    } else if mockup && f.params["__mockupMode"] == "architecture" {
-        Some(cur.clone())
-    } else if f.command == "image.adjustments.equalize" {
+    let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
     } else {
@@ -298,10 +290,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         Some(out) => out,
         None => cur.clone(),
     };
-    if mockup
-        && f.params["__mockupMode"] != "architecture"
-        && let Some(doc) = doc
-    {
+    if mockup && let Some(doc) = doc {
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
@@ -792,13 +781,21 @@ pub(super) fn unapplied_filters(sm: &SmartObject) -> Vec<String> {
 
 fn refresh_layer_in(doc: &Document, l: &mut Layer, ctx: &JobCtx) -> Result<bool> {
     let LayerContent::Smart(sm) = &mut l.content else { return Ok(false) };
-    match render_in(doc, sm, ctx)? {
-        Some(px) => {
-            sm.cache = Some(px);
-            Ok(true)
-        }
-        None => Ok(false),
+    ctx.check()?;
+    authorize_filters(sm)?;
+    let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
+    let bytes = display_source(sm, &original);
+    let is_svg = is_vector_svg(sm, &name, &bytes);
+    let render = |obj: &SmartObject| render_source(doc, obj, ctx, &name, &bytes, is_svg, None);
+    if sm.smart_filters.iter().any(|f| f.params["__mockupPendingCalibration"] == true) {
+        let mut updated = sm.clone();
+        super::mockup::retry_pending_calibration(doc, &mut updated, ctx, render)?;
+        updated.cache = Some(render(&updated)?);
+        *sm = updated;
+    } else {
+        sm.cache = Some(render(sm)?);
     }
+    Ok(true)
 }
 
 /// Re-renders the smart object `id` of `doc`.
@@ -830,16 +827,21 @@ pub(super) fn refresh_or_fail_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) 
 }
 
 pub(crate) fn refresh_modified(doc: &mut Document, id: LayerId) -> Result<bool> {
-    refresh_link(doc, id, true)
+    refresh_link(doc, id, true, &JobCtx::new())
 }
 
 pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bool) -> Result<()> {
-    let refreshed = refresh_link(doc, id, recenter)?;
+    refresh_link_or_fail_in(doc, id, recenter, &JobCtx::new())
+}
+
+pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<()> {
+    let refreshed = refresh_link(doc, id, recenter, ctx)?;
     require_refresh(doc, id, refreshed)
 }
 
 /// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
-fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool> {
+fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<bool> {
+    ctx.check()?;
     let mut sm = smart(doc, id)?.clone();
     authorize_filters(&sm)?;
     let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
@@ -858,7 +860,8 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool>
         sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
         sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
     }
-    let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
+    super::mockup::retry_pending_calibration(doc, &mut sm, ctx, |obj| render_source(doc, obj, ctx, &name, &bytes, is_svg, prepared.as_ref()))?;
+    let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;
     sm.cache = Some(pixels);
     sm.source_size = size;
     *smart_mut(doc, id)? = sm;

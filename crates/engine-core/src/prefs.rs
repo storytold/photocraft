@@ -54,7 +54,7 @@ choice!(
     /// Length units for rulers, the Info panel and size dialogs.
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
-choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
+choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -805,6 +805,7 @@ pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
@@ -2700,6 +2701,10 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/type_units_order_tests.rs"]
+mod type_units_order_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

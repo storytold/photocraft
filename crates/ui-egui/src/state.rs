@@ -583,6 +583,9 @@ pub struct UiState {
     /// Selected row in the Paths panel ("work" or a saved path name).
     #[serde(default)]
     pub selected_path: Option<String>,
+    /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
+    #[serde(default)]
+    pub selected_path_saved: bool,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -879,6 +882,7 @@ impl Default for UiState {
             direct_selection: Default::default(),
             type_path_geometry_cache: Default::default(),
             selected_path: None,
+            selected_path_saved: false,
             hidden_work_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
