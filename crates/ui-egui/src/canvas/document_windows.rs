@@ -242,6 +242,17 @@ fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
 }
 
+#[cfg(test)]
+fn wrap_decision_key(window: u64) -> egui::Id {
+    egui::Id::unique(("floating document zoom wrap decision", window))
+}
+
+/// Resize Windows to Fit as a floating window applied it to the last zoom that landed, inverted or not.
+#[cfg(test)]
+pub(crate) fn wrap_decision(ctx: &egui::Context, window: u64) -> Option<bool> {
+    ctx.data(|d| d.get_temp::<bool>(wrap_decision_key(window)))
+}
+
 /// The id of the floating window `window`, which its OS window is named after: given, so the window keeps its OS
 /// window whatever its title says and wherever it stands in the list.
 pub(crate) fn window_id(window: u64) -> egui::Id {
@@ -851,6 +862,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
                 // camera the canvas comes to rest at, not the first eased frame.
                 let settled = settled(drawn.zoom, ui.ctx().pixels_per_point(), after.zoom);
+                #[cfg(test)]
+                if settled && wants_wrap(true, wrap_baseline(seen, refit), &start, &after) {
+                    ui.ctx().data_mut(|d| d.insert_temp(wrap_decision_key(id), preference));
+                }
                 if settled && wants_wrap(preference, wrap_baseline(seen, refit), &start, &after) {
                     DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
                 }
