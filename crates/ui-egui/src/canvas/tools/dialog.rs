@@ -49,7 +49,7 @@ pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogToo
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
     // Fill has no control of its own that takes the press, so the host lets it through the dialog's modal layer, which
     // keeps this canvas's view open (`params::open_with` gives every parameter dialog the canvas).
-    if pick == DialogPick::FillForeground {
+    if matches!(pick, DialogPick::FillForeground | DialogPick::PreviewForeground) {
         let ctx = scope.with_app(|app| app.ctx().clone());
         sampler::pass_tool_gesture(&ctx, host.canvas_id(), CanvasGesture::PRIMARY);
     }
@@ -78,6 +78,7 @@ fn samples(pick: DialogPick) -> bool {
             | DialogPick::Color
             | DialogPick::ParamDropper
             | DialogPick::FillForeground
+            | DialogPick::PreviewForeground
             | DialogPick::ColorRange
     )
 }
@@ -120,6 +121,8 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
                 // A drag after the press was not measured, so the press is the whole gesture.
                 DialogPick::FillForeground => (canvas_input::pick_fill_foreground(app, at, mods), true),
+                // A drag after the press was not measured, so the press is the whole gesture (#25862).
+                DialogPick::PreviewForeground => (canvas_input::pick_preview_foreground(app, at, mods), true),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
                 DialogPick::Locator => (canvas_input::locate(app, at), true),

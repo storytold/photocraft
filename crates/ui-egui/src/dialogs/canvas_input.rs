@@ -45,6 +45,9 @@ pub(crate) enum DialogPick {
     /// Edit › Fill open: a click on the image picks the Foreground colour with the Eyedropper, which the toolbar and the
     /// options bar show as current meanwhile ([`shown_tool`], #14654).
     FillForeground,
+    /// Image › Adjustments › Photo Filter open: a click on the image picks the previewed colour as the Foreground colour
+    /// with the Eyedropper, which the toolbar and the options bar show as current meanwhile ([`shown_tool`], #25862).
+    PreviewForeground,
     /// Color Range's sampling.
     ColorRange,
     /// A drag on the image moves the selected shadow's angle and distance.
@@ -83,6 +86,10 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         let dialog = super::adjust_dialog::hosted(app, top)?;
         if let Some(picker) = dialog.picker() {
             return super::adjust_dialog::picker_applies(app, open, picker).then_some(DialogPick::TonePicker(picker));
+        }
+        // Photo Filter has no picker of its own: the Eyedropper picks the previewed colour as the Foreground (#25862).
+        if open.kind == "photoFilter" {
+            return Some(DialogPick::PreviewForeground);
         }
         // ⌘/Ctrl held on a press: the Curves dialog's own point. The modifier is the pass's state, not an event.
         return (open.kind == "curves" && app.ctx().input(|i| i.modifiers.command)).then_some(DialogPick::CurvesPoint);
@@ -124,12 +131,16 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     super::filter_preview_ui::locator(app).is_some().then_some(DialogPick::Locator)
 }
 
-/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill is open, since a click on the
-/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// The tool the toolbar and the options bar show as current: the Eyedropper while Fill or Photo Filter is open, since a
+/// click on the image then picks the Foreground colour with it (#14654, #25862), and while Replace Color is open, whose droppers sample the
 /// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
 /// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+    if matches!(armed(app), Some(DialogPick::FillForeground | DialogPick::PreviewForeground)) || replace_color_open(app) {
+        Tool::Eyedropper
+    } else {
+        app.ui.tool
+    }
 }
 
 /// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
@@ -416,6 +427,30 @@ pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: 
     true
 }
 
+/// A press at `at` with Photo Filter open: the Foreground colour becomes the previewed colour there, with the
+/// Eyedropper's Sample Size and Sample, as the reference application does (#25862). The dialog's own colour is not
+/// changed and no history state is added. A press with Alt (not measured) takes nothing, as before.
+pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
+    if mods.alt || !at.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let Some(idx) = app.session.active_index() else { return false };
+    let options = app.ui.tool_options.eyedropper;
+    let Some(which) = photocraft_engine::sample_cmds::SampleLayers::parse(options.source.id()) else { return false };
+    let zoom = f64::from(app.current_zoom());
+    // The canvas's previewed document while the dialog previews, else the document as it is.
+    let shown = super::adjust_preview::display_doc(app, idx).map(|(doc, _)| doc);
+    let Some(st) = app.session.active() else { return false };
+    let doc = shown.unwrap_or_else(|| st.doc.clone());
+    let [r, g, b, a] = photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], options.size.pixels(), Some(zoom), which);
+    if a > 0.0
+        && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
+    {
+        crate::notices::error(app, e);
+    }
+    true
+}
+
 /// A press at `at` with Color Range open: samples the image under the dialog's sample tool and `mods`. `false` when
 /// the select takes no samples or the point is off the document.
 pub(crate) fn pick_color_range(app: &mut PhotocraftApp, at: [f64; 2], mods: Mods) -> bool {
@@ -509,7 +544,12 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper | DialogPick::FillForeground => pipette(None),
+        DialogPick::TonePicker(_)
+        | DialogPick::WhiteBalance
+        | DialogPick::Color
+        | DialogPick::ParamDropper
+        | DialogPick::FillForeground
+        | DialogPick::PreviewForeground => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)
@@ -527,3 +567,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
 #[cfg(test)]
 #[path = "color_picker_multichannel_sample_tests.rs"]
 mod color_picker_multichannel_sample_tests;
+
+#[cfg(test)]
+#[path = "photo_filter_eyedropper_tests.rs"]
+mod photo_filter_eyedropper_tests;
