@@ -485,46 +485,55 @@ fn shown_naming_rows(fields: &DialogFields, kept: Option<Vec<NamingRow>>) -> Vec
 fn naming_rows_param() -> Param {
     Param::custom("namingComponents", Label::from(tl!("File Naming")), |ui, fields, cx| {
         let kept_id = ui.scope_id().with("droplet-naming-rows");
+        // The reference application greys the File Naming rows unless Destination is Folder. The
+        // row's `enabled_when` gates the stored value, but the custom row's own controls draw as
+        // enabled, so the gating is applied here as well.
+        let folder = fields.text("destination") == Some("folder");
         let before = shown_naming_rows(fields, ui.data(|data| data.get_temp::<Vec<NamingRow>>(kept_id)));
         let mut rows = before.clone();
-        let mut response = ui
-            .horizontal(|ui| {
-                ui.label(tl!("Example:"));
-                ui.label(naming_example(fields));
+        let response = ui
+            .add_enabled_ui(folder, |ui| {
+                let mut response = ui
+                    .horizontal(|ui| {
+                        ui.label(tl!("Example:"));
+                        ui.label(naming_example(fields));
+                    })
+                    .response;
+                let entries: Vec<Entry<String>> = NAMING_RULES.iter().map(|(id, label)| Entry::new((*id).to_string(), Label::from(tl!(label)))).collect();
+                for (index, (row, stored)) in rows.iter_mut().zip(before.iter()).enumerate() {
+                    response = ui
+                        .horizontal(|ui| {
+                            let typed = ui
+                                .add(egui::TextEdit::singleline(&mut row.text).desired_width(150.0))
+                                .on_hover_text(tl!("Type specific text to be included in final file name"));
+                            // Typing into a rule row makes the row literal text, and its dropdown follows (#13661 wording).
+                            if row.text != stored.text && row.rule != NAMING_NONE {
+                                row.rule = NAMING_NONE.to_string();
+                            }
+                            let out = Select::new(Label::Empty, Bind::given(row.rule.clone()), &entries).id_salt(("droplet-naming-rule", index)).show(ui);
+                            if let Some(rule) = out.value()
+                                && rule.as_str() != row.rule.as_str()
+                            {
+                                row.rule = rule.clone();
+                                if rule.as_str() != NAMING_NONE {
+                                    row.text = tl!(rule_label(rule)).to_string();
+                                } else if row.text == tl!(rule_label(&stored.rule)) || row.text == rule_label(&stored.rule) {
+                                    // Picking `None` on a rule row empties it: the old rule's LABEL is
+                                    // not literal text (read back raw at naming_rows(), shown tl'd on a
+                                    // pick — match either). A typed text stays under `None`.
+                                    row.text = String::new();
+                                }
+                            }
+                            if index < 5 {
+                                ui.label("+");
+                            }
+                            out.response().clone().on_hover_text(tl!("Select a specific rule to be included in final file name")).union(typed)
+                        })
+                        .response;
+                }
+                response
             })
-            .response;
-        let entries: Vec<Entry<String>> = NAMING_RULES.iter().map(|(id, label)| Entry::new((*id).to_string(), Label::from(tl!(label)))).collect();
-        for (index, (row, stored)) in rows.iter_mut().zip(before.iter()).enumerate() {
-            response = ui
-                .horizontal(|ui| {
-                    let typed = ui
-                        .add(egui::TextEdit::singleline(&mut row.text).desired_width(150.0))
-                        .on_hover_text(tl!("Type specific text to be included in final file name"));
-                    // Typing into a rule row makes the row literal text, and its dropdown follows (#13661 wording).
-                    if row.text != stored.text && row.rule != NAMING_NONE {
-                        row.rule = NAMING_NONE.to_string();
-                    }
-                    let out = Select::new(Label::Empty, Bind::given(row.rule.clone()), &entries).id_salt(("droplet-naming-rule", index)).show(ui);
-                    if let Some(rule) = out.value()
-                        && rule.as_str() != row.rule.as_str()
-                    {
-                        row.rule = rule.clone();
-                        if rule.as_str() != NAMING_NONE {
-                            row.text = tl!(rule_label(rule)).to_string();
-                        } else if row.text == tl!(rule_label(&stored.rule)) || row.text == rule_label(&stored.rule) {
-                            // Picking `None` on a rule row empties it: the old rule's LABEL is
-                            // not literal text (read back raw at naming_rows(), shown tl'd on a
-                            // pick — match either). A typed text stays under `None`.
-                            row.text = String::new();
-                        }
-                    }
-                    if index < 5 {
-                        ui.label("+");
-                    }
-                    out.response().clone().on_hover_text(tl!("Select a specific rule to be included in final file name")).union(typed)
-                })
-                .response;
-        }
+            .inner;
         if rows != before {
             match naming_components(&rows) {
                 Some(parts) => fields.set("namingComponents", FieldValue::Json(Value::Array(parts))),
@@ -532,7 +541,7 @@ fn naming_rows_param() -> Param {
             }
         }
         let too_long = rows.iter().any(|row| row.rule == NAMING_NONE && row.text.len() > NAMING_TEXT_MAX_BYTES);
-        if too_long && ui.is_enabled() {
+        if too_long && folder && ui.is_enabled() {
             cx.unparsed(true);
             ui.colored_label(ui.visuals().error_fg_color, tl!("File Naming text can be at most 255 bytes long."));
         }
@@ -544,22 +553,28 @@ fn naming_rows_param() -> Param {
 }
 
 /// The Compatibility custom row: Windows checked and greyed on Windows, Mac OS and Unix off.
+/// Greyed as a whole unless Destination is Folder, as the row's `enabled_when` measures it; the
+/// custom row's own controls need the gating applied here, as the File Naming rows do.
 fn compatibility_param() -> Param {
     Param::custom("compatibility", Label::from(tl!("Compatibility")), |ui, fields, _cx| {
         let held = field_json(fields, "compatibility").unwrap_or_else(|| json!({}));
         let flag = |name: &str, default: bool| held.get(name).and_then(Value::as_bool).unwrap_or(default);
         let (mut windows, mut macintosh, mut unix) = (flag("windows", cfg!(windows)), flag("macintosh", false), flag("unix", false));
         let before = (windows, macintosh, unix);
+        let folder = fields.text("destination") == Some("folder");
         let response = ui
-            .horizontal(|ui| {
-                // On Windows the box is checked and greyed, as in the reference.
-                ui.add_enabled_ui(!cfg!(windows), |ui| {
-                    ui.checkbox(&mut windows, tl!("Windows"));
-                });
-                ui.checkbox(&mut macintosh, tl!("Mac OS"));
-                ui.checkbox(&mut unix, tl!("Unix"));
+            .add_enabled_ui(folder, |ui| {
+                ui.horizontal(|ui| {
+                    // On Windows the box is checked and greyed, as in the reference.
+                    ui.add_enabled_ui(!cfg!(windows), |ui| {
+                        ui.checkbox(&mut windows, tl!("Windows"));
+                    });
+                    ui.checkbox(&mut macintosh, tl!("Mac OS"));
+                    ui.checkbox(&mut unix, tl!("Unix"));
+                })
+                .response
             })
-            .response;
+            .inner;
         if (windows, macintosh, unix) != before {
             fields.set("compatibility", FieldValue::Json(json!({"macintosh": macintosh, "windows": windows, "unix": unix})));
         }
