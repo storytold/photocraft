@@ -5,6 +5,7 @@
 //! it at a point ([`show_at`], opened by [`open`]), and the options bar, where the closed field opens it
 //! ([`show_field`]). Every brush edit is a journaled `tools.setBrush` command, one per gesture.
 
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 
 use craft::behavior::EditEvents;
@@ -128,18 +129,31 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let mut state = (*app.ui.brush_picker_state).clone();
     let mut state_changed = false;
     if first_observation || changed {
-        let mut entries_by_name = std::collections::HashMap::<String, crate::state::BrushPickerDuplicateGroup>::new();
+        // Singletons only need a borrowed first row. Keep owned snapshots for the names
+        // whose occurrences can be retargeted by a library edit.
+        let mut entries_by_name = HashMap::<String, (&BrushPreset, Vec<&BrushPreset>)>::new();
         for preset in tools.presets.iter() {
-            entries_by_name.entry(preset.name.to_ascii_lowercase()).or_default().push((preset.brush.tip.source(), preset.clone()));
+            match entries_by_name.entry(preset.name.to_ascii_lowercase()) {
+                Entry::Occupied(mut entry) => entry.get_mut().1.push(preset),
+                Entry::Vacant(entry) => {
+                    entry.insert((preset, Vec::new()));
+                }
+            }
         }
-        let duplicates_now: Vec<_> = entries_by_name.into_iter().filter(|(_, entries)| entries.len() > 1).collect();
+        let duplicates_now: crate::state::BrushPickerDuplicateEntries = entries_by_name
+            .into_iter()
+            .filter(|(_, (_, rest))| !rest.is_empty())
+            .map(|(name, (first, rest))| {
+                let entries = std::iter::once(first).chain(rest).map(|preset| (preset.brush.tip.source(), (*preset).clone())).collect();
+                (name, entries)
+            })
+            .collect();
         if changed {
-            let before: std::collections::HashMap<_, _> = app.ui.brush_picker_duplicate_entries.iter().cloned().collect();
-            let after: std::collections::HashMap<_, _> = duplicates_now.iter().cloned().collect();
-            let changed_names: std::collections::HashSet<_> =
-                before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name)).cloned().collect();
+            let before: HashMap<_, _> = app.ui.brush_picker_duplicate_entries.iter().map(|(name, entries)| (name.as_str(), entries)).collect();
+            let after: HashMap<_, _> = duplicates_now.iter().map(|(name, entries)| (name.as_str(), entries)).collect();
+            let changed_names: HashSet<_> = before.keys().chain(after.keys()).copied().filter(|name| before.get(name) != after.get(name)).collect();
             let len = state.recent.len();
-            state.recent.retain(|entry| entry.key.preset_name().is_some_and(|(name, _)| !changed_names.contains(&name.to_ascii_lowercase())));
+            state.recent.retain(|entry| entry.key.preset_name().is_some_and(|(name, _)| !changed_names.contains(name.to_ascii_lowercase().as_str())));
             state_changed = len != state.recent.len();
         }
         app.ui.brush_picker_presets_revision = Some(revision);
