@@ -58,3 +58,18 @@ fn scale_effects_ignores_a_typed_decimal_point() {
     h.run_steps(3);
     assert_eq!(scale(&h), 336.0);
 }
+
+#[test]
+fn scale_effects_rounds_a_pasted_fraction_with_the_range_alert() {
+    let mut h = dialog(SCALE_EFFECTS);
+    h.get_by_role_and_label(Role::SpinButton, "Scale").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Paste("33.6".into()));
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::AlertDialog, "Scale Layer Effects").get_by_label("OK").click();
+    h.run();
+    assert_eq!(scale(&h), 34.0, "a fraction rounds to the closest whole number");
+}

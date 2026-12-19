@@ -532,7 +532,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return artboard_from_layers_preset::row(p.label).not_remembered();
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
-                return p.decimals(0).step(1.0).popup_slider().unit_label("%").refuse_typed_decimal();
+                return p.decimals(0).step(1.0).popup_slider().unit_label("%").whole_only().refuse_typed_decimal();
             }
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
