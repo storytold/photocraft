@@ -15,6 +15,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// The options bar of `tool` on a new document, with the dialog host that draws its alerts.
 pub(super) fn bar(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = tool;
     crate::theme::install_fonts(app.ctx());
@@ -53,12 +54,6 @@ pub(super) fn type_angle(h: &mut H, text: &str) {
     h.run_steps(4);
 }
 
-/// `number` with the system's decimal mark, which the field reads.
-pub(super) fn local(number: &str) -> String {
-    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-    number.replace('.', &mark.to_string())
-}
-
 /// The messages of the open alerts.
 pub(super) fn alerts(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
@@ -89,7 +84,7 @@ fn the_angle_sits_after_the_smoothing_gear_and_before_pressure_for_size_at_zero_
 #[test]
 fn typed_angles_are_clamped_and_cut_to_whole_degrees() {
     let mut h = bar(Tool::Brush);
-    for (typed, kept) in [("400", 180.0), ("-200", -180.0), ("-30", -30.0), (local("45.5").as_str(), 45.0)] {
+    for (typed, kept) in [("400", 180.0), ("-200", -180.0), ("-30", -30.0), ("45.5", 45.0)] {
         type_angle(&mut h, typed);
         assert_eq!(angle(&h), kept, "{typed}");
         if !alerts(&h).is_empty() {
