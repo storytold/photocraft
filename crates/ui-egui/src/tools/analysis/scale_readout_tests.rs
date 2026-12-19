@@ -53,7 +53,8 @@ fn the_readout_reads_pixel_s_and_four_decimals_in_the_decimal_mark() {
 
 fn open() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    // Keep the readout's 200 px sample inside the document-bounded Pixel Length field.
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).with_context(app.ctx().clone()).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -109,7 +110,8 @@ fn the_readout_follows_typing_and_long_units_stay_on_one_line_without_growing_th
     let width = dialog_width(&h);
     assert!(width > 0.0, "the dialog has a frame");
 
-    set(&mut h, "units", json!("Mikrometer ".repeat(30).trim_end()));
+    // A legal field value can still exceed the readout's width budget and must elide on one line.
+    set(&mut h, "units", json!("Mikrometer ".repeat(6).chars().take(64).collect::<String>()));
     let (_, long) = readout(&h);
     assert!((long.height() - short.height()).abs() < 1.0, "one line: {short:?} vs {long:?}");
     assert!((dialog_width(&h) - width).abs() < 1.0, "the dialog keeps its width");
