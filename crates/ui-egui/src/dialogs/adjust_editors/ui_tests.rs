@@ -20,6 +20,8 @@ use crate::PhotocraftApp;
 mod history_merge_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
+#[path = "photo_filter_layer_history_merge_tests.rs"]
+mod photo_filter_layer_history_merge_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
@@ -168,7 +170,7 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
 }
 
 /// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
-/// CMYK and Lab, creates its adjustment layer. Each kind with editable fields (all but Invert)
+/// CMYK and Lab, creates its adjustment layer, except Posterize in a 32-bit document, which is refused (#25886). Each kind with editable fields (all but Invert)
 /// then takes a non-default `layer.setAdjustment`: the layer changes, with one history step that
 /// Undo takes back. An unregistered kind's command and an edit of a missing layer are refused.
 #[test]
@@ -181,15 +183,26 @@ fn every_adjustment_layer_edits_through_engine_commands() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let prev = s.active().unwrap().active_layer.unwrap();
-                s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
+        let mut previous = None;
+        for kind in ALL_KINDS {
+            if let Some(prev) = previous.take() {
+                s.execute("layer.delete", json!({"layer": prev})).unwrap();
+            }
+            if kind == "posterize" && depth == 32 {
+                let command = format!("layer.newAdjustmentLayer.{kind}");
+                let st = s.active().unwrap();
+                let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+                assert!(!s.is_enabled(&command), "{mode}@{depth}: posterize layers are refused in 32-bit documents");
+                assert!(s.execute(&command, json!({})).is_err(), "{mode}@{depth}: posterize layer refused");
+                let st = s.active().unwrap();
+                assert_eq!((st.doc.layers.len(), st.history.past_len()), (layers, steps), "{mode}@{depth}: the refusal changes nothing");
+                continue;
             }
             let steps_before_add = s.active().unwrap().history.past_len();
             s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
             assert_eq!(s.active().unwrap().history.past_len(), steps_before_add + 1, "{kind} {mode}: add adds 1 history step");
             let id = s.active().unwrap().active_layer.unwrap();
+            previous = Some(id.0);
             let color_mode = s.active().unwrap().doc.mode;
             let _ = adjust_params::default_for(kind, color_mode).unwrap_or_else(|e| panic!("{kind} {mode}@{depth}: default_for failed: {e}"));
             let before = match &s.active().unwrap().doc.layer(id).unwrap().content {
@@ -251,13 +264,24 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
         s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let previous = s.active().unwrap().active_layer.unwrap();
-                s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
+        let mut previous = None;
+        for kind in ALL_KINDS {
+            if let Some(prev) = previous.take() {
+                s.execute("layer.delete", json!({"layer": prev})).unwrap();
+            }
+            if kind == "posterize" && depth == 32 {
+                let command = format!("layer.newAdjustmentLayer.{kind}");
+                let st = s.active().unwrap();
+                let (layers, steps) = (st.doc.layers.len(), st.history.past_len());
+                assert!(!s.is_enabled(&command), "{mode}@{depth}: posterize layers are refused in 32-bit documents");
+                assert!(s.execute(&command, json!({})).is_err(), "{mode}@{depth}: posterize layer refused");
+                let st = s.active().unwrap();
+                assert_eq!((st.doc.layers.len(), st.history.past_len()), (layers, steps), "{mode}@{depth}: the refusal changes nothing");
+                continue;
             }
             s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
             let id = s.active().unwrap().active_layer.unwrap();
+            previous = Some(id.0);
             let before = adjustment(&s, id);
             let committed = adjust_params::to_params(&before);
             let cx = ValueCx::new(s.active().unwrap().doc.mode, committed.clone());
@@ -831,9 +855,21 @@ fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
     ] {
         let history = history_len(&h);
         h.get_by_role_and_label(Role::ComboBox, "Preset").click();
-        h.run_steps(3);
+        for _ in 0..3 {
+            h.run_steps(1);
+            if h.query_by_role_and_label(Role::ListBoxOption, name).is_some() {
+                break;
+            }
+        }
         h.get_by_role_and_label(Role::ListBoxOption, name).click();
-        h.run_steps(4);
+        for _ in 0..4 {
+            h.run_steps(1);
+            let shows_preset =
+                h.query_by_role_and_label(Role::ComboBox, "Preset").is_some_and(|preset| preset.accesskit_node().value().as_deref() == Some(name));
+            if shows_preset && history_len(&h) == history + 1 && h.state().live_adjust.is_none() {
+                break;
+            }
+        }
 
         let (_, applied) = layer(&h);
         let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };

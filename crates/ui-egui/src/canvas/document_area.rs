@@ -270,6 +270,26 @@ pub(crate) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     main_canvas_document(app)
 }
 
+/// Whether the canvas of `doc` in floating window `window` (`None`: the main document area) is on screen now.
+pub(crate) fn canvas_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, window: Option<u64>) -> bool {
+    let Some(idx) = document_index(app, doc) else { return false };
+    match window {
+        None => match arranged_panes(app, app.last_canvas_rect) {
+            Some(cells) => cells.iter().any(|(shown, _)| *shown == idx),
+            None => single_canvas_document(app) == Some(idx),
+        },
+        Some(id) => {
+            !super::document_windows::full_screen_shows_active(app)
+                && app
+                    .ui
+                    .document_windows
+                    .floating
+                    .iter()
+                    .any(|(group, _)| group.id == id && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|key| key.doc == doc))
+        }
+    }
+}
+
 /// The view the single canvas of the main window shows, of [`single_canvas_document`]: the active document's front
 /// view in the full-screen modes, else [`main_canvas_key`].
 pub(crate) fn single_canvas_key(app: &PhotocraftApp) -> Option<ViewKey> {
