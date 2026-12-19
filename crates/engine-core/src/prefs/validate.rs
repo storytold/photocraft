@@ -4,7 +4,7 @@ use super::{
     ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor,
     PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
     RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -197,8 +197,9 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "performance.cacheTileSize" => (256.0, 16384.0),
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),
         "transparencyAndGamut.gamutWarningOpacity" => (1.0, 100.0),
-        "unitsAndRulers.columnWidth" | "unitsAndRulers.gutter" => (0.0, 10_000.0),
-        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
+        "unitsAndRulers.columnWidth" => UnitsAndRulers::COLUMN_WIDTH_RANGE,
+        "unitsAndRulers.gutter" => UnitsAndRulers::GUTTER_RANGE,
+        "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => UnitsAndRulers::RESOLUTION_RANGE,
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "guidesGridAndSlices.hoverLineWidth" => HOVER_WIDTH_RANGE,
@@ -309,6 +310,16 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
+    }
+    if path == "unitsAndRulers"
+        && let Some(obj) = v.as_object()
+    {
+        for key in ["columnWidth", "gutter", "printResolution", "screenResolution"] {
+            if let Some(val) = obj.get(key) {
+                // Use the edit rules before deserialization clamps saved values.
+                check_value(&format!("unitsAndRulers.{key}"), val)?;
+            }
+        }
     }
     if matches!(path, "interface.darkTheme" | "interface.lightTheme") && v.as_str().and_then(super::theme_ids::parse).is_none() {
         return Err(format!("`{path}` must be a theme id"));

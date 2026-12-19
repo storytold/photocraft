@@ -66,6 +66,10 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
+const COLUMN_WIDTH: &str = "unitsAndRulers.columnWidth";
+const GUTTER: &str = "unitsAndRulers.gutter";
+const PRINT_RESOLUTION: &str = "unitsAndRulers.printResolution";
+const SCREEN_RESOLUTION: &str = "unitsAndRulers.screenResolution";
 const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
 const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
@@ -182,6 +186,14 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
+            COLUMN_WIDTH => units_rulers_number_row(ui, draft, COLUMN_WIDTH, tl!("Column width"), prefs::UnitsAndRulers::default().column_width),
+            GUTTER => units_rulers_number_row(ui, draft, GUTTER, tl!("Gutter"), prefs::UnitsAndRulers::default().gutter),
+            PRINT_RESOLUTION => {
+                units_rulers_number_row(ui, draft, PRINT_RESOLUTION, tl!("Print resolution"), prefs::UnitsAndRulers::default().print_resolution)
+            }
+            SCREEN_RESOLUTION => {
+                units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
+            }
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
@@ -677,7 +689,27 @@ fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64), decimals: usize) -> Option<f64> {
+fn units_rulers_number_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, key: &str, label: &str, default: f64) {
+    let Some(range) = prefs::range(key) else { return };
+    let stored = draft.get(key).unwrap_or(default);
+    if let Some(value) = ranged_number(ui, label, stored, range, 3, 0..=3) {
+        let value = if value == 0.0 { 0.0 } else { value };
+        draft.set(key, &value);
+    }
+}
+
+fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, range: (f64, f64), decimals: usize) -> Option<f64> {
+    ranged_number(ui, label, value, range, decimals, decimals..=decimals)
+}
+
+fn ranged_number(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: f64,
+    (lo, hi): (f64, f64),
+    decimals: usize,
+    alert_decimals: std::ops::RangeInclusive<usize>,
+) -> Option<f64> {
     let env = Env::of(ui);
     let units = env.units();
     let integer = decimals == 0;
@@ -690,8 +722,8 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
     if shown.out_of_range.is_some() {
         let text = env.words::<TextWords>();
         let template = if integer { &text.range_integer } else { &text.range_number };
-        let low = units.number_ungrouped(lo, decimals..=decimals);
-        let high = units.number_ungrouped(hi, decimals..=decimals);
+        let low = units.number_ungrouped(lo, alert_decimals.clone());
+        let high = units.number_ungrouped(hi, alert_decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }

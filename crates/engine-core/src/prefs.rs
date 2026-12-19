@@ -1300,16 +1300,47 @@ pub struct UnitsAndRulers {
     pub type_units: TypeUnit,
     /// Column Size › Width in points: Image Size and Canvas Size's Columns width unit
     /// (`n` columns are `n × column_width + (n − 1) × gutter`).
+    #[serde(deserialize_with = "column_width")]
     pub column_width: f64,
     /// Column Size › Gutter in points, the space between columns.
+    #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
     /// menu (⌘R), not from the Preferences dialog.
     pub show_rulers: bool,
+}
+
+impl UnitsAndRulers {
+    pub const COLUMN_WIDTH_RANGE: (f64, f64) = (0.1, 600.0);
+    pub const GUTTER_RANGE: (f64, f64) = (0.0, 600.0);
+    pub const RESOLUTION_RANGE: (f64, f64) = (0.025, 10_000.0);
+}
+
+fn clamped_f64<'de, D: serde::Deserializer<'de>>(deserializer: D, (lo, hi): (f64, f64)) -> std::result::Result<f64, D::Error> {
+    let saved = f64::deserialize(deserializer)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("expected a number"));
+    }
+    let clamped = saved.clamp(lo, hi);
+    Ok(if clamped == 0.0 { 0.0 } else { clamped })
+}
+
+fn column_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::COLUMN_WIDTH_RANGE)
+}
+
+fn gutter<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::GUTTER_RANGE)
+}
+
+fn preset_resolution<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::RESOLUTION_RANGE)
 }
 
 impl Default for UnitsAndRulers {
@@ -2723,6 +2754,10 @@ mod transparency_preset_colors_tests;
 #[cfg(test)]
 #[path = "prefs/type_units_order_tests.rs"]
 mod type_units_order_tests;
+
+#[cfg(test)]
+#[path = "prefs/units_rulers_ranges_tests.rs"]
+mod units_rulers_ranges_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

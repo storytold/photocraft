@@ -504,6 +504,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    for path in ["unitsAndRulers.columnWidth", "unitsAndRulers.gutter", "unitsAndRulers.printResolution", "unitsAndRulers.screenResolution"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // Hover layer bounds (#18994): all three rows draw themselves - Line Color is a colour dropdown
     // with Custom… and a swatch, Panel Color the same dropdown without them, and width an editable
