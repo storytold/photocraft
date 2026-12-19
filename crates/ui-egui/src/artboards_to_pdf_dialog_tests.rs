@@ -24,7 +24,8 @@ fn app(files: Option<Arc<ScriptedFiles>>) -> Box<PhotocraftApp> {
 }
 
 fn harness(files: Option<Arc<ScriptedFiles>>) -> H {
-    let app = app(files);
+    let mut app = app(files);
+    app.use_en_us_number_region_in_raw_ui();
     let h = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .with_max_steps(64)

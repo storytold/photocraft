@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod brushes;
+pub(crate) mod export;
 
 pub use crate::brush_preview::{preview_pixels, preview_sig};
 pub use photocraft_engine::brush_cmds::brush_patch;
@@ -47,6 +48,14 @@ pub const SECTIONS: [(&str, bool); 13] = [
 
 /// The final five entries are switches, not sections with a properties pane.
 pub(super) const CHECKBOX_ONLY_START: usize = 8;
+
+/// Whether Brush Settings page `i` is live for `tool`.
+///
+/// The Mixer Brush greys Dual Brush, Color Dynamics, Noise and Wet Edges (name dimmed, check box
+/// greyed, not clickable). Other tools keep every page live. Stored flags are unchanged either way.
+pub(super) fn section_usable(tool: crate::state::Tool, i: usize) -> bool {
+    !matches!((tool, i), (crate::state::Tool::MixerBrush, 4 | 5 | 8 | 9))
+}
 
 /// The enable flag behind section `i` (None for Brush Tip Shape).
 pub fn section_flag(b: &mut BrushSettings, i: usize) -> Option<&mut bool> {
@@ -122,7 +131,8 @@ pub const UNGROUPED: &str = photocraft_engine::brush_key_cmds::UNGROUPED;
 
 /// A fresh "Brush N" name.
 pub(crate) fn new_preset_name(presets: &[paint::BrushPreset]) -> String {
-    (1..).map(|n| format!("Brush {n}")).find(|n| !presets.iter().any(|p| &p.name == n)).unwrap_or_else(|| "Brush".into())
+    // The same case-insensitive lookup saving uses: "Brush 1" next to "brush 1" would replace it.
+    (1..).map(|n| format!("Brush {n}")).find(|n| paint::presets::find(presets, n).is_none()).unwrap_or_else(|| "Brush".into())
 }
 
 pub(crate) fn run_or_status(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -261,5 +271,7 @@ mod brushes_drop_group_tests;
 mod brushes_inline_rename_tests;
 #[cfg(test)]
 mod brushes_search_group_tests;
+#[cfg(test)]
+mod brushes_view_remembered_tests;
 #[cfg(test)]
 mod tests;

@@ -3,8 +3,8 @@
 //! Horizontal / Flip Vertical buttons, as the reference does (W 223.61, H 1, X 399.78, Y 299.56,
 //! 26.57° for a 1 px line from 400,300 to 600,400). W and H scale the line in its own rotated
 //! frame, like the Line tool's options-bar W / H (#13250): one "Scale Paths" step that keeps it a
-//! live line. The angle field only shows the angle (typed angles were not measured). Other shape
-//! layers and pixel layers keep their Transform section.
+//! live line. The angle field only shows the angle and is read-only (typed angles were not
+//! measured, #24702). Other shape layers and pixel layers keep their Transform section.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -26,7 +26,7 @@ fn panel(app: Box<PhotocraftApp>) -> H {
             let app: &mut PhotocraftApp = app;
             let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id).cloned()));
             if let Some(layer) = layer {
-                crate::layer_props_ui::properties(app, ui, &layer, false);
+                crate::layer_props_ui::properties(app, ui, &layer, false, None);
             }
         },
         app,
@@ -270,13 +270,106 @@ fn the_flip_buttons_mirror_the_line_while_the_quick_mask_is_on() {
     assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6), "mirrored left to right: {f:?} {t:?}");
 }
 
+/// The content of layer `id`, to compare before and after.
+fn content(app: &crate::PhotocraftApp, id: LayerId) -> String {
+    format!("{:?}", app.session.active().unwrap().doc.layer(id).unwrap().content)
+}
+
+/// A rectangle (x 100..300, y 100..250), then a line drawn after it (so the line is on top), as
+/// two shape layers.
+fn rect_and_line(app: &mut crate::PhotocraftApp) -> (LayerId, LayerId) {
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 150], "fill": "#3366cc"})).unwrap();
+    let rect = app.session.active().unwrap().active_layer.unwrap();
+    app.run("shape.create", json!({"kind": "line", "from": [400, 300], "to": [600, 400], "weight": 4})).unwrap();
+    let line = app.session.active().unwrap().active_layer.unwrap();
+    (rect, line)
+}
+
+/// #24703: with another layer selected as well, Properties still shows the active line's Transform
+/// row, and its Flip buttons mirror that line alone, not every selected layer.
 #[test]
-fn a_typed_angle_changes_nothing() {
+fn the_flip_buttons_flip_only_the_line_with_other_layers_selected() {
+    let mut app = doc();
+    let (rect, line) = rect_and_line(&mut app);
+    app.run("layer.select", json!({"layer": rect.0})).unwrap();
+    app.run("layer.select", json!({"layer": line.0, "mode": "add"})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!((st.selected_layers().len(), st.active_layer), (2, Some(line)), "both selected, the line active");
+    let rect_before = content(&app, rect);
+    // The Properties panel itself, not just the layer section: with two layers selected it shows
+    // the active line's Transform row.
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(420.0, 2400.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    h.run_steps(4);
+    assert!(has_button(&h, "Flip Horizontal"), "the line's row shows with two layers selected");
+    let (from, to, ..) = live(&h, line);
+    let n = steps(&h);
+
+    click_button(&mut h, "Flip Horizontal");
+    assert_eq!(steps(&h), n + 1, "one step");
+    let (f, t, ..) = live(&h, line);
+    assert!(near(f[0] + t[0], from[0] + to[0], 1e-6), "the line is mirrored about its own centre: {f:?} {t:?}");
+    assert!(near(t[0] - f[0], -(to[0] - from[0]), 1e-6) && near(t[1] - f[1], to[1] - from[1], 1e-6), "mirrored left to right: {f:?} {t:?}");
+    assert_eq!(content(h.state(), rect), rect_before, "the other selected layer is not flipped");
+    let st = h.state().session.active().unwrap();
+    assert_eq!((st.selected_layers().len(), st.active_layer), (2, Some(line)), "the selection is kept");
+}
+
+/// A layer linked to the line flips with it, about the line's box, as `edit.transform` takes a named
+/// layer's linked layers along (#11217).
+#[test]
+fn the_flip_buttons_take_a_linked_layer_along() {
+    let linked = || {
+        let mut app = doc();
+        let (rect, line) = rect_and_line(&mut app);
+        app.run("layer.select", json!({"layer": rect.0})).unwrap();
+        app.run("layer.select", json!({"layer": line.0, "mode": "add"})).unwrap();
+        app.run("layer.linkLayers", json!({})).unwrap();
+        app.run("layer.select", json!({"layer": line.0})).unwrap();
+        (app, rect)
+    };
+    let (mut reference, reference_rect) = linked();
+    let (app, rect) = linked();
+    let reference_line = reference.session.active().unwrap().active_layer.unwrap();
+    reference.run("edit.transform.flipHorizontal", json!({"layer": reference_line.0, "target": "pixels"})).unwrap();
+    let expected = content(&reference, reference_rect);
+    let rect_before = content(&app, rect);
+    let mut h = panel(app);
+    click_button(&mut h, "Flip Horizontal");
+    let rect_after = content(h.state(), rect);
+    assert_ne!(rect_after, rect_before, "the linked rectangle flips too");
+    assert_eq!(rect_after, expected, "as the flip command with the line named");
+    // The mirror axis is the line's centre, x = 500, not the box around both layers: the
+    // rectangle at x 100..300 goes to 700..900.
+    let LayerContent::Shape(sh) = &h.state().session.active().unwrap().doc.layer(rect).unwrap().content else { panic!("a shape") };
+    let (x0, _, x1, _) = sh.path.control_bounds().unwrap();
+    assert!(near(x0, 700.0, 1.0) && near(x1, 900.0, 1.0), "mirrored about the line's box: x {x0}..{x1}");
+}
+
+/// #24702: typed angles were not measured, so the Angle field only shows the line's angle. It is
+/// read-only: typing into it shows nothing, adds no step and leaves the line, while W, H, X and Y
+/// stay editable.
+#[test]
+fn the_angle_field_is_read_only() {
     let (mut h, id) = line();
     let before = (live(&h, id), steps(&h));
-    type_into(&mut h, "Angle", "45");
+    let angle = try_field(&h, "Angle").expect("the Angle field");
+    assert!(angle.accesskit_node().is_read_only(), "the Angle field is read-only");
+    for label in ["Width", "Height", "X position", "Y position"] {
+        assert!(!try_field(&h, label).unwrap_or_else(|| panic!("the {label} field")).accesskit_node().is_read_only(), "{label} stays editable");
+    }
+    try_field(&h, "Angle").unwrap().click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("45".into()));
+    h.run_steps(1);
+    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the typed text is not taken: {}", shown(&h, "Angle"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
     assert_eq!((live(&h, id), steps(&h)), before);
-    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle again");
+    assert!(near(shown(&h, "Angle"), 26.57, 0.006), "the field shows the line's angle");
 }
 
 /// Focusing W or H and leaving it, which re-reads the field's rounded text (223.61 for 223.607), is

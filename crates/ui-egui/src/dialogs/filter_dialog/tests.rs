@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
@@ -384,6 +386,18 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+/// Round Corners' radius has no default in the command (it is required), but its dialog opens at 10 px, not at the
+/// range's 1 px minimum where the first preview shows almost no rounding (#9820).
+#[test]
+fn round_corners_dialog_opens_at_ten_pixels() {
+    const CMD: &str = "shape.roundCorners";
+    let mut app = new_app();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    let radius = rows.iter().find(|row| row.key == "radius").expect("a radius row");
+    assert!(matches!(radius.kind, ParamKind::Range { default, .. } if default == 10.0), "the radius row opens at 10 px: {:?}", radius.kind);
+}
+
 #[test]
 fn convert_to_shape_dialog_only_offers_tolerance() {
     const CMD: &str = "select.convertToShape";
@@ -648,6 +662,7 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui_kittest::kittest::NodeT;
 
     let mut app = new_app();
+    app.use_en_us_number_region_in_raw_ui();
     app.background_jobs = false;
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     let command = "filter.sharpen.unsharpMask";
@@ -1096,16 +1111,23 @@ fn every_dialog_default_runs_without_float_type_errors() {
     let ids: Vec<&str> = photocraft_engine::command_specs().iter().map(|c| c.id).filter(|id| has_dialog(id)).collect();
     assert!(ids.len() > 100, "{} dialogs", ids.len());
     let mut failures = Vec::new();
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let (base_doc, base_active) = (st.doc.clone(), st.active_layer);
     for id in ids {
-        let mut app = new_app();
-        app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
         let Ok(dialog) = open(&mut app, id) else { continue };
         // PLAN: the params are the dialog's fields as JSON; dialogs-w24's `run_command` builds the same map.
         let params = params_json(&fields_of(&app, dialog));
-        let st = app.session.active().unwrap();
-        let (doc, active) = ((*st.doc).clone(), st.active_layer);
-        if let Err(e) = app.session.execute(id, params.clone()) {
+        app.framework.dialogs = craft::ui::dialog::DialogHost::new();
+        let (doc, active) = ((*base_doc).clone(), base_active);
+        let mut s_ok = photocraft_engine::Session::new();
+        s_ok.add_document(doc.clone(), None);
+        if let Some(a) = active {
+            s_ok.select_layer(a).unwrap();
+        }
+        if let Err(e) = s_ok.execute(id, params.clone()) {
             let e = e.to_string();
             if float_type_error(&e) {
                 failures.push(format!("{id} OK {params}: {e}"));
@@ -1627,19 +1649,38 @@ fn mean_abs(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
     a.iter().zip(b).map(|(p, q)| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.len().max(1) as f32
 }
 
-/// `None` when the command can't run on `doc` at all (e.g. Displace without a map).
-fn preview_error(doc: &Document, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+struct PreviewSamples {
+    full: Vec<[f32; 4]>,
+    proxy: Vec<[f32; 4]>,
+}
+
+/// An unchanged input image and its reusable reference samples at each proxy factor.
+struct PreviewSource {
+    document: Document,
+    samples: HashMap<u32, PreviewSamples>,
+}
+
+impl PreviewSource {
+    fn new(document: Document) -> Self {
+        Self { document, samples: HashMap::new() }
+    }
+}
+
+/// `None` when the command can't run on the source document (e.g. Displace without a map).
+fn preview_error(source: &mut PreviewSource, command: &str, p: &Value, k: u32) -> Option<PreviewError> {
+    let doc = &source.document;
     let bg = doc.layers[0].id;
     let applied = preview_document(doc, Some(bg), command, p, 1)?;
     let shown = preview_document(doc, Some(bg), command, p, k).unwrap_or_else(|| panic!("{command} {p}: the k = {k} preview failed"));
     let (applied, shown) = (photocraft_compose::flatten(&applied), photocraft_compose::flatten(&shown));
     let (a, s) = (sample_every_kth(&applied, k), sample_every_kth(&shown, 1));
-    let (src, src_k) = (every_kth(doc, k), every_kth(&crate::proxy::proxy_document(doc, k), 1));
-    let applied_change = mean_abs(&a, &src);
+    let samples =
+        source.samples.entry(k).or_insert_with(|| PreviewSamples { full: every_kth(doc, k), proxy: every_kth(&crate::proxy::proxy_document(doc, k), 1) });
+    let applied_change = mean_abs(&a, &samples.full);
     Some(PreviewError {
         diff: mean_abs(&a, &s),
         scale: detail(&shown) / k as f32 / detail(&applied).max(1e-5),
-        change: if applied_change > 0.01 { mean_abs(&s, &src_k) / applied_change } else { f32::NAN },
+        change: if applied_change > 0.01 { mean_abs(&s, &samples.proxy) / applied_change } else { f32::NAN },
     })
 }
 
@@ -1692,13 +1733,13 @@ fn grayscale(d: &Document) -> Document {
 }
 
 /// Smooth, sharp and noisy test images, each in RGB and grayscale (for the modes that need it).
-fn test_images(n: u32) -> [(&'static str, Document, Document); 3] {
-    let with_gray = |d: Document| (grayscale(&d), d);
+fn test_images(n: u32) -> [(&'static str, PreviewSource, PreviewSource); 3] {
+    let with_gray = |doc: Document| (PreviewSource::new(grayscale(&doc)), PreviewSource::new(doc));
     let ((ws, w), (ss, s), (ns, no)) = (with_gray(waves(n)), with_gray(sharp(n)), with_gray(noisy(n)));
     [("smooth", w, ws), ("sharp", s, ss), ("noisy", no, ns)]
 }
 
-fn image_for<'a>(command: &str, rgb: &'a Document, gray: &'a Document) -> &'a Document {
+fn image_for<'a>(command: &str, rgb: &'a mut PreviewSource, gray: &'a mut PreviewSource) -> &'a mut PreviewSource {
     if command == "image.mode.bitmap" || command == "image.mode.duotone" { gray } else { rgb }
 }
 
@@ -1742,13 +1783,13 @@ fn every_preview_shows_what_ok_applies() {
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = test_images(256)
             .into_iter()
-            .map(|(image, rgb, gray)| {
+            .map(|(image, mut rgb, mut gray)| {
                 let cases = &cases;
                 scope.spawn(move || {
                     let mut bad = Vec::new();
                     for (id, label, p) in cases {
                         let k = preview_factor(id, p, 4);
-                        if let Some(why) = preview_error(image_for(id, &rgb, &gray), id, p, k).and_then(|e| mismatch(image, &e)) {
+                        if let Some(why) = preview_error(image_for(id, &mut rgb, &mut gray), id, p, k).and_then(|e| mismatch(image, &e)) {
                             bad.push(format!("{id} ({label}) at k = {k} on the {image} image: {why}"));
                         }
                     }
@@ -1857,13 +1898,13 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
 #[test]
 #[ignore]
 fn sweep_all_previews() {
-    let images = test_images(256);
+    let mut images = test_images(256);
     println!("command | params | image | k | diff k=4 | scale k=4 | change k=4 | diff k | scale k | change k");
     for (id, label, p) in previewed_cases() {
         let k = preview_factor(id, &p, 4);
-        for (image, rgb, gray) in &images {
-            let doc = image_for(id, rgb, gray);
-            match (preview_error(doc, id, &p, 4), preview_error(doc, id, &p, k)) {
+        for (image, rgb, gray) in &mut images {
+            let source = image_for(id, rgb, gray);
+            match (preview_error(source, id, &p, 4), preview_error(source, id, &p, k)) {
                 (Some(a), Some(b)) => println!(
                     "{id} | {label} | {image} | {k} | {:.4} | {:.2} | {:.2} | {:.4} | {:.2} | {:.2}",
                     a.diff, a.scale, a.change, b.diff, b.scale, b.change
@@ -2282,9 +2323,9 @@ fn lens_blur_alpha_channel_source_runs() {
     assert_eq!((&params["depthMap"], params.get("depthChannel")), (&json!("transparency"), None));
 }
 
-/// A Lens Blur depth channel is an index into the document the dialog opened on: when the control channel makes another
-/// document active under the open dialog, preview and OK refuse the channel instead of blurring by that document's
-/// channel at the same index; back on the first document, OK applies it there.
+/// A Lens Blur depth channel is an index into the document the dialog opened on. This test switches the active session
+/// document directly while the dialog stays open. Preview and OK refuse the channel on the other document, and OK
+/// applies it after switching back to the original document.
 #[test]
 fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let mut app = new_app();

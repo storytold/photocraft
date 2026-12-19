@@ -6,9 +6,9 @@ use photocraft_doc::ColorIndices;
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
-    BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
-    apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
-    run_stroke, run_stroke_then, string,
+    BlendMode, BrushSettings, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface,
+    Value, apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke,
+    restore_coverage, run_stroke, run_stroke_then, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -191,6 +191,12 @@ pub fn history_brush_refusal(s: &Session, p: &Value) -> Option<String> {
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
     history_source_indexed(s, id, p, cmd, None).map(|source| source.surface)
+}
+
+/// [`history_source`], and whether an Indexed source was repainted with an index past the end of the
+/// current colour table (#17840), which a Threshold restore keeps (`restore_threshold`).
+pub(super) fn history_source_past_end(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<(Surface, bool)> {
+    history_source_indexed(s, id, p, cmd, None).map(|source| (source.surface, source.past_end))
 }
 
 /// What a History Brush stroke paints from.
@@ -502,26 +508,14 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // "History Brush", >= 50 % copies full source pixels, and a single click ignores low Flow.
     // A drag of low-flow dabs was not measured and keeps today's blended restore.
     let doc_mode = s.active().map(|st| st.doc.mode);
-    let threshold = !erase
-        && super::targets_pixels(p)
-        && mode != BlendMode::Dissolve
-        && matches!(doc_mode, Some(photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
-        && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
-    // The live preview blends through the ordinary coverage, so a Threshold stroke renders itself
-    // instead of committing the previewed pixels.
+    let threshold = threshold_eligible(s, p, mode) && (stroke.points.len() == 1 || stroke.brush.flow >= 1.0);
+    // The live preview of a Threshold stroke paints through `restore_threshold` too (#20096), but
+    // the stroke renders itself here rather than taking the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
     // The stroke a Threshold restore paints: a hard aliased disc, full Flow for a click. Its dab
     // spacing can differ from the brush's, so the source region below comes from it too.
-    let threshold_stroke = threshold.then(|| {
-        let mut ts = stroke.clone();
-        ts.brush.aliased = true;
-        ts.brush.hardness = 1.0;
-        if ts.points.len() == 1 {
-            ts.brush.flow = 1.0;
-        }
-        ts
-    });
+    let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush, stroke.points.len() == 1), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
     let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
@@ -539,7 +533,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let (bounds, cov) = if timed {
             photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
-                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+                .ok_or_else(|| bad(CMD, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."))?
         } else if erase {
             photocraft_paint::retouch::coverage_with_renderer(&stroke, MAX_STROKE_PIXELS, history_eraser_renderer(&stroke, p, surf.format()))
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
@@ -552,40 +546,10 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let paint = Region::read(&source_in_format(src_surface, surf.format(), bounds), bounds);
         if threshold {
-            let mut before = surf.clone();
+            let before = surf.clone();
             let mix =
                 photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
-            let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, &mix, &paint, mode);
-            // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the
-            // transparent entry. Lock Transparent Pixels keeps the alpha the compositor left,
-            // partial alpha included, so map the colours as opaque and put that alpha back after.
-            let composited = lock.then(|| surf.clone());
-            if composited.is_some() {
-                // Both sides, so pixels the stroke left alone still read as unchanged.
-                set_alpha(surf, dmg, None);
-                set_alpha(&mut before, dmg, None);
-            }
-            match pre.mode {
-                photocraft_color::ColorMode::Indexed => {
-                    if let Some(table) = &pre.color_table {
-                        // An index past the end of the table was repainted black: keep it.
-                        let mut table = table.clone();
-                        if past_end {
-                            table.colors.push([0, 0, 0]);
-                        }
-                        crate::brush_cmds::keep_in_color_table(&table, &before, surf, dmg);
-                    }
-                }
-                photocraft_color::ColorMode::Bitmap => {
-                    let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
-                    crate::brush_cmds::keep_in_color_table(&bw, &before, surf, dmg);
-                }
-                _ => {}
-            }
-            if let Some(kept) = &composited {
-                set_alpha(surf, dmg, Some(kept));
-            }
-            Ok(dmg)
+            Ok(restore_threshold(pre, &before, surf, &mix, &paint, mode, past_end))
         } else if behind {
             Ok(super::pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
         } else if history_brush_scatters(mode, p, pre.mode) {
@@ -611,6 +575,77 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         r["fromLive"] = json!(true);
     }
     Ok(r)
+}
+
+/// Whether a History Brush stroke with params `p` in the active document paints as Threshold
+/// (#17837) when it is a single click or at Flow 100 %: a pixel stroke, not Erase to History or
+/// Dissolve, in an Indexed Color or Bitmap document.
+pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> bool {
+    !flag(p, "eraseToHistory", false)
+        && super::targets_pixels(p)
+        && mode != BlendMode::Dissolve
+        && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+}
+
+/// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip, and
+/// full Flow for a single click.
+pub(super) fn threshold_brush(brush: &BrushSettings, click: bool) -> BrushSettings {
+    let mut b = brush.clone();
+    b.aliased = true;
+    b.hardness = 1.0;
+    if click {
+        b.flow = 1.0;
+    }
+    b
+}
+
+/// Paint a Threshold History Brush stroke (#17837) onto `surf`: `before` is `surf` before the
+/// stroke. Both the commit and the live preview paint through here, so the preview shows what
+/// is committed (#20096).
+pub(super) fn restore_threshold(
+    pre: &Document,
+    before: &Surface,
+    surf: &mut Surface,
+    mix: &photocraft_paint::retouch::CoverageMix<'_>,
+    paint: &Region,
+    mode: BlendMode,
+    past_end: bool,
+) -> Rect {
+    let dmg = photocraft_paint::retouch::restore_coverage_threshold(surf, mix, paint, mode);
+    // The colour-table pass sets alpha to 0 or 1 and sends alpha below 0.5 to the transparent
+    // entry. Lock Transparent Pixels keeps the alpha the compositor left, partial alpha included,
+    // so map the colours as opaque and put that alpha back after.
+    let composited = mix.lock_transparency.then(|| surf.clone());
+    let mut opaque_before = None;
+    if composited.is_some() {
+        // Both sides, so pixels the stroke left alone still read as unchanged.
+        set_alpha(surf, dmg, None);
+        let mut b = before.clone();
+        set_alpha(&mut b, dmg, None);
+        opaque_before = Some(b);
+    }
+    let before = opaque_before.as_ref().unwrap_or(before);
+    match pre.mode {
+        photocraft_color::ColorMode::Indexed => {
+            if let Some(table) = &pre.color_table {
+                // An index past the end of the table was repainted black: keep it.
+                let mut table = table.clone();
+                if past_end {
+                    table.colors.push([0, 0, 0]);
+                }
+                crate::brush_cmds::keep_in_color_table(&table, before, surf, dmg);
+            }
+        }
+        photocraft_color::ColorMode::Bitmap => {
+            let bw = photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None };
+            crate::brush_cmds::keep_in_color_table(&bw, before, surf, dmg);
+        }
+        _ => {}
+    }
+    if let Some(kept) = &composited {
+        set_alpha(surf, dmg, Some(kept));
+    }
+    dmg
 }
 
 /// Set the alpha of `surf` over `r` to the alpha of `kept`, or to opaque without one, leaving the
@@ -700,6 +735,42 @@ enum SpotType {
     ProximityMatch,
 }
 
+/// When the intact pixels around a dab form an exact tile, copying that tile in phase avoids
+/// importing unrelated patches from the wider sampling window. Require a whole repeat on every
+/// side and agreement throughout the visible part, including the corners inside the dab's box.
+fn repeating_patch(img: &Region, hole: &[bool], bounds: Rect, fmt: &PixelFormat) -> Option<Vec<f32>> {
+    // Infer a possible period from each outer edge. A solid edge alone gives no texture evidence.
+    fn period<'a>(len: i32, limit: i32, pixel: impl Fn(i32) -> &'a [f32]) -> Option<i32> {
+        (1..=limit).find(|&p| (p..len).all(|i| pixel(i) == pixel(i - p))).filter(|&p| p > 1)
+    }
+
+    let margin = i32::try_from(bounds.width().min(bounds.height()) / 2).ok()?;
+    let area = bounds.inflate(margin);
+    if area.width().max(area.height()) as usize > CompleteParams::default().refine_extent || !img.rect.contains_rect(&area) {
+        return None;
+    }
+    let dx = period(area.width() as i32, margin, |i| img.px(area.x0 + i, area.y0))?;
+    let dy = period(area.height() as i32, margin, |i| img.px(area.x0, area.y0 + i))?;
+    let tile = |x, y| img.px(area.x0 + (x - area.x0) % dx, area.y0 + (y - area.y0) % dy);
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let px = img.px(x, y);
+            if !px.iter().all(|v| v.is_finite()) || (fmt.alpha && px.last() != Some(&1.0)) || (!hole[img.index(x, y)] && px != tile(x, y)) {
+                return None;
+            }
+        }
+    }
+    let mut filled = img.clone();
+    for y in bounds.y0..bounds.y1 {
+        for x in bounds.x0..bounds.x1 {
+            if hole[img.index(x, y)] {
+                filled.px_mut(x, y).copy_from_slice(tile(x, y));
+            }
+        }
+    }
+    Some(filled.data)
+}
+
 /// Fill the stroke area with no source, then gradient-domain blend it into its surroundings. With
 /// `all` (Sample All Layers) it heals what is visible, so it works on an empty layer above the image.
 ///
@@ -738,6 +809,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
     let filled = match kind {
+        SpotType::ContentAware if stroke.points.len() == 1 => repeating_patch(&img, &hole, bounds, &fmt).unwrap_or_else(|| content_aware(&img.data)),
         SpotType::ContentAware => content_aware(&img.data),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
@@ -785,6 +857,10 @@ mod heal_indexed_tests;
 #[cfg(test)]
 #[path = "spot_healing_indexed_tests.rs"]
 mod spot_healing_indexed_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_texture_tests.rs"]
+mod spot_healing_texture_tests;
 
 #[cfg(test)]
 #[path = "history_brush_dissolve_tests.rs"]

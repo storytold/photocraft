@@ -69,6 +69,8 @@ struct Run {
     picked: bool,
     /// The guides of a locked drag's box at its last offset, kept on the canvas while the alert is open.
     lines: Vec<SnapLine>,
+    /// The drag moves a Background that moves in its colour mode (#19857): no snapping and no smart guides.
+    unsnapped: bool,
 }
 
 impl Run {
@@ -86,6 +88,7 @@ impl Run {
             floating_before: None,
             picked: false,
             lines: Vec::new(),
+            unsnapped: false,
         }
     }
 }
@@ -280,7 +283,10 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // Auto-Select as it is set, as in Photoshop: the ⌘ that summons it doesn't turn it round too
     // (#9619). Only in the Move tool itself does ⌘ flip the option.
     let flip = mods.cmd && !standing_in;
-    if !pixels_now && app.ui.tool_options.move_auto_select != flip {
+    // The pick skips the locked Background, but a plain drag on the only Background still offers its conversion
+    // through the lock route below, as with Auto-Select off (#24802).
+    let converts = !standing_in && mods == Mods::NONE && crate::move_lock::background_target(app).is_some() && inside_document(app, p);
+    if !pixels_now && !converts && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {
@@ -382,6 +388,11 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     run.box_rect = moving_box(app, false);
     run.type_guides = moving_type_guides(app);
     run.picked = picked;
+    run.unsnapped = app.session.active().is_some_and(|st| {
+        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
+            .iter()
+            .any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
+    });
     (ToolAction::Claimed, Some(run))
 }
 
@@ -553,7 +564,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     let mut delta = gesture.value().delta;
     if let Some(guides) = &run.type_guides {
         delta += snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
-    } else if let Some(b) = run.box_rect {
+    } else if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
         delta += match pre_pick_snap {
             Some(snap) => snap_after_pick(app, cx, snap, moved, run.kind == Kind::Pixels),
@@ -569,7 +580,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
-    if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none()) {
+    if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none() && !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
         // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
@@ -826,6 +837,15 @@ impl CanvasTool for MoveRun<'_> {
             {
                 return Cursor::System(CursorIcon::Default);
             }
+            // ⌘ held in the Move tool itself, over the canvas: the solid arrowhead, no cross (#25465). Only that case
+            // was measured; the pasteboard and the transform controls keep the cross.
+            if cx.mods.cmd
+                && app.ui.tool == Tool::Move
+                && at.is_some_and(|at| inside_document(app, [at.x, at.y]))
+                && crate::canvas::transform_controls_frame(app).is_none()
+            {
+                return Cursor::Painted(PaintedCursor::arrow(false));
+            }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
         })
     }
@@ -850,6 +870,9 @@ impl CanvasTool for MoveRun<'_> {
 #[cfg(test)]
 #[path = "move_board_stand_in_tests.rs"]
 mod move_board_stand_in_tests;
+#[cfg(test)]
+#[path = "move_ctrl_hover_cursor_tests.rs"]
+mod move_ctrl_hover_cursor_tests;
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;

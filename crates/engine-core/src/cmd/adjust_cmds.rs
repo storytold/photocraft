@@ -461,6 +461,54 @@ fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> s
     }
 }
 
+/// Image › Adjustments › Exposure: [`has_adjustable`], refused in the CMYK, Lab, Indexed Color and
+/// Multichannel documents measured in #14630 (`Session::precondition` refuses Bitmap for every
+/// adjustment but Invert). The mode check also covers alpha and Quick Mask targets. Duotone keeps
+/// its existing behavior. Through `Session::precondition`, a targeted layer mask or filter mask
+/// never reaches this function: [`mask_target_enabled`](crate::channel_cmds::mask_target_enabled)
+/// answers for it first, with the mask's own precondition, so the CMYK, Lab, Indexed Color and
+/// Multichannel refusal above does not apply to masks (the Bitmap refusal, which runs earlier in
+/// `Session::precondition`, still does). Callers that call this function directly skip that
+/// mask routing.
+pub(crate) fn exposure_enabled(s: &Session) -> std::result::Result<(), String> {
+    exposure_mode_refusal(s)?;
+    if crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    has_adjustable(s)
+}
+
+/// The engine's refusal of Exposure in a document mode it does not take, `{mode}` being the mode's English name. Scripts
+/// and automation keep this text; the app shows it in the interface language ([`exposure_mode_refusal_parts`]).
+pub const EXPOSURE_MODE_REFUSAL: &str = "Exposure needs an RGB or Grayscale document (this one is {mode})";
+
+/// Splits `error` into what comes before the refusal and the mode it names, when it is [`EXPOSURE_MODE_REFUSAL`]
+/// alone or the end of a longer message after a `: ` (a refused command, a failed action step, a batch's first
+/// failure). `None` for any other text.
+pub fn exposure_mode_refusal_parts(error: &str) -> Option<(&str, &str)> {
+    let (head, tail) = EXPOSURE_MODE_REFUSAL.split_once("{mode}")?;
+    let (before, after) = error.rsplit_once(head)?;
+    (before.is_empty() || before.ends_with(": ")).then_some(())?;
+    Some((before, after.strip_suffix(tail)?))
+}
+
+/// The document-mode refusal of Exposure, independent of what the Channels panel targets.
+pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or("no document open")?;
+    let mode = match d.doc.mode {
+        ColorMode::Cmyk => Some("CMYK Color"),
+        ColorMode::Lab => Some("Lab Color"),
+        ColorMode::Indexed => Some("Indexed Color"),
+        ColorMode::Multichannel => Some("Multichannel"),
+        _ => None,
+    };
+    if let Some(m) = mode {
+        return Err(EXPOSURE_MODE_REFUSAL.replace("{mode}", m));
+    }
+    Ok(())
+}
+
 /// Image › Adjustments › Hue/Saturation's id.
 pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
 /// The reference application's alert for Hue/Saturation on a document or target it refuses.
@@ -1014,7 +1062,21 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     let px: Vec<[f32; 4]> = match layer {
         Some(id) => {
             let l = doc.layer(photocraft_doc::LayerId(id)).ok_or(EngineError::NoLayer(photocraft_doc::LayerId(id)))?;
-            photocraft_compose::render_layer(l, area).into_px()
+            if !l.visible
+                && matches!(l.content, LayerContent::Raster(_))
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && l.effects.items.is_empty()
+                && doc.path_of(l.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))
+            {
+                // Match Color explicitly samples a hidden pixel source with visible ancestors. Render a
+                // clone so the source document's visibility/history/revision remain untouched.
+                let mut source = l.clone();
+                source.visible = true;
+                photocraft_compose::render_layer(&source, area).into_px()
+            } else {
+                photocraft_compose::render_layer(l, area).into_px()
+            }
         }
         None => photocraft_compose::flatten(doc).into_px(),
     };
@@ -1181,7 +1243,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.hdrToning",
             "HDR Toning…",
             ["Image", "Adjustments"],
-            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options; Local Adaptation accepts up to 256 curve pairs)"##,
+            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options; Local Adaptation accepts up to 256 curve pairs; `shadow` is accepted and has no effect yet, #14724)"##,
             hdr_toning_enabled,
             hdr_toning
         ),
@@ -1357,3 +1419,7 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+#[path = "adjust_match_color_hidden_source_tests.rs"]
+mod adjust_match_color_hidden_source_tests;
