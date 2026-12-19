@@ -120,14 +120,25 @@ pub fn layer_shape(doc: &Document, layer: &Layer, rect: Rect) -> Vec<f32> {
 }
 
 /// The frame a gradient stroke `st` of `layer` is laid out in (`effects::FxMaps::stroke_frame`),
-/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer.
-/// For the GPU compositor.
+/// from the layer's cached effect maps; `None` when `st` isn't a gradient stroke of the layer or
+/// has Align with Layer off (it then spans the layer's effects frame). For the GPU compositor.
 pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx) -> Option<Rect> {
     if !matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) || !effects::has_effects(layer) {
         return None;
     }
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
+    if effects::distant_shadow_in_children(layer) {
+        // The same frame as the CPU maps: a plain group's stroke spans the canvas.
+        if let Some(canvas) = super::fx_cache::group_stroke_canvas(layer, &cx) {
+            return Some(canvas);
+        }
+        let bounds = match super::fx_cache::distant_group_stroke_bounds(layer, &cx, &InfallibleBufferAlloc) {
+            Ok(bounds) => bounds,
+            Err(never) => match never {},
+        };
+        return bounds.map(|(shape, whole)| effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, whole));
+    }
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
 }
 
@@ -166,7 +177,7 @@ pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::
             || effect_maps(&source, doc.bounds(), &cx),
         )
     });
-    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect();
     Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 
@@ -206,7 +217,7 @@ fn render_fill_with<A: BufferAlloc>(
         Fill::Pattern { name, id, scale, angle, link, phase } => {
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
-                pattern::render_into(&tile, &pattern::Placement::new(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
             }
             Ok(buffer)
         }

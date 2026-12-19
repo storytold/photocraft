@@ -440,6 +440,69 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     adjustable_layer_ok(s, None)
 }
 
+/// Image > Adjustments > Black & White's id.
+pub(crate) const BLACK_WHITE_ID: &str = "image.adjustments.blackWhite";
+/// Why Black & White cannot adjust this target.
+pub(crate) const BLACK_WHITE_UNAVAILABLE: &str = "Black & White is unavailable for this target.";
+/// Why an empty RGB pixel layer cannot be adjusted.
+pub(crate) const BLACK_WHITE_EMPTY: &str = "Black & White requires nonempty layer pixels.";
+
+/// Black & White's precondition with no params: the Channels panel's target, as
+/// [`black_white_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn black_white_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, BLACK_WHITE_ID, Value::Null);
+    black_white_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Black & White's precondition for a call with `p`, its target filled in from the Channels panel
+/// (#14401): measured unsupported image modes and hidden RGB pixel layers (the active one or
+/// the one `"layer"` names) are refused; other layer checks remain [`has_adjustable`]'s. An alpha
+/// channel or Quick Mask target and the modes not measured (Bitmap, Duotone, Multichannel) keep
+/// [`has_adjustable`]; `None` for a layer mask or a filter mask, which keep their own checks.
+pub(crate) fn black_white_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            Some(match d.doc.mode {
+                ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed => Err(BLACK_WHITE_UNAVAILABLE.into()),
+                // Not measured, so a hidden layer there is not refused either.
+                ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Multichannel => has_adjustable(s),
+                ColorMode::Rgb => {
+                    let layer = crate::commands::layer_param(s, p).ok();
+                    let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+                    if hidden { Err(BLACK_WHITE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) }
+                }
+            })
+        }
+    }
+}
+
+/// Refuse Black & White before any edit for an unavailable target or an empty RGB pixel layer.
+/// Unmeasured modes and non-pixel targets retain their current application path.
+pub(crate) fn black_white_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = black_white_enabled_with(s, p) {
+        return Err(EngineError::Disabled(BLACK_WHITE_ID.into(), why));
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if d.doc.mode != photocraft_color::ColorMode::Rgb || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(BLACK_WHITE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
 /// the menu and every other Image > Adjustments command checks), an id is the layer a step's
 /// params resolve to. A command that edits a layer it names must be checked on that layer: the
@@ -1008,10 +1071,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
-    let localized = if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
-        if points.is_empty() {
-            return Err(bad(CMD, "localized clusters need eyedropper `points` (where the colour was picked)"));
-        }
+    // Without clicked points, Localized Color Clusters still apply with `color` (default: foreground, #26047).
+    let localized = if localized_requested && !points.is_empty() {
         let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
         Some(num(p, "range", 100.0).clamp(0.0, 100.0) / 100.0 * canvas.width().max(canvas.height()) as f32)
     } else {
@@ -1062,7 +1123,21 @@ fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Resu
     let px: Vec<[f32; 4]> = match layer {
         Some(id) => {
             let l = doc.layer(photocraft_doc::LayerId(id)).ok_or(EngineError::NoLayer(photocraft_doc::LayerId(id)))?;
-            photocraft_compose::render_layer(l, area).into_px()
+            if !l.visible
+                && matches!(l.content, LayerContent::Raster(_))
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && l.effects.items.is_empty()
+                && doc.path_of(l.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))
+            {
+                // Match Color explicitly samples a hidden pixel source with visible ancestors. Render a
+                // clone so the source document's visibility/history/revision remain untouched.
+                let mut source = l.clone();
+                source.visible = true;
+                photocraft_compose::render_layer(&source, area).into_px()
+            } else {
+                photocraft_compose::render_layer(l, area).into_px()
+            }
         }
         None => photocraft_compose::flatten(doc).into_px(),
     };
@@ -1405,3 +1480,10 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+mod replace_color_localized_no_points_tests;
+
+#[cfg(test)]
+#[path = "adjust_match_color_hidden_source_tests.rs"]
+mod adjust_match_color_hidden_source_tests;

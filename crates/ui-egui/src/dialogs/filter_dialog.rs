@@ -33,13 +33,15 @@ pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_pres
 pub(crate) mod rows;
 mod warp_text_styles;
 pub(crate) use color_settings_presets::{
-    COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
+    COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+/// The Radius Round Corners' dialog opens at, in px.
+const ROUND_CORNERS_RADIUS: f64 = 10.0;
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -47,6 +49,17 @@ const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
 pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 /// The key of the document id Lens Blur captures at open (see [`validate_lens_blur_document`]).
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
+
+/// Round Corners' radius is required by the command (no default), so the dialog opens at 10 px: at the
+/// range's 1 px minimum the first preview would show almost no rounding (#9820).
+fn round_corners_default(command: &str, p: &mut Param) {
+    if command == "shape.roundCorners"
+        && p.key == "radius"
+        && let ParamKind::Range { default, .. } = &mut p.kind
+    {
+        *default = ROUND_CORNERS_RADIUS;
+    }
+}
 
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
@@ -130,6 +143,8 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
 const FULL_RESOLUTION_PREVIEW: &[&str] = &[
+    // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
+    "edit.colorSettings",
     "filter.distort.ripple",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -166,12 +181,29 @@ fn full_resolution_preview(command: &str, params: &Value) -> bool {
         || (command == "image.mode.bitmap" && !matches!(choice("method"), Some("threshold" | "threshold50")))
 }
 
+/// The filter a New Filter Layer command adds (`layer.newFilterLayer.blur.gaussianBlur` is
+/// `filter.blur.gaussianBlur`), whose rows and preview rules its dialog follows (#11408); any other
+/// command as it is.
+fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
+    match command.strip_prefix(photocraft_engine::filter_layer::NEW_PREFIX) {
+        Some(filter) => std::borrow::Cow::Owned(format!("filter.{filter}")),
+        None => std::borrow::Cow::Borrowed(command),
+    }
+}
+
 /// Proxy factor for a live preview of `command` with `params`, given the document's reduced factor
 /// `k`: 1 for [`full_resolution_preview`] commands, otherwise the largest factor up to `k` at which
 /// no pixel-sized parameter, divided by it, drops below the command's minimum. A clamped value
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
+    // the document's other filter layers in document pixels: full resolution.
+    if command == photocraft_engine::filter_layer::SET {
+        return 1;
+    }
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     if k <= 1 || full_resolution_preview(command, params) {
         return 1;
     }
@@ -251,11 +283,18 @@ pub const PREVIEWED: &[&str] = &[
     "edit.convertToProfile",
     // Previewed from the session's history (`canvas::filter_preview`), at full size (#8230).
     "edit.fade",
+    // Layer › Round Corners… (#9820): the rounded path, rendered at full size like Warp Text.
+    "shape.roundCorners",
+    // The pending working RGB shows on an untagged document (#14230, [`color_settings_preview`]).
+    "edit.colorSettings",
 ];
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
+    command.starts_with("filter.")
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
+        || command == "plugin.run"
+        || PREVIEWED.contains(&command)
 }
 
 /// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
@@ -278,6 +317,8 @@ pub fn has_dialog(command: &str) -> bool {
         return false;
     }
     (command.starts_with("filter.")
+        // A new filter layer asks for its filter's parameters (#11408).
+        || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)
         || command.starts_with("select.modify.")
         || PREVIEWED.contains(&command)
         || matches!(
@@ -397,7 +438,12 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
             _ => None,
         };
         if let Some(value) = value {
-            fields.set(param.key.clone(), value);
+            let remembered_key = if command == super::auto_blend_ui::COMMAND && param.key == super::auto_blend_ui::METHOD {
+                super::auto_blend_ui::LAST
+            } else {
+                param.key.as_str()
+            };
+            fields.set(remembered_key.to_owned(), value);
             changed = true;
         }
     }
@@ -409,6 +455,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    let filter = filter_of(command);
+    let command = filter.as_ref();
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -459,8 +507,15 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if matches!(command, "layer.frame.convert" | "layer.new.frameFromLayers") && matches!(p.key.as_str(), "width" | "height") {
+            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
+            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            if command == "layer.frame.convert"
+                && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
+            {
+                return row;
+            }
+            // Frame from Layers uses plain pixel fields without sliders (#17323).
+            if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
@@ -480,6 +535,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return p.decimals(0).step(1.0).popup_slider().unit_label("%").refuse_typed_decimal();
             }
             p = range_unit(command, p);
+            round_corners_default(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -526,6 +582,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
+            }
+            if command == "image.adjustments.hdrToning" {
+                p = match p.key.as_str() {
+                    "radius" => p.truncated_range_display(0),
+                    "strength" => p.truncated_range_display(2),
+                    _ => p,
+                };
             }
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -594,7 +657,7 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
     let key = key.finish();
     Param::custom("__shapePreview", Label::Empty, move |ui, _, _| {
         let render = || image.as_ref().clone();
-        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        Picture::new(tl!("Shape preview"), key, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
     .beside_next()
     .not_remembered()
@@ -824,6 +887,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
+    }
 }
 
 /// What Fade's Reset remembers between the dialog's builds.
@@ -1047,9 +1113,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
+/// dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND {
+    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -1075,7 +1142,20 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command))
+    open_as(app, command, previews(command), None)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    if layer.is_none() {
+        return open(app, command);
+    }
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_as(app, command, previews(command), layer)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1098,12 +1178,15 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true)
+    open_as(app, command, true, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
+fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    if command == "layer.frame.convert" && layer.is_some() {
+        params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
+    }
     let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
@@ -1115,6 +1198,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         Value::Null
     };
+    // Replace Color resets Fuzziness to the last confirmed value it opens with.
+    // Localized Color Clusters also reopens as saved, but Reset turns it off.
+    if command == rows::REPLACE_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+        && let Some(fuzziness) = ParamDialog::remembered(&params, &saved).get("fuzziness")
+    {
+        fields.set("fuzziness", fuzziness.clone());
+    }
     let reset = reset_values(&params, &fields);
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
@@ -1213,7 +1304,18 @@ fn assign_profile_memory_key(app: &PhotocraftApp) -> Option<craft::ui::runtime::
     Some(craft::ui::runtime::memory::SaveKey::new(name))
 }
 
-/// Only Assign Profile opts into keeping live close values. The profile follows the model at
+/// Color Settings' Preview box (#14230): on the first time the dialog opens, then as it was when the dialog last
+/// closed, by OK or Cancel.
+pub(crate) fn color_settings_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::new("photocraft.color_settings_preview");
+    if saved_value::<Option<bool>>(app.ctx(), &key) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(move |ctx, _, preview| set_saved_value(ctx, &key, Some(preview)))
+}
+
+/// Assign Profile keeps its live close values: the profile follows the model at
 /// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -1380,6 +1482,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("center");
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
+    }
+    // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
+    // the preset, in the preview or at OK (#24019).
+    if command == "image.mode.colorTable"
+        && let Value::Object(params) = crate::color_table_ui::command_params(fields, Value::Object(std::mem::take(&mut map)))
+    {
+        map = params;
     }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);
@@ -1922,6 +2031,13 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // Conditional Mode Change keeps the settings of a run that converted the document, before the playing action resumes
+    // and can fail after the conversion.
+    if let Ok(r) = &outcome
+        && cmd == super::conditional_mode_change_dialog::COMMAND
+    {
+        super::conditional_mode_change_dialog::remember(app, &params, r);
+    }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
     if let Ok(r) = &outcome
         && cmd == "file.automate.createDroplet"
@@ -2089,9 +2205,21 @@ pub(crate) fn preview_document_for_target(
 ) -> Option<Document> {
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
-    let (run_k, reduce_k) = if command == "type.warpText" { (1, k) } else { (k, 1) };
+    // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
+    let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
+    // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
+    // gamma, the spot dot gain) that a preview must not touch (#14230).
+    if command == COLOR_SETTINGS_COMMAND {
+        return color_settings_preview(proxy, params, color);
+    }
     let mut p = params.clone();
+    // Round Corners' preview names the layers OK rounds (`layers`, set by the canvas preview).
+    let round_corner_layers: Option<Vec<u64>> = if command == "shape.roundCorners" && p.get("layer").is_none_or(Value::is_null) {
+        p.as_object_mut().and_then(|o| o.remove("layers")).and_then(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()))
+    } else {
+        None
+    };
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
             Some(id) => photocraft_doc::LayerId(id.as_u64()?),
@@ -2137,12 +2265,48 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
+    if let Some(ids) = round_corner_layers {
+        // The session above selects the active layer alone: select the layers OK sees, so the one run below
+        // refuses (a locked layer among them) or rounds all of them, as OK does. The active layer stays
+        // selected, whatever its kind, or restoring would collapse the selection to it alone.
+        let mut ids: Vec<photocraft_doc::LayerId> = ids.into_iter().map(photocraft_doc::LayerId).collect();
+        if let Some(id) = active.filter(|id| !ids.contains(id)) {
+            ids.push(id);
+        }
+        s.restore_layer_selection(active, &ids, active).ok()?;
+    }
     s.execute(command, p).ok()?;
     let result = &s.active()?.doc;
     // Calculations ran as its New Document result: show that channel's values as grey (#14530).
     let new_document = command == crate::dialogs::calculations_ui::COMMAND && params.get("result").and_then(Value::as_str) == Some("newDocument");
     let picture = if new_document { Some(crate::dialogs::calculations_ui::preview_picture(result)?) } else { None };
     Some(crate::proxy::proxy_document(picture.as_ref().unwrap_or(result), reduce_k))
+}
+
+/// Color Settings' Preview (#14230): `doc` as the pending settings `params` show it, with `color` the committed ones.
+/// The measured case is an untagged RGB 8-bit document, which is shown in the working RGB (#14224): the preview
+/// carries the pending working RGB as its profile, so the canvas shows it as OK will. A tagged document keeps its own
+/// profile whatever the working space, and 16 and 32-bit, CMYK, Grayscale and the other modes are not measured; they
+/// come back as they are, so the canvas keeps today's display. The pixels never change.
+fn color_settings_preview(mut doc: Document, params: &Value, color: &ColorSettings) -> Option<Document> {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let working_rgb = params.get("workingRgb").and_then(Value::as_str)?;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return None;
+    }
+    // The pending working RGB and rendering intent (OK checks them together) on a session of its own: nothing
+    // global is set.
+    let mut s = photocraft_engine::Session::new();
+    let intent = params.get("intent").and_then(Value::as_str).map_or_else(|| color.intent.clone(), str::to_owned);
+    s.color_mut().settings = ColorSettings { working_rgb: working_rgb.to_owned(), intent, ..color.clone() };
+    let shown = s.color().document_profile(&doc);
+    // Untagged: the document is shown in the working space, so its profile is the untagged one. A document tagged
+    // with that same profile shows the same either way.
+    if shown.content_hash() != s.color().untagged_profile(&doc).content_hash() {
+        return None;
+    }
+    doc.icc_profile = Some(shown.to_bytes());
+    Some(doc)
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.
@@ -2455,3 +2619,7 @@ mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "color_settings_preview_tests.rs"]
+mod color_settings_preview_tests;

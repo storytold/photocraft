@@ -12,7 +12,7 @@ use craft::behavior::{CancelReason, GesturePhase, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
-use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeStep, TipFalloff};
+use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeAxes, ResizeChords, ResizeStep, TipFalloff};
 use craft::ui::contract::Show as _;
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
@@ -31,8 +31,8 @@ const OPACITY_TRAVEL: f32 = 400.0;
 /// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
 /// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
 const TOLERANCE_TRAVEL: f32 = 400.0;
-/// The overlay alpha of the preview tint.
-const TINT_ALPHA: u8 = 110;
+/// The preview tint's alpha at 100 % opacity: opaque, as in Photoshop (#14058).
+const TINT_ALPHA: u8 = u8::MAX;
 
 /// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
 /// out of the app for each call, so its methods get the app as an argument.
@@ -81,6 +81,13 @@ fn preview_falloff(sampled_at_press: bool, radius: f32, hardness: f32) -> TipFal
     TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
 }
 
+/// The hardness the HUD preview draws. While the vertical drag drives the opacity of a round tip the disc is solid out
+/// to its edge, whatever the brush hardness (#25341); while it drives the hardness, and for a sampled tip (not
+/// measured), the disc keeps the falloff.
+fn preview_hardness(hardness_at_press: bool, sampled: bool, hardness: f32) -> f32 {
+    if hardness_at_press || sampled { hardness } else { 1.0 }
+}
+
 /// Whether the live tip is a sampled (image) tip.
 fn sampled_tip(app: &PhotocraftApp) -> bool {
     app.session.tools.brush.tip.bitmap().is_some()
@@ -124,7 +131,8 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
         let travel = if app.session.prefs().tools.disable_brush_opacity_on_hud { 0.0 } else { OPACITY_TRAVEL };
         options.level(BrushLevel::Opacity).travel(travel)
     };
-    // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
+    // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable. Opaque, as in
+    // Photoshop: a hard tip previews solid, and only the falloff fades a soft one (#14058).
     let [r, g, b] =
         crate::color_picker_ui::parse_hex(&app.session.prefs().cursors.brush_preview_color).map_or([255, 0, 0], |c| c.map(|v| (v * 255.0).round() as u8));
     // The Brush judges each movement on its own and clamps the vertical value as it goes (#17614); the other tools'
@@ -132,7 +140,11 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
     let options = options.step_by_axis(app.ui.tool == Tool::Brush);
     // The diameter keeps the fraction a zoom other than 100 % gives it (#16793: 100 + 2 x 50 / 0.52 px).
     let options = options.fractional(true);
-    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
+    // The tint's alpha follows the brush opacity, as in Photoshop: faint at 5 %, solid at 100 %
+    // (#23954, #14058). The Color Replacement tool paints by Tolerance, not opacity, so its preview
+    // keeps the full tint. The preview outline is drawn separately at full alpha either way.
+    let alpha = if levels_tolerance(app) { TINT_ALPHA } else { (f32::from(TINT_ALPHA) * app.session.tools.brush.opacity.clamp(0.0, 1.0)).round() as u8 };
+    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
 impl PaintResize {
@@ -141,16 +153,16 @@ impl PaintResize {
     /// resizing, erasing or opening a menu (#17696).
     pub(crate) fn takes(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> bool {
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
-            return BrushResize::chord(button, mods);
+            return ResizeChords::AltDrag.axes(button, mods).is_some();
         }
-        applies(app) && BrushResize::takes(button, mods)
+        applies(app) && ResizeChords::AltDrag.takes(button, mods)
     }
 
     /// Whether a press of `button` with `mods` on the painting `tool` is the resize gesture's chord (Ctrl+Alt with the
     /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in. Block mode
     /// stays a chord here so the press reaches [`press`](Self::press), which claims it without resizing (#17696).
     pub(crate) fn chord(tool: Tool, button: PointerButton, mods: Mods) -> bool {
-        brushlike(tool) && BrushResize::chord(button, mods)
+        brushlike(tool) && ResizeChords::AltDrag.axes(button, mods).is_some()
     }
 
     /// Whether a resize runs.
@@ -161,7 +173,7 @@ impl PaintResize {
     /// A press: begins a resize when it is the gesture's chord on a tool it resizes, and says whether it did, so the
     /// tool paints nothing. In the Eraser's Block mode the chord is claimed without beginning a resize (#17696).
     pub(crate) fn press(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
-        if !BrushResize::chord(pointer.button, pointer.mods) {
+        if ResizeChords::AltDrag.axes(pointer.button, pointer.mods).is_none() {
             return false;
         }
         if crate::eraser_ui::block_mode(app, app.ui.tool) {
@@ -186,7 +198,7 @@ impl PaintResize {
         // level as `f32`, where 38 % is a hair below 0.38, which would round a 25.5 % result down.
         let level = (f64::from(level) * 100.0).round() / 100.0;
         let start = BrushDimensions::new(f64::from(brush.size), level);
-        if self.resize.begin(&space.view, pointer.pos, start, &options(app)).is_none() {
+        if self.resize.begin(&space.view, pointer.pos, ResizeAxes::DiameterLevel, start, &options(app)).is_none() {
             return false;
         }
         self.key += 1;
@@ -214,7 +226,7 @@ impl PaintResize {
     fn end_at_last(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let step = match self.last.take() {
-            Some(at) => self.resize.finish(&space.view, at),
+            Some(at) => self.resize.finish(&space.view, at, cx.mods),
             None => self.resize.cancel(),
         };
         self.apply(app, step);
@@ -239,7 +251,7 @@ impl PaintResize {
             return;
         }
         let Some(space) = cx.space() else { return };
-        let step = self.resize.track(&space.view, pointer.pos);
+        let step = self.resize.track(&space.view, pointer.pos, pointer.mods);
         self.last = Some(pointer.pos);
         self.apply(app, step);
         self.hud(app, cx);
@@ -253,7 +265,7 @@ impl PaintResize {
         }
         self.last = None;
         let Some(space) = cx.space() else { return };
-        let step = self.resize.finish(&space.view, pointer.pos);
+        let step = self.resize.finish(&space.view, pointer.pos, pointer.mods);
         self.apply(app, step);
     }
 
@@ -314,7 +326,7 @@ impl PaintResize {
     pub(crate) fn show_preview(&self, ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
         // The brush already holds the resize's current values: each step is applied as it comes.
         let brush = &app.session.tools.brush;
-        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, brush.hardness);
+        let falloff = preview_falloff(self.sampled_at_press, brush.size / 2.0, preview_hardness(self.hardness_at_press, sampled_tip(app), brush.hardness));
         if let Some(preview) = self.resize.preview(&falloff) {
             preview.show_at(ui, rect);
         }
@@ -450,5 +462,13 @@ mod eraser_block_mode_resize_tests;
 mod brush_resize_axis_tests;
 
 #[cfg(test)]
+#[path = "brush_hud_tint_opacity_tests.rs"]
+mod brush_hud_tint_opacity_tests;
+
+#[cfg(test)]
 #[path = "brush_resize_sampled_tip_tests.rs"]
 mod brush_resize_sampled_tip_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_disc_tests.rs"]
+mod brush_resize_opacity_disc_tests;

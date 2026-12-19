@@ -16,7 +16,7 @@ use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
 use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
-use photocraft_algo::warp::{Fold, warp_mesh_gray_ctl, warp_mesh_surface_with};
+use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks, SmartFilter};
 use photocraft_geom::Rect;
@@ -255,17 +255,17 @@ pub fn puppet_surface_with(surf: &Surface, w: &PuppetWarp, interp: Interp, ctl: 
 
 /// Perspective-warps a surface's content.
 pub fn perspective_surface(surf: &Surface, planes: &[Plane], interp: Interp) -> Surface {
-    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).unwrap_or_else(|| surf.clone())
+    perspective_surface_with(surf, planes, interp, &Interrupt::NONE).ok().flatten().unwrap_or_else(|| surf.clone())
 }
 
 /// [`perspective_surface`], checking `ctl` per destination tile; `None` once it is cancelled.
-pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+pub fn perspective_surface_with(surf: &Surface, planes: &[Plane], interp: Interp, ctl: &Interrupt) -> Result<Option<Surface>> {
     let b = surf.content_bounds();
     if PerspectiveMap::is_identity(planes) || b.is_empty() {
-        return Some(surf.clone());
+        return Ok(Some(surf.clone()));
     }
-    let Some(m) = PerspectiveMap::new(planes) else { return Some(surf.clone()) };
-    warp_mesh_surface_with(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, ctl)
+    let Some(m) = PerspectiveMap::new(planes) else { return Ok(Some(surf.clone())) };
+    Ok(warp_mesh_surface_checked(surf, b, &|x, y| m.map(x, y), Fold::Rows, interp, Outline::Antialiased, ctl)?)
 }
 
 /// Smart-filter hook: re-applies a stored Liquify / Puppet / Perspective Warp to a rendered
@@ -303,7 +303,7 @@ pub fn apply_to_surface_with(id: &str, params: &Value, surf: &Surface, canvas: R
         }
         PERSPECTIVE | PERSPECTIVE_SMART => {
             let planes = perspective_params(id, params).ok()?;
-            Some(perspective_surface_with(surf, &planes, interp(params), ctl).ok_or(EngineError::Cancelled))
+            Some(perspective_surface_with(surf, &planes, interp(params), ctl).and_then(|s| s.ok_or(EngineError::Cancelled)))
         }
         _ => None,
     }
@@ -315,9 +315,23 @@ fn target(s: &Session, p: &Value) -> Result<LayerId> {
     crate::commands::layer_param(s, p)
 }
 
+/// Whether the selection is more than one layer for Puppet Warp, Perspective Warp and
+/// Content-Aware Scale: several plain layers, a group plus a layer (not the Background), or a layer
+/// with a linked partner. A group alone, or with the Background, is not measured and stays allowed.
+pub fn several_layers_selected(doc: &Document, selected: &[LayerId]) -> bool {
+    let layers: Vec<&Layer> = selected.iter().filter_map(|id| doc.layer(*id)).collect();
+    if layers.len() > 1 && layers.iter().all(|l| !l.is_group()) {
+        return true;
+    }
+    if layers.len() > 1 && layers.iter().any(|l| l.is_group()) && layers.iter().any(|l| !l.is_group() && !doc.is_background(l.id)) {
+        return true;
+    }
+    layers.iter().any(|l| !l.is_group() && l.link_group.is_some_and(|g| doc.walk().iter().any(|(_, _, o)| o.id != l.id && o.link_group == Some(g))))
+}
+
 pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if d.selected_layers().len() > 1 && d.selected_layers().iter().all(|id| d.doc.layer(*id).is_some_and(|layer| !layer.is_group())) {
+    if several_layers_selected(&d.doc, d.selected_layers()) {
         return Err("select a single layer: this command works on one layer at a time".into());
     }
     Ok(())
@@ -677,7 +691,7 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // the whole layer, and the reference application ignores the selection here.
     let mask_fn: MaskFn = Some(Box::new(move |m, _, ctl| {
         let Some(map) = &map else { return Ok(m.clone()) };
-        warp_mesh_gray_ctl(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl).ok_or(EngineError::Cancelled)
+        warp_mesh_gray_checked(m, &|x, y| map.map(x, y), Fold::Rows, Interp::Bilinear, ctl)?.ok_or(EngineError::Cancelled)
     }));
     let warped = planes.clone();
     let name = cmd.to_owned();
@@ -688,7 +702,7 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         p,
         true,
         Box::new(move |surf, _, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl).ok_or(EngineError::Cancelled)).map(Some)
+            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
         }),
         mask_fn,
         None,
@@ -763,3 +777,7 @@ mod tests;
 #[cfg(test)]
 #[path = "distort_several_layers_refused_tests.rs"]
 mod distort_several_layers_refused_tests;
+
+#[cfg(test)]
+#[path = "distort_group_or_linked_refused_tests.rs"]
+mod distort_group_or_linked_refused_tests;

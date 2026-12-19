@@ -71,3 +71,24 @@ fn behind_and_clear_are_refused_without_transparency() {
         assert!(near(px(&s, 8, 8), [255; 4]), "{mode}: the Background layer changed");
     }
 }
+
+#[test]
+fn behind_and_clear_refuse_locked_or_preserved_transparency_without_an_edit() {
+    for mode in ["behind", "clear"] {
+        for locked in [true, false] {
+            let mut s = document();
+            if locked {
+                s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+            }
+            let st = s.active().unwrap();
+            let id = st.active_layer.unwrap();
+            let before = st.doc.layer(id).unwrap().clone();
+            let history = st.history.past_len();
+            let result = s.execute(CMD, json!({"contents": "foreground", "mode": mode, "preserveTransparency": !locked}));
+            assert!(result.is_err(), "{mode}, locked={locked}: {result:?}");
+            let st = s.active().unwrap();
+            assert_eq!(st.doc.layer(id), Some(&before));
+            assert_eq!(st.history.past_len(), history);
+        }
+    }
+}

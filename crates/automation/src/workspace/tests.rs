@@ -190,6 +190,25 @@ fn open_pcraft_rejects_non_regular_entries_and_escaping_symlinks() {
     assert!(workspace2.open_pcraft("native.pcraft").is_err(), "an escaping symlink entry is refused");
 }
 
+/// #25472: a FIFO named by the bundle is refused before it is opened. Opening it first blocked
+/// until a writer appeared, and the UI thread and control channel with it.
+#[cfg(unix)]
+#[test]
+fn open_pcraft_refuses_a_fifo_entry_without_blocking() {
+    let (inside, _, workspace) = roots("pcraft-fifo");
+    let bundle = inside.join("native.pcraft");
+    std::fs::create_dir(&bundle).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(bundle.join("manifest.json")).status().expect("mkfifo");
+    assert!(made.success());
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(workspace.open_pcraft("native.pcraft").map(|_| ()).map_err(|e| e.to_string()));
+    });
+    let result = result.recv_timeout(std::time::Duration::from_secs(10)).expect("the open does not block on a FIFO");
+    let error = result.expect_err("a FIFO entry is refused");
+    assert!(error.contains("not a regular file"), "{error}");
+}
+
 fn temp_files(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect()
 }
@@ -1225,6 +1244,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("plugin.install", serde_json::json!({"path": "/outside/plugin.wasm"})),
         ("plugin.reload", serde_json::json!({"path": "/outside/plugins"})),
         ("plugin.reload", serde_json::json!({})),
+        ("plugin.install", serde_json::json!({"data": "QUJD"})),
+        ("plugin.remove", serde_json::json!({"id": "a.b"})),
         ("plugin.install", serde_json::json!({"path": " "})),
         ("swatches.import", serde_json::json!({"path": "/outside/set.aco"})),
         ("swatches.export", serde_json::json!({"path": "/outside/set.ase"})),
@@ -1234,6 +1255,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.importAsl", serde_json::json!({"path": "/outside/set.asl"})),
         ("style.presets.exportAsl", serde_json::json!({"path": "/outside/set.asl"})),
         ("style.presets.exportAsl", serde_json::json!({"path": 5})),
+        ("brush.presets.exportAbr", serde_json::json!({"path": "/outside/set.abr", "groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"path": "/outside/set.grd", "groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"path": false, "groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"path": "", "groups": ["Basics"]})),
@@ -1251,7 +1273,6 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("brush.presets.importAbr", serde_json::json!({"data": "QUJD"})),
         ("brush.presets.importImage", serde_json::json!({"data": "QUJD"})),
         ("gradient.presets.importGrd", serde_json::json!({"data": "QUJD"})),
-        ("plugin.install", serde_json::json!({"data": "QUJD"})),
         ("swatches.import", serde_json::json!({"data": "QUJD"})),
         ("swatches.export", serde_json::json!({"format": "ase"})),
         ("actions.load", serde_json::json!({"data": "QUJD"})),
@@ -1259,6 +1280,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("actions.save", serde_json::json!({"set": "S"})),
         ("style.presets.importAsl", serde_json::json!({"data": "QUJD"})),
         ("style.presets.exportAsl", serde_json::json!({"group": "Basics"})),
+        ("brush.presets.exportAbr", serde_json::json!({"path": null, "groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"groups": ["Basics"]})),
         ("gradient.presets.exportGrd", serde_json::json!({"path": null, "groups": ["Basics"]})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
@@ -1419,6 +1441,7 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let ids = [
         "layer.smartObjects.rasterize",
         "layer.smartObjects.resetTransform",
+        "layer.smartObjects.setInterpolation",
         "layer.smartObjects.newSmartObjectViaCopy",
         "layer.smartObjects.warp",
         "layer.smartObjects.puppetWarp",
@@ -1433,6 +1456,8 @@ fn path_free_smart_object_commands_run_in_a_confined_session() {
     let (mut headless, layer) = headless_with_scaled_smart_object();
     let reset = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
     assert_eq!(reset["transform"][0], 1.0, "{reset}");
+    let sampled = headless.command_run("layer.smartObjects.setInterpolation", serde_json::json!({"layer": layer, "interpolation": "nearest"})).unwrap();
+    assert_eq!(sampled["interpolation"], "nearest", "{sampled}");
     headless.command_run("layer.smartObjects.warp", serde_json::json!({"layer": layer, "style": "arc", "bend": 30})).unwrap();
     headless.command_run("layer.smartObjects.puppetWarp", serde_json::json!({"pins": [{"src": [8, 8], "dst": [9, 8]}], "mode": "rigid"})).unwrap();
     let plane = serde_json::json!([{"src": [[4, 4], [12, 4], [12, 12], [4, 12]], "dst": [[4, 5], [12, 4], [12, 12], [5, 12]]}]);
@@ -1563,6 +1588,14 @@ fn svg_update_keeps_inline_and_builtin_smart_filters_working() {
 
 /// Distinguish filesystem parameters from descriptions of inline vector paths.
 fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
+    // These commands use presetPath for an in-memory row of preset names.
+    // Remove only that field and its description before checking for other paths.
+    let params = if matches!(id, "gradient.presets.select" | "gradient.presets.apply" | "gradient.presets.edit" | "pattern.presets.edit" | "style.presets.edit")
+    {
+        params.replace("\"presetPath\":[names]? (exact row path)", "")
+    } else {
+        params.to_owned()
+    };
     // These commands return settings, installed-profile or saved preset set paths; they do not
     // accept a host filesystem path as an automation input.
     if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list") {
@@ -1579,6 +1612,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "shape.info"
             | "shape.presets.list"
             | "shape.presets.new"
+            // Round Corners describes the shape layers it rounds as "drawn as a path" (#9820).
+            | "shape.roundCorners"
             | "path.list"
             | "path.info"
             | "path.addToSelection"
@@ -1640,6 +1675,17 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
         return false;
     }
     params.to_ascii_lowercase().contains("path")
+}
+
+#[test]
+fn inline_preset_row_paths_do_not_hide_filesystem_parameters() {
+    for id in ["gradient.presets.select", "gradient.presets.apply", "gradient.presets.edit", "pattern.presets.edit", "style.presets.edit"] {
+        let inline = r#""presetPath":[names]? (exact row path)"#;
+        assert!(!documents_filesystem_path_params(id, inline), "{id}");
+        let with_file = format!(r#"{inline},"filePath":string"#);
+        assert!(documents_filesystem_path_params(id, &with_file), "{id}");
+    }
+    assert!(documents_filesystem_path_params("other.command", r#""presetPath":[names]? (exact row path)"#));
 }
 
 #[test]
@@ -2159,6 +2205,12 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
     assert_eq!(result["count"], 1, "{result}");
     assert_eq!(result["names"], serde_json::json!(["Inline"]), "{result}");
     assert_eq!(result["group"], "Inline Set", "{result}");
+}
+
+#[test]
+fn only_a_person_agrees_to_a_models_terms() {
+    let id = photocraft_engine::subject_model_cmds::INSTALL_CMD;
+    assert!(authorize_desktop_engine_command(id, &serde_json::json!({"acceptTerms": true})).is_err());
 }
 
 // LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still

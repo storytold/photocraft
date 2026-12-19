@@ -148,6 +148,26 @@ fn new_set_before_the_first_draw_still_focuses_name() {
     assert!(field(&h, "As").is_focused(), "Name takes the focus once, not on every draw");
 }
 
+/// The dialog opens on a remembered Document = New: the value it opens with is no change, so As: keeps the opening
+/// focus and typing names the copy, not the new document (#23551).
+#[test]
+fn new_restored_at_open_leaves_the_focus_on_as() {
+    use craft::ui::patterns::form_dialogs::DialogFields;
+    use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let mut saved = DialogFields::new();
+    saved.set("document", "new");
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(crate::dialogs::params::memory_scope(super::duplicate_layer_ui::KEY)), Some(saved));
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    super::duplicate_layer_ui::open(&mut app).unwrap();
+    let mut h = harness(app);
+    h.run_steps(4);
+    assert!(!field(&h, "Name").accesskit_node().is_disabled(), "the dialog opened on the remembered Document = New");
+    assert!(field(&h, "As").is_focused(), "As: keeps the opening focus");
+    assert!(!field(&h, "Name").is_focused(), "a Document = New the dialog opened with does not move the focus");
+}
+
 #[test]
 fn ok_and_cancel_are_stacked_right_of_the_rows() {
     let h = dialog(false);

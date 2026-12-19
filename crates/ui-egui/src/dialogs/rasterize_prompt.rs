@@ -1,5 +1,5 @@
-//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object or fill layer with a
-//! pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
+//! "Rasterize?" prompt: painting the pixels of a type, shape, Smart Object, fill or generative
+//! layer with a pixel tool asks first, as Photoshop does ("This type layer must be rasterized before
 //! proceeding. Its text will no longer be editable. Rasterize the type?"), instead of failing
 //! with a status-bar message.
 //!
@@ -34,6 +34,8 @@ pub enum Kind {
     Shape,
     SmartObject,
     Fill,
+    /// A generative layer: its pixels are one of its variations (#17243).
+    Generative,
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
@@ -55,7 +57,7 @@ pub(crate) struct Rasterize {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill];
+    pub const ALL: [Kind; 5] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill, Kind::Generative];
 
     /// The command that rasterizes it.
     pub fn command(self) -> &'static str {
@@ -64,6 +66,8 @@ impl Kind {
             Kind::Shape => "layer.rasterize.shape",
             Kind::SmartObject => "layer.rasterize.smartObject",
             Kind::Fill => "layer.rasterize.fillContent",
+            // Rasterize › Layer keeps the pixels showing and drops the other variations.
+            Kind::Generative => "layer.rasterize.layer",
         }
     }
 
@@ -77,6 +81,10 @@ impl Kind {
                 "This smart object must be rasterized before proceeding. Edit Contents will no longer be available. Rasterize the smart object?"
             }
             Kind::Fill => "The fill for this layer must be rasterized before proceeding. It will no longer be editable as a fill. Rasterize the fill?",
+            // Not measured: the reference's generative layer is a smart object, worded here for what is lost.
+            Kind::Generative => {
+                "This generative layer must be rasterized before proceeding. Its other variations will no longer be available. Rasterize the generative layer?"
+            }
         }
     }
 }
@@ -90,7 +98,7 @@ pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
 
 /// The active layer's kind when painting its pixels needs rasterizing first: the tool targets
 /// the layer's pixels (not its mask, an alpha channel or the Quick Mask) and the layer is a
-/// type, shape, Smart Object or fill layer that isn't locked.
+/// type, shape, Smart Object, fill or generative layer that isn't locked.
 pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     if crate::canvas::paint_target(app) != json!("pixels") {
         return None;
@@ -104,6 +112,7 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
     }
     use photocraft_doc::LayerContent as C;
     let kind = match &l.content {
+        _ if l.generative.is_some() => Kind::Generative,
         C::Text(_) => Kind::Type,
         C::Shape(_) => Kind::Shape,
         C::Smart(_) => Kind::SmartObject,

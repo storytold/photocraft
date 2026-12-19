@@ -21,6 +21,15 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
+/// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
+/// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
+/// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
+pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
+    if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
+        p["altSwap"] = json!(true);
+    }
+}
+
 /// A Smudge stroke with ⌥ held at the press turns Finger Painting the other way for that one stroke, as in Photoshop
 /// (#12957): `p` is the stroke's `paint.smudge` params. The options bar keeps its value. Only measured at Strength
 /// 100 %, so a lower Strength keeps today's behaviour (the issue's "not measured" case).
@@ -57,6 +66,9 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    if stroke_tool == Tool::Healing {
+        p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
+    }
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -145,7 +157,10 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
     let o = &app.ui.tool_options;
     Some(match tool {
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
-        Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
+        Tool::Sharpen => (
+            "paint.sharpen",
+            json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
+        ),
         Tool::Smudge => (
             "paint.smudge",
             json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
@@ -250,13 +265,17 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     true
 }
 
-/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge
-/// stroke whose brush has Airbrush build-up on carries each point's time as well, in the
+/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge or
+/// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if tool == Tool::Dodge && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
+    if (matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up) || (tool == Tool::Smudge && !app.session.tools.brush.spacing_enabled) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        json!(points)
+    }
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.
@@ -415,6 +434,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
+    alt_swap(tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
@@ -762,7 +782,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // The brush it was drawn with goes with it: the tint shows it, the removal uses it, however
     // the brush changes before ↩.
     let b = &app.session.tools.brush;
-    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0});
+    let mut entry = json!({"points": points, "size": b.size, "hardness": b.hardness * 100.0, "spacing": b.spacing * 100.0, "pressureSize": b.pressure_size});
     if subtract {
         entry["subtract"] = json!(true);
     }
@@ -770,7 +790,7 @@ pub fn remove_pending_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], subtr
     // Subtract stroke, and every stroke after it, rebuilds the tint from the whole set.
     let adds_only = !subtract && !app.remove_pending.iter().any(pending_subtracts);
     if adds_only && let Some(trail) = app.remove_trail.as_mut() {
-        let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &entry);
+        let brush = photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, &entry);
         trail.feed_stroke_reach(points, || brush);
         app.remove_pending.push(entry);
     } else {
@@ -791,7 +811,7 @@ fn retint_remove_pending(app: &mut PhotocraftApp, size: [u32; 2]) {
     let waiting: Vec<_> = app
         .remove_pending
         .iter()
-        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, e), pending_subtracts(e)))
+        .map(|e| (pending_points(e), photocraft_engine::retouch_cmds::queued_remove_brush(&app.session.tools.brush, e), pending_subtracts(e)))
         .collect();
     let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, size);
     trail.restamp_waiting(&waiting);
@@ -1402,6 +1422,10 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../healing_aligned_default_tests.rs"]
 mod healing_aligned_default_tests;
+
+#[cfg(test)]
+#[path = "../healing_ignore_adjustments_bar_tests.rs"]
+mod healing_ignore_adjustments_bar_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]

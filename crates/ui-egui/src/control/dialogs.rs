@@ -255,6 +255,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::subject_model_prompt::SubjectModelAsk, &[("builtIn", "proceed"), ("download", "alternate"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
@@ -430,6 +431,10 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             Err(e) => return Some(err(e)),
         }
     };
+    // The history copy picker is chosen and confirmed in the editor; a control client may only close it.
+    if req.method != "ui.dialog.cancel" && key_of(app, id).as_deref().is_some_and(crate::dialogs::history_copy::owns) {
+        return Some(err("Choose and confirm the history copy in the editor; `ui.dialog.cancel` closes it."));
+    }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),

@@ -51,6 +51,23 @@ fn the_pixel_at_size_px_out_is_soft() {
     assert!(edge.abs_diff(213) <= 3, "x 16, 4 px out: expected 213, got {edge}");
 }
 
+/// #24009: Precise's solid part rounds to whole pixels (Size 16, Spread 40 %: 6 px, not 6.4), so
+/// the falloff past it is Photoshop's, not brighter.
+#[test]
+fn precise_spread_rounds_to_whole_pixels() {
+    let mut glow = outer_glow(Contour::Linear);
+    glow.size = 16.0;
+    glow.spread = 0.4;
+    let alpha = alphas(glow);
+    // The square's left edge is at x 20; pixels x 19..4 are 1..16 px out along row 30. Solid
+    // through 6 px out (the rounded spread), then ½·(1 − (d − 6) / 11) at the pixel centres,
+    // doubled by the 50 % Range: 7 px out reads 232, not the unrounded solid's 241.
+    for (out, expected) in [(6, 255), (7, 232), (10, 162), (16, 23)] {
+        let got = alpha(20 - out, 30);
+        assert!(got.abs_diff(expected) <= 2, "{out} px out: expected {expected}, got {got}");
+    }
+}
+
 #[test]
 fn the_corner_diagonal_fades_the_same_way() {
     let alpha = alphas(outer_glow(flat()));

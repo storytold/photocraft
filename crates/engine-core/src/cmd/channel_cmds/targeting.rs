@@ -172,6 +172,13 @@ fn refuses_masks(id: &str) -> bool {
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
+    // A mask or channel named in the call must keep its existing path, even over hidden pixels.
+    if id == crate::adjust_cmds::BLACK_WHITE_ID
+        && let Some(r) = crate::adjust_cmds::black_white_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
@@ -222,6 +229,19 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 return Some(Err("the targeted channel doesn't exist".into()));
             }
             Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
+        }
+        // The plain filters (`has_filterable_layer`) judge the target the call runs with, not
+        // only the Channels panel's (#17243): an alpha channel or the Quick Mask the call names is
+        // filtered on any layer, as one targeted in the panel is, and the layer's pixels it names
+        // need a layer that takes the filter even while the panel targets a channel.
+        t if crate::filters::is_plain_filter(id) => {
+            let st = s.active()?;
+            match t {
+                Target::Pixels => Some(crate::filters::pixel_layer_filterable(s)),
+                Target::Alpha(i) if i < st.doc.channels.len() => Some(Ok(())),
+                Target::QuickMask if st.doc.quick_mask.is_some() => Some(Ok(())),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -285,6 +305,7 @@ const PAINT_IDS: &[&str] = &[
     "paint.stroke",
     "paint.pencil",
     "paint.bucket",
+    "paint.outlineFill",
     "paint.gradient",
     "paint.mixerBrush",
     "paint.cloneStamp",

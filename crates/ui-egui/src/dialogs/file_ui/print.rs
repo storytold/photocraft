@@ -229,12 +229,23 @@ pub(super) fn driver_properties(
         let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
         let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
         let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
-        run(&mut job, parent).map(|changed| changed.then_some(job.driver_settings).flatten())
+        let chosen = run(&mut job, parent).map(|changed| changed.then_some(job.driver_settings).flatten());
+        // The paper the driver will print on, while the spooler is held for asking the driver.
+        chosen.map(|chosen| {
+            chosen.map(|settings| {
+                let paper = driver_paper(settings.printer(), settings.dev_mode());
+                (settings, paper)
+            })
+        })
     });
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     match outcome {
-        Some(Ok(Some(chosen))) => {
+        Some(Ok(Some((chosen, paper)))) => {
             dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            // The paper chosen in the driver becomes the layout's, as `file.print` refuses a layout on another paper (#23929).
+            if let Some(paper) = paper {
+                set_paper(dialog.fields_mut(), paper);
+            }
             if let Some(owner) = owner {
                 dialog.fields_mut().set("printer", FieldValue::Text(owner));
             }
@@ -244,6 +255,36 @@ pub(super) fn driver_properties(
         Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),
         None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
     }
+}
+
+/// The portrait paper in points that driver settings print on: read from the settings themselves, or, for a driver's
+/// own form they name by its code alone, asked of the driver (Windows only; nothing where printing is turned off).
+fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(f64, f64)> {
+    use photocraft_engine::print_cmds::{printing_disabled, settings_landscape, settings_paper};
+    settings_paper(settings).or_else(|| {
+        if printing_disabled() {
+            return None;
+        }
+        let (w, h) = craft_print::rgb::page(printer, Some(settings)).ok()?.paper;
+        // The driver's page is turned with the settings; the layout's paper is portrait, with its own orientation.
+        Some(if settings_landscape(settings) { (h, w) } else { (w, h) })
+    })
+}
+
+/// Sets the dialog's paper rows to `paper` (portrait points): the named paper of that size, or Custom at the exact
+/// size. A driver rounds its size to a tenth of a millimetre, so a named paper matches within 0.3 pt; a nearby other
+/// paper (10 × 15 cm beside 4 × 6 in, up to 6.8 pt apart) stays Custom at the driver's size.
+fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64)) {
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
+    let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let (name, w, h) = match named {
+        Some(p) => (p.0.to_string(), p.1, p.2),
+        None => ("custom".to_string(), round(w), round(h)),
+    };
+    fields.set("paper", FieldValue::Text(name));
+    fields.set("paperWidth", FieldValue::Number(w));
+    fields.set("paperHeight", FieldValue::Number(h));
 }
 
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
@@ -428,8 +469,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) 
 }
 
 #[cfg(test)]
-#[path = "../../../tests/it/print_color_section_layout.rs"]
-mod print_color_section_layout;
+#[path = "print_color_section_layout_tests.rs"]
+mod print_color_section_layout_tests;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.

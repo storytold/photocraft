@@ -60,6 +60,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
+mod subject_ai;
 // macOS gets one instance from LaunchServices (open-documents Apple events).
 #[cfg(any(not(target_os = "macos"), test))]
 mod single_instance;
@@ -238,6 +239,18 @@ fn attach_log_file(logger: Option<&'static logging::AppLogger>) {
             Ok(path) => log::info!("PhotoCraft {}, log file {}", photocraft_engine::build_info::long_version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
+        }
+    }
+}
+
+/// Configure the user plug-ins folder next to the other settings and reload persisted WebAssembly
+/// plug-ins installed in previous sessions (`Filter › Plug-ins › Install Plug-in…`, #24159).
+fn init_user_plugins() {
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::plugin_cmds::set_user_dir(Some(dir.join("Plugins")));
+        let report = photocraft_engine::plugin_cmds::load_user_dir();
+        for (file, error) in &report.failed {
+            log::warn!("couldn't reload plug-in {file}: {error}");
         }
     }
 }
@@ -629,6 +642,8 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
 
+    init_user_plugins();
+
     // The primary's one-time work that doesn't need the window runs while the window and the
     // graphics device are created (#20818): opening the settings store (a second read of the
     // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
@@ -807,7 +822,7 @@ fn main() -> eframe::Result {
             let windows = craft::ui::shell::embed::listed_monitors(cc);
             PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface, windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-            app.open_suite(&cc.egui_ctx);
+            app.open_suite(&cc.egui_ctx, app_dirs::suite_themes_dir(app_dirs::current()).as_deref());
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
             #[cfg(target_os = "macos")]
@@ -1497,7 +1512,8 @@ mod tests {
     /// have a trailing newline or CRLF (a Windows checkout), so it is trimmed, as every reader does.
     #[test]
     fn the_flatpak_manifests_pin_the_craft_i18n_rev() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let root = std::path::Path::new(&manifest_dir).join("../..");
         let rev = std::fs::read_to_string(root.join("craft-i18n.rev")).unwrap();
         let rev = rev.trim();
         assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "craft-i18n.rev holds one full SHA: {rev:?}");
