@@ -174,6 +174,39 @@ fn incompatible_model_memory_and_old_command_wide_memory_do_not_override_the_ope
 }
 
 #[test]
+fn indexed_assign_profile_neither_loads_nor_overwrites_legacy_command_memory() {
+    use craft::ui::runtime::memory::saved_value;
+
+    for confirm in [false, true] {
+        let mut app = app();
+        new_document(&mut app, "rgb");
+        app.run("image.mode.indexedColor", json!({})).unwrap();
+        assert!(super::assign_profile_memory_key(&app).is_none());
+        let id = open(&mut app);
+        let baseline = profile(&app, id);
+        close(&mut app, id, false);
+
+        let legacy_choice = if baseline == "none" { "working" } else { "none" };
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+        let mut legacy = DialogFields::new();
+        legacy.set("profile", legacy_choice);
+        legacy.set("legacyMarker", "keep");
+        set_saved_value(app.ctx(), &key, Some(legacy.clone()));
+
+        let id = open(&mut app);
+        assert_eq!(profile(&app, id), baseline, "Indexed uses its opening default instead of a compatible legacy value");
+        set(&mut app, id, "profile", json!(legacy_choice));
+        close(&mut app, id, confirm);
+        let after = saved_value::<Option<DialogFields>>(app.ctx(), &key);
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(Some(legacy)).unwrap(),
+            "confirm={confirm}: Indexed never saves the generic command row"
+        );
+    }
+}
+
+#[test]
 fn remembering_a_cancelled_action_dialog_still_stops_the_action() {
     let mut app = app();
     new_document(&mut app, "rgb");

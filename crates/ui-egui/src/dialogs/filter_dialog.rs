@@ -1245,10 +1245,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || command == HDR_TONING || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick, so it takes no generic command-wide remembered row; HDR Toning
-        // reopens at its factory defaults after every OK, as in the reference application (#14737); Scale Effects
-        // always opens at the schema default of 100 (#14994).
+    let id = if command == "edit.assignProfile" || command == HDR_TONING || command == SCALE_EFFECTS {
+        // Assign Profile owns its per-model pick (and no pick for Indexed), so it skips generic command-wide memory.
+        // HDR Toning reopens at factory defaults (#14737); Scale Effects starts at the schema default of 100 (#14994).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
