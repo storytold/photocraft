@@ -210,6 +210,39 @@ fn a_visible_layer_named_by_layer_works_while_a_hidden_one_is_active() {
 }
 
 #[test]
+fn a_visible_layer_named_by_layer_works_while_a_group_is_active() {
+    let mut s = session();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(s.active().unwrap().active_layer.unwrap().0, group, "the new group is the active layer");
+    assert!(s.disabled_reason(BW).is_some(), "the menu entry still follows the active group");
+    let p = json!({"layer": paint.0});
+    assert_eq!(s.disabled_reason_with(BW, &p), None, "the visible pixel layer named");
+    let before = steps(&s);
+    s.execute(BW, p).expect("Black & White runs on the named layer");
+    assert_eq!(steps(&s), before + 1, "one history state");
+    let now = layer_pixel(&s, paint);
+    assert!((now[0] - now[1]).abs() < 1e-3 && (now[1] - now[2]).abs() < 1e-3, "the named layer turned gray, got {now:?}");
+}
+
+#[test]
+fn a_group_named_by_layer_is_refused_while_a_pixel_layer_is_active() {
+    let mut s = session();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    let group = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    assert!(s.is_enabled(BW), "the pixel layer is active");
+    let p = json!({"layer": group});
+    let why = s.disabled_reason_with(BW, &p).expect("a group is not adjustable");
+    assert!(why.contains("not a pixel layer"), "{why}");
+    let (before, was) = (steps(&s), layer_pixel(&s, paint));
+    let err = s.execute(BW, p).expect_err("Black & White is refused").to_string();
+    assert!(err.contains("not a pixel layer"), "{err}");
+    assert_eq!(steps(&s), before, "no history state");
+    assert_eq!(layer_pixel(&s, paint), was, "the active pixel layer is unchanged");
+}
+
+#[test]
 fn an_empty_layer_in_duotone_keeps_todays_behaviour() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 16, "height": 16, "mode": "gray", "background": "white"})).unwrap();

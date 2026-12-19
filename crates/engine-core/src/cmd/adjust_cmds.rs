@@ -474,7 +474,7 @@ pub(crate) fn black_white_enabled_with(s: &Session, p: &Value) -> Option<std::re
                 ColorMode::Rgb => {
                     let layer = crate::commands::layer_param(s, p).ok();
                     let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
-                    if hidden { Err(BLACK_WHITE_UNAVAILABLE.into()) } else { has_adjustable(s) }
+                    if hidden { Err(BLACK_WHITE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) }
                 }
             })
         }
