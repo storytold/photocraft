@@ -345,6 +345,16 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
+/// The labelled entries of a choice setting, in the order the dropdown lists them. Color Picker lists the system's
+/// picker first and our own second, as the reference application does (#25920); the stored ids and the default stay.
+fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String)> {
+    let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+    if path == "general.colorPicker" {
+        labelled.sort_by_key(|(id, _)| *id != "system");
+    }
+    labelled
+}
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -366,7 +376,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let labelled = labelled_choices(&path, options);
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -474,16 +484,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Check Spelling as You Type").help("Underlines misspelled words while you edit a type layer, without changing the image").group("Spelling")
     });
     tweak(&mut rules, TYPE_ENGINE_NOTE, |r| r.label("Text Engine").group("Text Engine").custom_rows());
-    // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
-    // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
-    for (key, text) in TOOLS_HELP {
-        tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
-    }
+    page_tooltips(&mut rules);
 
     // Rows the app draws itself (`PrefsCustom`).
     for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // Transparency & Gamut › Grid Colors (#25986): Custom…, separators and a checker icon per entry.
+    tweak(&mut rules, super::custom_rows::GRID_COLORS, |r| r.custom());
     // RAW Defaults › Resolution handles typed commas and range alerts (#18027) and draws its unit
     // selector alongside the number.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
@@ -494,6 +502,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, path, |r| r.custom());
     }
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    for path in ["unitsAndRulers.columnWidth", "unitsAndRulers.gutter", "unitsAndRulers.printResolution", "unitsAndRulers.screenResolution"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
@@ -719,6 +730,26 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
 ];
 
+/// English hover text of the Workspace rows the window draws.
+const WORKSPACE_HELP: [(&str, &str); 6] = [
+    ("autoCollapseIconPanels", "Closes expanded icon panels when you click outside them."),
+    ("autoShowHiddenPanels", "Reveals hidden panels when the pointer reaches their edge of the workspace."),
+    ("openDocumentsAsTabs", "Opens documents in tabs instead of separate floating windows."),
+    ("largeTabs", "Increases the size of document tabs."),
+    ("enableNarrowOptionsBar", "Uses compact options bar controls to leave more room in the workspace."),
+    ("rememberWorkspaceChanges", "Saves changes to the workspace layout so they can be restored at the next launch."),
+];
+
+/// A rule's help is the control's translated hover text and accessible description. Rows the app
+/// draws itself (such as Pressure Curve) put their tips on their own controls.
+fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
+    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice())] {
+        for (key, text) in rows {
+            tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
+        }
+    }
+}
+
 /// The group of the Type page's reference rows (#17392).
 const TYPE_OPTIONS_GROUP: &str = "Type Options";
 
@@ -832,6 +863,10 @@ fn label_override(key: &str) -> Option<&'static str> {
 pub(super) fn choice_label(v: &str) -> String {
     match v {
         "windowsInk" => "Windows Ink (default)".into(),
+        // General › Color Picker (#25920): the system's picker under the system's name on Windows (elsewhere not
+        // measured, so it keeps "System"), and our own picker under ours.
+        "system" if cfg!(target_os = "windows") => "Windows".into(),
+        "adobe" => "PhotoCraft".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
@@ -915,6 +950,9 @@ mod language_label_tests {
 }
 
 #[cfg(test)]
+#[path = "../color_picker_choice_tests.rs"]
+mod color_picker_choice_tests;
+#[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
 
@@ -928,3 +966,7 @@ mod tools_page_layout_tests;
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]
 mod raw_workflow_presets_tests;
+
+#[cfg(test)]
+#[path = "transparency_grid_colors_menu_tests.rs"]
+mod transparency_grid_colors_menu_tests;

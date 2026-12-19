@@ -640,7 +640,7 @@ pub(crate) fn insert_fill_layer(
     let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
     ensure_in_doc(doc, pat);
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
-    let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
     origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one

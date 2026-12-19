@@ -31,7 +31,7 @@ pub(crate) fn owns(key: &str) -> bool {
 /// Through, 100 %. Unlike Stroke the choices are not remembered, as in Photoshop.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> DialogId {
     let command = if command == FROM_LAYERS { FROM_LAYERS } else { NEW_GROUP };
-    let name = app.session.active().map(|st| st.doc.next_layer_name("Group")).unwrap_or_else(|| "Group 1".into());
+    let name = app.session.active().map(|st| st.doc.next_numbered_layer_name("Group")).unwrap_or_else(|| "Group 1".into());
     // The window title, as in Photoshop.
     let title = if command == FROM_LAYERS { tl!("New Group from Layers") } else { tl!("New Group") };
     let greyed = greyed_keys(app);

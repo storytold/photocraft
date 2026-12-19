@@ -132,6 +132,8 @@ mod ops;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
+#[cfg(test)]
+mod pattern_fill_name_counter_tests;
 pub mod perspective_crop_cmds;
 #[cfg(test)]
 mod perspective_crop_refuse_tests;

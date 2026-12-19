@@ -243,10 +243,10 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
 
 /// [`parse_brush`], and with `timed` each point's time as well: the `timeMs` element of the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` documents. Only a Dodge
-/// stroke with Airbrush build-up on takes it (#12682), and the Eraser's Erase to History with
-/// Airbrush build-up on RGB/8 layer pixels (#18659, see [`history_eraser_takes_time`]) - every
-/// other retouching stroke is laid by distance along its path, without a timestamp, as it has
-/// always been.
+/// or Burn stroke with Airbrush build-up on takes it (#12682, #12665), and the Eraser's Erase to
+/// History with Airbrush build-up on RGB/8 layer pixels (#18659, see
+/// [`history_eraser_takes_time`]) - every other retouching stroke is laid by distance along its
+/// path, without a timestamp, as it has always been.
 fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(Stroke, Option<LayerId>)> {
     let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
@@ -364,7 +364,9 @@ mod heal;
 mod sampling;
 
 pub(crate) use crate::content_sampling::{SampleLayers, composite_region};
-pub use clone::{LiveRetouch, clone_destination_preview, clone_preview, clone_preview_periodic, healing_preview, healing_preview_periodic};
+pub use clone::{
+    LiveRetouch, clone_destination_preview, clone_preview, clone_preview_periodic, healing_preview, healing_preview_periodic, healing_preview_with_options,
+};
 use clone::{blend_param, clamp_samples, clone_stamp};
 pub(crate) use dab::DabEffect;
 #[cfg(test)]
@@ -445,7 +447,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","source":[sx,sy] | "offset":[dx,dy],"aligned":bool=false,"sampleLayer":"current|currentAndBelow|all"="current","mode":"normal|…"="normal","wrap":bool=false (View › Pattern Preview: the stroke goes on across the canvas edges) → {"damage","offset","aligned","nextSource"}"#
+                r#","source":[sx,sy] | "offset":[dx,dy],"aligned":bool=false,"sampleLayer":"current|currentAndBelow|all"="current","ignoreAdjustments":bool=false (skip adjustment layers when sampling the composite),"mode":"normal|…"="normal","wrap":bool=false (View › Pattern Preview: the stroke goes on across the canvas edges) → {"damage","offset","aligned","nextSource"}"#
             ),
             enabled: has_pixel_layer,
             run: healing_brush,
@@ -510,7 +512,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Burn",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true"#),
+            params: brush_params!(
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.burn"),
             journal: true,
@@ -542,7 +546,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Sharpen",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","strength":1..100=50,"protectDetail":bool=true,"sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","strength":1..100=50,"protectDetail":bool=true,"sampleAllLayers":bool=false,"mode":"normal|darken|lighten|hue|saturation|color|luminosity"="normal" (how the sharpened value combines with the pixel)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.sharpen"),
             journal: true,
@@ -590,6 +596,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod heal_ignore_adjustments_tests;
+
+#[cfg(test)]
 mod clone_source_layer_tests;
 
 #[cfg(test)]
@@ -612,3 +621,6 @@ mod remove_history_name_tests;
 
 #[cfg(test)]
 mod dodge_airbrush_tests;
+
+#[cfg(test)]
+mod burn_airbrush_tests;

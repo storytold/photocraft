@@ -1285,7 +1285,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
                     return Ok(dialog_reply(prompt));
                 }
-                crate::transform_tool::begin(app, ctx)?;
+                if matches!(id, "edit.transform.skew" | "edit.transform.distort" | "edit.transform.perspective") {
+                    crate::transform_tool::begin_distorting(app, ctx)?;
+                } else {
+                    crate::transform_tool::begin(app, ctx)?;
+                }
             }
             // Picked in Warp mode, the box comes back with the warp held, as the reference does (#12493).
             crate::transform_tool::hold_warp(app);

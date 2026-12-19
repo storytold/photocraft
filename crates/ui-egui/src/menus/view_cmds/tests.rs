@@ -111,7 +111,12 @@ fn fire(app: &mut PhotocraftApp, ctx: &egui::Context, command: craft::ui::canvas
 /// command once a frame has shown the shell, and applies it in that pass.
 fn screen_mode(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     frame(app, ctx);
-    menu(app, ctx, id, json!({})).unwrap();
+    let reply = menu(app, ctx, id, json!({})).unwrap();
+    if let Some(dialog) = reply.get("dialog") {
+        assert_eq!(id, "view.screenMode.fullScreen");
+        let dialog = opened(app, &json!({"dialog": dialog}));
+        crate::dialogs::confirm(app, ctx, dialog).unwrap();
+    }
     frame(app, ctx);
 }
 
