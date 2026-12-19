@@ -152,6 +152,13 @@ pub(crate) fn import_flat_with_options(
     import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
 }
 
+/// Whether the flat decode of `format` leaves the image turned as stored (Ignore Rotation Metadata). HEIF and AVIF stay
+/// upright: the codec's `keep_orientation` also skips their clean-aperture crop, so the image would open at its full
+/// coded size, padding included, not at its real size. A craft-libs option that separates the two would lift this.
+pub(crate) fn keeps_stored_orientation(format: Option<Format>, opts: &crate::ImportOptions) -> bool {
+    opts.ignore_rotation && !matches!(format, Some(Format::Heif | Format::Avif))
+}
+
 fn import_flat_impl_with_options(
     name: &str,
     bytes: &[u8],
@@ -181,7 +188,7 @@ fn import_flat_impl_with_options(
         Some(r) => (r, None),
         None => {
             let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available)? } else { decode_limits(opts) };
-            let decode = codecs::DecodeOptions { limits, keep_orientation: opts.ignore_rotation };
+            let decode = codecs::DecodeOptions { limits, keep_orientation: keeps_stored_orientation(format, opts) };
             let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &decode)
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -3975,5 +3982,24 @@ mod jpeg_limits_tests {
         }
         assert!(default(&jpeg_header(0xC0, 8, 48_000, 34_200, 2)), "two components");
         assert!(default(b"not a jpeg"));
+    }
+}
+
+#[cfg(test)]
+mod keeps_stored_orientation_tests {
+    use super::*;
+
+    /// #25913: no fixture can carry a clean-aperture box through the encoders, so the rule is checked directly.
+    #[test]
+    fn ignore_rotation_leaves_heif_and_avif_upright_because_their_crop_goes_with_it() {
+        let on = crate::ImportOptions { ignore_rotation: true, ..Default::default() };
+        let off = crate::ImportOptions::default();
+        for format in [Format::Jpeg, Format::Png, Format::WebP] {
+            assert!(keeps_stored_orientation(Some(format), &on), "{format:?} opens as stored");
+            assert!(!keeps_stored_orientation(Some(format), &off), "{format:?}, setting off");
+        }
+        for format in [Format::Heif, Format::Avif] {
+            assert!(!keeps_stored_orientation(Some(format), &on), "{format:?} keeps its crop, so it stays upright");
+        }
     }
 }
