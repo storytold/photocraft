@@ -341,8 +341,8 @@ impl PhotocraftApp {
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
         // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        // ABR imports have their own bounded file reader. Keep a native path selected in the
-        // picker instead of loading the whole file here before the engine applies that limit.
+        // Native ABR opens pass the local path to the preset importer. Its engine reader
+        // applies the ABR byte cap before reading the file.
         if ext == "abr"
             && let Some(result) = crate::preset_files_ui::open_path(self, path)
         {

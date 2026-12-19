@@ -108,13 +108,14 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
     Some(open_with_params(app, name, cmd, what, p))
 }
 
-/// Import a native `.abr` from the selected path so the engine can apply its byte cap before
-/// reading it. The picker must provide the path; this helper does not accept caller-built paths.
+/// Import a native `.abr` path from the picker or an open-file route.
+/// Check readability before asking about an existing group. The engine reads the file within its byte cap.
 pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<(), String>> {
     if ext(name) != "abr" {
         return None;
     }
-    Some(open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name})))
+    let readable = photocraft_format::read::open_regular_file(std::path::Path::new(name)).map(drop).map_err(|error| format!("{name}: {error}"));
+    Some(readable.and_then(|()| open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name}))))
 }
 
 fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
@@ -300,6 +301,40 @@ mod tests {
         assert_eq!((tip.width, tip.height), (2, 2));
         assert_eq!(tip.data.len(), 4);
         assert!(tip.data.contains(&0) && tip.data.contains(&65535), "the imported samples reach the stored tip");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn missing_native_abr_reports_an_error_before_a_job_or_replace_prompt() {
+        use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Missing.abr");
+        let missing_with_clash = dir.path().join("Kit.abr");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![missing_with_clash.clone()])]));
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() });
+        let brush = LegacyBrush {
+            name: "Existing".into(),
+            spacing: 25,
+            anti_alias: true,
+            tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
+        };
+        let bytes = write_v12(2, &[brush], true).unwrap();
+        open(&mut app, "Kit.abr", &bytes).unwrap().unwrap();
+        assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit"));
+        app.background_jobs = true;
+
+        let error = app.open_path(&missing.to_string_lossy()).expect_err("File Open reports the missing file immediately");
+        assert!(error.starts_with(&format!("{}: ", missing.display())), "{error}");
+        assert!(app.session.active_job().is_none(), "File Open does not schedule an import");
+        assert!(prompt(&app).is_none());
+
+        import_brushes(&mut app).unwrap();
+        app.poll_file_dialog();
+        assert!(app.ui.status_error && app.ui.status.starts_with(&format!("{}: ", missing_with_clash.display())), "{}", app.ui.status);
+        assert!(prompt(&app).is_none(), "the missing source cannot ask to replace the existing group");
+        assert!(app.session.active_job().is_none(), "the picker does not schedule an import");
+        assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit" && preset.name == "Existing"));
     }
 
     /// The same prompt guards a gradient group: `Fire.grd` again asks, Cancel imports nothing,
