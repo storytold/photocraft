@@ -269,7 +269,11 @@ fn the_confirmed_layout_survives_a_restart() {
     let id = open_dialog(&mut h);
     set_group(&mut h, id, "columns", |c| {
         c["number"] = json!(3);
+        // The unit is explicit: a first-ever layout seeds the gutter from the
+        // Units & Rulers preference in points, and the remembered layout stores
+        // applied pixels, so an exact round trip needs the unit stated here.
         c["gutter"]["value"] = json!(12);
+        c["gutter"]["unit"] = json!("pixels");
     });
     set_group(&mut h, id, "rows", |r| {
         r["enabled"] = json!(true);
@@ -340,7 +344,10 @@ fn a_corrupt_saved_layout_keeps_the_defaults() {
     let mut h = launch_with_saved(bad);
     let id = open_dialog(&mut h);
     let f = fields(&h, id);
-    assert_eq!((&f["columns"]["number"], &f["columns"]["gutter"]), (&factory["columns"]["number"], &factory["columns"]["gutter"]));
+    assert_eq!(f["columns"]["number"], factory["columns"]["number"]);
+    // The gutter keeps its factory default, not the Units & Rulers preference the
+    // first-ever layout seeds from: a saved layout exists, however corrupt (#23186).
+    assert_eq!(f["columns"]["gutter"]["value"], 20.0, "{f}");
     assert_eq!((&f["margin"], &f["centerColumns"], &f["target"]), (&factory["margin"], &factory["centerColumns"], &factory["target"]));
     assert_eq!(f["clearExisting"], json!(true), "the good value loads");
     assert_eq!(f["rows"]["gutter"]["value"].as_f64(), Some(6.0), "the good value loads");
@@ -383,6 +390,135 @@ fn the_confirmed_target_and_sections_survive_a_restart() {
     let mut h = framed(launch(&files));
     let id = open_dialog(&mut h);
     assert_eq!(fields(&h, id)["target"], "document", "no artboard selected");
+}
+
+/// Preferences ▸ Units & Rulers ▸ Gutter: the first layout starts from the preferred gutter;
+/// once the dialog has been used, its remembered values win.
+#[test]
+fn the_first_layout_starts_from_the_units_and_rulers_gutter() {
+    let mut h = harness(app());
+    let id = open_dialog(&mut h);
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "the preference's default, in points, shown in the ruler unit");
+    assert!(!h.state().ui.view.guide_layout_saved, "nothing confirmed yet");
+    assert!(confirm(&mut h, id));
+    assert!(h.state().ui.view.guide_layout_saved, "confirming marks the layout saved");
+    // The dialog has been used: its remembered values win, not the new preference.
+    h.state_mut().session.prefs.edit(|p| p.units_and_rulers.gutter = 8.0);
+    let id = open_dialog(&mut h);
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "remembered values stay");
+}
+
+/// A layout saved with exactly the factory defaults still counts as remembered: a
+/// later Units & Rulers gutter change must not reseed its gutter (#3549 review).
+#[test]
+fn a_saved_default_layout_is_not_reseeded_from_the_gutter_preference() {
+    let mut app = app();
+    app.ui.view.guide_layout = crate::view_cmds::default_guide_layout();
+    app.ui.view.guide_layout_saved = true;
+    app.session.prefs.edit(|p| p.units_and_rulers.gutter = 8.0);
+    let mut h = harness(app);
+    let id = open_dialog(&mut h);
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 20.0, "the remembered default gutter wins over the changed preference");
+}
+
+/// The same after a restart: a layout an earlier session saved counts as remembered
+/// even when it equals the factory defaults, so the gutter preference does not
+/// reseed it (#23186, on the persisted layout from #12978).
+#[test]
+fn a_layout_saved_by_an_earlier_session_is_not_reseeded_from_the_gutter_preference() {
+    let mut h = launch_with_saved(crate::view_cmds::default_guide_layout());
+    h.state_mut().session.prefs.edit(|p| p.units_and_rulers.gutter = 8.0);
+    let id = open_dialog(&mut h);
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 20.0, "the saved default gutter wins over the changed preference");
+}
+
+/// A first layout with no remembered values still starts from the gutter preference,
+/// not the factory default: only a confirmed layout counts as remembered.
+#[test]
+fn an_unsaved_default_layout_still_starts_from_the_gutter_preference() {
+    let mut app = app();
+    app.session.prefs.edit(|p| p.units_and_rulers.gutter = 8.0);
+    let mut h = harness(app);
+    let id = open_dialog(&mut h);
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 8.0, "first use seeds from the preference");
+}
+
+/// A typed gutter converts at the document's resolution: the "12 pt" seeded from the
+/// preference is 50 px at 300 dpi and 12 px at 72 dpi (option B, #3549 review). The
+/// dialog's fields keep the stored points value; the guides carry the conversion.
+#[test]
+fn a_typed_gutter_converts_at_the_documents_resolution() {
+    for (resolution, gap) in [(300.0, 50.0), (72.0, 12.0)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 1200, "height": 800, "resolution": resolution})).unwrap();
+        let app = PhotocraftApp::new(session, crate::Services::default());
+        let mut h = harness(app);
+        let id = open_dialog(&mut h);
+        assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "seeded from the preference, in points");
+        assert_eq!(fields(&h, id)["columns"]["gutter"]["unit"], "points");
+        set_group(&mut h, id, "columns", |c| c["number"] = json!(2));
+        assert!(confirm(&mut h, id));
+        // Two columns across 1200 px with the gutter between them.
+        let col = (1200.0 - gap) / 2.0;
+        assert_eq!(guides(&h).vertical, vec![0.0, col, col + gap, 1200.0], "at {resolution} dpi");
+    }
+}
+
+/// A typed gutter is read in its own unit and converted at the document's resolution.
+#[test]
+fn typed_gutters_convert_to_pixels_on_confirm() {
+    let mut h = harness(app());
+    let id = open_dialog(&mut h);
+    set_group(&mut h, id, "columns", |c| {
+        c["number"] = json!(2);
+        c["gutter"]["value"] = json!(12.0);
+        c["gutter"]["unit"] = json!("points");
+    });
+    set_group(&mut h, id, "rows", |r| {
+        r["enabled"] = json!(true);
+        r["number"] = json!(2);
+        r["gutter"]["value"] = json!(2.0);
+        r["gutter"]["unit"] = json!("centimetres");
+    });
+    assert!(confirm(&mut h, id));
+    assert_eq!(guides(&h).vertical, vec![0.0, 594.0, 606.0, 1200.0], "12 pt is 12 px at 72 dpi");
+    let remembered = &h.state().ui.view.guide_layout;
+    assert!((remembered["rowGutter"].as_f64().unwrap() - 2.0 / 2.54 * 72.0).abs() < 1e-6, "2 cm remembered as pixels: {remembered}");
+}
+
+/// An unparseable gutter is rejected on confirm, not silently treated as zero.
+#[test]
+fn an_unparseable_gutter_keeps_the_dialog_open() {
+    let mut h = harness(app());
+    let id = open_dialog(&mut h);
+    let expected = shown(&h).unwrap().0;
+    let mut group = fields(&h, id)["columns"].clone();
+    group["number"] = json!(2);
+    group["gutter"]["value"] = json!("banana");
+    assert!(set(&mut h, id, "columns", group).is_err(), "an unparseable gutter is rejected");
+    assert!(h.state().framework.dialogs.is_open::<HostedGuideLayoutDialog>(), "the dialog stays open");
+    assert_eq!(shown(&h).unwrap().0, expected, "the last valid preview is kept");
+    // A valid typed value confirms fine from the same state.
+    set_group(&mut h, id, "columns", |c| {
+        c["gutter"]["value"] = json!(12.0);
+        c["gutter"]["unit"] = json!("points");
+    });
+    assert!(confirm(&mut h, id));
+}
+
+/// First use with non-pixel rulers still starts from the gutter preference: the
+/// factory layout read through inch rulers must not defeat the first-use check
+/// just because its lengths are no longer in pixels (#23186 review).
+#[test]
+fn the_first_layout_seeds_the_gutter_with_non_pixel_rulers() {
+    let mut app = app();
+    app.session.prefs.edit(|p| p.units_and_rulers.rulers = Unit::Inches);
+    let mut h = harness(app);
+    let id = open_dialog(&mut h);
+    // The seeded preference as a points length, not the 20 px factory gutter
+    // the inch rulers would otherwise have left in place.
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "seeded from the preference");
+    assert_eq!(fields(&h, id)["columns"]["gutter"]["unit"], "points");
 }
 
 /// The canvas is memoized: the preview's guides move with the dialog's values, with no input reaching the canvas.

@@ -217,7 +217,25 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         .collect();
     let units = guide_units(app);
     let document = GuideRect::new(0.0, 0.0, units.width_px, units.height_px);
-    let mut options = options_of(&remembered(app), &units);
+    let remembered = remembered(app);
+    let mut options = options_of(&remembered, &units);
+    // Preferences ▸ Units & Rulers ▸ Gutter: the first layout starts from the preferred
+    // gutter, as in Photoshop — but only when nothing has been remembered yet. A layout
+    // confirmed once wins even when it equals the factory defaults (the saved flag, or
+    // the layout an earlier session saved, marks that), and a primed-but-unsaved layout
+    // wins too (it differs from the factory defaults), so first use is unconfirmed AND
+    // equal to the defaults. That equality is checked in pixel space, where the
+    // remembered lengths are stored: `options` above has them converted into the ruler
+    // unit, so with non-pixel rulers it never equals the pixel-unit factory defaults
+    // and the preference would be ignored on first use. The preference is in points
+    // (see UnitsAndRulers::gutter), so seed it as a points length: it is shown as
+    // that length on open and converted at the document's resolution, instead of a
+    // bare number silently meaning pixels.
+    let pixel_units = GuideUnits::new(UnitKind::Pixels, units.width_px, units.height_px, 72.0);
+    let confirmed_before = app.ui.view.guide_layout_saved || matches!(saved_value::<Option<Value>>(app.ctx(), &REMEMBERED), Some(Value::Object(_)));
+    if !confirmed_before && options_of(&remembered, &pixel_units) == GuideLayoutOptions::default() {
+        options.columns.gutter = GuideLength::new(app.session.prefs().units_and_rulers.gutter, UnitKind::Points);
+    }
     // A remembered Selected Artboards target needs a selected artboard.
     if options.target == GuideTarget::SelectedArtboards && artboards.is_empty() {
         options.target = GuideTarget::Document;
@@ -280,6 +298,7 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
     // Keep the dialog colour as the default for guides created later (global guide preference).
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.guide_color = hex);
     remember(app, remembered_json(&result.options, &units));
+    app.ui.view.guide_layout_saved = true;
     Ok(())
 }
 
