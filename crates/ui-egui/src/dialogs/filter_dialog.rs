@@ -2028,9 +2028,16 @@ pub(super) fn finish(
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.artboardsToPdf" {
+    if cmd == "file.export.artboardsToPdf"
+        && let Ok(reply) = &outcome
+    {
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
-        crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
+        let mut message = format!("{}\n{dir}", tl!("Artboards To PDF was successful."));
+        if params.get("includeIcc").and_then(Value::as_bool).unwrap_or(true) && reply["iccEmbedded"] == false {
+            message.push('\n');
+            message.push_str(tl!("The document's ICC profile could not be embedded in the PDF."));
+        }
+        crate::dialogs::alerts::alert(app, message);
     }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
     if let Ok(r) = &outcome
