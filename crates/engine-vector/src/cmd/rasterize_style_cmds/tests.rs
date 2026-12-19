@@ -212,3 +212,41 @@ fn rasterize_layer_style_on_a_layer_without_effects_changes_nothing() {
     assert_eq!(s.journal.len(), journal);
     assert!(!s.active().unwrap().is_dirty());
 }
+
+#[test]
+fn layer_style_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    let id = s.execute("layer.new.layer", json!({"name": "big"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": id})).unwrap();
+    s.execute("layer.layerStyle.blendingOptions", json!({"layer": id, "transparencyShapesLayer": false})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(ID, json!({"layer": id})).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer Style"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    assert!(!err.contains("internal error"), "{err}");
+    assert_eq!(layer(&s, id).effects.items.len(), 1, "the effect stays live");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+    assert!(!s.active().unwrap().is_dirty(), "document remains clean");
+}
+
+#[test]
+fn layer_style_on_a_huge_fill_document_is_refused_before_rasterizing() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    let id = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": id})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(ID, json!({"layer": id})).unwrap_err().to_string();
+    assert!(err.contains("Rasterize Layer Style"), "{err}");
+    assert!(err.contains("working memory"), "{err}");
+    assert!(!err.contains("internal error"), "{err}");
+    assert!(matches!(layer(&s, id).content, photocraft_doc::LayerContent::Fill(_)), "the fill layer stays live");
+    assert_eq!(layer(&s, id).effects.items.len(), 1, "the effect stays live");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
+    assert!(!s.active().unwrap().is_dirty(), "document remains clean");
+}
