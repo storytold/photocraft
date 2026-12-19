@@ -244,7 +244,9 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     // and a dialog answer from the control channel or synthetic input `automation_input`.
     // Those keep Stop For Errors ending at the first failure (#13667).
     if id == "file.automate.batch" {
-        app.session.set_batch_failure_questions(app.background_jobs && !app.programmatic_playback && !app.automation_input && !app.control_invoked);
+        let interactive = app.background_jobs && !app.programmatic_playback && !app.automation_input && !app.control_invoked;
+        app.session.set_batch_failure_questions(interactive);
+        app.session.set_batch_save_questions((interactive && app.services.files.is_some()).then(|| batch_busy_paths(&app.jobs)));
     }
     // A synchronous script calls Session::execute for its nested queries, bypassing the shell's
     // top-level type.info adapter. Carry only this live worker's query target, never its edit target.
@@ -267,6 +269,7 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     // A Batch the engine refused, or ran without a worker, never consumed the opt-in: drop it
     // here so a later Batch from another route cannot park on a question no one answers.
     app.session.set_batch_failure_questions(false);
+    app.session.set_batch_save_questions(None);
     match started? {
         Started::Done(v) => Ok(v),
         Started::Job(job) => {
@@ -1202,8 +1205,27 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
 /// foreground (Save in Background off), and then at once, so nothing can be clicked meanwhile; a
 /// background save shows its progress in the tab and the status bar instead.
 pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if let Some(BatchQuestion::Failure { input, message }) = app.session.opened_batch_question() {
-        ask_batch_failure(app, BatchDecision::OpenedFiles, &input, &message);
+    if let Some(path) = app.session.opened_batch_save_path() {
+        if !app.file_dialog_open() {
+            let suggested = path.to_owned();
+            match app.pick_save(&suggested, |_, path| Ok(Value::String(path))) {
+                Ok(_) => {
+                    app.after_file_dialog(finish_batch_save);
+                }
+                Err(error) => {
+                    if let Err(error) = finish_batch_save(app, Err(error)) {
+                        notices::error(app, error);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if let Some(question) = app.session.opened_batch_question() {
+        match question {
+            BatchQuestion::Failure { input, message } => ask_batch_failure(app, BatchDecision::OpenedFiles, &input, &message),
+            BatchQuestion::Esc => ask_batch_stop_confirm(app, BatchDecision::OpenedFiles),
+        }
         return;
     }
     // One locked look per running Batch: the pause and the question payload come from the same
@@ -1283,6 +1305,42 @@ fn ask_batch_interrupt(app: &mut PhotocraftApp, id: JobId) {
     let _ = app.framework.dialogs.open_unless_open(prompt);
 }
 
+fn batch_busy_paths(jobs: &JobsUi) -> Vec<String> {
+    jobs.opens
+        .iter()
+        .flat_map(|tab| tab.path.iter().chain(&tab.error_source))
+        .chain(jobs.pending_opens.iter().map(|open| &open.path))
+        .chain(jobs.saves.iter().map(|save| &save.path))
+        .cloned()
+        .collect()
+}
+
+/// The picker finishes on a later frame. Cancel leaves the document open until the
+/// user decides whether Batch should visit the remaining tabs.
+fn finish_batch_save(app: &mut PhotocraftApp, reply: Result<Value, String>) -> Result<Value, String> {
+    let choice = match reply {
+        Ok(Value::String(path)) => Ok(Some(path)),
+        Err(error) if error == crate::file_dialog::CANCELLED => Ok(None),
+        Err(error) => Err(photocraft_engine::EngineError::Other(error)),
+        Ok(_) => Err(photocraft_engine::EngineError::Other("Missing Batch save path".into())),
+    };
+    app.session.refresh_opened_batch_paths(batch_busy_paths(&app.jobs));
+    let result = app.session.answer_opened_batch_save(choice).ok_or(crate::file_dialog::CANCELLED)?;
+    app.sync_views();
+    app.ctx().request_repaint();
+    let result = result.map_err(|error| error.to_string())?;
+    report_opened_batch(app, &result);
+    Ok(result)
+}
+
+/// The original form saw only a pending response. Report its per-document
+/// errors when the picker or the Continue/Stop prompt completes the run.
+fn report_opened_batch(app: &mut PhotocraftApp, result: &Value) {
+    notices::io_result_warnings(app, result, tl!("Batch"));
+    crate::dialogs::batch_result(app, result);
+    crate::filter_dialog::report_file_errors(app, "file.automate.batch", result);
+}
+
 /// Both live documents and the folder worker use the same Stop For Errors prompts.
 #[derive(Clone, Copy)]
 enum BatchDecision {
@@ -1304,10 +1362,11 @@ impl BatchDecision {
                 app.session.decide_batch_interrupt_job(id, continue_next);
             }
             Self::OpenedFiles => {
+                app.session.refresh_opened_batch_paths(batch_busy_paths(&app.jobs));
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
                     app.sync_views();
                     match result {
-                        Ok(result) => crate::dialogs::batch_result(app, &result),
+                        Ok(result) => report_opened_batch(app, &result),
                         Err(error) => notices::error(app, error.to_string()),
                     }
                     ctx.request_repaint();

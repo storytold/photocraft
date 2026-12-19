@@ -420,3 +420,139 @@ fn a_document_whose_turn_wrote_another_documents_snapshot_stays_open() {
     assert_eq!(std::fs::read(&second).unwrap(), before_second, "and their bytes exactly");
     assert_eq!(open_paths(&s), vec![first, second], "neither document is the one its own turn wrote, so both keep their tabs");
 }
+
+#[test]
+fn opened_files_picker_protects_other_inputs_and_the_log() {
+    let (dir, _workspace) = tmp("save-conflicts");
+    let input = png(&dir, "source.png", 8, 6, "#ff0000");
+    let output = join(&dir, "results");
+    let log = join(&dir, "errors.txt");
+    for choice in [&input, &log, &join(&output, "source.png")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"name":"New","width":8,"height":6})).unwrap();
+        s.execute("file.openAs", json!({"path":input})).unwrap();
+        s.set_batch_failure_questions(true);
+        s.set_batch_save_questions(Some(Vec::new()));
+        let params = json!({"source":"open","steps":[],"output":output,"errorLog":log,"stopOnError":true});
+        assert_eq!(s.execute("file.automate.batch", params).unwrap()["pending"], true);
+        assert!(s.opened_batch_save_path().is_some());
+        s.answer_opened_batch_save(Ok(Some(choice.to_owned()))).unwrap().unwrap();
+        let result = s.answer_opened_batch(false).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(result["files"], json!([]));
+        assert_eq!(s.documents().len(), 2);
+        assert_eq!(top_left(&input), [1.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn opened_files_recorded_close_waits_for_a_real_save() {
+    let (dir, _workspace) = tmp("ask-before-close");
+    for choice in [None, Some("copy.png"), Some("saved.psd")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+        s.set_batch_failure_questions(true);
+        s.set_batch_save_questions(Some(Vec::new()));
+        let steps = json!([["layer.new.layer",{}],["file.saveAs",{}],["file.close",{"save":"ask"}]]);
+        let params = json!({"source":"open","steps":steps,"output":dir});
+        s.execute("file.automate.batch", params).unwrap();
+        assert!(s.opened_batch_save_path().is_some(), "a recorded Close must not bypass Save");
+        assert!(!std::path::Path::new(&join(&dir, "First.psd")).exists());
+        let path = choice.map(|name| join(&dir, name));
+        let result = s.answer_opened_batch_save(Ok(path.clone())).unwrap().unwrap();
+        if let Some(path) = path {
+            assert_eq!(result["files"], json!([path]));
+            assert!(std::path::Path::new(&path).is_file());
+        } else {
+            s.answer_opened_batch(false).unwrap().unwrap();
+        }
+        if choice == Some("saved.psd") {
+            assert!(s.documents().is_empty());
+        } else {
+            assert!(s.active().unwrap().is_dirty(), "a flat copy or cancellation keeps the editable original");
+        }
+    }
+}
+
+#[test]
+fn opened_files_picker_rechecks_documents_opened_during_save() {
+    let (dir, _workspace) = tmp("late-open");
+    let input = png(&dir, "late.png", 8, 6, "#ff0000");
+    let before = std::fs::read(&input).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    s.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir})).unwrap();
+    s.execute("file.openAs", json!({"path":input})).unwrap();
+    // Restore the original tab so history resumption cannot hide a destination conflict.
+    assert!(s.set_active(0));
+    let result = s.answer_opened_batch_save(Ok(Some(input.clone()))).unwrap();
+    assert_eq!(std::fs::read(input).unwrap(), before);
+    let result = result.unwrap();
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(s.documents().len(), 2);
+}
+
+#[test]
+fn opened_files_resume_protects_late_opens_from_automatic_writes_and_log() {
+    let (dir, _workspace) = tmp("late-outputs");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let second = png(&dir, "Second.png", 8, 6, "#ff0000");
+    let late = png(&output, "Second.png", 8, 6, "#00ff00");
+    let log = png(&output, "log.png", 8, 6, "#0000ff");
+    let before = std::fs::read(&late).unwrap();
+    let log_before = std::fs::read(&log).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+    s.execute("file.openAs", json!({"path":second})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    s.execute("file.automate.batch", json!({"source":"open","steps":[],"output":output,"errorLog":log})).unwrap();
+    for path in [&late, &log] {
+        s.execute("file.openAs", json!({"path":path})).unwrap();
+    }
+    assert!(s.set_active(0));
+    let first = join(&output, "First.psd");
+    let result = s.answer_opened_batch_save(Ok(Some(first.clone()))).unwrap().unwrap();
+    assert_eq!(std::fs::read(late).unwrap(), before);
+    assert_eq!(std::fs::read(log).unwrap(), log_before);
+    assert_eq!(result["files"], json!([first]));
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert!(result["errorLogError"].is_string());
+    assert_eq!(s.documents().len(), 3);
+}
+
+#[test]
+fn opened_files_accepting_template_name_keeps_batch_encoder() {
+    let (dir, _workspace) = tmp("template-encoder");
+    for name in ["result.png", "no-extension"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+        s.set_batch_failure_questions(true);
+        s.set_batch_save_questions(Some(Vec::new()));
+        s.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir,"format":"psd","naming":name})).unwrap();
+        let path = s.opened_batch_save_path().unwrap().to_owned();
+        assert_eq!(path, join(&dir, name));
+        s.answer_opened_batch_save(Ok(Some(path.clone()))).unwrap().unwrap();
+        assert!(std::fs::read(path).unwrap().starts_with(b"8BPS"));
+        assert!(s.documents().is_empty());
+    }
+}
+
+#[test]
+fn opened_files_resume_allows_the_next_documents_own_path() {
+    let (dir, _workspace) = tmp("own-output");
+    let source = png(&dir, "Second.png", 8, 6, "#ff0000");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name":"First","width":8,"height":6})).unwrap();
+    s.execute("file.openAs", json!({"path":source})).unwrap();
+    s.set_batch_failure_questions(true);
+    s.set_batch_save_questions(Some(Vec::new()));
+    s.execute("file.automate.batch", json!({"source":"open","steps":[["image.adjustments.invert",{}]],"output":dir})).unwrap();
+    let result = s.answer_opened_batch_save(Ok(Some(join(&dir, "First.psd")))).unwrap().unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(top_left(&source), [0.0, 1.0, 1.0, 1.0]);
+    assert!(s.documents().is_empty());
+}

@@ -1540,3 +1540,59 @@ fn asynchronous_place_completion_displays_result_warnings() {
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
 }
+
+#[test]
+fn opened_files_save_rejects_a_path_still_owned_by_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("busy.psd");
+    let mut h = app_harness();
+    let app = h.state_mut();
+    app.session.set_batch_failure_questions(true);
+    app.session.set_batch_save_questions(Some(Vec::new()));
+    app.session.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir.path()})).unwrap();
+    assert!(app.session.opened_batch_save_path().is_some());
+    // A cancelled job can still be writing until its worker acknowledges cancellation.
+    let state = app.session.active().unwrap();
+    app.jobs.saves.push(super::SaveJob {
+        job: JobId(1),
+        doc: state.doc.id,
+        revision: state.revision,
+        path: path.to_string_lossy().into_owned(),
+        copy: true,
+        automation: false,
+        state: Arc::default(),
+        ended: true,
+        foreground: false,
+        close_when_saved: false,
+    });
+    let result = super::finish_batch_save(app, Ok(json!(path))).unwrap();
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert!(!path.exists());
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(app.ui.status_error && app.ui.status.contains("busy.psd"), "{}", app.ui.status);
+}
+
+#[test]
+fn opened_files_save_protects_in_flight_and_queued_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reading.psd");
+    let before = b"file being read";
+    std::fs::write(&path, before).unwrap();
+    for queued in [false, true] {
+        let mut h = app_harness();
+        let app = h.state_mut();
+        app.session.set_batch_failure_questions(true);
+        app.session.set_batch_save_questions(Some(Vec::new()));
+        app.session.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir.path()})).unwrap();
+        let source = path.to_string_lossy().into_owned();
+        if queued {
+            app.jobs.pending_opens.push_back(super::PendingOpen { path: source, order: None });
+        } else {
+            app.jobs.opens.push(super::OpenTab { job: JobId(1), name: "reading.psd".into(), path: Some(source), error_source: None, slot: None, order: None });
+        }
+        let result = super::finish_batch_save(app, Ok(json!(path))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(app.session.documents().len(), 1);
+    }
+}
