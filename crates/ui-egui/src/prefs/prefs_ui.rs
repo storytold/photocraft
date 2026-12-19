@@ -167,3 +167,6 @@ mod search_escape_tests;
 mod search_field_place_tests;
 #[cfg(test)]
 mod search_suggestion_keys_tests;
+
+#[cfg(test)]
+mod units_rulers_ranges_ui_tests;

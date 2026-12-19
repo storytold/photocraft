@@ -2575,3 +2575,27 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
+
+/// A Conditional Mode Change step dialog of a paused action converts the document on OK. When the action was edited
+/// while the dialog was open, the action does not resume, but the conversion stays and its settings are remembered.
+/// Playback opens no such dialog by itself today, so the pause is made the way `pause_for_dialog` makes it.
+#[test]
+fn a_conditional_mode_change_step_remembers_its_settings_when_the_action_fails_to_resume() {
+    use crate::dialogs::conditional_mode_change_dialog::COMMAND;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let action = new_action("Convert", vec![(COMMAND.into(), json!({"from": "rgb", "to": "lab"})), ("layer.new.layer".into(), json!({"name": "after"}))]);
+    add_action(&mut app, action.clone());
+    let dialog = open_recorded_editor(&mut app, COMMAND, &json!({"from": "rgb", "to": "lab"})).unwrap();
+    let token = app.paused_playbacks.pause("Convert".into(), 1, None);
+    let paused = app.paused_playbacks.paused.get_mut(&token).unwrap();
+    paused.dialog = Some(dialog);
+    paused.played = vec![action];
+    assert!(!app.session.prefs().dialogs.contains_key(COMMAND));
+    edit_actions(&mut app, |list| list[0].steps[1].params = json!({"name": "edited"}));
+    let error = answer_ok(&mut app, dialog.value()).unwrap_err();
+    assert!(error.contains("changed while it was paused"), "{error}");
+    assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Lab, "the document was converted");
+    assert!(!layer_names(&app).contains(&"after".to_string()) && !layer_names(&app).contains(&"edited".to_string()), "the action did not resume");
+    assert_eq!(app.session.prefs().dialogs.get(COMMAND), Some(&json!({"from": ["rgb"], "to": "lab"})));
+}

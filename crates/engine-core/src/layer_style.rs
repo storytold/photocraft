@@ -211,7 +211,7 @@ pub fn effect_defaults(kind: &str) -> Value {
         }
         "patternOverlay" => json!({"blend": "Normal", "opacity": 100, "pattern": "", "angle": 0, "scale": 100, "link": true}),
         "bevelEmboss" => {
-            json!({"style": "inner", "technique": "smooth", "depth": 100, "direction": "up", "size": 5, "soften": 0, "angle": 120, "useGlobalLight": true, "altitude": 30, "glossContour": "Linear", "glossAntiAlias": false, "highlightBlend": "Screen", "highlightColor": "#ffffff", "highlightOpacity": 75, "shadowBlend": "Multiply", "shadowColor": "#000000", "shadowOpacity": 75, "contour": false, "contourName": "Linear", "contourRange": 50, "contourAntiAlias": false})
+            json!({"style": "inner", "technique": "smooth", "depth": 100, "direction": "up", "size": 7, "soften": 0, "angle": 120, "useGlobalLight": true, "altitude": 30, "glossContour": "Linear", "glossAntiAlias": false, "highlightBlend": "Screen", "highlightColor": "#ffffff", "highlightOpacity": 50, "shadowBlend": "Multiply", "shadowColor": "#000000", "shadowOpacity": 50, "contour": false, "contourName": "Linear", "contourRange": 50, "contourAntiAlias": false})
         }
         "satin" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 50, "angle": 90, "distance": 50, "size": 80, "contour": "Linear", "antiAlias": true, "invert": true})
@@ -682,16 +682,16 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
             technique: BevelTechnique::Smooth,
             depth: 1.0,
             up: true,
-            size: 5.0,
+            size: 7.0,
             soften: 0.0,
             angle: 120.0,
             altitude: 30.0,
             use_global_light: true,
             gloss_contour: Contour::Linear,
             gloss_anti_alias: false,
-            highlight: FxCommon::new(BlendMode::Screen, 0.75),
+            highlight: FxCommon::new(BlendMode::Screen, 0.5),
             highlight_color: Color::WHITE,
-            shadow: FxCommon::new(BlendMode::Multiply, 0.75),
+            shadow: FxCommon::new(BlendMode::Multiply, 0.5),
             shadow_color: Color::BLACK,
             contour: None,
             texture: None,
@@ -1452,7 +1452,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100=50,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100=50,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=7,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
@@ -1576,6 +1576,9 @@ mod stroke_max_ten_tests;
 
 #[cfg(test)]
 mod drop_shadow_defaults_tests;
+
+#[cfg(test)]
+mod bevel_factory_defaults_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?

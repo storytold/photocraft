@@ -34,7 +34,7 @@ pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_pres
 pub(crate) mod rows;
 mod warp_text_styles;
 pub(crate) use color_settings_presets::{
-    COMMAND as COLOR_SETTINGS_COMMAND, reconcile as reconcile_color_settings, row as color_settings_preset_row,
+    COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
@@ -144,6 +144,8 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
 const FULL_RESOLUTION_PREVIEW: &[&str] = &[
+    // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
+    "edit.colorSettings",
     "filter.distort.ripple",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -284,6 +286,8 @@ pub const PREVIEWED: &[&str] = &[
     "edit.fade",
     // Layer › Round Corners… (#9820): the rounded path, rendered at full size like Warp Text.
     "shape.roundCorners",
+    // The pending working RGB shows on an untagged document (#14230, [`color_settings_preview`]).
+    "edit.colorSettings",
 ];
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
@@ -1134,9 +1138,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+/// Preview box under them, as in the reference application (#13815), and so has Replace Color (#26058); every other
+/// dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND {
+    if command == super::fade_modes::COMMAND || command == REPLACE_COLOR {
         ParamLayout::Below
     } else if command == color_settings_presets::COMMAND {
         // Color Settings' option groups as groups, captions before their controls (#14227).
@@ -1218,6 +1223,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     } else {
         Value::Null
     };
+    // Replace Color resets Fuzziness to the last confirmed value it opens with.
+    // Localized Color Clusters also reopens as saved, but Reset turns it off.
+    if command == rows::REPLACE_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+        && let Some(fuzziness) = ParamDialog::remembered(&params, &saved).get("fuzziness")
+    {
+        fields.set("fuzziness", fuzziness.clone());
+    }
     let reset = reset_values(&params, &fields);
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
@@ -1316,7 +1329,18 @@ fn assign_profile_memory_key(app: &PhotocraftApp) -> Option<craft::ui::runtime::
     Some(craft::ui::runtime::memory::SaveKey::new(name))
 }
 
-/// Only Assign Profile opts into keeping live close values. The profile follows the model at
+/// Color Settings' Preview box (#14230): on the first time the dialog opens, then as it was when the dialog last
+/// closed, by OK or Cancel.
+pub(crate) fn color_settings_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::new("photocraft.color_settings_preview");
+    if saved_value::<Option<bool>>(app.ctx(), &key) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(move |ctx, _, preview| set_saved_value(ctx, &key, Some(preview)))
+}
+
+/// Assign Profile keeps its live close values: the profile follows the model at
 /// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -2032,6 +2056,13 @@ pub(super) fn finish(
         let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
         crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
     }
+    // Conditional Mode Change keeps the settings of a run that converted the document, before the playing action resumes
+    // and can fail after the conversion.
+    if let Ok(r) = &outcome
+        && cmd == super::conditional_mode_change_dialog::COMMAND
+    {
+        super::conditional_mode_change_dialog::remember(app, &params, r);
+    }
     // A droplet saved without a drop launcher that works says why (#25039); scripts read `shimWarning`.
     if let Ok(r) = &outcome
         && cmd == "file.automate.createDroplet"
@@ -2202,6 +2233,11 @@ pub(crate) fn preview_document_for_target(
     // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
     let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
+    // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
+    // gamma, the spot dot gain) that a preview must not touch (#14230).
+    if command == COLOR_SETTINGS_COMMAND {
+        return color_settings_preview(proxy, params, color);
+    }
     let mut p = params.clone();
     // Round Corners' preview names the layers OK rounds (`layers`, set by the canvas preview).
     let round_corner_layers: Option<Vec<u64>> = if command == "shape.roundCorners" && p.get("layer").is_none_or(Value::is_null) {
@@ -2270,6 +2306,32 @@ pub(crate) fn preview_document_for_target(
     let new_document = command == crate::dialogs::calculations_ui::COMMAND && params.get("result").and_then(Value::as_str) == Some("newDocument");
     let picture = if new_document { Some(crate::dialogs::calculations_ui::preview_picture(result)?) } else { None };
     Some(crate::proxy::proxy_document(picture.as_ref().unwrap_or(result), reduce_k))
+}
+
+/// Color Settings' Preview (#14230): `doc` as the pending settings `params` show it, with `color` the committed ones.
+/// The measured case is an untagged RGB 8-bit document, which is shown in the working RGB (#14224): the preview
+/// carries the pending working RGB as its profile, so the canvas shows it as OK will. A tagged document keeps its own
+/// profile whatever the working space, and 16 and 32-bit, CMYK, Grayscale and the other modes are not measured; they
+/// come back as they are, so the canvas keeps today's display. The pixels never change.
+fn color_settings_preview(mut doc: Document, params: &Value, color: &ColorSettings) -> Option<Document> {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let working_rgb = params.get("workingRgb").and_then(Value::as_str)?;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return None;
+    }
+    // The pending working RGB and rendering intent (OK checks them together) on a session of its own: nothing
+    // global is set.
+    let mut s = photocraft_engine::Session::new();
+    let intent = params.get("intent").and_then(Value::as_str).map_or_else(|| color.intent.clone(), str::to_owned);
+    s.color_mut().settings = ColorSettings { working_rgb: working_rgb.to_owned(), intent, ..color.clone() };
+    let shown = s.color().document_profile(&doc);
+    // Untagged: the document is shown in the working space, so its profile is the untagged one. A document tagged
+    // with that same profile shows the same either way.
+    if shown.content_hash() != s.color().untagged_profile(&doc).content_hash() {
+        return None;
+    }
+    doc.icc_profile = Some(shown.to_bytes());
+    Some(doc)
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.
@@ -2582,3 +2644,7 @@ mod define_brush_empty_area_before_name_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "color_settings_preview_tests.rs"]
+mod color_settings_preview_tests;

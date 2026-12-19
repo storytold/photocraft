@@ -759,6 +759,20 @@ impl Placement {
         Self::anchored(anchor, link, phase, scale, angle)
     }
 
+    /// Pattern Fill placement (#25836). At 100%, unlinked and with no phase, a quarter turn
+    /// rotates the pixel grid around the centre of its first pixel. The sampler still reads pixel
+    /// centres, so move the origin by the difference between that centre and its rotated point.
+    /// Other placements keep the existing transform, including all shape and effect patterns.
+    pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+        let mut place = Self::new(frame, link, phase, scale, angle);
+        if !link && phase == (0.0, 0.0) && scale == 1.0 && angle.abs() == 90.0 {
+            let sin = f64::from(angle.signum());
+            place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);
+            place.cs = (0.0, sin);
+        }
+        place
+    }
+
     /// Like [`Placement::new`], with the linked origin given as a point. Layer effects anchor
     /// linked patterns at the layer's effects reference point (PSD `fxrp`): Photoshop's
     /// pattern overlays and pattern strokes match pixel-for-pixel tiled from there.

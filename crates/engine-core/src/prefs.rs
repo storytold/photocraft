@@ -938,7 +938,7 @@ impl Default for FileHandling {
             pdf_last_page: 0,
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
-            maximize_psd_compatibility: Ask::Always,
+            maximize_psd_compatibility: Ask::Ask,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -1244,6 +1244,9 @@ pub struct TransparencyAndGamut {
     pub gamut_warning_opacity: u32,
 }
 
+/// Default gamut warning colour (sRGB bytes); also the canvas fallback when the stored colour does not parse.
+const GAMUT_WARNING_DEFAULT_RGB: [u8; 3] = [0x99; 3];
+
 impl Default for TransparencyAndGamut {
     fn default() -> Self {
         Self {
@@ -1251,13 +1254,20 @@ impl Default for TransparencyAndGamut {
             grid_colors: CheckerColors::Light,
             custom_light: "#ffffff".into(),
             custom_dark: "#cccccc".into(),
-            gamut_warning_color: "#808080".into(),
+            gamut_warning_color: {
+                let [r, g, b] = GAMUT_WARNING_DEFAULT_RGB;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            },
             gamut_warning_opacity: 100,
         }
     }
 }
 
 impl TransparencyAndGamut {
+    /// The gamut warning colour as sRGB bytes; the default when the stored colour does not parse.
+    pub fn gamut_color(&self) -> [u8; 3] {
+        parse_hex(&self.gamut_warning_color).unwrap_or(GAMUT_WARNING_DEFAULT_RGB)
+    }
     /// Checker square side in screen points (`None`: no checkerboard, transparency shows white).
     pub fn square(&self) -> Option<f32> {
         match self.grid_size {
@@ -1290,16 +1300,47 @@ pub struct UnitsAndRulers {
     pub type_units: TypeUnit,
     /// Column Size › Width in points: Image Size and Canvas Size's Columns width unit
     /// (`n` columns are `n × column_width + (n − 1) × gutter`).
+    #[serde(deserialize_with = "column_width")]
     pub column_width: f64,
     /// Column Size › Gutter in points, the space between columns.
+    #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
     /// menu (⌘R), not from the Preferences dialog.
     pub show_rulers: bool,
+}
+
+impl UnitsAndRulers {
+    pub const COLUMN_WIDTH_RANGE: (f64, f64) = (0.1, 600.0);
+    pub const GUTTER_RANGE: (f64, f64) = (0.0, 600.0);
+    pub const RESOLUTION_RANGE: (f64, f64) = (0.025, 10_000.0);
+}
+
+fn clamped_f64<'de, D: serde::Deserializer<'de>>(deserializer: D, (lo, hi): (f64, f64)) -> std::result::Result<f64, D::Error> {
+    let saved = f64::deserialize(deserializer)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("expected a number"));
+    }
+    let clamped = saved.clamp(lo, hi);
+    Ok(if clamped == 0.0 { 0.0 } else { clamped })
+}
+
+fn column_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::COLUMN_WIDTH_RANGE)
+}
+
+fn gutter<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::GUTTER_RANGE)
+}
+
+fn preset_resolution<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::RESOLUTION_RANGE)
 }
 
 impl Default for UnitsAndRulers {
@@ -1943,8 +1984,8 @@ impl MenuCustomization {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
-/// `hidden` list, and the four Show flags that say which of the toolbar's further items it draws
-/// (#14622).
+/// `hidden` list, and the five Show flags that say which of the toolbar's further items it draws
+/// (#14622, #25470).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
@@ -1966,6 +2007,8 @@ pub struct ToolbarCustomization {
     pub show_quick_mask: bool,
     /// Draw the Screen Mode button in the toolbar's footer.
     pub show_screen_mode: bool,
+    /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
+    pub show_add_images: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -1973,7 +2016,16 @@ impl Default for ToolbarCustomization {
     /// written before they existed loads all-on and `edit.toolbar {"reset": true}` turns them all
     /// on again (#14622).
     fn default() -> Self {
-        Self { hidden: Vec::new(), toolbar: None, extras: None, show_more: true, show_colors: true, show_quick_mask: true, show_screen_mode: true }
+        Self {
+            hidden: Vec::new(),
+            toolbar: None,
+            extras: None,
+            show_more: true,
+            show_colors: true,
+            show_quick_mask: true,
+            show_screen_mode: true,
+            show_add_images: true,
+        }
     }
 }
 
@@ -2691,6 +2743,14 @@ impl Session {
 mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
+#[path = "prefs/maximize_default_tests.rs"]
+mod maximize_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/gamut_warning_default_tests.rs"]
+mod gamut_warning_default_tests;
+
+#[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
 mod raw_defaults_resolution_tests;
 
@@ -2709,6 +2769,10 @@ mod transparency_preset_colors_tests;
 #[cfg(test)]
 #[path = "prefs/type_units_order_tests.rs"]
 mod type_units_order_tests;
+
+#[cfg(test)]
+#[path = "prefs/units_rulers_ranges_tests.rs"]
+mod units_rulers_ranges_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

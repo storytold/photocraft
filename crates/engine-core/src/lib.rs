@@ -413,6 +413,8 @@ mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
 mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;

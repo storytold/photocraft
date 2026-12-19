@@ -150,6 +150,13 @@ pub struct ColorSettings {
     /// channels add (Photoshop's default Dot Gain 20 %; its menu offers 10–30 % and custom
     /// values). Lives in the compositor too (`photocraft_compose::multichannel::set_spot_dot_gain`).
     pub spot_dot_gain: f32,
+    /// Advanced › "Desaturate Monitor Colors By": the field's value, a whole percent 0 to 100
+    /// (default 20). While [`desaturate_monitor_colors_on`](Self::desaturate_monitor_colors_on)
+    /// is set, the canvas display is desaturated by it ([`monitor_desaturation`](Self::monitor_desaturation),
+    /// `display_color`); document pixels and exports are not. The field keeps it while the box is off.
+    pub desaturate_monitor_colors: u32,
+    /// Advanced › the "Desaturate Monitor Colors By" checkbox (off by default).
+    pub desaturate_monitor_colors_on: bool,
     /// Monitor profile the canvas is displayed in: `auto` (the main display's profile when the
     /// platform supplies it, else sRGB), a built-in RGB profile id or an `.icc` path.
     pub monitor_profile: String,
@@ -177,12 +184,18 @@ impl Default for ColorSettings {
             blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
             blend_text_gamma_on: true,
             spot_dot_gain: photocraft_compose::multichannel::SPOT_DOT_GAIN,
+            desaturate_monitor_colors: DEFAULT_MONITOR_DESATURATION,
+            desaturate_monitor_colors_on: false,
             monitor_profile: "auto".into(),
             // PhotoCraft's defaults match none of the named setups.
             preset: CUSTOM_SETTINGS.into(),
         }
     }
 }
+
+/// Desaturate Monitor Colors By's default and largest value, in percent.
+pub const DEFAULT_MONITOR_DESATURATION: u32 = 20;
+pub const MAX_MONITOR_DESATURATION: u32 = 100;
 
 /// The Settings menu's entry for values that match no named setup.
 pub const CUSTOM_SETTINGS: &str = "Custom";
@@ -293,6 +306,9 @@ pub fn preset_setup(from: &ColorSettings, name: &str, monitor_rgb: &str) -> Opti
         blend_text_gamma: photocraft_compose::psblend::TEXT_GAMMA,
         blend_text_gamma_on: true,
         spot_dot_gain: p.spot,
+        // A setup turns Desaturate Monitor Colors off at 20 % (#14244).
+        desaturate_monitor_colors: DEFAULT_MONITOR_DESATURATION,
+        desaturate_monitor_colors_on: false,
         preset: p.name.into(),
         // The rest (the monitor profile) is not part of a setup. A setting a setup does
         // set belongs above, and in `same_setup`.
@@ -313,6 +329,7 @@ fn same_setup(a: &ColorSettings, b: &ColorSettings) -> bool {
         && (a.policy_rgb, a.policy_cmyk, a.policy_gray) == (b.policy_rgb, b.policy_cmyk, b.policy_gray)
         && (a.ask_on_mismatch, a.ask_on_paste, a.ask_on_missing) == (b.ask_on_mismatch, b.ask_on_paste, b.ask_on_missing)
         && (&a.intent, a.bpc, a.dither) == (&b.intent, b.bpc, b.dither)
+        && (a.desaturate_monitor_colors, a.desaturate_monitor_colors_on) == (b.desaturate_monitor_colors, b.desaturate_monitor_colors_on)
 }
 
 /// The lowest text blending gamma the field takes; 1 also mixes the encoded values, as the box off does.
@@ -346,6 +363,12 @@ impl ColorSettings {
     /// (a mix of the encoded values).
     pub fn text_gamma(&self) -> f32 {
         if self.blend_text_gamma_on { self.blend_text_gamma } else { 1.0 }
+    }
+
+    /// How much the canvas display is desaturated, 0 (not at all) to 1 (gray): Desaturate Monitor
+    /// Colors By's percent while its box is on, else 0.
+    pub fn monitor_desaturation(&self) -> f32 {
+        if self.desaturate_monitor_colors_on { self.desaturate_monitor_colors.min(MAX_MONITOR_DESATURATION) as f32 / 100.0 } else { 0.0 }
     }
 
     pub fn intent(&self) -> Intent {
@@ -396,6 +419,9 @@ pub fn validate_settings(c: &ColorSettings) -> std::result::Result<(), String> {
     }
     if Intent::parse(&c.intent).is_none() {
         return Err(format!("unknown intent `{}` (perceptual|relative|saturation|absolute)", c.intent));
+    }
+    if c.desaturate_monitor_colors > MAX_MONITOR_DESATURATION {
+        return Err(format!("`desaturateMonitorColors` {} is not in 0..{MAX_MONITOR_DESATURATION} %", c.desaturate_monitor_colors));
     }
     if !(c.spot_dot_gain.is_finite() && (0.0..=photocraft_compose::multichannel::MAX_SPOT_DOT_GAIN).contains(&c.spot_dot_gain)) {
         return Err(format!("spot dot gain must be 0..{} %", photocraft_compose::multichannel::MAX_SPOT_DOT_GAIN));
@@ -828,8 +854,8 @@ impl ColorState {
     }
 
     /// What the canvas should do for `doc`: `None` when the canvas values go to the screen
-    /// unchanged (the document's display profile matches the monitor and neither Proof Colors,
-    /// Gamut Warning nor a 32-bit preview is on), else an RGBA8 display LUT (`size`³, red fastest)
+    /// unchanged (the document's display profile matches the monitor and none of Proof Colors,
+    /// Gamut Warning, a 32-bit preview and Desaturate Monitor Colors By is on), else an RGBA8 display LUT (`size`³, red fastest)
     /// mapping canvas texture values to the monitor, whose alpha is 255 where the colour is out
     /// of the proof gamut (only with Gamut Warning on).
     pub fn canvas_lut(&self, doc: &Document, size: usize) -> Result<Option<Vec<u8>>> {
@@ -849,12 +875,16 @@ impl ColorState {
     }
 
     /// Accurate GPU representation of RGB matrix/TRC display transforms. Gamut warnings,
-    /// proof simulations beyond profile conversion, and transforms containing a CLUT retain
-    /// the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
+    /// proof simulations beyond profile conversion, Desaturate Monitor Colors By, and transforms
+    /// containing a CLUT retain the existing 3D LUT path. The shader applies the 32-bit preview before this transform,
     /// just as it does before the display LUT.
     pub fn gpu_canvas_matrix_shaper_for(&self, doc: &Document, display: Option<u32>) -> Result<Option<craft_cms::GpuMatrixShaper>> {
         let proof = self.proof(doc.id);
         if proof.gamut_warning || (proof.enabled && proof.setup.kind != crate::proof_sim::ProofKind::Profile) {
+            return Ok(None);
+        }
+        // Desaturate Monitor Colors (#14244) is baked into the display LUT.
+        if self.settings.monitor_desaturation() > 0.0 {
             return Ok(None);
         }
         if !proof.enabled && self.canvas_display_for(doc, display)?.transform.is_none() {
@@ -868,7 +898,19 @@ impl ColorState {
         let pv = self.proof(doc.id);
         let display = self.canvas_display_for(doc, on)?;
         if !(pv.enabled || pv.gamut_warning || hdr && crate::proof_sim::hdr_active(self, doc)) {
-            return display.transform.as_ref().map(|t| Lut3d::from_transform(t, size).map(|l| l.to_rgba8()).map_err(cms_err)).transpose();
+            if display.desaturate <= 0.0 {
+                return display.transform.as_ref().map(|t| Lut3d::from_transform(t, size).map(|l| l.to_rgba8()).map_err(cms_err)).transpose();
+            }
+            // Desaturate Monitor Colors (#14244): the monitor values, desaturated, even where the
+            // transform is the identity.
+            let lut = match &display.transform {
+                Some(t) => Lut3d::from_transform(t, size),
+                None => Lut3d::from_fn(size, |rgb| rgb),
+            }
+            .map_err(cms_err)?;
+            let mut bytes = lut.to_rgba8();
+            crate::display_color::desaturate_rgba8(&mut bytes, display.desaturate);
+            return Ok(Some(bytes));
         }
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
@@ -878,6 +920,9 @@ impl ColorState {
             let rgb = [(i % size) as f32 / s, ((i / size) % size) as f32 / s, (i / (size * size)) as f32 / s];
             px[3] = if check.as_ref().is_some_and(|c| c.out_of_gamut(&rgb).unwrap_or(false)) { 255 } else { 0 };
         }
+        // Desaturate Monitor Colors (#14244) after Proof Colors, on the monitor values; the gamut
+        // warning's alpha stays.
+        crate::display_color::desaturate_rgba8(&mut bytes, display.desaturate);
         Ok(Some(bytes))
     }
 }
@@ -2102,6 +2147,27 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("`spotDotGain` must be a dot gain of 0..{max} %") })?;
         next.spot_dot_gain = g as f32;
     }
+    // Desaturate Monitor Colors By, as Blend Text Colors Using Gamma: a bool is the checkbox alone,
+    // a whole percent 0 to 100 is the field's value and checks the box (a fraction rounds, as the
+    // field rounds it); `desaturateMonitorColorsOn` then sets the box (#14244).
+    match p.get("desaturateMonitorColors") {
+        Some(Value::Bool(on)) => next.desaturate_monitor_colors_on = *on,
+        Some(v) => {
+            let max = f64::from(MAX_MONITOR_DESATURATION);
+            let n = v.as_f64().filter(|n| (0.0..=max).contains(n)).ok_or_else(|| EngineError::BadParams {
+                cmd: cmd.into(),
+                msg: format!("`desaturateMonitorColors` must be a percent 0..{MAX_MONITOR_DESATURATION} or a bool"),
+            })?;
+            next.desaturate_monitor_colors = n.round() as u32;
+            next.desaturate_monitor_colors_on = true;
+        }
+        None => {}
+    }
+    match p.get("desaturateMonitorColorsOn") {
+        Some(Value::Bool(on)) => next.desaturate_monitor_colors_on = *on,
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`desaturateMonitorColorsOn` must be a bool".into() }),
+        None => {}
+    }
     next.preset = match (preset, &setup) {
         (_, Some(setup)) if same_setup(&next, setup) => setup.preset.clone(),
         (Some(_), _) => CUSTOM_SETTINGS.into(),
@@ -2238,7 +2304,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.colorSettings",
             "Color Settings…",
             ["Edit"],
-            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
+            r##"{"preset":"Custom|Europe General Purpose 3|Europe Prepress 3|Europe Web/Internet 2|Monitor Color|Japan Color for Newspaper|Japan General Purpose 2|Japan Magazine Advertisement Color|Japan Prepress 2|Japan Web/Internet|North America General Purpose 2|North America Newspaper|North America Prepress 2|North America Web/Internet","workingRgb":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020","workingCmyk":"coated-cmyk|coated-fogra39","workingGray":"dot-gain-20-compat|sgray|gray-gamma-2.2","policyRgb":"preserve|convert|off","policyCmyk":"preserve|convert|off","policyGray":"preserve|convert|off","askOnMismatch":bool=true,"askOnPaste":bool=true,"askOnMissing":bool=false,"intent":"relative|perceptual|saturation|absolute","blendTextGamma":1.0..3.0|bool=1.45,"blendTextGammaOn":bool=true,"spotDotGain":0..49=20,"desaturateMonitorColors":0..100|bool=20,"desaturateMonitorColorsOn":bool=false,"bpc":bool=true,"dither":bool=true,"monitorProfile":"auto|srgb|display-p3|adobe-rgb-compat|prophoto-compat|rec2020","reset":bool=false} (preset = the Settings menu: a named setup sets the working spaces, policies, Ask boxes and intent, Black Point Compensation and Dither on and Blend Text Colors Using Gamma 1.45, then the other params change those values; the reply's `preset` is that name while the values still match it, else Custom, as after any change made without `preset`; desaturateMonitorColors = Desaturate Monitor Colors By: a whole percent the canvas display is desaturated by while desaturateMonitorColorsOn is set (a number also sets it), document pixels and exports unchanged; spotDotGain = the Spot working space: the dot gain, in % at a 50 % dot, that spot channel previews add, as Photoshop's Spot menu (Dot Gain 10–30 %, or a custom value); working spaces and the monitor profile also accept .icc paths, including profiles copied into the app's Profiles folder by edit.importProfile; monitor `auto` = the main display's profile when the platform provides it, else sRGB; the reply's `monitorStatus` says which profile is in use and why: source auto|manual|fallback, reason)"##,
             always,
             color_settings,
             true,
@@ -2545,6 +2611,10 @@ mod assign_profile_enabled_modes_tests;
 #[cfg(test)]
 #[path = "../color_settings_presets_tests.rs"]
 mod color_settings_presets_tests;
+
+#[cfg(test)]
+#[path = "../color_settings_desaturate_tests.rs"]
+mod color_settings_desaturate_tests;
 
 #[cfg(test)]
 #[path = "../color_settings_untagged_display_tests.rs"]
