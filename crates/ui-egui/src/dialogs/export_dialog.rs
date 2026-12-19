@@ -279,9 +279,6 @@ pub(crate) struct ExportOpen {
     picking: bool,
     /// The newest preview the dialog asked for that is not fully answered yet.
     work: Option<PreviewWork>,
-    /// Owns one full export request and drops its result slot when the dialog closes.
-    #[cfg(not(target_arch = "wasm32"))]
-    exact: Option<PendingExactPreview>,
     /// The newest request made, with the working profile and the scratch read-error generation it was made under: a
     /// change of the working profile alters the preview of an untagged document without changing the settings, and a
     /// tile that fails to read and recovers alters the pixels without a new revision (`crate::scratch_reads`).
@@ -420,8 +417,6 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: 
         texture: None,
         picking: false,
         work: None,
-        #[cfg(not(target_arch = "wasm32"))]
-        exact: None,
         last: None,
     });
     Ok(id)
@@ -1082,9 +1077,10 @@ const EXACT_ESTIMATE_PX: f64 = 40_000_000.0;
 const ACTUAL_WEBP_PREVIEW_PIXELS: u64 = 12_000_000;
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 struct ExactPreview {
     bytes: u64,
-    output: Option<PreviewPixels>,
+    output: Option<Arc<egui::ColorImage>>,
 }
 
 /// Encodes the full export once for its byte size and, when it fits, the actual WebP preview.
@@ -1110,9 +1106,17 @@ fn exact_preview(doc: &Document, f: &Map<String, Value>, source_profile: &Profil
     } else {
         false
     };
-    let output = (format == "webp" && !fitted_proxy_already_exact && w.max(h) <= texture_side && u64::from(w) * u64::from(h) <= ACTUAL_WEBP_PREVIEW_PIXELS)
-        .then(|| decoded_webp_preview(&encoded, w, h, Some(bytes), true).ok())
-        .flatten();
+    let output = if format == "webp" && !fitted_proxy_already_exact && w.max(h) <= texture_side && u64::from(w) * u64::from(h) <= ACTUAL_WEBP_PREVIEW_PIXELS {
+        match decoded_webp_preview(&encoded, w, h, None, true) {
+            Ok(pixels) => Some(Arc::new(egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba))),
+            Err(error) => {
+                log::warn!("Export As full WebP preview failed: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     Some(ExactPreview { bytes, output })
 }
 
@@ -1138,31 +1142,55 @@ impl Drop for ExactPreviewPermit {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct PendingExactPreview {
-    key: egui::Id,
-    signature: String,
-    result: Arc<Mutex<Option<Option<ExactPreview>>>>,
+#[derive(Clone)]
+enum ExactPreviewState {
+    Running(Arc<Mutex<Option<Option<ExactPreview>>>>),
+    Ready(ExactPreview),
 }
 
-/// Supplies the estimate and optional full output once. A newer request waits for the existing job and discards its
-/// answer if the document or export settings changed.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct ExactPreviewEntry {
+    key: egui::Id,
+    signature: String,
+    texture_side: u32,
+    state: ExactPreviewState,
+}
+
+/// Keep one exact result or running encode per context so reopening can reuse it. A different
+/// request waits for an in-flight encode and discards its stale answer before replacing the slot.
 #[cfg(not(target_arch = "wasm32"))]
 fn poll_or_start_exact_preview(
     ctx: &egui::Context,
-    pending: &mut Option<PendingExactPreview>,
     key: egui::Id,
     signature: &str,
     doc: Arc<Document>,
     fields: &Map<String, Value>,
     source_profile: Arc<Profile>,
 ) -> Option<Option<ExactPreview>> {
-    if let Some(job) = pending.as_ref() {
-        let result = job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
-        let current = job.key == key && job.signature == signature;
-        *pending = None;
-        if current {
-            return Some(result);
+    let slot = egui::Id::new("export-exact-preview");
+    let texture_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
+    let cached: Option<ExactPreviewEntry> = ctx.data(|data| data.get_temp(slot));
+    if let Some(entry) = cached {
+        let matches = entry.key == key && entry.signature == signature && entry.texture_side == texture_side;
+        match &entry.state {
+            ExactPreviewState::Ready(exact) if matches => return Some(Some(exact.clone())),
+            ExactPreviewState::Ready(_) => {}
+            ExactPreviewState::Running(result) => {
+                let result = result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
+                if matches {
+                    ctx.data_mut(|data| {
+                        if let Some(exact) = &result {
+                            data.insert_temp(slot, ExactPreviewEntry { state: ExactPreviewState::Ready(exact.clone()), ..entry });
+                        } else {
+                            data.remove::<ExactPreviewEntry>(slot);
+                        }
+                    });
+                    return Some(result);
+                }
+            }
         }
+        ctx.data_mut(|data| data.remove::<ExactPreviewEntry>(slot));
     }
     if EXACT_PREVIEW_BUSY.compare_exchange(false, true, std::sync::atomic::Ordering::Acquire, std::sync::atomic::Ordering::Relaxed).is_err() {
         return None;
@@ -1172,17 +1200,18 @@ fn poll_or_start_exact_preview(
     let shared = result.clone();
     let repaint = ctx.clone();
     let fields = fields.clone();
-    let texture_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
     let started = std::thread::Builder::new().name("export-estimate".into()).spawn(move || {
         let permit = permit;
-        let size =
+        let result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exact_requested_preview(doc, &fields, &source_profile, texture_side))).unwrap_or(None);
-        *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
+        *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
         drop(permit);
         repaint.request_repaint();
     });
     if started.is_ok() {
-        *pending = Some(PendingExactPreview { key, signature: signature.to_string(), result });
+        ctx.data_mut(|data| {
+            data.insert_temp(slot, ExactPreviewEntry { key, signature: signature.to_owned(), texture_side, state: ExactPreviewState::Running(result) });
+        });
         None
     } else {
         Some(None)
@@ -1368,10 +1397,13 @@ fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Expor
     let mut done = false;
     if let Some(answered) = &work.answered {
         #[cfg(not(target_arch = "wasm32"))]
-        match poll_or_start_exact_preview(ctx, &mut open.exact, work.key, &work.signature, work.doc.clone(), &work.settings, work.profile.clone()) {
+        match poll_or_start_exact_preview(ctx, work.key, &work.signature, work.doc.clone(), &work.settings, work.profile.clone()) {
             Some(Some(exact)) => {
                 let preview = match exact.output {
-                    Some(pixels) => preview_of(ctx, open, &work, Ok(pixels)),
+                    Some(image) => {
+                        let state = preview_texture(ctx, open, &work, egui::ImageData::Color(image));
+                        ExportPreview::new(work.revision, state).output_pixels()
+                    }
                     None => answered.clone(),
                 };
                 give = Some(preview.estimate(SizeEstimate::Exact(exact.bytes)));
@@ -1399,17 +1431,22 @@ fn sync_preview(app: &PhotocraftApp, work: &PreviewWork) -> Result<PreviewPixels
     preview_for_request(work.doc.clone(), &work.settings, |source| preview_sync(app, source, &work.settings, &work.profile))
 }
 
-/// The dialog's answer for `work`: the picture as a texture the dialog's state names (kept in
-/// `open`), with the proxy's size estimate, or the failure. A small export is magnified to fill the
-/// preview, and with Nearest Neighbor that keeps hard pixel edges too.
+/// Uploads the prepared image and keeps its texture alive with the dialog.
+fn preview_texture(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, image: egui::ImageData) -> PreviewState {
+    let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+    let texture = ctx.load_texture("export-preview", image, filter);
+    let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
+    open.texture = Some(texture);
+    state
+}
+
+/// The proxy picture and size estimate, or the failure. Nearest Neighbor keeps hard pixel edges
+/// when a small export is magnified to fill the preview.
 fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, result: Result<PreviewPixels, String>) -> ExportPreview {
     match result {
         Ok(pixels) => {
-            let filter = if nearest(&work.settings) { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels.width, pixels.height], &pixels.rgba);
-            let texture = ctx.load_texture("export-preview", image, filter);
-            let state = PreviewState::Ready(egui::load::SizedTexture::from_handle(&texture));
-            open.texture = Some(texture);
+            let state = preview_texture(ctx, open, work, image.into());
             let preview = ExportPreview::new(work.revision, state);
             let preview = if pixels.output_pixels { preview.output_pixels() } else { preview };
             match pixels.estimate {
