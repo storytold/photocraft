@@ -1061,6 +1061,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
     let label_owned = label.to_string();
+    let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     run(
         s,
         label,
@@ -1069,10 +1070,11 @@ pub fn edit_job_then<R: Send + 'static>(
             let mut doc = (*base).clone();
             let mut active = active;
             let r = f(&mut doc, &mut active, ctx)?;
+            Session::prepare_edit_document(&base, &mut doc, restrict, filter_mask_layer, ctx)?;
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            s.edit(&label_owned, move |d, active| {
+            s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
                 Ok(())
@@ -1205,6 +1207,11 @@ pub struct PendingPsdPreflight {
 }
 
 impl Session {
+    /// Whether a background job of `command` is running (a second one must not start beside it).
+    pub(crate) fn job_running(&self, command: &str) -> bool {
+        self.jobs.running.iter().any(|job| job.command == command)
+    }
+
     /// A recording mode change must not reclassify an in-flight stroke from this take.
     pub(crate) fn tool_stroke_job_running(&self) -> bool {
         self.jobs.running.iter().any(|job| job.started_in_take == Some(self.recording.take) && crate::actions_record::tool_stroke(&job.command))
@@ -1216,6 +1223,10 @@ impl Session {
     /// default, a context nothing can cancel.
     pub fn set_inline_job_ctx(&mut self, ctx: Option<JobCtx>) {
         self.jobs.inline = ctx;
+    }
+
+    pub(crate) fn inline_edit_ctx(&self) -> JobCtx {
+        self.jobs.inline.clone().unwrap_or_default()
     }
 
     /// Let the next spawned Batch worker pause on a failed input under Stop For Errors and ask
@@ -2350,7 +2361,7 @@ impl Session {
                 }
             }
         }));
-        if !journal {
+        if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {

@@ -174,12 +174,12 @@ fn unmeasured_cases_keep_making_a_new_layer() {
     assert_eq!(counts(&app).0, layers + 1, "a pixel layer: a new shape layer");
     assert_eq!(active(&app).1.path.subpaths.len(), 1);
 
-    // Another shape tool.
+    // Star remains outside press-time path operations; Ellipse has its own measured rule (#13227).
     let mut app = self::app();
-    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool = Tool::Star;
     let (layers, _) = counts(&app);
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(counts(&app).0, layers + 1, "the Ellipse tool: a new shape layer");
+    assert_eq!(counts(&app).0, layers + 1, "the Star tool: a new shape layer");
 
     // Two shape layers selected.
     let mut app = self::app();

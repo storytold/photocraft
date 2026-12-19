@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -102,6 +102,10 @@ pub(crate) fn install(
     spec = spec.pen(pen.source());
     // The icons the interface draws are registered before the runtime reads its first frame.
     crate::icons::register();
+    // A test's pointer obeys the put-backs of a pointer hold as the system's does. Added before the runtime, so its
+    // input hook runs before the runtime's, which rewrites the moves for the hold.
+    #[cfg(test)]
+    crate::testing::emulate_system_pointer(ctx);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -321,6 +325,27 @@ fn app_sizes() -> &'static Arc<AppSizes> {
     &SIZES_ONCE
 }
 
+/// PhotoCraft scales the font faces directly, so the suite's text-size step does not widen
+/// number cells for us. Leave room for the percent suffix and slider arrow or the control
+/// stacks below its label in single-line bars (#24959). Keep a stable cache key per size.
+fn number_field_sizes(size: UiFontSize) -> &'static Arc<AppSizes> {
+    fn scaled(size: UiFontSize) -> Arc<AppSizes> {
+        let mut sizes = (**app_sizes()).clone();
+        for (density, overrides) in [(Size::Compact, &mut sizes.compact), (Size::Comfortable, &mut sizes.comfortable)] {
+            let width = craft::theme::sizes::builtin(density).base.size.length.number.md;
+            overrides.insert("size.length.number.md".into(), craft::theme::SizeValue::Number((width * crate::theme::font_scale(size)).ceil()));
+        }
+        Arc::new(sizes)
+    }
+    static MEDIUM: std::sync::LazyLock<Arc<AppSizes>> = std::sync::LazyLock::new(|| scaled(UiFontSize::Medium));
+    static LARGE: std::sync::LazyLock<Arc<AppSizes>> = std::sync::LazyLock::new(|| scaled(UiFontSize::Large));
+    match size {
+        UiFontSize::Medium => &MEDIUM,
+        UiFontSize::Large => &LARGE,
+        UiFontSize::Tiny | UiFontSize::Small => app_sizes(),
+    }
+}
+
 /// The root values PhotoCraft gives the runtime before the theme, mode, scale and direction: the
 /// contrast, size and sizes a theme's tokens resolve under.
 fn base_root() -> RootEnv {
@@ -344,6 +369,9 @@ fn base_root() -> RootEnv {
     // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
     // red under the pointer (#23779).
     root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
+    // Menus keep the same gutter at both edges: check marks in the start one, submenu arrows in the end one past the
+    // shortcuts (#25001).
+    root.values.set(craft::ui::menu::MenuGutters::Both);
     root
 }
 
@@ -456,6 +484,7 @@ impl Framework {
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
+        root.sizes = Arc::clone(number_field_sizes(session.prefs().interface.ui_font_size));
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
         // Framework tooltips do not consult the egui style delay used by legacy controls. The one
@@ -483,9 +512,10 @@ impl Framework {
     }
 
     /// Opens the suite folder this machine shares with the other Craft apps, in place of the
-    /// in-memory suite the app starts with.
+    /// in-memory suite the app starts with; `own`, when given, in place of the shared folder
+    /// (a portable copy's data folder, #23376). `CRAFT_SUITE_DIR` wins over both.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn open_suite(&mut self, ctx: &egui::Context) {
+    pub(crate) fn open_suite(&mut self, ctx: &egui::Context, own: Option<&std::path::Path>) {
         // A nightly keeps its in-memory suite; never open the stable shared theme store.
         if !crate::os_window::stable_services_allowed() {
             return;
@@ -493,7 +523,11 @@ impl Framework {
         use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
-        self.suite = SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()));
+        let dir = match own {
+            Some(own) if std::env::var_os(craft::theme_store::SUITE_DIR_ENV).is_none() => SuiteDir::at(own),
+            _ => SuiteDir::resolve(false),
+        };
+        self.suite = SuiteClient::new(SuiteWatch::open(&dir, options, move || ctx.request_repaint()));
         self.synced = None;
         self.synced_rev = None;
         self.started = false;

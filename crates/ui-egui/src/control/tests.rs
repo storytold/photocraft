@@ -1380,7 +1380,7 @@ fn mockup_control_save_and_save_a_copy_preserve_the_original() {
     let art = app.run("layer.new.layer", json!({"name": "Artwork"})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#444444"})).unwrap();
     app.run("layer.select", json!({"layers": [json!(base.0), art["layer"].clone()]})).unwrap();
-    app.run("layer.convertToMockup", json!({"mode": "fabric"})).unwrap();
+    app.run("layer.convertToMockup", json!({})).unwrap();
     app.session.saved_to("/work/source.psd".into());
     let doc = app.session.active().unwrap().doc.clone();
 
@@ -2300,6 +2300,7 @@ fn an_injected_shortcut_asks_the_automation_policy() {
     }
     let services = crate::Services { automation_authorize: Some(deny_via_copy), ..Default::default() };
     let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 1);
+    crate::canvas::testing::not_a_mac(&h.ctx);
     let layers = h.state().session.active().unwrap().doc.layers.len();
     let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "J", "command": true}));
     assert_eq!(reply["ok"], true, "{reply}");

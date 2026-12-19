@@ -3,7 +3,7 @@ use super::open::{import_at_raw_ppi, raw_open_resolution};
 use super::paths::list_file_paths;
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
 use super::processing::parse_steps;
-use super::save::{SaveOpts, encode, save_doc, save_doc_as};
+use super::save::{SaveOpts, encode, encode_with_interrupt, save_doc, save_doc_as};
 use super::{Arc, Document, EngineError, Result, Session, Value, batch_naming, json, str_param};
 use crate::actions_cmds::ActionsExt;
 use crate::color_cmds::ColorExt;
@@ -372,6 +372,8 @@ fn process_outputs<'a>(
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
+    // Select Subject and Remove Background use the app's model in a scratch session too.
+    let subject_model = s.subject_model();
     let authorize = s.authorize;
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -380,6 +382,7 @@ fn process_outputs<'a>(
         // Nested commands answer to the initiating session's authorization hook.
         scratch.authorize = authorize;
         scratch.prefs.edit(|prefs| prefs.actions = action_prefs.clone());
+        scratch.set_subject_model(subject_model.clone());
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
@@ -579,7 +582,9 @@ fn save_unique_output(out: &str, _bytes: &[u8]) -> Result<PublishedOutput> {
 /// Encode before the Batch write checkpoint. Esc accepted during an action or encode therefore
 /// leaves the current destination untouched; the worker owns the write once the checkpoint passes.
 fn save_batch_doc(doc: &Document, out: &str, format: &str, save: SaveOpts, ctx: &crate::jobs::JobCtx) -> Result<Vec<String>> {
-    let (bytes, warnings) = encode(doc, format, save)?;
+    let cancelled = || ctx.cancelled() || ctx.batch_interrupt_requested();
+    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
+    let (bytes, warnings) = encode_with_interrupt(doc, format, save, &ctl)?;
     ctx.batch_before_write()?;
     write_file(out, &bytes)?;
     Ok(warnings)
@@ -743,7 +748,7 @@ pub(super) fn process_batch_outputs(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Result<Value> {
     process_batch_outputs_with(
-        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false },
+        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false, skip_write: false },
         outputs.into_iter().map(Ok).collect(),
         ctx,
         &|scratch, out| f(scratch, out).map_err(FileFailure::from),
@@ -757,6 +762,10 @@ struct BatchRun<'a> {
     policy: &'a BatchPolicy,
     input: Option<&'a InputPolicy<'a>>,
     check_duplicates: bool,
+    /// Override Save As on with an action that holds no Save step: each input plays the action
+    /// and closes unwritten, so the run writes no output, claims no output name and lists none
+    /// (#23111).
+    skip_write: bool,
 }
 
 type PlannedBatchInput = std::result::Result<(String, String), PathBuf>;
@@ -769,7 +778,7 @@ fn process_batch_outputs_with(
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> std::result::Result<bool, FileFailure>,
 ) -> Result<Value> {
-    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates } = config;
+    let BatchRun { raw_ppi, format, save, policy, input, check_duplicates, skip_write } = config;
     let mut written = OutputClaims::default();
     let total = outputs.len();
     let mut files = Vec::new();
@@ -809,7 +818,9 @@ fn process_batch_outputs_with(
             ),
             Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
         };
-        let written_out = out.filter(|_| result.is_ok());
+        // A run whose Override Save As found no Save step writes nothing per file (#23111): its
+        // results list no output and claim no output name.
+        let written_out = out.filter(|_| result.is_ok() && !skip_write);
         if let Some(out) = written_out {
             written.record(out, path);
         }
@@ -1070,13 +1081,18 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_else(|| "Batch".into());
     // Preserve the current Save snapshots and view-step policy while adding named actions.
     steps.retain(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport");
+    let mut override_save = false;
     if let Some(value) = p.get("overrideSaveAs").filter(|v| !v.is_null()) {
-        let override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
+        override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
         let has_save = steps.iter().any(|(id, _)| batch_save_point(id));
         if save_and_close && override_save {
             return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Save and Close does not represent Override Save As".into() });
         }
-        if !save_and_close && override_save != has_save {
+        // Override on with no Save step: a folder Batch plays the action on every file and saves
+        // nothing (#23111). Opened Files keeps refusing it: the reference measurement covers the
+        // folder source only.
+        let folder_saves_nothing = override_save && !has_save && source == "folder";
+        if !save_and_close && override_save != has_save && !folder_saves_nothing {
             return Err(EngineError::BadParams {
                 cmd: cmd.into(),
                 msg: if override_save {
@@ -1087,6 +1103,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     }
+    // The folder run's per-file close: Override Save As on with an action that holds no Save step
+    // plays the action and writes nothing (#23111).
+    let override_saves_nothing = override_save && source == "folder" && !steps.iter().any(|(id, _)| batch_save_point(id));
     if let Some((id, _)) = steps.iter().find(|(id, _)| !batch_save_point(id) && crate::commands::find(id).is_none()) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown command `{id}` in the action") });
     }
@@ -1192,6 +1211,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
     // that automation wrote keeps it there as in this session (#11578).
     let automation_gate = s.automation_gate;
+    // Select Subject and Remove Background use the app's model in a scratch session too.
+    let subject_model = s.subject_model();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1304,11 +1325,16 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 {
                     return Err(EngineError::Other(format!("Save and Close needs Save As for this source format: {out}")).into());
                 }
-                // Check the actual result, including a saved snapshot after Close, before either write path.
-                let validate_result = |scratch: &Session, doc: &Document| -> Result<()> {
+                // An Override Open action that ran no Open step did not process this input.
+                let check_opened = |scratch: &Session| -> Result<()> {
                     if scratch.batch_open.as_ref().is_some_and(|binding| binding.sources.is_empty()) {
                         return Err(EngineError::Other("Override Open requires an executed Open step for this input".into()));
                     }
+                    Ok(())
+                };
+                // Check the actual result, including a saved snapshot after Close, before either write path.
+                let validate_result = |scratch: &Session, doc: &Document| -> Result<()> {
+                    check_opened(scratch)?;
                     if !save_and_close {
                         return Ok(());
                     }
@@ -1341,6 +1367,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
+                scratch.set_subject_model(subject_model.clone());
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();
@@ -1409,8 +1436,18 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             Ok(true)
                         }
                         _ => {
-                            validate_result(scratch, &scratch.active().ok_or(EngineError::NoDocument)?.doc)?;
-                            Ok(false)
+                            // Override Save As is on and the action holds no Save step: the
+                            // action played and any open document closes unwritten with the scratch
+                            // session, so nothing reaches the output (#23111). No document need
+                            // still be open, as the action may end with Close. `true` keeps
+                            // process_one from writing the document; the run's skip_write flag
+                            // keeps the result from listing an output nobody wrote.
+                            if override_saves_nothing {
+                                check_opened(scratch)?;
+                            } else {
+                                validate_result(scratch, &scratch.active().ok_or(EngineError::NoDocument)?.doc)?;
+                            }
+                            Ok(override_saves_nothing)
                         }
                     }
                 })();
@@ -1426,7 +1463,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 result
             };
             let mut result = process_batch_outputs_with(
-                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
+                BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates, skip_write: override_saves_nothing },
                 planned,
                 ctx,
                 &run,
@@ -1927,6 +1964,70 @@ fn preserve_exr(bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod output_encoding_tests {
+    use super::*;
+    use crate::jobs::JobCtx;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::{Interrupt, Surface};
+
+    fn layered_document() -> Document {
+        let mut doc = Document::new("Batch output", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let format = doc.pixel_format();
+        let area = doc.bounds();
+        for (name, value) in [("Lower", 64), ("Upper", 192)] {
+            let pixels = vec![value; area.width() as usize * area.height() as usize * format.bytes_per_pixel()];
+            doc.layers.push(Layer::new(name, LayerContent::Raster(Surface::from_interleaved(format, area, &pixels))));
+        }
+        doc
+    }
+
+    #[test]
+    fn batch_encoder_observes_esc_between_psd_layers() {
+        let doc = layered_document();
+        let ctx = JobCtx::new();
+        let cancel = || ctx.batch_interrupt_requested();
+        let progress = |fraction: f32| {
+            if fraction > 0.0 && fraction < 1.0 {
+                ctx.request_batch_interrupt();
+            }
+        };
+        let result = encode_with_interrupt(&doc, "psd", SaveOpts::default(), &Interrupt::new(&cancel, &progress));
+        assert!(matches!(result, Err(EngineError::Cancelled)));
+        assert!(ctx.batch_take_interrupt());
+        assert!(!ctx.cancelled());
+    }
+
+    #[test]
+    fn batch_save_checks_pending_interrupt_before_encoding_or_writing() {
+        let doc = layered_document();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.psd");
+        let path = output.to_str().unwrap();
+        let save = SaveOpts::default();
+        // Without a pending stop, the format error arrives before the final write checkpoint.
+        let format = "not-a-supported-output-format";
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &JobCtx::new()), Err(EngineError::Other(_))));
+
+        let esc = JobCtx::new();
+        assert!(esc.request_batch_interrupt());
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &esc), Err(EngineError::Cancelled)));
+        assert!(esc.batch_take_interrupt());
+        assert!(!esc.cancelled());
+
+        let job = JobCtx::new();
+        job.cancel();
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &job), Err(EngineError::Cancelled)));
+        assert!(!output.exists());
+    }
+}
+
+#[cfg(test)]
+#[path = "batch_override_no_save_tests.rs"]
+mod batch_override_no_save_tests;
 
 #[cfg(test)]
 mod action_history_tests {

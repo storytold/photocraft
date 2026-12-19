@@ -218,7 +218,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("channels", || tl!("Channels").to_string(), "squares_subtract", 110.0, super::channels_panel::show)
     },
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
-    PanelEntry { heights: Some(BRUSHES_HEIGHTS), ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel) },
+    PanelEntry {
+        heights: Some(BRUSHES_HEIGHTS),
+        states: super::brush_panel::export::source_states,
+        run: super::brush_panel::export::run_fired,
+        ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
+    },
     PanelEntry {
         rows: super::brush_panel::panel_rows,
         states: super::brush_panel::source_states,

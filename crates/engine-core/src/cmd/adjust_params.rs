@@ -38,7 +38,7 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         l.opacity = opacity;
         l.blend = mode;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
+        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Adjustment);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);
         Ok(id)
@@ -151,3 +151,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         _ => "invert",
     }
 }
+
+#[cfg(test)]
+#[path = "new_adjustment_layer_closed_group_tests.rs"]
+mod closed_group_tests;

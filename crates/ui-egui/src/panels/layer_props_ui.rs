@@ -377,11 +377,12 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
             apply_transform(app, layer, linked, *tol, &out.events);
         }
     }
-    // The flip commands act on the active layer, which is the layer shown here, and take no
-    // `layer` parameter (their schema is closed: an unknown key is an error). `pixels` keeps a
-    // targeted mask, alpha channel or Quick Mask from taking the flip instead of the line.
+    // The flip acts on the line shown here (#24703): without `layer` it would take every selected
+    // layer and mirror them about their combined box. A named layer takes the layers linked to it
+    // along, about the line's box, as Free Transform does (#11217). `pixels` keeps a targeted mask,
+    // alpha channel or Quick Mask from taking the flip instead of the line.
     if let Some(id) = flip {
-        run(app, id, json!({"target": "pixels"}));
+        run(app, id, json!({"layer": layer.id.0, "target": "pixels"}));
     }
 }
 
@@ -641,6 +642,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
             ] {
                 IconButton::command(craft::behavior::IconId::new(icon), CommandRef::new(command))
                     .enabled(crate::menus::is_enabled(app, command))
+                    .label(tl!(label))
                     .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
                     .show(ui);
             }
@@ -705,8 +707,8 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            for (_, id) in &actions {
-                Button::command(CommandRef::new(*id)).sizing(Sizing::FillWidth).show(ui);
+            for &(label, id) in &actions {
+                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
             }
         });
     });

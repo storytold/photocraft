@@ -149,8 +149,15 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
     cx.set_fx_clip(rect);
     // A filter layer at the top level reads the root layers beneath it past each tile, so it
     // recomposites them; resuming from a cached composite would leave the cached ones out.
-    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
-    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
+    // An RGB prefix has already lost the original ink channels. Reuse the tile scheduler,
+    // but composite the whole stack on inks before converting to display RGB.
+    let inks = cx.mode == doc.mode && cmyk::blends_on_inks(doc);
+    let prefix = cache.filter(|_| !inks).and_then(|c| c.prepare(doc).map(|p| (c, p))).filter(|_| !super::filter_layer::root_filter(&doc.layers));
+    let run = |t: Rect| {
+        photocraft_color::convert::with_cmyk_space(cmyk, || {
+            if inks { cmyk::display_tile(doc, t, cx, alloc) } else { in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)) }
+        })
+    };
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
         return run(rect);
     }
@@ -472,6 +479,8 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
+            paged_stroke_bounds: Default::default(),
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
