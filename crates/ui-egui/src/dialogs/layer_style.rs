@@ -74,6 +74,9 @@ mod opacity_alert_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
+mod pattern_field;
+#[cfg(test)]
+mod pattern_overlay_gear_tests;
 #[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
@@ -501,7 +504,9 @@ pub(crate) fn set_blending_fields(b: &mut Blending, layer: &Layer, mode: photocr
     b.blend_if = (first..=n)
         .map(|i| {
             let [this, under] = layer.blend_if.get(i);
-            BlendIf { channel: i, this_layer: BlendIfRange::ordered(this.to_bytes()), underlying: BlendIfRange::ordered(under.to_bytes()) }
+            // Each pair is already ordered within itself; the black pair may run past the white
+            // pair (#23998), so the dialog shows the stored values as they are.
+            BlendIf { channel: i, this_layer: BlendIfRange(this.to_bytes()), underlying: BlendIfRange(under.to_bytes()) }
         })
         .collect();
 }
@@ -581,6 +586,8 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .blend_modes(blend_modes(&layer))
         .blending_options_modes(blending_options_modes(&layer))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
+        .pattern_picker(pattern_field::settings(&ctx))
+        .group_titles(pattern_field::group_titles())
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
         .style_presets(style_presets(app))
@@ -772,10 +779,11 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
             let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
-            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
-                // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
-                // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
-                // so the host moves the row; the group titles belong to the framework's page.
+            if kind == EffectKind::OuterGlow {
+                // #14944: the reference application puts the Outer Glow's Noise right under Opacity.
+                // The hosted page draws the spec's rows in order, so the host moves the row. The
+                // framework's Inner Glow spec has Noise there already, inside its Structure group
+                // row (#16723), so the host leaves that page's rows as they are.
                 if let Some(noise) = spec.fields.iter().position(|f| f.key == "noise") {
                     let field = spec.fields.remove(noise);
                     let after = spec.fields.iter().position(|f| f.key == "opacity").unwrap_or(0);
@@ -1020,18 +1028,19 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
     ("layer-style-swatch", draft.render_hash(), crate::scratch_reads::generation())
 }
 
+/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`.
+fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
+    match pending_style(patterns, style) {
+        Some(preset) => crate::panels::preset_browser::preview_style_image(patterns, &preset),
+        None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
+    }
+}
+
 /// Paints the preview swatch: the draft's style on a sample square, rebuilt when its render hash changes.
 fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static {
     let patterns = app.session.patterns.clone();
     move |cx, rect, draft| {
-        paint_picture(cx, rect, swatch_key(draft), || {
-            let mut scratch = Session::new();
-            scratch.patterns = patterns.clone();
-            match pending_style(&patterns, &draft.style) {
-                Some(preset) => crate::panels::preset_browser::style_image(&scratch, &preset),
-                None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
-            }
-        });
+        paint_picture(cx, rect, swatch_key(draft), || preview_swatch_image(&patterns, &draft.style));
     }
 }
 
@@ -1241,14 +1250,16 @@ fn fail(app: &mut PhotocraftApp, error: String) {
 /// Once per pass, after the host ran: the dialog's result (OK applies the style) or, while it is
 /// open, its asks and its children's answers.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let gear = pattern_field::take_pick(ctx);
     let Some((id, doc, layer)) = app.layer_style_target else { return };
     if let Some(result) = app.framework.dialogs.take_by_id::<HostedLayerStyle>(id) {
         app.layer_style_target = None;
         app.style_preview = None;
         discard_child(app, id);
         let loaded = std::mem::take(&mut app.layer_style_loaded);
-        if let DialogResult::Ok(style) = result {
-            finish(app, doc, layer, &style, &loaded);
+        // The dialog shows no Name field here (`HostedLayerStyle::name`), so the answer's name stays `None`.
+        if let DialogResult::Ok(answer) = result {
+            finish(app, doc, layer, &answer.style, &loaded);
         }
         return;
     }
@@ -1309,6 +1320,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             _ => {}
         }
     }
+    pattern_field::answer(app, ctx, gear, id);
     color_picker::answered(app, id);
     contour::answered(app, id);
     stroke_fill::refresh(app, id);
@@ -1643,7 +1655,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 /// the real one (instance snapshots, blending options and patterns all apply).
 pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Option<StylePreset> {
     let mut s = Session::new();
-    s.patterns = patterns.clone();
+    s.patterns = crate::panels::preset_browser::preview_patterns(patterns);
     s.execute("file.new", json!({"width": 8, "height": 8})).ok()?;
     let layer = LayerId(s.execute("layer.new.layer", json!({})).ok()?.get("layer")?.as_u64()?);
     apply(style, layer, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).ok()?;
@@ -1766,4 +1778,8 @@ mod satin_last_values_tests {
 }
 
 #[cfg(test)]
+mod inner_glow_groups_tests;
+#[cfg(test)]
 mod inner_glow_last_values_tests;
+#[cfg(test)]
+mod style_thumbnail_saved_pattern_tests;

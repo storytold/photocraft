@@ -9,6 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{
     CanvasExtension, CanvasSize, CanvasSizeResult, CanvasSizeValues, HostedCanvasSize, HostedImageSize, ImageSize, ImageSizeResult, ImageSizeValues, Resample,
+    TypedSide,
 };
 use craft::ui::runtime::env::{ColumnSize, Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -18,6 +19,9 @@ use crate::PhotocraftApp;
 
 const IMAGE_COMMAND: &str = "image.imageSize";
 const CANVAS_COMMAND: &str = "image.canvasSize";
+/// Whether the open Image Size reopened a `keepPrintSize` step: OK keeps that step's intent though this image may
+/// already be at the step's resolution, so that nothing changes here (#11722).
+const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -211,14 +215,28 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
-    let d = &app.session.active()?.doc;
-    let params = &recorded_pixels(command, params, d);
-    let seeded = params.get("width").is_some() || params.get("height").is_some();
-    // A recorded size is in pixels, whatever the ruler unit.
-    let unit = if seeded { UnitKind::Pixels } else { pref_unit(ur.rulers) };
+    let params = &recorded_pixels(command, params, &app.session.active()?.doc);
+    let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
+    let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
+    // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
+    // follow its resolution opens in inches, where a new resolution moves the pixels; one that sets the resolution
+    // alone opens in pixels, where it doesn't (#11722).
+    let keep_print_size = params.get("keepPrintSize").and_then(Value::as_bool) == Some(true);
+    let resolution_only = params.get("resolution").is_some();
+    let unit = match pref_unit(ur.rulers) {
+        _ if percent => UnitKind::Percent,
+        _ if seeded => UnitKind::Pixels,
+        UnitKind::Pixels | UnitKind::Percent if keep_print_size => UnitKind::Inches,
+        _ if resolution_only && !keep_print_size => UnitKind::Pixels,
+        unit => unit,
+    };
     let points = ur.point_size.per_inch();
     let columns = ColumnSize::new(ur.column_width, ur.gutter);
     let interpolation = prefs.general.image_interpolation;
+    if command == IMAGE_COMMAND {
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
+    }
+    let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
     let dpi = f64::from(d.resolution_dpi);
     let bytes_per_pixel = flat_bytes_per_pixel(d);
@@ -258,9 +276,14 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     Some(id)
 }
 
-/// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `percent` and `pt` sides and Canvas
-/// Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an unchanged OK
-/// applies what the step plays without its dialog.
+/// The percentage a step without a side scales both sides by (an explicit side wins, as in the command).
+fn recorded_percent(params: &Value) -> Option<&Value> {
+    params.get("percent").filter(|value| value.is_number() && params.get("width").is_none() && params.get("height").is_none())
+}
+
+/// A recorded step's size in the pixels the dialog opens on (#24997): Image Size's `pt` sides and a `percent` beside one
+/// side, and Canvas Size's `percent` and `relative` sizes, resolved against `d` as the commands resolve them, so an
+/// unchanged OK applies what the step plays without its dialog.
 fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) -> Value {
     let Some(object) = params.as_object() else { return params.clone() };
     let mut p = object.clone();
@@ -269,6 +292,11 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
     let units = p.get("units").and_then(Value::as_str);
     let (w, h) = if command == IMAGE_COMMAND {
         let (mut w, mut h) = (side("width"), side("height"));
+        // A side alone, a percentage alone or Keep Print Size stays as typed: the dialog opens on it in its own unit,
+        // and OK records it again (#11722). Points and a percentage beside one side resolve to pixels.
+        if units != Some("pt") && (w.is_some() == h.is_some() || side("percent").is_none()) {
+            return params.clone();
+        }
         if units == Some("pt") {
             // Without resampling the command ignores the sides; points are 1/72 inch at this document's resolution.
             let scale = f64::from(d.resolution_dpi) / 72.0;
@@ -279,16 +307,6 @@ fn recorded_pixels(command: &str, params: &Value, d: &photocraft_doc::Document) 
         if let Some(pc) = side("percent").filter(|pc| *pc > 0.0) {
             w = w.or(Some(ow * pc / 100.0));
             h = h.or(Some(oh * pc / 100.0));
-        }
-        // Only a new resolution with Keep Print Size: the pixels follow it, as the command scales them.
-        let own = f64::from(d.resolution_dpi);
-        if p.get("keepPrintSize").and_then(Value::as_bool) == Some(true)
-            && p.get("resample").and_then(Value::as_str) != Some("none")
-            && (w, h) == (None, None)
-            && let Some(r) = side("resolution").filter(|r| *r != own)
-        {
-            w = Some(ow * r / own.max(1.0));
-            h = Some(oh * r / own.max(1.0));
         }
         // A missing side keeps the aspect ratio, from the other side before rounding, as the command derives it.
         match (w, h) {
@@ -337,23 +355,24 @@ fn anchor_from_key(key: &str) -> Option<Anchor9> {
 fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
-    let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
-    // Both sides of an Image Size step are set as recorded: the aspect lock must not derive the first from the second.
-    let unlock = image && params.get("width").is_some() && params.get("height").is_some();
+    let keys: &[&str] = if image { &["resample", "constrain", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
+    // A step with both sides is a fixed size: with the sides linked, the height would move the width again, and OK
+    // would record the height alone. A percentage is typed into the Width, which the dialog opened in percent.
+    let both = params.get("width").is_some() && params.get("height").is_some();
+    let percent = recorded_percent(params).filter(|_| image);
     for key in keys {
-        let Some(value) = params.get(*key) else { continue };
-        if unlock && *key == "width" {
-            let _ = app.framework.dialogs.set_json_field(&ctx, id, "constrain", json!(false));
-        }
+        let value = match *key {
+            "constrain" if image && both => Some(Value::Bool(false)),
+            "width" => params.get("width").or(percent).cloned(),
+            key => params.get(key).cloned(),
+        };
+        let Some(value) = value else { continue };
         let value = match (*key, value.as_str()) {
             ("resample", Some("none")) => Value::Null,
             ("resample", Some(name)) => resample_from_key(name).and_then(|m| serde_json::to_value(m).ok()).unwrap_or_else(|| value.clone()),
             _ => value.clone(),
         };
         let _ = app.framework.dialogs.set_json_field(&ctx, id, key, value);
-        if unlock && *key == "height" {
-            let _ = app.framework.dialogs.set_json_field(&ctx, id, "constrain", json!(true));
-        }
     }
 }
 
@@ -401,16 +420,42 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 
 /// The `image.imageSize` parameters of a result. While the resolution is the opening one the
 /// document keeps its own, which may lie outside the dialog's range (#9260).
+///
+/// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
+/// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; `keepPrintSize`
+/// when the pixels only followed a new resolution, or a reopened `keepPrintSize` step was confirmed unchanged; no size
+/// and Resample off when the size stayed (an action file states a resolution alone that way). Otherwise both sides.
 fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
-    let own = app.session.active().map(|st| f64::from(st.doc.resolution_dpi));
+    let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
+    let own = doc.map(|(_, dpi)| dpi);
     let resolution = if r.resolution_changed { r.pixels_per_inch } else { own.unwrap_or(r.pixels_per_inch) };
-    json!({
-        "width": r.size.width,
-        "height": r.size.height,
+    let mut params = json!({
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
         "scaleStyles": r.scale_styles,
-    })
+    });
+    let kept_print_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(KEEP_PRINT_SIZE))).unwrap_or(false);
+    let same = |size: photocraft_doc::Size| (size.width, size.height) == (r.size.width, r.size.height);
+    let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
+        (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
+        (true, Some(TypedSide { width: true, .. }), _) => json!({"width": r.size.width}),
+        (true, Some(_), _) => json!({"height": r.size.height}),
+        (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
+        (true, None, Some((size, _))) if kept_print_size && same(size) => json!({"keepPrintSize": true}),
+        (_, None, Some((size, _))) if same(size) => json!({"resample": "none"}),
+        _ => json!({"width": r.size.width, "height": r.size.height}),
+    };
+    if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {
+        params.extend(size);
+    }
+    params
+}
+
+/// Whether `r`'s size is `size` at `dpi` scaled to `r`'s resolution: the print size kept, as Image Size does in a
+/// physical unit with Resample on.
+fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult) -> bool {
+    let scaled = |side: u32| (f64::from(side) * r.pixels_per_inch / dpi.max(1.0)).round();
+    scaled(size.width) == f64::from(r.size.width) && scaled(size.height) == f64::from(r.size.height)
 }
 
 /// The `image.canvasSize` parameters of a result: the size is absolute.

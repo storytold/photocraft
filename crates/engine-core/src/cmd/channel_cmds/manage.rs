@@ -388,7 +388,11 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 apply(ch)?;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
-                if before.0 && ch.spot.is_none() && ch.indicates != before.1 {
+                // A spot channel stores ink density and its thumbnail and ink read it the other way
+                // round, so turning a channel into one (or back) inverts the plane to keep the gray
+                // it shows, and the ink lands on the black pixels (#23040).
+                let spot_switched = before.0 != ch.spot.is_none();
+                if spot_switched || (before.0 && ch.spot.is_none() && ch.indicates != before.1) {
                     invert_region(&mut ch.surface, area)?;
                 }
                 Ok(())

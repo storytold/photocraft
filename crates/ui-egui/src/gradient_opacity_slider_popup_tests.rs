@@ -11,6 +11,9 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
+/// The arrow's accessible name starts with the field's.
+const ARROW: &str = "Opacity slider";
+
 fn bar() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -56,8 +59,7 @@ fn drag_track_to(h: &mut H, fraction: f32) {
 fn classic_opacity_arrow_opens_a_1_to_100_slider() {
     let mut h = bar();
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "no slider until the arrow is clicked");
-    let arrow = h.get_by_role_and_label(Role::Button, "Slider");
-    assert_eq!(arrow.accesskit_node().label().as_deref(), Some("Slider"), "chevron accessible name is Slider");
+    let arrow = h.get_by_role_and_label(Role::Button, ARROW);
     arrow.click();
     h.run();
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 1);
@@ -76,7 +78,7 @@ fn classic_opacity_arrow_opens_a_1_to_100_slider() {
 fn escape_restores_opacity_from_before_the_popup() {
     let mut h = bar();
     assert_eq!(opacity(&h), 100.0);
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "arrow opens the slider");
 
@@ -106,7 +108,7 @@ fn escape_restores_the_value_at_open_not_the_value_before_typing() {
     let typed = opacity(&h);
     assert!(typed < 100.0, "typing changed the opacity: {typed}");
 
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "arrow opens the slider");
     drag_track_to(&mut h, 0.8);
@@ -119,7 +121,7 @@ fn escape_restores_the_value_at_open_not_the_value_before_typing() {
 #[test]
 fn enter_keeps_the_slider_value() {
     let mut h = bar();
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.4);
     let dragged = opacity(&h);
@@ -135,7 +137,7 @@ fn enter_keeps_the_slider_value() {
 #[test]
 fn a_click_away_keeps_the_slider_value() {
     let mut h = bar();
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "arrow opens the slider");
     drag_track_to(&mut h, 0.4);
@@ -158,7 +160,7 @@ fn a_click_away_keeps_the_slider_value() {
 fn escape_after_enter_restores_the_value_entered_not_an_older_one() {
     let mut h = bar();
     let at_open = opacity(&h);
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.4);
     h.key_press(Key::Enter);
@@ -167,7 +169,7 @@ fn escape_after_enter_restores_the_value_entered_not_an_older_one() {
     let accepted = opacity(&h);
     assert_ne!(accepted, at_open, "and keeps the dragged value");
 
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.7);
     assert_ne!(opacity(&h), accepted, "the second drag moved the value");
@@ -183,7 +185,7 @@ fn escape_after_enter_restores_the_value_entered_not_an_older_one() {
 fn escape_during_a_held_track_drag_restores_the_value_at_open() {
     let mut h = bar();
     let at_open = opacity(&h);
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.4);
     assert_ne!(opacity(&h), at_open, "the first drag moved the value");
@@ -207,7 +209,7 @@ fn escape_during_a_held_track_drag_restores_the_value_at_open() {
 #[test]
 fn a_drag_from_the_arrow_keeps_the_value_on_release() {
     let mut h = bar();
-    let arrow = h.get_by_role_and_label(Role::Button, "Slider").rect().center();
+    let arrow = h.get_by_role_and_label(Role::Button, ARROW).rect().center();
     h.hover_at(arrow);
     h.drag_at(arrow);
     h.run_steps(2);
@@ -228,7 +230,7 @@ fn a_drag_from_the_arrow_keeps_the_value_on_release() {
 #[test]
 fn a_close_by_command_keeps_the_slider_value() {
     let mut h = bar();
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.4);
     let dragged = opacity(&h);
@@ -246,7 +248,7 @@ fn a_close_by_command_keeps_the_slider_value() {
 #[test]
 fn an_opacity_set_while_the_bar_was_away_is_not_overwritten() {
     let mut h = bar();
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.get_by_role_and_label(Role::Button, ARROW).click();
     h.run();
     drag_track_to(&mut h, 0.4);
 
@@ -258,4 +260,18 @@ fn an_opacity_set_while_the_bar_was_away_is_not_overwritten() {
     h.state_mut().ui.tool = Tool::Gradient;
     h.run_steps(4);
     assert_eq!(h.state().ui.tool_options.fill_opacity, 70.0, "the opacity set while away stays");
+}
+
+/// The arrow is reachable by keyboard: Tab from the Opacity field lands on it and Enter opens the slider (#18643).
+#[test]
+fn tab_from_opacity_reaches_the_arrow_and_enter_opens_the_slider() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::SpinButton, "Opacity").click();
+    h.run();
+    h.key_press(Key::Tab);
+    h.run();
+    assert!(h.get_by_role_and_label(Role::Button, ARROW).accesskit_node().is_focused(), "Tab from Opacity focuses its arrow");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "Enter on the arrow opens the slider");
 }
