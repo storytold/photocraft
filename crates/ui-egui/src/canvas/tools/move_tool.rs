@@ -73,6 +73,8 @@ struct Run {
     lines: Vec<SnapLine>,
     /// The drag moves a Background that moves in its colour mode (#19857): no snapping and no smart guides.
     unsnapped: bool,
+    /// The boards outlined in the Smart Guides colour while a dragged board lines up with another (#25459).
+    boards: Vec<[f64; 4]>,
 }
 
 impl Run {
@@ -92,6 +94,7 @@ impl Run {
             picked: false,
             lines: Vec::new(),
             unsnapped: false,
+            boards: Vec::new(),
         }
     }
 }
@@ -131,6 +134,12 @@ impl MoveTool {
     /// The live whole-pixel offset of a layer or pixels drag: `Some((0, 0))` from the press, `None` otherwise.
     pub(crate) fn offset(&self) -> Option<(i32, i32)> {
         self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::Pixels)).map(|r| r.offset)
+    }
+
+    /// The boards outlined while a dragged board lines up with another, in document units (#25459).
+    #[cfg(test)]
+    pub(crate) fn board_outlines(&self) -> &[[f64; 4]] {
+        self.run.as_ref().map_or(&[], |r| r.boards.as_slice())
     }
 
     /// Whether any Move gesture runs (a drag, the layer marquee or a refused press).
@@ -607,7 +616,14 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.moves_selection);
         match run.kind {
-            Kind::Layers if !crate::move_ui::moves_isolated_samples(app) => cx.add_measures(equal_gaps(app, moved, pointer.mods)),
+            Kind::Layers if !crate::move_ui::moves_isolated_samples(app) => {
+                cx.add_measures(equal_gaps(app, moved, pointer.mods));
+                // Outlined only while the other guides are: Snap on, and the suspend key not held.
+                let options = snap_ui::options(app, app.session.active().map(|st| st.doc.id));
+                let suspended = craft::ui::canvas::snap_suspended(pointer.mods, craft::keymap::Platform::current(), options.suspend, false);
+                run.boards = if options.on && !suspended { snap_ui::lined_up_boards(app, run.delta) } else { Vec::new() };
+            }
+            Kind::Layers => run.boards.clear(),
             Kind::LockedDrag => run.lines = held_lines(app, moved, b, pointer.mods),
             _ => {}
         }
@@ -816,6 +832,13 @@ impl CanvasTool for MoveRun<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(run) = self.state.run.as_ref().filter(|r| r.moved && matches!(r.kind, Kind::Layers | Kind::Pixels)) else { return };
+        // The boards a dragged board lines up with, and the dragged board, outlined in the Smart Guides colour (#25459).
+        if let (Some(space), Some(color)) = (cx.space(), self.scope.with_app(|app| snap_ui::smart_guide_color(app))) {
+            for b in &run.boards {
+                let r = egui::Rect::from_two_pos(space.view.to_screen(Point::new(b[0], b[1])), space.view.to_screen(Point::new(b[2], b[3])));
+                draw.stroke(&PaintShape::Rect(r, egui::CornerRadius::ZERO), StrokeWidth::Medium, StrokeColor::Data(color));
+            }
+        }
         // The layers follow the pointer themselves, or their snapshot does; the arrow only when neither can.
         if self.scope.with_app(|app| crate::move_ui::showing(app) || crate::move_ui::snapshot_drag(app)) {
             return;
@@ -868,6 +891,15 @@ impl CanvasTool for MoveRun<'_> {
             {
                 return Cursor::System(CursorIcon::Default);
             }
+            // ⌘ held in the Move tool itself, over the canvas: the solid arrowhead, no cross (#25465). Only that case
+            // was measured; the pasteboard and the transform controls keep the cross.
+            if cx.mods.cmd
+                && app.ui.tool == Tool::Move
+                && at.is_some_and(|at| inside_document(app, [at.x, at.y]))
+                && crate::canvas::transform_controls_frame(app).is_none()
+            {
+                return Cursor::Painted(PaintedCursor::arrow(false));
+            }
             Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)))
         })
     }
@@ -890,8 +922,14 @@ impl CanvasTool for MoveRun<'_> {
 }
 
 #[cfg(test)]
+#[path = "move_board_outline_tests.rs"]
+mod move_board_outline_tests;
+#[cfg(test)]
 #[path = "move_board_stand_in_tests.rs"]
 mod move_board_stand_in_tests;
+#[cfg(test)]
+#[path = "move_ctrl_hover_cursor_tests.rs"]
+mod move_ctrl_hover_cursor_tests;
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;

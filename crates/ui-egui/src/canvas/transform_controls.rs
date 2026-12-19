@@ -82,6 +82,11 @@ fn framed_layers(app: &PhotocraftApp, pressed: bool) -> Vec<&photocraft_doc::Lay
             return Vec::new();
         }
     }
+    // A lone layer that is hidden, or locked in position (Lock Position, Lock All), shows no box, as
+    // measured in the reference application (#25466). Several layers and a selection keep their frame.
+    if !several && !framed_pixels && selected.iter().filter_map(|&id| st.doc.layer(id)).any(|l| !l.visible || l.locks.position || l.locks.all) {
+        return Vec::new();
+    }
     selected.iter().filter_map(|&id| st.doc.layer(id)).filter(|l| several || framed_pixels || !crate::doc_props_ui::is_background(&st.doc, l)).collect()
 }
 
@@ -363,3 +368,7 @@ mod transform_controls_zone_tests;
 #[cfg(test)]
 #[path = "../state/quick_mask_transform_controls_tests.rs"]
 mod quick_mask_transform_controls_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_locked_hidden_tests.rs"]
+mod transform_controls_locked_hidden_tests;

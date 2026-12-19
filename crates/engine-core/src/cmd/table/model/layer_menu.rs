@@ -36,7 +36,7 @@ fn creation() -> Vec<CommandSpec> {
             "Group…",
             ["Layer", "New"],
             None,
-            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
+            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, also when it is an open group; inside the group when the active layer is in one; clipped when it lands inside a clipping mask)"##,
             crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
@@ -47,6 +47,11 @@ fn creation() -> Vec<CommandSpec> {
                     let mut group = Layer::group(name, vec![]);
                     opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
+                    // An expanded group (not an artboard) takes New Layer inside it, but a new group goes directly above it.
+                    let open_group = (*active)
+                        .and_then(|a| doc.layer(a))
+                        .is_some_and(|l| l.artboard().is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded));
+                    let place = if open_group && place == crate::layer_place::Place::Auto { crate::layer_place::Place::Above } else { place };
                     let id = crate::layer_place::insert_new(doc, *active, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
                     *active = Some(id);

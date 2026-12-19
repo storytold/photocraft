@@ -249,6 +249,33 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
     ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
 }
 
+/// Free Transform, every Transform submenu item (Again too), Puppet Warp and Perspective Warp are
+/// greyed while the one active layer is a hidden smart object, as the reference greys the whole
+/// Transform submenu there (#25398): they would open a box on, or transform, a layer you cannot see.
+/// Hidden pixel layers and several selected layers keep today's state (not measured). An open
+/// transform box is left alone so it can still be committed.
+fn hidden_smart_object_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if !(id.starts_with("edit.transform.") || matches!(id, "edit.freeTransform" | "edit.puppetWarp" | "edit.perspectiveWarp")) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    if app.ui.transform.is_some() || st.selected_layers().len() > 1 {
+        return false;
+    }
+    // A targeted alpha channel or the Quick Mask transforms instead of the layer, so a hidden layer is not touched. The
+    // items that open a box frame a path the same way; Again, Rotate and Flip turn the layer then. The two warps always
+    // open on the layer.
+    if !matches!(id, "edit.puppetWarp" | "edit.perspectiveWarp") {
+        let target = crate::canvas::paint_target(app);
+        let opens_box = id != "edit.transform.again" && crate::transform_tool::preset_for_command(id).is_none();
+        let path = opens_box && crate::vector_ui::free_transform_path(app).is_some();
+        if path || target.is_object() || target == "quickMask" {
+            return false;
+        }
+    }
+    st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Smart(_)))
+}
+
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
 /// a targeted path or channel, or a selection that includes other layers is separate.
 fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
@@ -281,6 +308,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    if hidden_smart_object_blocks(app, id) {
+        return Some(tl!("This command is unavailable because the target layer is hidden.").into());
+    }
     // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
     if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
         return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
@@ -325,7 +355,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
-    if several_layers_block(&st.doc, st.selected_layers(), id) {
+    if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_smart_object_blocks(app, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -385,6 +415,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
                     Some([index]) => !st.doc.layers.get(*index + 1).is_some_and(|above| above.clipped),
                     _ => false,
                 }
+            })
+        {
+            return true;
+        }
+        // One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
+        // before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
+        if app.ui.transform.is_none()
+            && target == "pixels"
+            && active.is_some_and(|layer| {
+                matches!(layer.content, LayerContent::Smart(_)) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
             })
         {
             return true;
@@ -758,6 +798,14 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "transform_hidden_layer_enabled_tests.rs"]
+mod transform_hidden_layer_enabled_tests;
+
+#[cfg(test)]
+#[path = "transform_locked_smart_object_enabled_tests.rs"]
+mod transform_locked_smart_object_enabled_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
