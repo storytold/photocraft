@@ -100,6 +100,36 @@ fn an_explicit_checkbox_edit_survives_disabling_and_reenabling() {
 }
 
 #[test]
+fn mixed_selection_choices_are_remembered_on_ok() {
+    let (mut h, initial) = open(session(false, true));
+    source(&mut h, initial, "0");
+    assert_checkbox(&h, SOURCE_LABEL, true, false);
+    assert_checkbox(&h, TARGET_LABEL, true, false);
+    h.get_by_role_and_label(Role::CheckBox, TARGET_LABEL).click();
+    h.run_steps(3);
+    assert_eq!(sent(&h, initial)["useSelectionInTarget"], true);
+
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, initial).unwrap();
+    h.run_steps(4);
+    let reopened = super::open(h.state_mut(), MATCH_COLOR).unwrap();
+    source(&mut h, reopened, "0");
+    assert_checkbox(&h, SOURCE_LABEL, true, false);
+    assert_checkbox(&h, TARGET_LABEL, true, true);
+    assert_eq!(sent(&h, reopened)["useSelectionInTarget"], true);
+
+    h.get_by_role_and_label(Role::CheckBox, TARGET_LABEL).click();
+    h.run_steps(3);
+    assert_eq!(sent(&h, reopened)["useSelectionInTarget"], false);
+    crate::dialogs::cancel(h.state_mut(), &ctx, reopened).unwrap();
+    h.run_steps(4);
+
+    let after_cancel = super::open(h.state_mut(), MATCH_COLOR).unwrap();
+    source(&mut h, after_cancel, "0");
+    assert_checkbox(&h, TARGET_LABEL, true, true);
+}
+
+#[test]
 fn confirming_the_dialog_defaults_matches_explicit_selection_flags() {
     let (mut h, id) = open(session(true, true));
     source(&mut h, id, "0");

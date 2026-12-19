@@ -896,6 +896,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     } else {
         result.remember(ctx);
     }
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        remember_match_color_selections(ctx, &result.fields);
+    }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
@@ -1194,6 +1197,15 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     if command == MATCH_COLOR {
         for key in MATCH_COLOR_SELECTION_FLAGS {
             set_match_color_selection_checkbox(&mut reset, key, false);
+        }
+    }
+    if command == MATCH_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+    {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            if let Some(checked) = saved.bool(key) {
+                fields.set(key, checked);
+            }
         }
     }
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
@@ -1596,6 +1608,21 @@ fn apply_match_color_selection_params(fields: &DialogFields, params: &mut Map<St
             params.insert(key.into(), json!(enabled && checked));
         }
     }
+}
+
+/// The custom rows are excluded from generic form memory. Store their confirmed choices alongside
+/// the other dialog values. Disabled rows keep the raw choice behind their display-only state.
+fn remember_match_color_selections(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(MATCH_COLOR));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    for flag in MATCH_COLOR_SELECTION_FLAGS {
+        let (enabled, checked) = match_color_selection_checkbox(fields, flag);
+        if let Some(value) = if enabled { Some(checked) } else { fields.bool(flag) } {
+            saved.set(flag, value);
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
 /// Whether the checkbox can be edited and what it shows. A disabled box can display a checkmark
