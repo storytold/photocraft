@@ -32,6 +32,10 @@ const DESCRIPTION_ACTION: &str = "editDescription";
 
 /// The Edit Description dialog's key. It runs no command of its own: OK runs `file.fileInfo` with the description.
 const DESCRIPTION_KEY: &str = "file.print.description";
+/// Where the Print dialog keeps the description typed in Edit Description until the dialog is answered, and the id of
+/// the document it was typed for. Neither is a `file.print` parameter (`print_params` leaves them out).
+const DESCRIPTION_PENDING: &str = "descriptionPending";
+const DESCRIPTION_PENDING_DOC: &str = "descriptionPendingDoc";
 
 /// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
 const MAX_BLEED_INCHES: f64 = 3.0;
@@ -945,7 +949,7 @@ fn document_description(app: &PhotocraftApp) -> String {
 /// Edit...: opens the Edit Description dialog on the document's File Info description.
 fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
     app.session.active()?;
-    let description = document_description(app);
+    let description = pending_description(app).unwrap_or_else(|| document_description(app));
     let rows = vec![Param::new("description", tl!("Description"), ParamKind::text("")).multiline(5)];
     let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
         ParamDialog::new(DESCRIPTION_KEY, tl!("Edit Description"), rows.clone()).values(Bind::bound(fields))
@@ -953,12 +957,39 @@ fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
     Some(app.framework.dialogs.open(DescriptionDialog(dialog)))
 }
 
-/// Answers the Edit Description dialog: OK writes a changed description to the document's File Info through
-/// `file.fileInfo` (one undoable change, as File Info makes), Cancel changes nothing.
+/// The text typed in Edit Description for the active document and not yet written, while the Print dialog is open.
+fn pending_description(app: &PhotocraftApp) -> Option<String> {
+    let doc = app.session.active()?.doc.id.0;
+    let dialog = app.framework.dialogs.get::<HostedPrint>()?;
+    let fields = dialog.fields();
+    (fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64)).then(|| fields.text(DESCRIPTION_PENDING).map(str::to_owned)).flatten()
+}
+
+/// Answers the Edit Description dialog: OK keeps the text in the Print dialog, which writes it to the document's File
+/// Info through `file.fileInfo` (one undoable change, as File Info makes) when it is answered with Print or Done;
+/// cancelling the Print dialog leaves the description as it was (#26039). Cancel here changes nothing. Text that
+/// differs from the stored description only by surrounding whitespace is no change: File Info trims what it stores.
 fn take_description(app: &mut PhotocraftApp) {
     let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<DescriptionDialog>() else { return };
     let text = result.fields.text("description").unwrap_or_default().to_string();
-    if text == document_description(app) {
+    let Some(doc) = app.session.active().map(|state| state.doc.id.0) else { return };
+    let unchanged = text.trim() == document_description(app);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let fields = dialog.fields_mut();
+    if unchanged {
+        fields.remove(DESCRIPTION_PENDING);
+        fields.remove(DESCRIPTION_PENDING_DOC);
+    } else {
+        fields.set(DESCRIPTION_PENDING, FieldValue::Text(text));
+        fields.set(DESCRIPTION_PENDING_DOC, FieldValue::Number(doc as f64));
+    }
+}
+
+/// Writes the description typed in Edit Description when the Print dialog is answered with Print or Done, to the
+/// document it was typed for; the print then carries it. Nothing is written when another document is active now.
+fn write_pending_description(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let (Some(text), Some(doc)) = (fields.text(DESCRIPTION_PENDING), fields.number(DESCRIPTION_PENDING_DOC)) else { return };
+    if app.session.active().map(|state| state.doc.id.0 as f64) != Some(doc) || text.trim() == document_description(app) {
         return;
     }
     if let Err(error) = app.run_command("file.fileInfo", json!({ "description": text })) {
@@ -975,6 +1006,7 @@ mod print_description_edit;
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
+    write_pending_description(app, &fields);
     match answer.finish {
         PrintFinish::Print => {
             if let Err(e) = print_confirm(app, &fields) {
@@ -1036,7 +1068,7 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight") || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC) || PRINT_SIZE_KEYS.contains(&k) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {

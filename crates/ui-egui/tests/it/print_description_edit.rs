@@ -59,16 +59,43 @@ fn edit_opens_on_the_documents_description_with_the_field_focused() {
 }
 
 #[test]
-fn ok_writes_the_description_as_one_undoable_change_and_keeps_print_open() {
+fn ok_keeps_the_text_for_the_print_dialog_and_done_writes_it_as_one_undoable_change() {
     let mut h = print_dialog_describing("Harbour at dawn");
     press_edit(&mut h);
     type_over(&mut h, "Pier at dusk");
     click(&mut h, "OK");
     assert!(dialog_values(&h).is_none(), "OK closes the Edit Description dialog");
-    assert_eq!(description(&h), "Pier at dusk", "the document's File Info description changed");
     assert!(h.state().framework.dialogs.get::<craft::print::ui::HostedPrint>().is_some(), "the Print dialog stays open");
+    assert_eq!(description(&h), "Harbour at dawn", "nothing is written until the Print dialog is answered");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Pier at dusk", "Done writes the File Info description");
     h.state_mut().run("edit.undo", json!({})).expect("the change can be undone");
     assert_eq!(description(&h), "Harbour at dawn", "one undo restores the description");
+}
+
+/// The issue leaves OK-then-Cancel unmeasured and says to let Cancel of the Print dialog leave the description
+/// unchanged (CodeRabbit and the review bot on #26337).
+#[test]
+fn cancelling_the_print_dialog_after_ok_leaves_the_description_unchanged() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    let revision = h.state().session.active().expect("a document").revision;
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    click(&mut h, "OK");
+    click(&mut h, "Cancel");
+    assert!(h.state().framework.dialogs.get::<craft::print::ui::HostedPrint>().is_none(), "Cancel closes the Print dialog");
+    assert_eq!(description(&h), "Harbour at dawn");
+    assert_eq!(h.state().session.active().expect("a document").revision, revision, "the document is as it was");
+}
+
+#[test]
+fn edit_shows_the_text_typed_before_while_the_print_dialog_is_open() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    click(&mut h, "OK");
+    let values = press_edit(&mut h);
+    assert_eq!(values["description"], json!("Pier at dusk"), "{values}");
 }
 
 #[test]
@@ -91,5 +118,19 @@ fn ok_with_the_text_unchanged_adds_no_history_step() {
     press_edit(&mut h);
     click(&mut h, "OK");
     assert!(dialog_values(&h).is_none(), "OK closes the Edit Description dialog");
+    click(&mut h, "Done");
     assert_eq!(h.state().session.active().expect("a document").revision, revision, "an unchanged description is no edit");
+}
+
+/// File Info trims what it stores, so text that differs only by surrounding whitespace is no change (the review bot on
+/// #26337).
+#[test]
+fn text_that_differs_only_by_surrounding_whitespace_adds_no_history_step() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    let revision = h.state().session.active().expect("a document").revision;
+    press_edit(&mut h);
+    type_over(&mut h, "Harbour at dawn \n");
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(h.state().session.active().expect("a document").revision, revision, "trailing whitespace is no edit");
 }
