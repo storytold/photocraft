@@ -1,0 +1,478 @@
+//! Brush presets → Photoshop brushes (`.abr`): the reverse of [`read_abr`](super::read_abr).
+//!
+//! [`AbrWriter`] takes presets one at a time, so a caller can load one brush's full tips, add it
+//! and drop them. Each preset becomes a `brushPreset` descriptor with the keys the import reads;
+//! its sampled tips and texture tiles are embedded once each, however many presets use them. A
+//! procedural texture is drawn into a tile, since the format only holds bitmaps. Settings the
+//! format has no place for are listed in [`AbrExport::warnings`].
+//!
+//! Keys and their value types follow the published sample brush files of ag-psd
+//! (MIT, <https://github.com/Agamnentzar/ag-psd>, `test/abr-read` at the commit of
+//! `xtask/src/corpus_pins.rs`). Options the format keeps as integers (Opacity, Flow, Brush Pose…)
+//! are rounded to whole units.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use craft_psd::abr::{self, AbrSample};
+use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value};
+use craft_psd::patterns::PsdPattern;
+use photocraft_paint::{
+    BrushPreset, BrushSettings, Control, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PresetCaptures, ResponseCurve, TipShape, brush::Smoothing,
+};
+
+use crate::effects_map::{blend_has_id, blend_value};
+
+/// Most brush names one warning lists.
+const NAMES_IN_WARNING: usize = 5;
+
+/// A written file plus everything it could not hold.
+#[derive(Clone, Debug, Default)]
+pub struct AbrExport {
+    pub bytes: Vec<u8>,
+    /// Presets written.
+    pub count: usize,
+    pub warnings: Vec<String>,
+}
+
+/// A bitmap's id, a hash of its size and samples: equal tips share one entry of the file.
+type TileId = String;
+
+/// Collects presets and writes them as one version 6 file.
+#[derive(Default)]
+pub struct AbrWriter {
+    samples: Vec<AbrSample>,
+    sample_ids: HashSet<TileId>,
+    patterns: Vec<PsdPattern>,
+    /// The name in `patterns` of each tile.
+    pattern_names: HashMap<TileId, String>,
+    /// Decoded bytes of `samples` and `patterns`, which a reader caps over the whole file.
+    decoded: usize,
+    presets: Vec<Descriptor>,
+    folders: Vec<Vec<String>>,
+    /// The presets each unsupported setting was dropped from, by setting.
+    dropped: BTreeMap<&'static str, Vec<String>>,
+}
+
+impl AbrWriter {
+    /// Adds `preset` in the file's folder `folder` (outermost first; empty = top level). Its
+    /// stored bitmaps must be loaded: a preview in place of a tip is refused, not written. A
+    /// preset that is refused leaves the writer as it was, so other presets can still be added.
+    pub fn add(&mut self, preset: &BrushPreset, folder: Vec<String>) -> Result<(), String> {
+        if self.presets.len() >= abr::MAX_BRUSHES {
+            return Err(format!("an .abr file holds at most {} brushes", abr::MAX_BRUSHES));
+        }
+        let mark = (self.samples.len(), self.patterns.len(), self.decoded);
+        let descriptor = match self.preset(preset) {
+            Ok(descriptor) => descriptor,
+            Err(e) => {
+                self.roll_back(mark);
+                return Err(format!("\"{}\": {e}", preset.name));
+            }
+        };
+        for what in unsupported(preset) {
+            self.dropped.entry(what).or_default().push(preset.name.clone());
+        }
+        if folder.len() > abr::MAX_FOLDER_DEPTH {
+            self.dropped.entry("Folders nested more than 32 deep").or_default().push(preset.name.clone());
+        }
+        self.presets.push(descriptor);
+        self.folders.push(folder);
+        Ok(())
+    }
+
+    /// Removes the bitmaps added since `mark`, and their bytes from the budget.
+    fn roll_back(&mut self, (samples, patterns, decoded): (usize, usize, usize)) {
+        for sample in self.samples.drain(samples..) {
+            self.sample_ids.remove(&sample.id);
+        }
+        for pattern in self.patterns.drain(patterns..) {
+            self.pattern_names.remove(&pattern.id);
+        }
+        self.decoded = decoded;
+    }
+
+    /// The finished file.
+    pub fn finish(self) -> Result<AbrExport, String> {
+        let bytes = abr::write_v6_folders(2, &self.samples, &self.patterns, &self.presets, &self.folders, true).map_err(|e| e.to_string())?;
+        let warnings = self.dropped.iter().map(|(what, names)| format!("{what} can't be saved in an .abr file: {}", name_list(names))).collect();
+        Ok(AbrExport { bytes, count: self.presets.len(), warnings })
+    }
+
+    fn preset(&mut self, p: &BrushPreset) -> Result<Descriptor, String> {
+        let b = &p.brush;
+        let mut d = Descriptor::new("brushPreset").with("Nm  ", text(&p.name)).with("Brsh", object(self.main_tip(b)?));
+
+        let s = &b.shape_dynamics;
+        d = d.with("useTipDynamics", Value::Boolean(s.enabled));
+        if s.enabled {
+            d = d
+                .with("flipX", Value::Boolean(s.flip_x_jitter))
+                .with("flipY", Value::Boolean(s.flip_y_jitter))
+                .with("brushProjection", Value::Boolean(s.brush_projection))
+                .with("minimumDiameter", percent(s.size.minimum))
+                .with("minimumRoundness", percent(s.roundness.minimum))
+                .with("tiltScale", percent(s.tilt_scale))
+                .with("szVr", dynamic(&s.size))
+                .with("angleDynamics", dynamic(&s.angle))
+                .with("roundnessDynamics", dynamic(&s.roundness));
+        }
+
+        let s = &b.scattering;
+        d = d.with("useScatter", Value::Boolean(s.enabled));
+        if s.enabled {
+            d = d
+                .with("Spcn", percent(1.0))
+                .with("Cnt ", count(s.count))
+                .with("bothAxes", Value::Boolean(s.both_axes))
+                .with("countDynamics", dynamic(&s.count_jitter))
+                .with("scatterDynamics", dynamic(&s.scatter));
+        }
+
+        let dual = &b.dual_brush;
+        let mut db = Descriptor::new("dualBrush").with("useDualBrush", Value::Boolean(dual.enabled));
+        if dual.enabled {
+            let tip = self
+                .tip(&dual.tip)?
+                .with("Dmtr", pixels(dual.size))
+                .with("Hrdn", percent(dual.hardness))
+                .with("Angl", degrees(dual.angle))
+                .with("Rndn", percent(dual.roundness))
+                .with("Spcn", percent(dual.spacing))
+                .with("Intr", Value::Boolean(true))
+                .with("flipX", Value::Boolean(false))
+                .with("flipY", Value::Boolean(false));
+            db = db
+                .with("Flip", Value::Boolean(dual.flip))
+                .with("Brsh", object(tip))
+                .with("BlnM", mask_code(dual.mode))
+                .with("useScatter", Value::Boolean(dual.scatter > 0.0 || dual.count > 1))
+                .with("Spcn", percent(1.0))
+                .with("Cnt ", count(dual.count))
+                .with("bothAxes", Value::Boolean(dual.both_axes))
+                .with("countDynamics", dynamic(&Dynamic::default()))
+                .with("scatterDynamics", dynamic(&Dynamic::jitter(dual.scatter)));
+        }
+        d = d.with("dualBrush", object(db)).with("brushGroup", object(Descriptor::new("brushGroup").with("useBrushGroup", Value::Boolean(false))));
+
+        let t = &b.texture;
+        d = d.with("useTexture", Value::Boolean(t.enabled));
+        if t.enabled {
+            // The model's -1..0 and 0..1 halves of Contrast onto the file's -50..0 and 0..100.
+            let contrast = t.contrast * if t.contrast < 0.0 { 50.0 } else { 100.0 };
+            d = d
+                .with("TxtC", Value::Boolean(t.each_tip))
+                .with("interpretation", Value::Boolean(true))
+                .with("textureBlendMode", mask_code(t.mode))
+                .with("textureDepth", percent(t.depth))
+                .with("minimumDepth", percent(t.depth_jitter.minimum))
+                .with("textureDepthDynamics", dynamic(&t.depth_jitter))
+                .with("Txtr", object(self.pattern(&t.pattern)?))
+                .with("textureScale", percent(t.scale))
+                .with("InvT", Value::Boolean(t.invert))
+                .with("textureBrightness", integer(t.brightness * 150.0))
+                .with("textureContrast", integer(contrast));
+        }
+        d = d.with("protectTexture", Value::Boolean(b.protect_texture));
+
+        let t = &b.transfer;
+        d = d.with("usePaintDynamics", Value::Boolean(t.enabled));
+        if t.enabled {
+            d = d.with("prVr", dynamic(&t.flow)).with("opVr", dynamic(&t.opacity)).with("wtVr", dynamic(&t.wetness)).with("mxVr", dynamic(&t.mix));
+        }
+
+        let c = &b.color_dynamics;
+        d = d.with("useColorDynamics", Value::Boolean(c.enabled));
+        if c.enabled {
+            d = d
+                .with("clVr", dynamic(&c.fg_bg))
+                .with("H   ", percent(c.hue_jitter))
+                .with("Strt", percent(c.saturation_jitter))
+                .with("Brgh", percent(c.brightness_jitter))
+                .with("purity", percent(c.purity))
+                .with("colorDynamicsPerTip", Value::Boolean(c.per_tip));
+        }
+
+        d = d
+            .with("Wtdg", Value::Boolean(b.wet_edges))
+            .with("Nose", Value::Boolean(b.noise))
+            .with("Rpt ", Value::Boolean(b.build_up))
+            .with("useBrushSize", Value::Boolean(p.captures.size));
+
+        let pose = &b.pose;
+        d = d.with("useBrushPose", Value::Boolean(pose.enabled));
+        if pose.enabled {
+            // The file's tilt is ±100 %, the model's ±90°.
+            d = d
+                .with("overridePoseAngle", Value::Boolean(pose.override_rotation))
+                .with("overridePoseTiltX", Value::Boolean(pose.override_tilt_x))
+                .with("overridePoseTiltY", Value::Boolean(pose.override_tilt_y))
+                .with("overridePosePressure", Value::Boolean(pose.override_pressure))
+                .with("brushPosePressure", percent(pose.pressure))
+                .with("brushPoseTiltX", integer(pose.tilt_x / 0.9))
+                .with("brushPoseTiltY", integer(pose.tilt_y / 0.9))
+                .with("brushPoseAngle", integer(pose.rotation));
+        }
+
+        if p.captures.tool_settings {
+            d = d.with("toolOptions", object(tool_options(b)));
+        }
+        Ok(d)
+    }
+
+    /// The Brush Tip Shape object of `b`.
+    fn main_tip(&mut self, b: &BrushSettings) -> Result<Descriptor, String> {
+        let mut t = self.tip(&b.tip)?.with("Dmtr", pixels(b.size));
+        // A sampled tip has no hardness of its own.
+        if *b.tip == TipShape::Round {
+            t = t.with("Hrdn", percent(b.hardness));
+        }
+        Ok(t.with("Angl", degrees(b.angle))
+            .with("Rndn", percent(b.roundness))
+            .with("Spcn", percent(b.spacing))
+            .with("Intr", Value::Boolean(b.spacing_enabled))
+            .with("flipX", Value::Boolean(b.flip_x))
+            .with("flipY", Value::Boolean(b.flip_y)))
+    }
+
+    /// A `computedBrush`, or a `sampledBrush` naming the embedded bitmap.
+    fn tip(&mut self, tip: &TipShape) -> Result<Descriptor, String> {
+        if !tip.is_loaded() {
+            return Err("its brush tip isn't loaded".into());
+        }
+        let Some(tile) = tip.bitmap() else { return Ok(Descriptor::new("computedBrush")) };
+        check_tile(tile)?;
+        if tile.width.max(tile.height) > abr::MAX_EDGE {
+            return Err(format!("its {}×{} brush tip is too large (the limit is {} px)", tile.width, tile.height, abr::MAX_EDGE));
+        }
+        let (depth, data) = encode(tile);
+        let id = tile_id(tile, &data);
+        if !self.sample_ids.contains(&id) {
+            // A reader skips the tips past its limit, and the brushes that use them.
+            if self.samples.len() >= abr::MAX_BRUSHES {
+                return Err(format!("an .abr file holds at most {} brush tips: export fewer brushes at a time", abr::MAX_BRUSHES));
+            }
+            self.charge(data.len())?;
+            self.sample_ids.insert(id.clone());
+            self.samples.push(AbrSample { id: id.clone(), width: tile.width, height: tile.height, depth, data });
+        }
+        Ok(Descriptor::new("sampledBrush").with("Nm  ", text("Sampled Tip")).with("sampledData", text(&id)))
+    }
+
+    /// Counts `bytes` more of decoded bitmaps; a file past the cap would not open again.
+    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        let decoded = self.decoded.saturating_add(bytes);
+        if decoded > abr::MAX_TOTAL_BYTES {
+            return Err("the brush tips and textures are too large for one file: export fewer brushes at a time".into());
+        }
+        self.decoded = decoded;
+        Ok(())
+    }
+
+    /// A `Ptrn` reference to the embedded texture.
+    fn pattern(&mut self, pattern: &Pattern) -> Result<Descriptor, String> {
+        let drawn;
+        let tile = match pattern {
+            Pattern::Procedural { style, size, seed } => {
+                let image = photocraft_paint::procedural::pattern(*style, *size, *seed);
+                let (w, h) = (image.width as u32, image.height as u32);
+                drawn = GrayTile::from_fn(w, h, |x, y| image.data.get(y as usize * image.width + x as usize).copied().unwrap_or(0.0));
+                &drawn
+            }
+            Pattern::Tile(tile) => tile,
+            Pattern::Stored(stored) if stored.is_loaded() => stored.bitmap(),
+            Pattern::Stored(_) => return Err("its texture isn't loaded".into()),
+        };
+        check_tile(tile)?;
+        let (depth, data) = encode(tile);
+        let id = tile_id(tile, &data);
+        let name = match self.pattern_names.get(&id) {
+            Some(name) => name.clone(),
+            None => {
+                self.charge(data.len())?;
+                let name = format!("Brush Texture {}", self.patterns.len() + 1);
+                self.patterns.push(PsdPattern {
+                    mode: 1,
+                    width: tile.width,
+                    height: tile.height,
+                    name: name.clone(),
+                    id: id.clone(),
+                    palette: None,
+                    depth,
+                    channels: vec![data],
+                    alpha: None,
+                });
+                self.pattern_names.insert(id.clone(), name.clone());
+                name
+            }
+        };
+        Ok(Descriptor::new("Ptrn").with("Nm  ", text(&name)).with("Idnt", text(&id)))
+    }
+}
+
+/// The options-bar settings a preset captured. Mixer Brush options are written only when they were
+/// changed, as the import takes their presence to mean a Mixer Brush preset.
+fn tool_options(b: &BrushSettings) -> Descriptor {
+    let s = &b.smoothing;
+    let mut d = Descriptor::new("PbTl").with("brushPreset", Value::Boolean(true));
+    // A four-letter name stored as a string: the code form is another key.
+    d.items.push((Id::Str(b"flow".to_vec()), integer(b.flow * 100.0)));
+    d = d
+        .with("Md  ", blend_value(b.mode))
+        .with("Opct", integer(b.opacity * 100.0))
+        .with("smoothing", Value::Boolean(s.enabled))
+        .with("smoothingValue", Value::Double(f64::from(s.amount) * 100.0))
+        .with("smoothingRadiusMode", Value::Boolean(s.pulled_string))
+        .with("smoothingCatchup", Value::Boolean(s.catch_up))
+        .with("smoothingCatchupAtEnd", Value::Boolean(s.catch_up_on_end))
+        .with("smoothingZoomCompensation", Value::Boolean(s.adjust_for_zoom))
+        .with("pressureSmoothing", Value::Boolean(false))
+        .with("usePressureOverridesSize", Value::Boolean(b.pressure_size))
+        .with("usePressureOverridesOpacity", Value::Boolean(b.pressure_opacity))
+        .with("useLegacy", Value::Boolean(false));
+    let m = &b.mixer;
+    if *m != MixerSettings::default() {
+        d = d
+            .with("wetness", integer(m.wet * 100.0))
+            .with("dryness", integer(m.load * 100.0))
+            .with("mix", integer(m.mix * 100.0))
+            .with("sampleMerged", Value::Boolean(m.sample_all_layers));
+    }
+    d
+}
+
+/// The settings of `p` that change how it paints and that the file can't hold.
+fn unsupported(p: &BrushPreset) -> Vec<&'static str> {
+    let b = &p.brush;
+    // Keeping the tool's size is the file's `useBrushSize`.
+    let PresetCaptures { size: _, tool_settings, color } = p.captures;
+    let curved = |on: bool, all: &[&Dynamic]| on && all.iter().any(|d| d.control != Control::Off && d.curve != ResponseCurve::LINEAR);
+    let (shape, transfer) = (&b.shape_dynamics, &b.transfer);
+    let curves = curved(shape.enabled, &[&shape.size, &shape.roundness])
+        || curved(b.scattering.enabled, &[&b.scattering.scatter, &b.scattering.count_jitter])
+        || curved(b.texture.enabled, &[&b.texture.depth_jitter])
+        || curved(b.color_dynamics.enabled, &[&b.color_dynamics.fg_bg])
+        || curved(transfer.enabled, &[&transfer.opacity, &transfer.flow, &transfer.wetness, &transfer.mix]);
+    // The file has one Flow, the brush's; the import gives it to both.
+    let mixer = MixerSettings { wet: b.mixer.wet, load: b.mixer.load, mix: b.mixer.mix, sample_all_layers: b.mixer.sample_all_layers, ..Default::default() };
+    let mixer = b.mixer != MixerSettings::default() && b.mixer != MixerSettings { flow: b.flow, ..mixer };
+    [
+        (color, "The brush's color"),
+        (b.behind, "The Behind paint mode"),
+        (tool_settings && !blend_has_id(b.mode), "The blend mode"),
+        (tool_settings && mixer, "Some Mixer Brush options"),
+        // The file keeps these two among the tool settings.
+        (!tool_settings && b.mixer != MixerSettings::default(), "Mixer Brush options, in a preset without tool settings,"),
+        (!tool_settings && b.smoothing != Smoothing::default(), "Smoothing, in a preset without tool settings,"),
+        (b.aliased || b.square, "A tip without smooth edges"),
+        (b.build_up && b.build_up_rate != BrushSettings::default().build_up_rate, "The airbrush build-up rate"),
+        (curves, "Response curves"),
+    ]
+    .into_iter()
+    .filter_map(|(lost, what)| lost.then_some(what))
+    .collect()
+}
+
+/// `"A", "B"`, at most [`NAMES_IN_WARNING`] of them.
+fn name_list(names: &[String]) -> String {
+    let mut list = names.iter().take(NAMES_IN_WARNING).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+    if let Some(more) = names.len().checked_sub(NAMES_IN_WARNING).filter(|more| *more > 0) {
+        list.push_str(&format!(" and {more} more"));
+    }
+    list
+}
+
+// ------------------------------------------------------------------ bitmaps
+
+fn check_tile(t: &GrayTile) -> Result<(), String> {
+    if t.width == 0 || t.height == 0 || t.data.len() != t.width as usize * t.height as usize {
+        return Err("one of its bitmaps is empty or damaged".into());
+    }
+    Ok(())
+}
+
+/// The samples at 8 bits when that loses nothing (the tip came from 8-bit data), else at 16.
+fn encode(t: &GrayTile) -> (u16, Vec<u8>) {
+    if t.data.iter().all(|v| v % 257 == 0) {
+        (8, t.data.iter().map(|v| (v / 257) as u8).collect())
+    } else {
+        (16, t.data.iter().flat_map(|v| v.to_be_bytes()).collect())
+    }
+}
+
+/// A uuid-shaped id from the bitmap and its encoded samples, so exporting the same brushes twice
+/// writes the same bytes.
+fn tile_id(t: &GrayTile, encoded: &[u8]) -> TileId {
+    let mut h = blake3::Hasher::new();
+    h.update(&t.width.to_be_bytes()).update(&t.height.to_be_bytes()).update(encoded);
+    let hex = h.finalize().to_hex();
+    let part = |r: std::ops::Range<usize>| hex.get(r).unwrap_or_default().to_owned();
+    format!("{}-{}-{}-{}-{}", part(0..8), part(8..12), part(12..16), part(16..20), part(20..32))
+}
+
+// ------------------------------------------------------------------ descriptor values
+
+fn text(s: &str) -> Value {
+    Value::Text(UnicodeString::new_nul(s))
+}
+fn object(d: Descriptor) -> Value {
+    Value::Descriptor(d)
+}
+fn unit(unit: [u8; 4], v: f64) -> Value {
+    Value::UnitFloat { unit, value: if v.is_finite() { v } else { 0.0 } }
+}
+/// A 0..1 fraction as a percentage.
+fn percent(v: f32) -> Value {
+    unit(*b"#Prc", f64::from(v) * 100.0)
+}
+fn pixels(v: f32) -> Value {
+    unit(*b"#Pxl", f64::from(v))
+}
+fn degrees(v: f32) -> Value {
+    unit(*b"#Ang", f64::from(v))
+}
+fn integer(v: f32) -> Value {
+    Value::Integer(v.round() as i32)
+}
+fn count(v: u32) -> Value {
+    Value::Double(f64::from(v.clamp(1, 16)))
+}
+
+fn dynamic(d: &Dynamic) -> Value {
+    let control = match d.control {
+        Control::Off => 0,
+        Control::Fade => 1,
+        Control::PenPressure => 2,
+        Control::PenTilt => 3,
+        Control::StylusWheel => 4,
+        Control::InitialDirection => 5,
+        Control::Direction => 6,
+        Control::Rotation => 8,
+    };
+    object(
+        Descriptor::new("brVr")
+            .with("bVTy", Value::Integer(control))
+            .with("fStp", Value::Integer(d.fade_steps.clamp(1, 9999) as i32))
+            .with("jitter", percent(d.jitter))
+            .with("Mnm ", percent(d.minimum)),
+    )
+}
+
+/// The reverse of [`mask_mode`](super::mask_mode).
+fn mask_code(m: MaskMode) -> Value {
+    let code = match m {
+        MaskMode::Multiply => "Mltp",
+        MaskMode::Subtract => "Sbtr",
+        MaskMode::Darken => "Drkn",
+        MaskMode::Overlay => "Ovrl",
+        MaskMode::ColorDodge => "CDdg",
+        MaskMode::ColorBurn => "CBrn",
+        MaskMode::LinearBurn => "linearBurn",
+        MaskMode::HardMix => "hardMix",
+        MaskMode::LinearHeight => "linearHeight",
+        MaskMode::Height => "Hght",
+    };
+    Value::Enumerated { type_id: Id::new("BlnM"), value: Id::new(code) }
+}
+
+#[cfg(test)]
+mod tests;

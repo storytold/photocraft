@@ -49,7 +49,10 @@ fn a_hidden_active_layer_is_quiet() {
 fn the_other_tools_keep_their_message() {
     refused(&mut hidden(Tool::Brush), "Could not use the brush tool because the target layer is hidden.");
     refused(&mut hidden(Tool::Smudge), "Could not use the smudge tool because the target layer is hidden.");
-    for tool in [Tool::Pencil, Tool::Eraser, Tool::SpotHealing, Tool::Healing, Tool::CloneStamp] {
+    refused(&mut hidden(Tool::Healing), "Could not use the healing brush because the target layer is hidden.");
+    refused(&mut hidden(Tool::CloneStamp), "Could not use the clone stamp tool because the target layer is hidden.");
+    // The Spot Healing Brush has its own alert since #12581.
+    for tool in [Tool::Pencil, Tool::Eraser] {
         let mut app = hidden(tool);
         let before = steps(&app);
         stroke(&mut app);

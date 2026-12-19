@@ -1,4 +1,4 @@
-//! Synthetic input around the app's passes: input queued for one active document is withdrawn
+//! Synthetic input around the app's passes: a click queued for one active document is withdrawn
 //! when another document becomes active between passes, not on an edit nor on a switch the
 //! injected step makes itself, and a hidden window keeps painting while input or a capture waits.
 //! The queue itself is the window host's (craft-automation's `synthetic` trials).
@@ -16,14 +16,16 @@ fn app_with_doc() -> Box<PhotocraftApp> {
     app
 }
 
-/// Sends `ui.key V` through a control channel and runs it: the reply waits on the queued input.
-fn queue_key(app: &mut PhotocraftApp, ctx: &Context) -> std::sync::mpsc::Receiver<serde_json::Value> {
+/// Sends a `ui.click` at a screen point through a control channel and runs it: the reply waits on the queued input.
+/// A point means another place once the document changed, so a switch withdraws it; a key would stay and go to the
+/// focus current when it runs (craft-automation's `synthetic` trials).
+fn queue_click(app: &mut PhotocraftApp, ctx: &Context) -> std::sync::mpsc::Receiver<serde_json::Value> {
     let (transport, rx) = std::sync::mpsc::channel();
     app.control = Some(craft::automation::ControlChannel::new(rx));
-    let (req, reply) = crate::ControlRequest::new("ui.key", json!({"key": "V"}));
+    let (req, reply) = crate::ControlRequest::new("ui.click", json!({"x": 30, "y": 20}));
     transport.send(req).expect("the channel is open");
     app.drain_control(ctx);
-    assert!(!WindowHost::of(ctx).injected_idle(), "the key is queued");
+    assert!(!WindowHost::of(ctx).injected_idle(), "the click is queued");
     reply
 }
 
@@ -37,14 +39,14 @@ fn host_input(viewport: egui::ViewportId) -> RawInput {
     raw
 }
 
-/// A switch of the active document before the queued input ran withdraws it and fails the
-/// waiting reply; an edit in the same document (a new revision, the same activation) does not.
+/// A switch of the active document before a queued click at a point ran withdraws it and fails
+/// the waiting reply; an edit in the same document (a new revision, the same activation) does not.
 #[test]
 fn queued_input_is_withdrawn_only_when_the_active_document_changes() {
     for (command, params, withdrawn) in [("file.new", json!({"width": 16, "height": 16}), true), ("layer.new.layer", json!({"name": "queued"}), false)] {
         let mut app = app_with_doc();
         let ctx = app.ctx().clone();
-        let reply = queue_key(&mut app, &ctx);
+        let reply = queue_click(&mut app, &ctx);
         app.run(command, params).expect(command);
         app.withdraw_stale_input(&ctx);
         if withdrawn {
@@ -98,7 +100,7 @@ fn a_logic_tick_requests_a_hidden_paint_for_waiting_captures_and_queued_input() 
 
     let ctx = app.ctx().clone();
     let mut app = app_with_doc();
-    let _reply = queue_key(&mut app, &ctx);
+    let _reply = queue_click(&mut app, &ctx);
     let out = ctx.run_logic(&host_input(egui::ViewportId::ROOT), |ctx| app.logic(ctx, &mut frame));
     assert!(paints(&out), "queued synthetic input keeps the hidden window painting");
 }
@@ -148,10 +150,81 @@ pub(crate) fn answered(
 #[test]
 fn a_step_that_switches_the_document_delivers_the_rest_of_its_request() {
     let (mut h, transport) = app_harness(Services::default(), 2);
+    // The harness's egui context runs as a Linux one under a shell that runs as the host's OS; on a Mac host that mixed
+    // context drops the Control key `ui.key` sends, which is the Mac's own Ctrl+Tab. Make the whole context a Mac's.
+    if cfg!(target_os = "macos") {
+        craft::ui::testing::windows::set_os(&h.ctx, craft::host::target::Os::Mac);
+        h.run_steps(2);
+    }
     let before = h.state().session.active_generation();
     let reply = answered(&mut h, &transport, "ui.key", json!({"key": "Tab", "ctrl": true}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(h.state().session.active_generation(), before, "Ctrl+Tab switched the document");
     h.run_steps(1);
     assert!(h.ctx.input(|i| i.keys_down.is_empty() && i.modifiers.is_none()), "nothing stays down");
+}
+
+/// A scratch disk error that no longer blocks anything (the tile read again, or the document
+/// holding it closed) is shown once, not pinned over every later status message; one that
+/// still blocks (an unreadable tile) stays. A new message shows again.
+#[test]
+fn a_past_scratch_error_is_shown_once_and_does_not_hide_later_messages() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let mut shown = None;
+    let mut blocked = None;
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    for _ in 0..3 {
+        show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
+    }
+    assert_eq!((ui.status.as_str(), ui.status_error), ("Saved art.psd", false), "the later message stays");
+    let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(paused.clone()));
+    assert_eq!(ui.status, paused, "a new message shows");
+    // An unreadable tile still blocks editing: shown on every frame.
+    (ui.status, ui.status_error) = ("x".into(), false);
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (failed.as_str(), true));
+}
+
+/// A scratch error recorded while an unreadable tile's message shows is not lost: the first
+/// healthy frame shows it. The one the unreadable tile already showed isn't shown again.
+#[test]
+fn a_scratch_error_recorded_behind_an_unreadable_tile_shows_once_the_tile_reads() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let mut shown = None;
+    let mut blocked = None;
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    let paused = "scratch disk /tmp is low on free space; spilling is paused (tiles stay in memory), retrying in 4 s".to_string();
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(paused.clone()));
+    assert_eq!(ui.status, failed);
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(paused.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), (paused.as_str(), true), "the newer message shows");
+
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
+    assert_eq!(ui.status, "Saved art.psd", "the message the unreadable tile showed isn't shown again");
+}
+
+/// The "blocked" message of an unreadable tile leaves the status bar on the first healthy frame;
+/// a message written meanwhile stays.
+#[test]
+fn the_blocked_message_clears_when_the_tile_reads_again() {
+    use crate::app::show_scratch_status;
+    let mut ui = crate::UiState::default();
+    let (mut shown, mut blocked) = (None, None);
+    let failed = "scratch read failed (EIO); editing and saving are blocked until the tile is readable".to_string();
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed.clone()));
+    assert_eq!((ui.status.as_str(), ui.status_error), ("", false), "nothing is blocked any more");
+
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Err(failed.clone()), Some(failed.clone()));
+    (ui.status, ui.status_error) = ("Saved art.psd".into(), false);
+    show_scratch_status(&mut ui, &mut shown, &mut blocked, Ok(()), Some(failed));
+    assert_eq!((ui.status.as_str(), ui.status_error), ("Saved art.psd", false), "a later message stays");
 }

@@ -7,7 +7,7 @@
 //! geometry (ink bounds and alpha overlap) and is reported; the assertions are loose.
 
 #[cfg(feature = "corpus")]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[cfg(feature = "corpus")]
 use photocraft_doc::Layer;
@@ -16,21 +16,6 @@ use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;
 #[cfg(feature = "corpus")]
 use photocraft_raster::Surface;
-
-#[cfg(feature = "corpus")]
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb")) {
-            out.push(p);
-        }
-    }
-}
 
 #[cfg(feature = "corpus")]
 fn walk<'a>(layers: &'a [Layer], out: &mut Vec<&'a Layer>) {
@@ -51,11 +36,7 @@ fn alpha(s: &Surface, r: Rect) -> Vec<f32> {
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_text_layers() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --all`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    let files = photocraft_testkit::corpus::all_psd_files("psd");
     let mut engine = photocraft_text::TextEngine::with_system_fonts();
     let (mut n, mut good_geometry) = (0, 0);
     for f in files {
@@ -149,11 +130,9 @@ fn corpus_tysh_lossless() {
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_photoshop_txt2_survives_an_unedited_save() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/text");
-    assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --photoshop`", root.display());
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    files.sort();
+    // The run's Photoshop files (its sample, or all with PHOTOCRAFT_FULL_SWEEP=1) of `text/`.
+    let text = photocraft_testkit::corpus::root().join("photoshop/text");
+    let files: Vec<_> = photocraft_testkit::corpus::psd_files("photoshop").into_iter().filter(|f| f.starts_with(&text)).collect();
     let txt2 = |doc: &photocraft_doc::Document| doc.metadata.psd_global_blocks.iter().find(|b| &b.1 == b"Txt2").map(|b| b.2.clone());
     let mut checked = 0;
     for f in &files {
@@ -165,8 +144,28 @@ fn corpus_photoshop_txt2_survives_an_unedited_save() {
         assert!(txt2(&back) == Some(before), "{name}: Txt2 changed on an unedited save");
         checked += 1;
     }
-    assert!(checked > 0, "no Photoshop type files with Txt2 in {}", root.display());
+    assert!(checked > 0, "no Photoshop type files with Txt2 in {}", text.display());
     println!("Txt2 kept byte-for-byte in {checked} Photoshop type files");
+}
+
+/// #23443: psd-tools' `text.psd` and `pen-text.psd` hold only the older Photoshop's objects
+/// (`/DocumentObjects /TextObjects`, no numbered `/1 /1`). An unedited save writes their `Txt2`
+/// back byte for byte, without a numbered stub per type layer.
+#[cfg(feature = "corpus")]
+#[test]
+fn corpus_photoshop_era_txt2_survives_an_unedited_save() {
+    let txt2 = |doc: &photocraft_doc::Document| doc.metadata.psd_global_blocks.iter().find(|b| &b.1 == b"Txt2").map(|b| b.2.clone());
+    for name in ["text.psd", "pen-text.psd"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools").join(name);
+        assert!(path.is_file(), "{} is missing: run `cargo xtask corpus --all`", path.display());
+        let doc = photocraft_io::import(name, &std::fs::read(&path).unwrap()).unwrap().document;
+        let before = txt2(&doc).unwrap_or_else(|| panic!("{name} has a Txt2 block"));
+        let parsed = photocraft_text::psd::parse_txt2(&before).expect("the file's Txt2 parses");
+        assert!(parsed.path(&["1", "1"]).is_none(), "{name}: the file has no numbered objects");
+        let out = photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        let back = photocraft_io::import(name, &out).unwrap().document;
+        assert!(txt2(&back) == Some(before), "{name}: Txt2 changed on an unedited save");
+    }
 }
 
 /// #7962: Photoshop's type on a path (`Txt2` frames, EngineData calls it a text box) opens on its

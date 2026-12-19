@@ -98,6 +98,13 @@ fn layer_area(doc: &Document, layers: &[LayerId]) -> Rect {
     layers.iter().filter_map(|id| doc.layer(*id)?.surface()).fold(Rect::EMPTY, |r, s| r.union(&s.tile_bounds()))
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the colour of the previewed
+/// picker on top.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<crate::color_picker_ui::ShownKey> {
+    let dialog = crate::color_picker_ui::top(app).filter(|id| crate::color_picker_ui::target(app, *id).is_some_and(owns))?;
+    crate::color_picker_ui::shown_key(app, dialog)
+}
+
 /// The document to draw while a previewed Color Picker is the top dialog: a copy with the picked
 /// colour applied. `None` (draw the document itself) without such a picker, while it shows its
 /// opening colour, for another document, or when the command refuses the preview.
