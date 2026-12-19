@@ -164,9 +164,11 @@ fn texture_gradient_and_single_flat_region_take_byte_identical_legacy_fallback()
         }
         assert!(flat_edge_fill(&s.input(), &Interrupt::NONE).unwrap().is_none());
         let legacy = crate::inpaint::complete(s.w, s.h, s.ch, &s.pixels, &s.mask, &Default::default()).unwrap();
+        // The fallback is assembled through the role-per-pixel entry point, not a second `complete` call.
+        let roles: Vec<crate::inpaint::Px> = s.mask.iter().map(|&m| if m { crate::inpaint::Px::Hole } else { crate::inpaint::Px::Source }).collect();
         let actual = flat_edge_fill(&s.input(), &Interrupt::NONE)
             .unwrap()
-            .unwrap_or_else(|| crate::inpaint::complete(s.w, s.h, s.ch, &s.pixels, &s.mask, &Default::default()).unwrap());
+            .unwrap_or_else(|| crate::inpaint::complete_masked(s.w, s.h, s.ch, &s.pixels, &roles, &Default::default(), &Interrupt::NONE).unwrap().unwrap());
         assert_eq!(actual, legacy, "fallback kind={kind}");
     }
 }
