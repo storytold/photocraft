@@ -19,6 +19,7 @@ const SKEW_V: &str = "Vertical skew";
 const INTERPOLATION: &str = "Interpolation";
 const ANTI_ALIAS: &str = "Anti-alias";
 const SHOW_REFERENCE: &str = "Show Reference Point";
+const ANGLE: &str = "Angle";
 
 /// Where the placed smart object's contents came from.
 #[derive(Clone, Copy, Debug)]
@@ -166,4 +167,34 @@ fn anti_alias_toggles_for_a_pdf_place() {
     assert!(!h.state().ui.tool_options.transform.show_reference_point, "the persisted setting is untouched");
     assert!(!h.state().session.prefs().tools.show_reference_point, "Preferences › Tools is untouched");
     assert!(bar(&h).show_reference, "the place keeps its reference point after more frames");
+}
+
+/// The left and right edges of the bar's node labelled `label` with `role`.
+fn span(h: &Harness<'static, Box<PhotocraftApp>>, role: Role, label: &str) -> (f32, f32) {
+    let rect = h.get_by_role_and_label(role, label).rect();
+    (rect.left(), rect.right())
+}
+
+/// The place's Anti-alias box sits in the smart-object spot: right after the angle field, where a later Free
+/// Transform of the same layer shows its greyed box (#17883), so the box doesn't move between the two.
+#[test]
+fn the_place_anti_alias_sits_where_free_transform_shows_it() {
+    let anti_alias_after_angle = |placed: bool| {
+        let mut app = placed_app(Source::Pdf);
+        let ctx = app.ctx().clone();
+        if placed {
+            begin_placed(&mut app, &ctx).unwrap()
+        } else {
+            begin(&mut app, &ctx).unwrap()
+        }
+        let h = harness(app);
+        let (_, angle_right) = span(&h, Role::SpinButton, ANGLE);
+        let (left, _) = span(&h, Role::CheckBox, ANTI_ALIAS);
+        let (reference_left, _) = span(&h, Role::CheckBox, SHOW_REFERENCE);
+        assert!(reference_left < angle_right, "placed {placed}: Show Reference Point leads the bar");
+        assert!(left > angle_right, "placed {placed}: Anti-alias follows the angle field");
+        left - angle_right
+    };
+    let (place, free) = (anti_alias_after_angle(true), anti_alias_after_angle(false));
+    assert!((place - free).abs() < 0.5, "the place's box sits {place} px after the angle, Free Transform's {free} px");
 }

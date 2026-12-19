@@ -29,7 +29,8 @@ use crate::state::{MadeLayer, SessionWarp, WarpGuideColor, WarpGuideOptions, War
 /// reference point's visibility is shared with Preferences › Tools.
 ///
 /// A place (#14113) shows the reference application's place layout: no H/V skew or
-/// Interpolation, and an Anti-alias check after Show Reference Point, live only for a PDF source.
+/// Interpolation, and an Anti-alias check right after the angle field, live only for a PDF source. It takes the
+/// smart-object spot (`after_fields`, #17883), so it stays put for a later Free Transform of the same layer.
 ///
 /// Content-Aware Scale shows the reference point, position and size groups and its own Amount and
 /// Protect group. The Warp phase shows the warp group in place of the fields. Each pass applies
@@ -89,7 +90,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;
-            bar = bar.groups(groups).extra(BarSlot::new(|ui| {
+            bar = bar.groups(groups).after_fields(BarSlot::new(|ui| {
                 let check = Checkbox::new(Bind::given(anti_alias)).label(tl!("Anti-alias").to_owned()).enabled(pdf).show(ui);
                 anti_alias_picked = check.value().copied();
             }));
