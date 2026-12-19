@@ -2622,11 +2622,13 @@ pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String],
 /// The name Save a Copy suggests: "<name> copy.psd" for a document with a file, or with
 /// Preferences › File Handling › Do not append "copy" to filename (`copy_suffix` empty) the
 /// document's own name (only the extension may change), as in Photoshop (#8080). A document that
-/// was never saved suggests its own name without " copy" either way (#14169).
-pub(super) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str) -> String {
+/// was never saved suggests its own name without " copy" either way (#14169). The extension is
+/// upper case with Preferences › File Handling › File Extension set to Use Upper Case (#25909).
+pub(crate) fn suggested_copy_name(doc_name: &str, has_file: bool, copy_suffix: &str, lowercase_extension: bool) -> String {
     let stem = doc_name.rsplit_once('.').map_or(doc_name, |(a, _)| a);
     let suffix = if has_file { copy_suffix } else { "" };
-    format!("{stem}{suffix}.psd")
+    let extension = if lowercase_extension { "psd" } else { "PSD" };
+    format!("{stem}{suffix}.{extension}")
 }
 
 /// File › Save a Copy: pick a name, encode with the export service, write; the document's path
@@ -2637,7 +2639,10 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     crate::type_tool::commit_before_reading(app);
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
-    let suggested = suggested_copy_name(&doc.name, has_file, app.session.prefs().file_handling.copy_suffix());
+    let handling = &app.session.prefs().file_handling;
+    // The web build's download name keeps its lower-case extension (#25909).
+    let lowercase_extension = handling.lowercase_extension || cfg!(target_arch = "wasm32");
+    let suggested = suggested_copy_name(&doc.name, has_file, handling.copy_suffix(), lowercase_extension);
     // The copy is of the document as it was when asked.
     app.pick_save_copy(&suggested, doc.mode, doc.depth, move |app, path| {
         // An RGB Targa asks for its bits per pixel first, a DDS texture for its compression, a
