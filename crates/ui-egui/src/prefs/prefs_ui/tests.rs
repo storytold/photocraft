@@ -1689,6 +1689,107 @@ fn essential_menu_items_stay_visible() {
     assert!(!rows.iter().any(|row| row.command.id == "edit.fade"));
 }
 
+/// The web build saves when the page is hidden, where no frame (and so no timer) runs.
+#[test]
+fn autosave_dirty_now_saves_without_a_frame_and_honors_the_preference() {
+    let saved: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let s2 = saved.clone();
+    let services = crate::Services {
+        autosave: Some(Box::new(move |_doc: &Arc<photocraft_doc::Document>, rev: u64, _path: Option<&str>| {
+            s2.lock().unwrap().push(rev);
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    autosave_dirty_now(&mut app);
+    assert!(saved.lock().unwrap().is_empty(), "clean documents are not saved");
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    autosave_dirty_now(&mut app);
+    assert_eq!(saved.lock().unwrap().len(), 1);
+    autosave_dirty_now(&mut app);
+    assert_eq!(saved.lock().unwrap().len(), 1, "unchanged since the last save");
+    app.run("prefs.set", json!({"path": "fileHandling.autosave", "value": false})).unwrap();
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    autosave_dirty_now(&mut app);
+    assert_eq!(saved.lock().unwrap().len(), 1, "autosave off");
+}
+
+/// Turning Autosave off removes the recovery copies already kept (they hold the document's pixels),
+/// and turning it back on saves the still-unsaved document again.
+#[test]
+fn turning_autosave_off_discards_the_stored_recovery_copies() {
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (saved, discarded) = (log.clone(), log.clone());
+    let services = crate::Services {
+        autosave: Some(Box::new(move |_doc: &Arc<photocraft_doc::Document>, rev: u64, _path: Option<&str>| {
+            saved.lock().unwrap().push(format!("save {rev}"));
+            Ok(())
+        })),
+        discard_autosave: Some(Box::new(move |id| discarded.lock().unwrap().push(format!("discard {id}")))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let id = app.session.active().unwrap().doc.id.0;
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    autosave_dirty_now(&mut app);
+    assert_eq!(log.lock().unwrap().len(), 1, "saved once");
+    app.run("prefs.set", json!({"path": "fileHandling.autosave", "value": false})).unwrap();
+    autosave_dirty_now(&mut app);
+    assert_eq!(log.lock().unwrap()[1..], [format!("discard {id}")], "the kept copy is removed");
+    autosave_dirty_now(&mut app);
+    assert_eq!(log.lock().unwrap().len(), 2, "and only once");
+    app.run("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    autosave_dirty_now(&mut app);
+    let rev = app.session.active().unwrap().revision;
+    assert_eq!(log.lock().unwrap()[2..], [format!("save {rev}")], "back on: the unsaved document is saved again");
+}
+
+/// An asynchronous browser storage failure (such as IndexedDB `QuotaExceededError`) surfaces in
+/// the status line, leaves the previously stored recovery entry undiscarded, and retries on the
+/// next hidden/timer save.
+#[test]
+fn autosave_dirty_now_reports_async_quota_failure_keeps_entry_and_retries() {
+    type Results = Arc<Mutex<Vec<(u64, u64, Result<(), String>)>>>;
+    let queued: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let results: Results = Arc::default();
+    let discarded: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let (q2, r2, d2) = (queued.clone(), results.clone(), discarded.clone());
+    let services = crate::Services {
+        autosave: Some(Box::new(move |doc: &Arc<photocraft_doc::Document>, rev: u64, _path: Option<&str>| {
+            q2.lock().unwrap().push((doc.id.0, rev));
+            Ok(())
+        })),
+        autosave_results: Some(Box::new(move || std::mem::take(&mut *r2.lock().unwrap()))),
+        discard_autosave: Some(Box::new(move |id| d2.lock().unwrap().push(id))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let id = app.session.active().unwrap().doc.id.0;
+
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    let rev1 = app.session.active().unwrap().revision;
+    autosave_dirty_now(&mut app);
+    assert_eq!(*queued.lock().unwrap(), vec![(id, rev1)]);
+    results.lock().unwrap().push((id, rev1, Ok(())));
+
+    app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    let rev2 = app.session.active().unwrap().revision;
+    autosave_dirty_now(&mut app);
+    assert_eq!(*queued.lock().unwrap(), vec![(id, rev1), (id, rev2)]);
+    results.lock().unwrap().push((id, rev2, Err("QuotaExceededError: storage full".into())));
+
+    // Next save drains the async failure, reports it, keeps rev1 undiscarded, and retries rev2.
+    autosave_dirty_now(&mut app);
+    assert!(app.ui.status_error, "failed async autosave marks the status line as an error");
+    assert!(app.ui.status.contains("QuotaExceededError"), "status mentions the storage error: {}", app.ui.status);
+    assert!(discarded.lock().unwrap().is_empty(), "a failed newer save never discards the previous recovery entry");
+    assert_eq!(*queued.lock().unwrap(), vec![(id, rev1), (id, rev2), (id, rev2)], "failed revision is retried");
+}
+
 #[test]
 fn autosave_runs_for_dirty_documents() {
     type Saved = Arc<Mutex<Vec<(u64, u64)>>>;
