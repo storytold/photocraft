@@ -144,7 +144,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let selected = st.selected_layers().len();
     let page = mixed_page(&doc, st.selected_layers());
     if page == MixedPage::Empty {
-        // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on the layers (#13296).
+        // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on
+        // the layers (#13296). The inspector draws its body only with a target; without one it says No properties.
+        let inspector = if crate::layer_props_ui::component_box(app).is_some() { inspector.target(doc.id) } else { inspector };
         inspector.show(ui, |ui, _| {
             crate::layer_props_ui::components_transform(app, ui);
         });
