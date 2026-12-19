@@ -324,6 +324,8 @@ fn local_module(src: &str, first: &str) -> bool {
     if matches!(first, "crate" | "self" | "super") {
         return true;
     }
+    // A raw identifier (`r#type`) names the same module as its bare spelling.
+    let first = first.strip_prefix("r#").unwrap_or(first);
     if first.is_empty() || !first.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return false;
     }
@@ -336,7 +338,8 @@ fn local_module(src: &str, first: &str) -> bool {
             }
             .trim_start();
         }
-        l.strip_prefix("mod ").and_then(|r| r.trim_start().strip_prefix(first)).is_some_and(|r| r.trim_start().starts_with([';', '{']))
+        let name = l.strip_prefix("mod ").map(|r| r.trim_start()).map(|r| r.strip_prefix("r#").unwrap_or(r));
+        name.and_then(|r| r.strip_prefix(first)).is_some_and(|r| r.trim_start().starts_with([';', '{']))
     })
 }
 
@@ -1101,6 +1104,10 @@ pub struct Preferences {
         let model = "// mod std;\nconst NOTE: &str = \"mod std;\";\npub(crate) mod timing {}\n\npub struct Duration {\n    pub seconds: u32,\n}\n\npub struct Preferences {\n    pub timeout: std::time::Duration,\n    pub delay: timing::Duration,\n}\n";
         let f: Vec<String> = pref_fields(model).iter().map(PrefField::path).collect();
         assert_eq!(f, ["timeout", "delay.seconds"]);
+        // A raw identifier names its module in either spelling.
+        let model = "mod r#type;\nmod r#async {}\n\npub struct Duration {\n    pub seconds: u32,\n}\n\npub struct Preferences {\n    pub a: r#type::Duration,\n    pub b: type_::Duration,\n    pub c: r#async::Duration,\n}\n";
+        let f: Vec<String> = pref_fields(model).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["a.seconds", "b", "c.seconds"]);
     }
 
     /// #26257: a workspace type named by another workspace crate's struct is loaded too, so its leaves are counted.
