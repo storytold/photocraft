@@ -274,9 +274,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
     let initial_brush = (*h.state().session.tools.brush).clone();
-    // Drag the Opacity field left: many frames, one journal entry.
+    // Drag the Opacity label left: many frames, one journal entry. Only an options bar field's label scrubs; a drag
+    // on its body selects text (#16814, measured, later than this test).
     let label = caption_rect(&h, "Opacity");
-    let start = egui::pos2(label.right() + 40.0, label.center().y);
+    let start = label.center();
     h.hover_at(start);
     h.run();
     h.drag_at(start);
@@ -415,8 +416,9 @@ fn editing_the_options_bar_amount_reenables_smoothing() {
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
+    // The label scrubs; the field's body is the text's (#16814).
     let label = caption_rect(&h, "Smoothing");
-    let at = egui::pos2(label.right() + 25.0, label.center().y);
+    let at = label.center();
     h.hover_at(at);
     h.run_steps(2);
     h.drag_at(at);
@@ -436,26 +438,28 @@ fn every_section_draws_without_issuing_commands() {
     // Brush Settings draws the selected section's controls, but only up to `CHECKBOX_ONLY_START`: a later section is
     // reset to 0 before drawing (`brush_settings.rs`, tested by `checkbox_only_rows_cannot_restore_an_empty_properties_pane`).
     // The Brushes panel does not read the section at all, so one run per view covers it (#15652).
+    // Restore the same fully enabled brush, including the sampled tip, before drawing each section.
+    let mut brush = BrushSettings::default();
+    for i in 0..SECTIONS.len() {
+        edit_section(i, &mut brush);
+    }
+    brush.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
     for (panel, view, sections) in
         [("brushSettings", None, 0..CHECKBOX_ONLY_START), ("brushes", Some(PresetView::List), 0..1), ("brushes", Some(PresetView::Grid), 0..1)]
     {
+        let mut h = harness(panel, sections.start);
+        if let Some(view) = view {
+            h.state_mut().ui.brushes_panel.view = view;
+        }
         for section in sections {
-            let mut h = harness(panel, section);
-            if let Some(view) = view {
-                h.state_mut().ui.brushes_panel.view = view;
-            }
-            // A brush with every section on and a sampled tip.
-            let mut b = BrushSettings::default();
-            for i in 0..SECTIONS.len() {
-                edit_section(i, &mut b);
-            }
-            b.tip = TipShape::Sampled(GrayTile::from_fn(50, 40, |x, y| ((x ^ y) & 1) as f32)).into();
-            *h.state_mut().session.tools.brush = b.clone();
+            h.state_mut().ui.brush_section = section;
+            *h.state_mut().session.tools.brush = brush.clone();
             let n = h.state().session.journal.len();
             h.run_steps(4);
+            assert_eq!(h.state().ui.brush_section, section, "{panel} {view:?} keeps the selected section");
             // Merely showing the panel must not rewrite the brush (no rounding drift, no commands).
             assert_eq!(h.state().session.journal.len(), n, "{panel} {view:?} section {section}");
-            assert_eq!(*h.state().session.tools.brush, b, "{panel} {view:?} section {section}");
+            assert_eq!(*h.state().session.tools.brush, brush, "{panel} {view:?} section {section}");
         }
     }
 }
@@ -507,6 +511,22 @@ fn preset_rows_nest_presets_in_panel_order() {
     assert_eq!(out[..10], ["0:Kit#6", "1:Top", "1:Inks#3", "2:Pen", "2:Fine#1", "3:Nib", "2:Quill", "1:Dry#1", "2:Chalk", "1:d#1"]);
     assert_eq!(out.iter().filter(|s| s.ends_with(":d#1")).count(), max, "paths are cut at the folder depth");
     assert_eq!(out.last().map(String::as_str), Some(format!("{}:Deep", max + 1).as_str()));
+}
+
+/// Two presets sharing a name (Define Brush Preset can append one) are two rows with keys of their own: one id for
+/// both rows broke the list (#25070), and a pick of the second selects that one, not the first.
+#[test]
+fn presets_sharing_a_name_have_their_own_rows_and_picks() {
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    let keys: Vec<BrushKey> = rows_of(app, PresetView::List).into_iter().map(|r| r.key).filter(|k| k.preset_name().is_some()).collect();
+    let unique: std::collections::HashSet<&BrushKey> = keys.iter().collect();
+    assert_eq!(unique.len(), keys.len(), "every row has its own key: {keys:?}");
+    let second = keys.iter().find(|k| k.preset_name() == Some(("dup", 1))).expect("the second of the name is its own row").clone();
+    let mut app = self::app();
+    *app.session.tools.presets = std::sync::Arc::new(vec![kit("Dup", "Kit", &[]), kit("Other", "Kit", &[]), kit("dup", "Kit", &[])]);
+    apply_events(&mut app, vec![PresetEvent::select(second, Mods::default())], &keys);
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the pick selects the second Dup");
 }
 
 fn fixture() -> Box<PhotocraftApp> {
@@ -971,6 +991,16 @@ fn panel_events_map_to_their_commands() {
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
 }
 
+/// A new preset's suggested name never matches an existing preset in another case: saving matches
+/// names case-insensitively, so "Brush 1" next to "brush 1" would replace that preset.
+#[test]
+fn new_preset_name_skips_names_taken_in_another_case() {
+    let presets = [kit("brush 1", "", &[]), kit("BRUSH 2", "", &[]), kit("Brush 4", "", &[])];
+    let name = new_preset_name(&presets);
+    assert_eq!(name, "Brush 3");
+    assert!(paint::presets::find(&presets, &name).is_none());
+}
+
 /// Every built-in preset and group has a translation key, and the rows keep the English name as
 /// their key (what presets are found, stored and exported by), so files stay portable between
 /// languages whatever the label shows (#17446).
@@ -989,7 +1019,7 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
     let keys: Vec<String> = rows_of(app, PresetView::List)
         .into_iter()
         .filter_map(|r| match r.key {
-            BrushKey::Preset(name) => Some(name),
+            BrushKey::Preset(name) | BrushKey::Duplicate { name, .. } => Some(name),
             BrushKey::Folder { .. } => None,
         })
         .collect();

@@ -63,6 +63,34 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::NewSolidFill { document }))
 }
 
+/// The Color Picker of an interactive `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`).
+pub(crate) fn open_interactive(app: &mut PhotocraftApp, id: &str) -> Option<DialogId> {
+    if id == cmds::FILL_BEHIND { open_fill_behind(app) } else { open_new(app) }
+}
+
+/// Fill behind the active layer (the cut-out bar's bucket, #19674): the picker opens with the foreground as for a new
+/// Solid Color fill, and OK adds the fill layer below that layer in one step. Cancel adds nothing.
+pub(crate) fn open_fill_behind(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let (document, layer) = (st.doc.id, st.active_layer?);
+    let foreground = app.session.tools.foreground;
+    let rgb = [foreground[0], foreground[1], foreground[2]];
+    let kept = app.session.tools.picked_role_cmyk(0).map(inks_model);
+    Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::FillBehind { document, layer }))
+}
+
+pub(crate) fn confirm_fill_behind(app: &mut PhotocraftApp, document: DocId, layer: LayerId, picked: &PickedColor) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    if st.doc.id != document {
+        return Err("the target document is no longer active".into());
+    }
+    let mut params = json!({"layer": layer.0, "color": rgb_hex(picked.color)});
+    if let Some(inks) = inks_of(picked) {
+        params["cmyk"] = json!(inks);
+    }
+    app.run(cmds::FILL_BEHIND, params)
+}
+
 pub(crate) fn confirm_new(app: &mut PhotocraftApp, document: DocId, picked: &PickedColor) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document open")?;
     if st.doc.id != document {

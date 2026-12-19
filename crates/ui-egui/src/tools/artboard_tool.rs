@@ -299,6 +299,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
             ArtboardEvent::Move { indices, event, .. } => {
                 let Some(by) = finished(&event) else { continue };
                 let (dx, dy) = (by.x.round() as i64, by.y.round() as i64);
+                let single = indices.len() == 1;
                 let mut last = Ok(json!({}));
                 for index in indices {
                     let (Some(id), Some(item)) = (id_of(index), boards.items.get(index)) else { continue };
@@ -306,7 +307,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     if (dx, dy) == (0, 0) {
                         continue;
                     }
-                    last = app.run("layer.artboard.set", json!({"layer": id.0, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)}));
+                    let mut params = json!({"layer": id.0, "x": at[0].saturating_add(dx), "y": at[1].saturating_add(dy)});
+                    if single {
+                        params["historyName"] = json!("Move");
+                    }
+                    last = app.run("layer.artboard.set", params);
                     if last.is_err() {
                         break;
                     }
@@ -375,6 +380,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     true
 }
 
+#[cfg(test)]
+#[path = "artboard_label_drag_history_tests.rs"]
+mod artboard_label_drag_history_tests;
 #[cfg(test)]
 #[path = "artboard_press_inside_tests.rs"]
 mod artboard_press_inside_tests;

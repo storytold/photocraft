@@ -68,6 +68,15 @@ fn a_saved_preset_holds_the_tools_their_letters_and_the_default_toggles() {
     );
 }
 
+/// `write` leaves out a tool with no key, so a saved preset must hold Outline Fill, with its letter, to keep it.
+#[test]
+fn a_saved_preset_holds_outline_fill_with_its_letter() {
+    let (_, key) = TOOL_KEYS.iter().find(|(name, _)| *name == "OutlineFill").expect("Outline Fill has a .tbr key");
+    let preset = tbr::read(&save(&mut crate::session())).unwrap();
+    let outline = preset.toolbar.iter().flatten().find(|t| t.key == **key);
+    assert_eq!(outline.map(|t| &t.shortcut), Some(&Shortcut::Text("G".into())), "Outline Fill is in the preset on its letter");
+}
+
 #[test]
 fn a_preset_round_trips_the_lists_their_groups_and_the_letters() {
     let mut s = crate::session();
@@ -259,4 +268,27 @@ fn the_reply_gives_only_the_letters_the_call_set() {
     assert_eq!(letters.get("Move"), Some(&json!("Q")), "the preset's letter");
     assert_eq!(letters.get("Hand"), Some(&json!("K")), "and the given one");
     assert!(!letters.contains_key("Zoom"), "a tool the call set no letter for is left out: {letters:?}");
+}
+
+#[test]
+fn the_dialogs_preset_previews_add_no_step_to_the_action_being_recorded() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let bytes = save(&mut s);
+    s.execute("actions.record", json!({"name": "Toolbar"})).unwrap();
+    s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": true, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": {"path": null}, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"showColors": false})).unwrap();
+    let dir = std::env::temp_dir().join(format!("photocraft-tbr-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("kept.tbr");
+    s.execute("edit.toolbar", json!({"savePreset": {"path": path.to_str().unwrap()}, "apply": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Toolbar"})).unwrap()["steps"].clone();
+    let steps = steps.as_array().unwrap();
+    assert_eq!(steps.len(), 2, "the layout change and the file write are recorded, the previews are not: {steps:?}");
+    assert_ne!(steps[0][1]["apply"], json!(false));
+    assert!(steps[1][1]["savePreset"].get("path").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }
