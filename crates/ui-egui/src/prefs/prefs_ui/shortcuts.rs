@@ -413,15 +413,16 @@ impl MenusSearch {
         let english = format!("{} › {}", row.path.join(" › "), row.label);
         let shown_path: Vec<&str> = row.path.iter().map(|p| crate::i18n::tr(lang, p)).collect();
         let shown = format!("{} › {}", shown_path.join(" › "), crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
-        let has_all = |text: &str| {
+        let has_all = |text: &str, locale: &str| {
             if self.match_case {
                 words.iter().all(|w| text.contains(*w))
             } else {
-                let text = text.to_lowercase();
-                words.iter().all(|w| text.contains(&w.to_lowercase()))
+                let folder = craft::i18n::Folder::new(locale).keep_accents();
+                let text = folder.fold(text);
+                words.iter().all(|w| text.find(&folder.fold(w)).is_some())
             }
         };
-        has_all(&english) || has_all(&shown)
+        has_all(&english, "en") || has_all(&shown, lang.code())
     }
 }
 
