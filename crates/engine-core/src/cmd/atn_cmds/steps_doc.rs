@@ -556,6 +556,18 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     }
     // A resolution and nothing else: the one size change the descriptor cannot state on its own.
     let only_resolution = jnum(p, "resolution").is_some() && jnum(p, "width").is_none() && jnum(p, "height").is_none() && jnum(p, "percent").is_none();
+    // The descriptor mapper does not encode Reduce Noise. An Action can play on
+    // a different document, so absolute dimensions and DPI-based scaling can
+    // enlarge it even when the document open during export would shrink.
+    if jstr(p, "resample") == Some("preserveDetails")
+        && p.get("noise").and_then(Value::as_u64).is_some_and(|amount| (1..=100).contains(&amount))
+        && (jnum(p, "width").is_some()
+            || jnum(p, "height").is_some()
+            || jnum(p, "percent").is_some_and(|percent| percent > 100.0)
+            || (only_resolution && jbool(p, "keepPrintSize") == Some(true)))
+    {
+        return None;
+    }
     // Resolution only with Resample on imports as keep-print-size; a command without it cannot be told apart.
     if only_resolution && jstr(p, "resample").is_some_and(|r| r != "none") && jbool(p, "keepPrintSize") != Some(true) {
         return None;

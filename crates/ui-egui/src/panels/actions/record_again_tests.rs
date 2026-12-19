@@ -270,3 +270,15 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     set_field(&mut h, id, "name", json!("Dots"));
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
+
+#[test]
+fn image_size_record_again_keeps_hidden_reduce_noise_on_the_step() {
+    let mut h = harness("image.imageSize", json!({"width": 16, "height": 12, "resample": "preserveDetails", "noise": 100}));
+    let dialog = open(&mut h);
+    assert_eq!(number(&h, dialog, "noise"), None, "the shared form has no Noise row yet");
+    confirm(&mut h, dialog).unwrap();
+    let action = h.state().session.actions().list.action(0).unwrap();
+    let step = &action.steps[0];
+    assert_eq!(step.params["noise"], json!(100));
+    assert_eq!(step.params["resample"], json!("preserveDetails"));
+}
