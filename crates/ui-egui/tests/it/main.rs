@@ -37,6 +37,7 @@ mod print_scale_range;
 mod print_size_link;
 mod radial_blur_center;
 mod save_memory_gate;
+mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
 mod variables_data_sets;

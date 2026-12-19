@@ -141,6 +141,12 @@ impl Luminosity {
 }
 
 pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
+    load_channel(s, p, false)
+}
+
+/// [`load_selection`]; with `report_weak` the result also says whether no pixel ended up more than half selected
+/// (`noPixelsAbove50Percent`), for the keys that load a channel (#18436).
+pub(super) fn load_channel(s: &mut Session, p: &Value, report_weak: bool) -> Result<Value> {
     let cmd = "select.loadSelection";
     let mode = match operation(p, "operation") {
         "new" | "replace" => SelectionMode::Replace,
@@ -151,6 +157,10 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if p.get("channel").is_none() {
         return Err(bad(cmd, "missing `channel`"));
+    }
+    // Loading "the target" has no single channel to load while every ink is targeted (#19850).
+    if p.get("channel").and_then(Value::as_str) == Some("targeted") || p.get("channel") == Some(&json!({"targeted": true})) {
+        s.documents()[doc_index(s, p, "document")?].channel_view.refuse_all_inks(cmd)?;
     }
     // `"targeted"`: the Channels panel's target, as a Photoshop action's "load the target
     // channel" step records it.
@@ -239,11 +249,14 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(sel::combine_scaled(old.as_ref(), &plane, area, mode))
         },
         move |s, selection| {
+            // Nothing more than half selected: the reference application warns that the edges won't show, after
+            // recording the step (#18436); the shell shows that warning.
+            let weak = report_weak && selection.as_ref().is_none_or(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, area));
             let selected = s.edit(&label_owned, |doc, _| {
                 doc.selection = selection;
                 Ok(doc.selection.is_some())
             })?;
-            Ok(json!({ "selected": selected }))
+            Ok(if report_weak { json!({ "selected": selected, "noPixelsAbove50Percent": weak }) } else { json!({ "selected": selected }) })
         },
     )
 }
@@ -251,7 +264,7 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
 
-pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Quick Mask requires channels, and Bitmap documents have none.";
 
 /// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
 pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
@@ -303,6 +316,19 @@ fn selection_from(doc: &Document, ch: &AlphaChannel) -> Option<Surface> {
     sel::combine(None, &vals, area, SelectionMode::Replace)
 }
 
+/// Before Enter Quick Mask: whether the active pixel layer's mask is the target (its thumbnail or
+/// its Channels row). The Layers panel's thumbnail target leaves the channel target on the
+/// composite, so the view kept for undo names the mask. A mask shown with Alt+click keeps today's
+/// behaviour (not measured), as do the pixels.
+fn mask_targeted_before_quick_mask(s: &Session) -> bool {
+    let Some(st) = s.active() else { return false };
+    let target = st.channel_view.target;
+    let mask = target == ChannelTarget::LayerMask || (target == ChannelTarget::Composite && s.tools.mask_targeted);
+    let raster_with_mask =
+        st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
+    mask && raster_with_mask && crate::mask_view_cmds::current(st).is_none()
+}
+
 pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let on = s.active().ok_or(EngineError::NoDocument)?.doc.quick_mask.is_some();
     let want = p.get("on").and_then(Value::as_bool).unwrap_or(!on);
@@ -311,7 +337,11 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let opts = s.quick_mask_options;
     if want {
-        let before = super::view_before_step(s);
+        let mut before = super::view_before_step(s);
+        let mask = mask_targeted_before_quick_mask(s);
+        if mask && let Some((_, view)) = before.as_mut() {
+            view.target = ChannelTarget::LayerMask;
+        }
         s.edit("Enter Quick Mask", |doc, _| {
             doc.quick_mask = Some(quick_mask_from(doc, &opts));
             doc.quick_mask_unselected = doc.selection.is_none();
@@ -324,11 +354,15 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             let v = &mut st.channel_view;
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
+            v.all_inks_before_quick_mask = ink && v.all_inks;
+            v.all_inks = false;
             changed = ink;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
         }
-        if changed {
+        // Undoing the step targets the layer mask again; redoing it targets the Quick Mask, as
+        // entering does (#19872). Neither adds a history state.
+        if changed || mask {
             super::keep_view_for_undo_and_redo(s, before);
         }
     } else {
@@ -336,7 +370,9 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // selected"; the reply says so for the UI's warning (#17492).
         let before = super::view_before_step(s);
         // Taken before the edit: `fix_view` drops it once Quick Mask is off.
-        let ink = s.active_mut().and_then(|st| st.channel_view.before_quick_mask.take());
+        let (ink, every_ink) = s
+            .active_mut()
+            .map_or((None, false), |st| (st.channel_view.before_quick_mask.take(), std::mem::take(&mut st.channel_view.all_inks_before_quick_mask)));
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
@@ -346,16 +382,25 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e) => {
                 if let Some(st) = s.active_mut() {
                     st.channel_view.before_quick_mask = ink;
+                    st.channel_view.all_inks_before_quick_mask = every_ink;
                 }
                 return Err(e);
             }
         };
+        // A mode change out of Multichannel drops the inks; the stale index would name an
+        // unrelated alpha channel (#20747).
+        // The exit consumed the saved ink, so its view is kept for undo even when the ink is gone.
         if let Some(ink) = ink
             && let Some(st) = s.active_mut()
-            && st.channel_view.target == ChannelTarget::Composite
         {
-            st.channel_view.target = ink;
-            super::fix_view(st);
+            if st.channel_view.target == ChannelTarget::Composite
+                && st.doc.mode == ColorMode::Multichannel
+                && matches!(ink, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
+            {
+                st.channel_view.target = ink;
+                st.channel_view.all_inks = every_ink;
+                super::fix_view(st);
+            }
             super::keep_view_for_undo_and_redo(s, before);
         }
         if no_pixels {
