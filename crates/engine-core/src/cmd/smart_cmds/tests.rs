@@ -1791,6 +1791,35 @@ fn saving_identical_pcraft_bytes_at_different_scales_survives_parent_undo() {
     let sm2 = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
     assert_eq!(sm2.cache.as_ref().unwrap().content_bounds(), shrunk);
     assert!((sm2.transform.m[0] - 0.5).abs() < 1e-9 && (sm2.transform.m[3] - 0.5).abs() < 1e-9, "got {:?}", sm2.transform);
+
+    // Undo in parent and Move the restored 20x20 layer by (+10, -5): translation must not lose
+    // the original 1x source version identity for either a 2x save or an undone 1x save.
+    s.set_active(0);
+    assert!(s.undo()); // Undo idempotent save
+    assert!(s.undo()); // Undo second shrink save -> restores original 20x20 placement
+    s.execute("layer.translate", json!({"layer": id, "dx": 10, "dy": -5})).unwrap();
+    let moved_before = Rect::new(50, 35, 70, 55);
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), moved_before);
+
+    // Save at 2x: shrinks moved 20x20 frame to 10x10 centred at the moved position.
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let moved_shrunk = Rect::new(55, 40, 65, 50);
+    let sm3 = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm3.cache.as_ref().unwrap().content_bounds(), moved_shrunk, "saving 2x after parent Undo+Move must shrink centred at moved bounds");
+    assert!((sm3.transform.m[0] - 0.5).abs() < 1e-9 && (sm3.transform.m[3] - 0.5).abs() < 1e-9, "got {:?}", sm3.transform);
+
+    // Undo parent back to moved 20x20, undo child back to 1x, and save: must keep moved 20x20 (not double to 40x40).
+    s.set_active(0);
+    assert!(s.undo());
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), moved_before);
+    s.set_active(child);
+    assert!(s.undo()); // Undo Canvas Size
+    assert!(s.undo()); // Undo Image Size -> child back at 1x
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm4 = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm4.cache.as_ref().unwrap().content_bounds(), moved_before, "saving 1x onto moved 1x instance must keep 20x20 bounds");
+    assert!((sm4.transform.m[0] - 1.0).abs() < 1e-9 && (sm4.transform.m[3] - 1.0).abs() < 1e-9, "got {:?}", sm4.transform);
 }
 
 #[test]

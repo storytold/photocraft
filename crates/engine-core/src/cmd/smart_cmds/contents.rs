@@ -553,7 +553,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let sm = smart(&st.doc, id)?;
     let opened_key = source_key(&st.doc.metadata, sm);
-    let opened_transform = transform_bits(sm);
+    let opened_arc = embedded_arc(sm).cloned();
     let source = &sm.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
@@ -568,11 +568,15 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let existing = s
         .smart_source_scales
         .get(&(parent, contents_id))
-        .and_then(|map| map.by_placement.get(&(id, opened_key.clone(), opened_transform)).or_else(|| map.by_source.get(&opened_key)).copied())
+        .and_then(|map| lookup_source_scale(map, opened_arc.as_ref(), &opened_key))
         .filter(|rec| rec.size == opened_size);
     let (lineage, initial_scale) = match existing {
         Some(rec) => {
-            s.smart_source_scales.entry((parent, contents_id)).or_default().by_placement.entry((id, opened_key, opened_transform)).or_insert(rec);
+            if let Some(arc) = &opened_arc {
+                let map = s.smart_source_scales.entry((parent, contents_id)).or_default();
+                map.by_arc.retain(|_, (w, _)| w.strong_count() > 0);
+                map.by_arc.entry(Arc::as_ptr(arc) as usize).or_insert_with(|| (Arc::downgrade(arc), rec));
+            }
             (rec.lineage, rec.scale)
         }
         None => {
@@ -580,8 +584,11 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
             let lineage = s.next_smart_lineage;
             let rec = crate::SmartSourceScaleRecord { lineage, scale: crate::doc_state::IDENTITY_SCALE_MATRIX, size: opened_size };
             let map = s.smart_source_scales.entry((parent, contents_id)).or_default();
-            map.by_source.insert(opened_key.clone(), rec);
-            map.by_placement.insert((id, opened_key, opened_transform), rec);
+            map.by_arc.retain(|_, (w, _)| w.strong_count() > 0);
+            map.by_source.insert(opened_key, rec);
+            if let Some(arc) = &opened_arc {
+                map.by_arc.insert(Arc::as_ptr(arc) as usize, (Arc::downgrade(arc), rec));
+            }
             (lineage, crate::doc_state::IDENTITY_SCALE_MATRIX)
         }
     };
@@ -632,8 +639,16 @@ fn source_key(meta: &Metadata, sm: &SmartObject) -> crate::SmartSourceKey {
     }
 }
 
-fn transform_bits(sm: &SmartObject) -> [u64; 6] {
-    sm.transform.m.map(|v| if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() })
+fn embedded_arc(sm: &SmartObject) -> Option<&Arc<Vec<u8>>> {
+    match &sm.source {
+        SmartSource::Embedded { bytes, .. } => Some(bytes),
+        SmartSource::Linked { .. } => None,
+    }
+}
+
+fn lookup_source_scale(map: &crate::SmartSourceScaleMap, arc: Option<&Arc<Vec<u8>>>, key: &crate::SmartSourceKey) -> Option<crate::SmartSourceScaleRecord> {
+    arc.and_then(|b| map.by_arc.get(&(Arc::as_ptr(b) as usize)).filter(|(w, _)| w.strong_count() > 0).map(|(_, rec)| *rec))
+        .or_else(|| map.by_source.get(key).copied())
 }
 
 /// Drops any cached scale provenance for the smart object's newly installed source so a fresh
@@ -643,9 +658,13 @@ pub(crate) fn clear_layer_source_scale(s: &mut Session, id: LayerId) {
     let Some(doc) = s.active().map(|st| &st.doc) else { return };
     let Ok(sm) = smart(doc, id) else { return };
     let key = source_key(&doc.metadata, sm);
+    let arc_ptr = embedded_arc(sm).map(|b| Arc::as_ptr(b) as usize);
     if let Some(map) = s.smart_source_scales.get_mut(&(doc.id, sm.contents_id)) {
         map.by_source.remove(&key);
-        map.by_placement.retain(|(_, k, _), _| k != &key);
+        if let Some(ptr) = arc_ptr {
+            map.by_arc.remove(&ptr);
+        }
+        map.by_arc.retain(|_, (w, _)| w.strong_count() > 0);
     }
 }
 
@@ -707,21 +726,22 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         }
         let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
         let mut warnings = Vec::new();
-        let mut pre_placements = Vec::new();
-        let mut saved_placements = Vec::new();
+        let mut pre_arcs = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
             let cur = smart(doc, id)?;
             let old = parent_frame(doc, cur, link.opened_size);
             let cur_key = source_key(&doc.metadata, cur);
-            let cur_transform = transform_bits(cur);
+            let cur_arc = embedded_arc(cur).cloned();
             let base = provenance
                 .as_ref()
-                .and_then(|map| map.by_placement.get(&(id, cur_key.clone(), cur_transform)).or_else(|| map.by_source.get(&cur_key)).copied())
+                .and_then(|map| lookup_source_scale(map, cur_arc.as_ref(), &cur_key))
                 .filter(|rec| link_lineage != 0 && rec.lineage == link_lineage);
             let (base_inv_scale, ref_size) = match base {
                 Some(rec) => {
-                    pre_placements.push((id, cur_key, cur_transform, rec));
+                    if let Some(arc) = cur_arc {
+                        pre_arcs.push((arc, rec));
+                    }
                     (crate::doc_state::DocState::inverse_axis_scale(rec.scale).unwrap_or([1.0, 1.0]), rec.size)
                 }
                 None => (child_open_inv_scale, link.opened_size),
@@ -736,7 +756,6 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             {
                 compose_fit(sm, &m, None, new);
             }
-            saved_placements.push((id, transform_bits(sm)));
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
                 SmartSource::Linked { .. } => child.name.as_str(),
@@ -747,25 +766,24 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
-        Ok((warnings, pre_placements, saved_placements))
+        Ok((warnings, pre_arcs))
     });
     s.active = prev;
     s.note_active_change();
-    let (warnings, pre_placements, saved_placements) = r?;
+    let (warnings, pre_arcs) = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
     if link_lineage != 0 {
         let entry = s.smart_source_scales.entry((link.parent, link.contents_id)).or_default();
-        for (id, pre_key, pre_transform, pre_rec) in pre_placements {
-            entry.by_placement.entry((id, pre_key, pre_transform)).or_insert(pre_rec);
+        entry.by_arc.retain(|_, (w, _)| w.strong_count() > 0);
+        for (pre_arc, pre_rec) in pre_arcs {
+            entry.by_arc.entry(Arc::as_ptr(&pre_arc) as usize).or_insert_with(|| (Arc::downgrade(&pre_arc), pre_rec));
         }
         let saved_key = crate::SmartSourceKey::Bytes(saved_hash);
         let post_rec = crate::SmartSourceScaleRecord { lineage: link_lineage, scale: child_matrix, size: child.size };
-        entry.by_source.insert(saved_key.clone(), post_rec);
-        for (id, post_transform) in saved_placements {
-            entry.by_placement.insert((id, saved_key.clone(), post_transform), post_rec);
-        }
+        entry.by_source.insert(saved_key, post_rec);
+        entry.by_arc.insert(Arc::as_ptr(&bytes) as usize, (Arc::downgrade(&bytes), post_rec));
     }
     Ok(Some(warnings))
 }

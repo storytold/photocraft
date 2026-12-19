@@ -350,15 +350,19 @@ impl DocState {
 
     /// Per-axis scale of child pixel coordinates in initial source units: the column norms of the
     /// inverse 2×2 linear canvas transform `M^{-1}` (`[hypot(m1, m3), hypot(m0, m2)] / |det M|`).
-    /// Returns `None` when `m` is singular or non-finite.
+    /// Uses a scale-invariant Hadamard determinant check (`|det M| <= ||c0|| * ||c1|| * 1e-12`) so
+    /// valid cumulative downsamples keep their finite inverse scales while singular or non-finite
+    /// matrices return `None`.
     pub(crate) fn inverse_axis_scale(m: [f64; 4]) -> Option<[f64; 2]> {
+        let col0 = m[0].hypot(m[1]);
+        let col1 = m[2].hypot(m[3]);
+        let area_bound = col0 * col1;
         let det = m[0] * m[3] - m[1] * m[2];
-        if !det.is_finite() || det.abs() < 1e-12 {
+        if !det.is_finite() || !area_bound.is_finite() || area_bound <= 0.0 || det.abs() <= area_bound * 1e-12 {
             return None;
         }
-        let inv_det = 1.0 / det.abs();
-        let sx = m[1].hypot(m[3]) * inv_det;
-        let sy = m[0].hypot(m[2]) * inv_det;
+        let sx = m[1].hypot(m[3]) / det.abs();
+        let sy = m[0].hypot(m[2]) / det.abs();
         (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0).then_some([sx, sy])
     }
 
@@ -1216,5 +1220,21 @@ mod damage_log_tests {
         st.last_damage = Some(Rect::EMPTY);
         st.record_damage();
         assert_eq!(st.damage_since(current), None);
+    }
+
+    #[test]
+    fn inverse_axis_scale_accepts_small_cumulative_scales_and_rejects_singular() {
+        let mut st = DocState::new(Document::new("test", Size::new(20, 20), ColorMode::Rgb, SampleType::U8), None);
+        let shrink = photocraft_geom::Affine::scale(1e-3);
+        for _ in 0..3 {
+            st.apply_canvas_scale(&shrink);
+        }
+        let [sx, sy] = DocState::inverse_axis_scale(st.resample_scale).expect("diag(1e-9, 1e-9) has finite inverse scales");
+        assert!((sx - 1e9).abs() / 1e9 < 1e-9 && (sy - 1e9).abs() / 1e9 < 1e-9, "got [{sx}, {sy}]");
+
+        assert_eq!(DocState::inverse_axis_scale([1.0, 2.0, 2.0, 4.0]), None, "singular matrix must be rejected");
+        assert_eq!(DocState::inverse_axis_scale([1.0, 0.0, 1.0, 1e-13]), None, "nearly collinear matrix must be rejected");
+        assert_eq!(DocState::inverse_axis_scale([f64::NAN, 0.0, 0.0, 1.0]), None, "NaN matrix must be rejected");
+        assert_eq!(DocState::inverse_axis_scale([f64::INFINITY, 0.0, 0.0, 1.0]), None, "infinite matrix must be rejected");
     }
 }

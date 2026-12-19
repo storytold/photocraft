@@ -231,12 +231,13 @@ pub(crate) struct SmartSourceScaleRecord {
 /// `(parent_doc, smart_contents_id)` pair.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SmartSourceScaleMap {
-    /// Latest provenance by source identity (fallback when an instance's parent transform changed).
+    /// Latest provenance by source identity (used for linked/PSD sources and fallback lookup).
     pub by_source: std::collections::HashMap<SmartSourceKey, SmartSourceScaleRecord>,
-    /// Transform-disambiguated provenance per `(layer_id, source_key, transform_bits)` so saving
-    /// identical `.pcraft` bytes at different resample scales keeps each placement's baseline
-    /// intact across parent Undo.
-    pub by_placement: std::collections::HashMap<(LayerId, SmartSourceKey, [u64; 6]), SmartSourceScaleRecord>,
+    /// Allocation-bound provenance for embedded `Arc<Vec<u8>>` payloads keyed by `Arc::as_ptr`
+    /// while a weak reference remains alive, so saving identical `.pcraft` bytes at different
+    /// resample scales preserves each version's baseline across parent Undo, Move, and transforms
+    /// without pinning evicted byte buffers in memory.
+    pub by_arc: std::collections::HashMap<usize, (std::sync::Weak<Vec<u8>>, SmartSourceScaleRecord)>,
 }
 
 #[derive(Default)]
