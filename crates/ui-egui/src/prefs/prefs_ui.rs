@@ -33,6 +33,9 @@ pub struct Runtime {
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
     /// starts on it, Cancel and OK alike (#14315).
     pub(crate) shortcuts_area: Option<String>,
+    /// The Apply to All Commands tick of the keyboard shortcuts dialog, shared by Tools and Taskspaces and kept for
+    /// the next opening, Cancel and OK alike (#25170).
+    pub(crate) apply_to_all_commands: bool,
     /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
     pub(crate) menus_tree: shortcuts::MenusTree,
     /// The Menus tab's Menu For choice, kept between openings, Cancel and OK alike (#14447).
@@ -50,6 +53,10 @@ pub struct Runtime {
     pub(crate) tool_colors: Option<[[[f32; 4]; 2]; 2]>,
     pub(crate) tool_cmyk_picks: crate::tool_memory::CmykPicks,
     pub(crate) tool_cmyk_roles: Option<crate::tool_memory::CmykRoles>,
+    pub(crate) tool_cmyk_profiles_dirty: bool,
+    /// Exact persistent role associations whose profile IDs have an accepted local or merged write.
+    /// The tuple-keyed converter cache can contain rejected candidates for rendering.
+    pub(crate) tool_cmyk_profile_write_roles: [Option<crate::tool_memory::CmykProfileWrite>; 4],
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
@@ -119,11 +126,17 @@ mod shortcut_match_case_tests;
 #[cfg(test)]
 mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
+mod shortcut_menu_tree_tests;
+#[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]
 mod shortcut_summarize_tests;
 #[cfg(test)]
+mod shortcut_taskspaces_tests;
+#[cfg(test)]
 mod shortcut_tool_key_rules_tests;
+#[cfg(test)]
+mod shortcut_tools_order_tests;
 #[cfg(test)]
 mod shortcut_undo_tests;
 #[cfg(test)]
@@ -138,6 +151,9 @@ mod tooltips_off_tests;
 mod export_page_tests;
 #[cfg(test)]
 mod grid_unit_conversion_tests;
+
+#[cfg(test)]
+mod presentation_labels_tests;
 
 #[cfg(test)]
 mod prev_next_search_tests;
