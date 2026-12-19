@@ -1682,6 +1682,118 @@ fn cancelling_rotations_after_anisotropic_image_size_keep_scale() {
 }
 
 #[test]
+fn reopening_externally_resized_linked_contents_rejects_stale_provenance() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.2, 0.6, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let make_pcraft = |w: u32, h: u32| {
+        let mut doc = Document::new("linked", Size::new(w, h), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let mut surf = Surface::new(doc.pixel_format());
+        surf.fill_rect(Rect::new(0, 0, w as i32, h as i32), &[0.9, 0.3, 0.2, 1.0]);
+        doc.layers.push(Layer::new("Art", LayerContent::Raster(surf)));
+        encode_source(&doc).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let link_path = dir.path().join("linked-external.pcraft");
+    std::fs::write(&link_path, make_pcraft(20, 20)).unwrap();
+    s.execute("layer.smartObjects.relinkToFile", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    // Open and close without saving, caching 20x20 provenance under the linked source key.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("file.close", json!({})).unwrap();
+
+    // Resize the linked file on disk to 40x40 before the parent refreshes (sm.source_size stays 20x20).
+    std::fs::write(&link_path, make_pcraft(40, 40)).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), before, "externally resized linked file must fit the existing 20x20 parent frame");
+    assert!((sm.transform.m[0] - 0.5).abs() < 1e-9 && (sm.transform.m[3] - 0.5).abs() < 1e-9, "got {:?}", sm.transform);
+}
+
+#[test]
+fn anisotropic_image_size_then_30_degree_rotation_uses_inverse_column_norms() {
+    let expected_kx = 1.75_f64;
+    let expected_ky = 1.1875_f64.sqrt();
+    for save_between in [false, true] {
+        let mut s = sized_session(160, 160);
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(70, 70, 90, 90), &[0.6, 0.2, 0.7, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let id = convert(&mut s);
+        s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+        // diag(0.5, 2.0): 20x20 -> 10x40, then rotate 30° CCW.
+        s.execute("image.imageSize", json!({"width": 10, "height": 40})).unwrap();
+        if save_between {
+            s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        }
+        s.execute("image.rotation.arbitrary", json!({"angle": 30, "direction": "ccw"})).unwrap();
+        let child_size = s.active().unwrap().doc.size;
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+        assert!(
+            (sm.transform.m[0] - expected_kx).abs() < 1e-6
+                && sm.transform.m[1].abs() < 1e-9
+                && sm.transform.m[2].abs() < 1e-9
+                && (sm.transform.m[3] - expected_ky).abs() < 1e-6,
+            "save_between={save_between}: expected inverse column norms [{expected_kx}, {expected_ky}], got {:?}",
+            &sm.transform.m[..4]
+        );
+        let bounds = sm.cache.as_ref().unwrap().content_bounds();
+        let expected_w = f64::from(child_size.width) * expected_kx;
+        let expected_h = f64::from(child_size.height) * expected_ky;
+        assert!(
+            (f64::from(bounds.width()) - expected_w).abs() <= 2.0 && (f64::from(bounds.height()) - expected_h).abs() <= 2.0,
+            "save_between={save_between}: bounds {bounds:?} should match ~{expected_w:.1}x{expected_h:.1}"
+        );
+    }
+}
+
+#[test]
+fn saving_identical_pcraft_bytes_at_different_scales_survives_parent_undo() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    // Resample 2x (40x40) then Canvas Size back to 20x20: uniform color yields identical .pcraft bytes.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let child = s.active_index().unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 20, "height": 20})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let shrunk = Rect::new(45, 45, 55, 55);
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), shrunk);
+
+    // Undo in parent restores the original 20x20 placement with identical bytes; re-saving must still shrink to 10x10.
+    s.set_active(0);
+    assert!(s.undo());
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), shrunk, "re-saving identical bytes after parent Undo must still apply 0.5x scale");
+    assert!((sm.transform.m[0] - 0.5).abs() < 1e-9 && (sm.transform.m[3] - 0.5).abs() < 1e-9, "got {:?}", sm.transform);
+
+    // Saving again without Undo must be idempotent (no double-shrink).
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    let sm2 = smart(&s.documents()[0].doc, LayerId(id)).unwrap();
+    assert_eq!(sm2.cache.as_ref().unwrap().content_bounds(), shrunk);
+    assert!((sm2.transform.m[0] - 0.5).abs() < 1e-9 && (sm2.transform.m[3] - 0.5).abs() < 1e-9, "got {:?}", sm2.transform);
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);

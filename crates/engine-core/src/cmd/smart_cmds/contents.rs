@@ -553,6 +553,7 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let sm = smart(&st.doc, id)?;
     let opened_key = source_key(&st.doc.metadata, sm);
+    let opened_transform = transform_bits(sm);
     let source = &sm.source;
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
         .ok_or_else(|| other("the smart object's contents are unavailable"))?;
@@ -564,16 +565,23 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let index = s.add_document(child, None);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
-    let existing = s.smart_source_scales.get(&(parent, contents_id)).and_then(|map| map.get(&opened_key).copied());
+    let existing = s
+        .smart_source_scales
+        .get(&(parent, contents_id))
+        .and_then(|map| map.by_placement.get(&(id, opened_key.clone(), opened_transform)).or_else(|| map.by_source.get(&opened_key)).copied())
+        .filter(|rec| rec.size == opened_size);
     let (lineage, initial_scale) = match existing {
-        Some(rec) => (rec.lineage, rec.scale),
+        Some(rec) => {
+            s.smart_source_scales.entry((parent, contents_id)).or_default().by_placement.entry((id, opened_key, opened_transform)).or_insert(rec);
+            (rec.lineage, rec.scale)
+        }
         None => {
             s.next_smart_lineage = s.next_smart_lineage.saturating_add(1);
             let lineage = s.next_smart_lineage;
-            s.smart_source_scales
-                .entry((parent, contents_id))
-                .or_default()
-                .insert(opened_key, crate::SmartSourceScaleRecord { lineage, scale: crate::doc_state::IDENTITY_SCALE_MATRIX, size: opened_size });
+            let rec = crate::SmartSourceScaleRecord { lineage, scale: crate::doc_state::IDENTITY_SCALE_MATRIX, size: opened_size };
+            let map = s.smart_source_scales.entry((parent, contents_id)).or_default();
+            map.by_source.insert(opened_key.clone(), rec);
+            map.by_placement.insert((id, opened_key, opened_transform), rec);
             (lineage, crate::doc_state::IDENTITY_SCALE_MATRIX)
         }
     };
@@ -624,6 +632,10 @@ fn source_key(meta: &Metadata, sm: &SmartObject) -> crate::SmartSourceKey {
     }
 }
 
+fn transform_bits(sm: &SmartObject) -> [u64; 6] {
+    sm.transform.m.map(|v| if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() })
+}
+
 /// Drops any cached scale provenance for the smart object's newly installed source so a fresh
 /// replacement, relink, or external link update starts a new Edit Contents lineage when next
 /// opened, while keeping earlier lineage entries intact for parent Undo.
@@ -632,7 +644,8 @@ pub(crate) fn clear_layer_source_scale(s: &mut Session, id: LayerId) {
     let Ok(sm) = smart(doc, id) else { return };
     let key = source_key(&doc.metadata, sm);
     if let Some(map) = s.smart_source_scales.get_mut(&(doc.id, sm.contents_id)) {
-        map.remove(&key);
+        map.by_source.remove(&key);
+        map.by_placement.retain(|(_, k, _), _| k != &key);
     }
 }
 
@@ -650,22 +663,18 @@ fn frame_unit_scale(frame: [f64; 4], ref_size: photocraft_geom::Size) -> [f64; 2
 }
 
 /// The map from the saved Edit Contents canvas `new` onto the instance's previous frame `old`.
-/// `resample` is the child's relative resample scale since that instance's source was opened or
-/// last committed (`[1, 1]` for Canvas Size, non-resampling Crop, Trim, flips and turns; `[sx, sy]`
-/// for Image Size or a resampling Crop). Resampling keeps the previous frame's physical size,
-/// whereas a canvas-only change keeps the artwork's pixel scale and centres the changed canvas on
-/// the previous frame.
-fn child_fit_map(old: [f64; 4], new: [f64; 4], unit_scale: [f64; 2], resample: [f64; 2]) -> Option<Affine> {
+/// `pixel_scale` is the per-axis size of one saved child pixel in `old` frame units (`[1, 1]` for
+/// Canvas Size, non-resampling Crop, Trim, flips and turns; inverse column norms of the composed
+/// resample matrix divided by the parent source's baseline inverse column norms for Image Size or
+/// anisotropic resampling followed by arbitrary rotations). Resampling keeps the previous frame's
+/// physical size, whereas a canvas-only change keeps the artwork's pixel scale and centres the
+/// changed canvas on the previous frame.
+fn child_fit_map(old: [f64; 4], new: [f64; 4], pixel_scale: [f64; 2]) -> Option<Affine> {
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
     let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
-    let [ux, uy] = unit_scale;
-    let [rx, ry] = resample;
-    if [ow, oh, nw, nh, ux, uy, rx, ry].iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return None;
-    }
-    let (kx, ky) = (ux / rx, uy / ry);
-    if [kx, ky].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+    let [kx, ky] = pixel_scale;
+    if [ow, oh, nw, nh, kx, ky].iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return None;
     }
     let (ex, ey) = ((ow - kx * nw) / 2.0, (oh - ky * nh) / 2.0);
@@ -679,8 +688,9 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
     let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
     let child_matrix = st.resample_scale;
-    let child_scale = crate::doc_state::DocState::axis_scale(child_matrix);
-    let child_open_scale = crate::doc_state::DocState::axis_scale(st.initial_resample_scale);
+    let child_open_matrix = st.initial_resample_scale;
+    let child_inv_scale = crate::doc_state::DocState::inverse_axis_scale(child_matrix).unwrap_or([1.0, 1.0]);
+    let child_open_inv_scale = crate::doc_state::DocState::inverse_axis_scale(child_open_matrix).unwrap_or([1.0, 1.0]);
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let link_lineage = s.smart_link_lineages.get(&link.child).copied().unwrap_or(0);
     let provenance = s.smart_source_scales.get(&(link.parent, link.contents_id)).cloned();
@@ -697,24 +707,36 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
         }
         let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
         let mut warnings = Vec::new();
+        let mut pre_placements = Vec::new();
+        let mut saved_placements = Vec::new();
         for id in ids {
             warnings.extend(unreadable_warp_note(doc, id)?);
             let cur = smart(doc, id)?;
             let old = parent_frame(doc, cur, link.opened_size);
             let cur_key = source_key(&doc.metadata, cur);
-            let base = provenance.as_ref().and_then(|map| map.get(&cur_key).copied()).filter(|rec| link_lineage != 0 && rec.lineage == link_lineage);
-            let (base_scale, ref_size) = match base {
-                Some(rec) => (crate::doc_state::DocState::axis_scale(rec.scale), rec.size),
-                None => (child_open_scale, link.opened_size),
+            let cur_transform = transform_bits(cur);
+            let base = provenance
+                .as_ref()
+                .and_then(|map| map.by_placement.get(&(id, cur_key.clone(), cur_transform)).or_else(|| map.by_source.get(&cur_key)).copied())
+                .filter(|rec| link_lineage != 0 && rec.lineage == link_lineage);
+            let (base_inv_scale, ref_size) = match base {
+                Some(rec) => {
+                    pre_placements.push((id, cur_key, cur_transform, rec));
+                    (crate::doc_state::DocState::inverse_axis_scale(rec.scale).unwrap_or([1.0, 1.0]), rec.size)
+                }
+                None => (child_open_inv_scale, link.opened_size),
             };
-            let resample = [child_scale[0] / base_scale[0], child_scale[1] / base_scale[1]];
             let sm = smart_mut(doc, id)?;
-            if let Some(m) = old.and_then(|frame| child_fit_map(frame, new, frame_unit_scale(frame, ref_size), resample))
-                && !already_fitted(&m)
+            if let Some(m) = old.and_then(|frame| {
+                let [ux, uy] = frame_unit_scale(frame, ref_size);
+                let pixel_scale = [ux * child_inv_scale[0] / base_inv_scale[0], uy * child_inv_scale[1] / base_inv_scale[1]];
+                child_fit_map(frame, new, pixel_scale)
+            }) && !already_fitted(&m)
                 && m.inverse().is_some()
             {
                 compose_fit(sm, &m, None, new);
             }
+            saved_placements.push((id, transform_bits(sm)));
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
                 SmartSource::Linked { .. } => child.name.as_str(),
@@ -725,19 +747,25 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
-        Ok(warnings)
+        Ok((warnings, pre_placements, saved_placements))
     });
     s.active = prev;
     s.note_active_change();
-    let warnings = r?;
+    let (warnings, pre_placements, saved_placements) = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
     if link_lineage != 0 {
-        s.smart_source_scales
-            .entry((link.parent, link.contents_id))
-            .or_default()
-            .insert(crate::SmartSourceKey::Bytes(saved_hash), crate::SmartSourceScaleRecord { lineage: link_lineage, scale: child_matrix, size: child.size });
+        let entry = s.smart_source_scales.entry((link.parent, link.contents_id)).or_default();
+        for (id, pre_key, pre_transform, pre_rec) in pre_placements {
+            entry.by_placement.entry((id, pre_key, pre_transform)).or_insert(pre_rec);
+        }
+        let saved_key = crate::SmartSourceKey::Bytes(saved_hash);
+        let post_rec = crate::SmartSourceScaleRecord { lineage: link_lineage, scale: child_matrix, size: child.size };
+        entry.by_source.insert(saved_key.clone(), post_rec);
+        for (id, post_transform) in saved_placements {
+            entry.by_placement.insert((id, saved_key.clone(), post_transform), post_rec);
+        }
     }
     Ok(Some(warnings))
 }

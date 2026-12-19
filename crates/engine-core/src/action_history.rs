@@ -20,6 +20,7 @@ struct BeforeDocument {
     /// The painting symmetry in force before the action, which Undo of its one state brings back.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     resample_scale: [f64; 4],
+    state_resample_scale: Vec<(u64, [f64; 4])>,
 }
 
 impl BeforeDocument {
@@ -35,6 +36,7 @@ impl BeforeDocument {
             clean: !st.is_dirty(),
             symmetry: st.symmetry.clone(),
             resample_scale: st.resample_scale,
+            state_resample_scale: st.state_resample_scale.clone(),
         }
     }
 }
@@ -150,6 +152,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             st.history.end_visibility_capture();
             continue;
         }
+        st.restore_pre_action_scales(&before.state_resample_scale);
         let mut history = before.saved.history.clone();
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
@@ -511,5 +514,34 @@ mod tests {
             assert_eq!(s.active().unwrap().history.entries(), rows);
             finish_document_history(&mut s);
         }
+    }
+
+    #[test]
+    fn single_state_action_preserves_pre_action_resample_scale_for_surviving_rows() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
+        s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+        // Row 1: 2x resample; Row 2: back to 1x resample.
+        s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+        let row_2x = s.active().unwrap().history.row_id(s.active().unwrap().history.past_len()).unwrap();
+        assert_eq!(s.active().unwrap().resample_scale, [2.0, 0.0, 0.0, 2.0]);
+        s.execute("image.imageSize", json!({"percent": 50})).unwrap();
+        assert_eq!(s.active().unwrap().resample_scale, [1.0, 0.0, 0.0, 1.0]);
+
+        // Run a single-history-state action whose temporary steps exceed max_states=3, pruning row_2x
+        // from the working history before consolidation rebuilds from the pre-action history.
+        begin(&mut s, "BulkRename");
+        for name in ["Step1", "Step2", "Step3", "Step4"] {
+            s.execute("layer.renameLayer", json!({"name": name})).unwrap();
+        }
+        finish(&mut s);
+
+        assert!(s.active().unwrap().history.row_of(row_2x).is_some(), "pre-action 2x row must survive consolidated history");
+        // Undo Action (to 1x row), then Undo to row_2x: its 2x resample scale must be preserved.
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().resample_scale, [1.0, 0.0, 0.0, 1.0]);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().resample_scale, [2.0, 0.0, 0.0, 2.0]);
     }
 }

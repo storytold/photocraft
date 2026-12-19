@@ -229,7 +229,15 @@ pub(crate) struct SmartSourceScaleRecord {
 
 /// Resample transform and decoded pixel size recorded per source identity for one
 /// `(parent_doc, smart_contents_id)` pair.
-pub(crate) type SmartSourceScaleMap = std::collections::HashMap<SmartSourceKey, SmartSourceScaleRecord>;
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SmartSourceScaleMap {
+    /// Latest provenance by source identity (fallback when an instance's parent transform changed).
+    pub by_source: std::collections::HashMap<SmartSourceKey, SmartSourceScaleRecord>,
+    /// Transform-disambiguated provenance per `(layer_id, source_key, transform_bits)` so saving
+    /// identical `.pcraft` bytes at different resample scales keeps each placement's baseline
+    /// intact across parent Undo.
+    pub by_placement: std::collections::HashMap<(LayerId, SmartSourceKey, [u64; 6]), SmartSourceScaleRecord>,
+}
 
 #[derive(Default)]
 pub struct Session {

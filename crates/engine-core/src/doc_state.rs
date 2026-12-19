@@ -348,9 +348,18 @@ impl DocState {
         &mut self.inputs.doc
     }
 
-    /// Per-axis resample scale extracted from a 2×2 linear canvas transform's row norms.
-    pub(crate) fn axis_scale(m: [f64; 4]) -> [f64; 2] {
-        [m[0].hypot(m[2]), m[1].hypot(m[3])]
+    /// Per-axis scale of child pixel coordinates in initial source units: the column norms of the
+    /// inverse 2×2 linear canvas transform `M^{-1}` (`[hypot(m1, m3), hypot(m0, m2)] / |det M|`).
+    /// Returns `None` when `m` is singular or non-finite.
+    pub(crate) fn inverse_axis_scale(m: [f64; 4]) -> Option<[f64; 2]> {
+        let det = m[0] * m[3] - m[1] * m[2];
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return None;
+        }
+        let inv_det = 1.0 / det.abs();
+        let sx = m[1].hypot(m[3]) * inv_det;
+        let sy = m[0].hypot(m[2]) * inv_det;
+        (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0).then_some([sx, sy])
     }
 
     /// Sets the opening resample transform baseline for a reopened Edit Contents child document,
@@ -378,9 +387,18 @@ impl DocState {
         let [s0, s1, s2, s3] = self.resample_scale;
         let [a0, a1, a2, a3, ..] = a.m;
         let next = [a0 * s0 + a2 * s1, a1 * s0 + a3 * s1, a0 * s2 + a2 * s3, a1 * s2 + a3 * s3];
-        let [nx, ny] = Self::axis_scale(next);
-        if next.iter().all(|v| v.is_finite()) && nx.is_finite() && ny.is_finite() && nx > 0.0 && ny > 0.0 {
+        if next.iter().all(|v| v.is_finite()) && Self::inverse_axis_scale(next).is_some() {
             self.resample_scale = next;
+        }
+    }
+
+    /// Restores any pre-action per-state resample scale entries that temporary action steps pruned
+    /// before history consolidation rebuilds from the pre-action history.
+    pub(crate) fn restore_pre_action_scales(&mut self, entries: &[(u64, [f64; 4])]) {
+        for &(id, scale) in entries {
+            if !self.state_resample_scale.iter().any(|(kept, _)| *kept == id) {
+                self.state_resample_scale.push((id, scale));
+            }
         }
     }
 
