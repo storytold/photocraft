@@ -373,6 +373,7 @@ mod tests {
             warnings: Vec::new(),
             float_data: None,
             polynomials: Vec::new(),
+            warps: Vec::new(),
         }
     }
 
