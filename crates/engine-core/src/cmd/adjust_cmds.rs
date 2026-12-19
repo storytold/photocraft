@@ -1008,10 +1008,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
-    let localized = if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
-        if points.is_empty() {
-            return Err(bad(CMD, "localized clusters need eyedropper `points` (where the colour was picked)"));
-        }
+    // Without clicked points, Localized Color Clusters still apply with `color` (default: foreground, #26047).
+    let localized = if localized_requested && !points.is_empty() {
         let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
         Some(num(p, "range", 100.0).clamp(0.0, 100.0) / 100.0 * canvas.width().max(canvas.height()) as f32)
     } else {
@@ -1419,6 +1417,9 @@ mod color_lookup_layer_order_tests;
 
 #[cfg(test)]
 mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+mod replace_color_localized_no_points_tests;
 
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
