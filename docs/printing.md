@@ -90,6 +90,15 @@ whose layout is the driver's paper the other way round (a landscape layout, port
 turns the settings to the layout before printing, rather than stopping with "the driver paper or
 orientation differs"; another paper is still refused.
 
+The dialog follows the paper and orientation the chosen printer is set to: when it opens, when
+another printer is chosen and when Properties… returns new settings, it asks the driver for the
+page it prints on (the user's Printing Preferences, or the remembered Print Settings). A driver
+size within 1 pt of a named paper shows as that paper, any other (10 × 15 cm, a roll) as Custom at
+the driver's size. Paper or Orientation changed by hand stays until another printer or other
+Properties are chosen. Properties… opens on the settings chosen before, their paper included,
+turned to the layout's orientation. On opening, remembered settings whose paper is the driver's,
+either way round, stay as they were. CUPS, IPP and the portal are not asked.
+
 Scale to Fit Media fills the printable area the driver reports for that page (`printable` in
 `file.print.page`), so borderless paper prints edge to edge (#7782). The area turns with the
 paper, and a print sent to a Windows printer reads it from the driver itself. Without a driver

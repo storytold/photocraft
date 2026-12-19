@@ -149,6 +149,9 @@ mod print_label_title_tests;
 mod print_driver_properties_tests;
 
 #[cfg(test)]
+mod print_driver_paper_tests;
+
+#[cfg(test)]
 mod print_units_tests;
 
 #[cfg(test)]
