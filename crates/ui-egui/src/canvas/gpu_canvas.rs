@@ -96,7 +96,7 @@ const FORMAT_HIGH: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const F16_BUDGET_PX: u64 = 100_000_000;
 const VIEW_UNIFORM_SIZE: u64 = 128;
 const VIEW_FLOATS: usize = 32;
-const TILE_UNIFORM_SIZE: u64 = 32;
+const TILE_UNIFORM_SIZE: u64 = 48;
 
 /// Whether this view can use the GPU canvas. Flip and non-square pixel aspect correction are
 /// still CPU blits (the shader's filtering assumes square pixels); rotation is a shader uniform.
@@ -1255,6 +1255,9 @@ mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod zoom_out_gpu_tests;
 
 /// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
 /// when the driver removed the device between two polls (#13529), or with a message of the test's own.

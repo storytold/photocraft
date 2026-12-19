@@ -78,6 +78,17 @@ fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The enabled check of `image.analysis.placeScaleMarker`: a document that is not in Bitmap or Indexed Color mode
+/// (#25880). The reference application greys the command in both; the other modes keep today's behaviour.
+fn has_scale_marker_mode(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
 fn has_ruler(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     s.active().and_then(|d| d.doc.measurement.ruler).map(|_| ()).ok_or_else(|| "no ruler line".into())
@@ -1774,6 +1785,8 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             let id = l.id;
             doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
             *active = Some(id);
+            // The reference drops the selection when the marker is placed, in the same step (#25873).
+            doc.selection = None;
             Ok((id, removed))
         })?;
         let mut text_layer = Value::Null;
@@ -1874,7 +1887,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Scale Marker…",
             ["Image", "Analysis"],
             r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
-            has_doc,
+            has_scale_marker_mode,
             place_scale_marker,
             true
         ),
@@ -1964,5 +1977,10 @@ mod scale_history_names_tests;
 mod scale_marker_bar_tests;
 #[cfg(test)]
 mod scale_marker_existing_tests;
+#[cfg(test)]
+mod scale_marker_selection_tests;
+
+#[cfg(test)]
+mod scale_marker_modes_tests;
 #[cfg(test)]
 mod tests;

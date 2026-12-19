@@ -41,7 +41,7 @@ impl LayerTree for DeepOpenGroups {
         true
     }
 
-    fn effects_open(&self, _id: &Self::Id) -> bool {
+    fn sub_rows_open(&self, _id: &Self::Id, _group: SubRowGroup) -> bool {
         false
     }
 
