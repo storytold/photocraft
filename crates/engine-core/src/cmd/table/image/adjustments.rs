@@ -108,6 +108,16 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                "photoFilter" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
