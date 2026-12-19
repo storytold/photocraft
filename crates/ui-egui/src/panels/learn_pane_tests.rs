@@ -77,10 +77,7 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     assert!(is_open(h.state().ctx()), "Learn retains its open state while hidden");
     h.state_mut().run("ui.learn.open", json!({})).unwrap();
     h.run_steps(4);
-    assert!(
-        h.query_all_by_label_contains("Create a new layer").next().is_some(),
-        "explicitly opening Learn reveals an already-open pane and hidden dock"
-    );
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "explicitly opening Learn reveals an already-open pane and hidden dock");
     h.get_by_label("Browse Skills");
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
