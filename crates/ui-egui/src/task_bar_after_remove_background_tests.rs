@@ -211,6 +211,18 @@ fn bar_shows_after_remove_background_and_after_undoing_back_to_it() {
 }
 
 #[test]
+fn bar_shows_after_remove_background_at_history_states_one() {
+    let (mut h, id) = photo();
+    h.state_mut().session.active_mut().unwrap().history.max_states = 1;
+    h.state_mut().run("layer.removeBackground", json!({})).unwrap();
+    settle(&mut h, |h| h.state().session.active().unwrap().history.current_label() == "Remove Background");
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(id).unwrap().mask.is_some(), "Remove Background masks the layer");
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (0, None), "limit 1 keeps only the current state");
+    assert!(shown(&h), "the bar shows although no past state is kept");
+}
+
+#[test]
 fn controls_come_left_to_right() {
     let (h, _) = harness();
     let order = [FILL, "Subtract from mask", "Add to mask", "Settings", "More options"];

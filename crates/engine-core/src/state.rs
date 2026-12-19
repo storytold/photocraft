@@ -101,6 +101,9 @@ pub struct FadeSource {
     /// History id of the state before the command, which Fade blends back towards. Steps that only
     /// showed or hid other layers can sit between that state and the current one.
     pub before: Option<u64>,
+    /// The document before the command, kept when no past row was left to name it (`before` is
+    /// `None`, History States = 1): the step's own record still holds it right after the command.
+    pub before_doc: Option<std::sync::Arc<Document>>,
     pub target: FadeTarget,
     pub label: String,
     /// History id of the faded step's own state: Fade is available again when an Undo of its Fade

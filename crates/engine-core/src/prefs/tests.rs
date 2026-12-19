@@ -324,15 +324,16 @@ fn get_set_reset_by_path() {
     assert_eq!(s.execute("prefs.get", json!({"path": "performance.historyStates"})).unwrap(), json!(50));
     s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
     assert_eq!(s.prefs().performance.history_states, 3);
-    // Applied to open documents: only three undo steps remain.
+    // Applied to open documents: three states remain (two undo steps back from the current state).
     for i in 0..6 {
         s.execute("layer.new.layer", json!({"name": format!("L{i}")})).unwrap();
     }
+    assert_eq!(s.active().unwrap().history.entries().len(), 3);
     let mut n = 0;
     while s.undo() {
         n += 1;
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 2);
     // New documents too.
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     assert_eq!(s.active().unwrap().history.max_states, 3);
