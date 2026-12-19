@@ -30,6 +30,10 @@ struct KernSlot {
     coords: Vec<i16>,
     size: f32,
     rtl: bool,
+    /// Whitespace, a character with nothing drawn (no glyph, such as a joiner the font drops) or
+    /// the direction mark before the paragraph: trailing it is outside the line's extent. A
+    /// ligature's later characters have no glyph of their own either, but are part of the
+    /// ligature's advance, so they aren't blank.
     blank: bool,
     /// Draws something: not blank, or a glyphless part of a ligature a box line draws (#5608).
     ink: bool,
@@ -133,6 +137,11 @@ struct RunSpan {
     style: u32,
 }
 
+/// The horizontal scale of cluster `c`: its own style's.
+fn cluster_scale(styles: &[CharStyle], c: &parley::Cluster<'_, RunBrush>) -> f32 {
+    styles.get(c.first_style().brush.0 as usize).map_or(1.0, effective_horizontal_scale)
+}
+
 /// The clusters of `line` in visual order, per run.
 fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
     let env = para.env;
@@ -147,9 +156,19 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             continue;
         }
         line_runs.push(run.index());
-        let hs = env.styles.get(gr.style().brush.0 as usize).map_or(1.0, effective_horizontal_scale);
+        // Each cluster's own scale: styles that differ only in horizontal scale (applied after
+        // shaping) share a shaping run, and their glyphs are drawn at their own scales. A
+        // ligature's later characters go with its glyph, drawn at its first character's scale.
+        // In visual order a ligature's start comes before its continuations in either direction
+        // (Parley lists an RTL run's continuations before their start in logical order).
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
+        let mut ligature_scale = None;
         for c in run.visual_clusters() {
+            let hs = match ligature_scale {
+                Some(hs) if c.is_ligature_continuation() => hs,
+                _ => cluster_scale(env.styles, &c),
+            };
+            ligature_scale = Some(hs);
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
@@ -157,7 +176,7 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let blank = prefix
                 || match &hidden {
                     Some(h) => h.binary_search(&c.text_range().start).is_ok(),
-                    None => first.is_none() || c.is_space_or_nbsp(),
+                    None => c.is_space_or_nbsp() || (first.is_none() && !c.is_ligature_continuation()),
                 };
             slots.push(KernSlot {
                 run: run.index(),
@@ -670,6 +689,8 @@ impl Para<'_> {
     /// Where the line starts along its extent: box and area lines at their box or span edge,
     /// point and legacy unbounded path lines around the anchor. Explicit path ranges
     /// align center/right lines within their available span instead of around that anchor.
+    /// `line_kern` includes the horizontal-scale growth: lines are placed by the width they are
+    /// drawn at, not parley's unscaled one.
     fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32) -> f32 {
         if !self.env.wraps {
             let span = self.env.path_range.unwrap_or(0.0);
@@ -802,7 +823,9 @@ impl Para<'_> {
             }
         }
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
-        let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
+        // Horizontal scale is applied after shaping: point and path lines are placed by the
+        // width they are drawn at (box and area lines scale their break width instead).
+        let growth = if self.env.wraps { 0.0 } else { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth };
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
         let lc = LineCtx { dx, baseline: f.baseline, slots: &slots, kern_px: &kern_px, line_index: out.lines.len() };
         let (g0, c0, d0) = (out.glyphs.len(), out.clusters.len(), out.decorations.len());
@@ -880,7 +903,7 @@ impl Para<'_> {
         let run_x0 = lc.dx + gr.offset() + state.extra;
         if !state.seen_runs.contains(&run.index()) {
             state.seen_runs.push(run.index());
-            if let Some(x) = self.push_clusters(out, lc, run, hs, run_x0, &mut state.owners.clusters) {
+            if let Some(x) = self.push_clusters(out, lc, run, run_x0, &mut state.owners.clusters) {
                 state.content_x = Some(x);
             }
         }
@@ -943,12 +966,14 @@ impl Para<'_> {
 
     /// The caret clusters of a shaping run, with kerning and horizontal scale in their advances.
     /// Returns where the list marker's gap ends on the text's side, if it is in this run.
-    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, hs: f32, run_x0: f32, owners: &mut Vec<usize>) -> Option<f32> {
+    fn push_clusters(&self, out: &mut TextLayout, lc: &LineCtx<'_>, run: &Run<'_, RunBrush>, run_x0: f32, owners: &mut Vec<usize>) -> Option<f32> {
         let mut content_x = None;
         let mut cx = run_x0;
         let base = lc.slots.iter().position(|s| s.run == run.index()).unwrap_or(0);
         for (ci, c) in run.visual_clusters().enumerate() {
-            let a = c.advance() * hs + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
+            // The slot's advance has the cluster's own scale (see `collect_kern_slots`).
+            let scaled = lc.slots.get(base + ci).map_or_else(|| c.advance() * cluster_scale(self.env.styles, &c), |s| s.advance);
+            let a = scaled + lc.kern_px.get(base + ci).copied().unwrap_or(0.0);
             let r = c.text_range();
             // The text starts where the marker's gap ends: right of it left to right, left of it
             // right to left.
