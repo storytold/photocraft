@@ -109,20 +109,31 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
 }
 
 /// Import a native `.abr` path from the picker or an open-file route.
-/// Check readability and size before asking about an existing group. The engine also bounds the read.
 pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<(), String>> {
-    use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
-
     if ext(name) != "abr" {
         return None;
     }
-    let preflight = photocraft_format::read::open_regular_file(std::path::Path::new(name)).map_err(|error| format!("{name}: {error}")).and_then(|(_, len)| {
-        if len > MAX_ABR_FILE_BYTES {
-            return Err(format!("{name}: file too large ({len} bytes, limit {MAX_ABR_FILE_BYTES} bytes)"));
-        }
-        Ok(())
-    });
-    Some(preflight.and_then(|()| open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name}))))
+    Some(native_abr_params(name).and_then(|params| open_with_params(app, name, "brush.presets.importAbr", "brushes", params)))
+}
+
+/// Check the file before asking about an existing group.
+fn native_abr_params(name: &str) -> Result<Value, String> {
+    use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
+
+    let path = std::path::Path::new(name);
+    let params = if path.is_absolute() {
+        // The engine reads absolute paths on the worker and applies the same limit.
+        photocraft_format::read::open_regular_file(path).and_then(|(_, len)| {
+            if len > MAX_ABR_FILE_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("file too large ({len} bytes, limit {MAX_ABR_FILE_BYTES} bytes)")));
+            }
+            Ok(json!({"path": name}))
+        })
+    } else {
+        // Keep the original byte snapshot for relative opens, including while Replace is pending.
+        photocraft_format::read::read_file_limited(path, MAX_ABR_FILE_BYTES).map(|bytes| source(name, &bytes))
+    };
+    params.map_err(|error| format!("{name}: {error}"))
 }
 
 fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
@@ -342,6 +353,21 @@ mod tests {
         assert!(prompt(&app).is_none(), "the missing source cannot ask to replace the existing group");
         assert!(app.session.active_job().is_none(), "the picker does not schedule an import");
         assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit" && preset.name == "Existing"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_abr_retains_relative_source_bytes_and_passes_absolute_paths() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let relative = std::path::Path::new(dir.path().file_name().unwrap()).join("Kit.abr");
+        let absolute = std::env::current_dir().unwrap().join(&relative);
+        let bytes = [0, 2, 0, 0];
+        std::fs::write(&relative, bytes).unwrap();
+
+        let params = native_abr_params(relative.to_str().unwrap()).unwrap();
+        assert_eq!(params, json!({"data": "AAIAAA=="}));
+        let params = native_abr_params(absolute.to_str().unwrap()).unwrap();
+        assert_eq!(params, json!({"path": absolute.to_str().unwrap()}));
     }
 
     #[cfg(unix)]
