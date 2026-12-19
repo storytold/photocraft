@@ -45,7 +45,7 @@ fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool, document: &'s
             .map(|mode| crate::panels::blend_entry(Some(mode), mode))
             .collect();
         let at = keys.iter().position(|k| k.key == Some(BlendMode::Dissolve)).map_or(keys.len(), |i| i + 1);
-        keys.insert(at, BlendKeyEntry::behind(None));
+        keys.insert(at, crate::panels::painting_mode_entry(None, true));
         blend_entries(&keys, |entry| {
             let label = match entry.key {
                 Some(BlendMode::Normal) if indexed => "Threshold",
