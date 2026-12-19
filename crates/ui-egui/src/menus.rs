@@ -234,6 +234,9 @@ mod combine_shapes_menu_entries_tests;
 mod bar_cursor_tests;
 
 #[cfg(test)]
+mod press_drag_release_tests;
+
+#[cfg(test)]
 mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
