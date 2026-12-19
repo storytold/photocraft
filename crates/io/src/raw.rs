@@ -646,7 +646,7 @@ fn half_preview(name: &str, bytes: &[u8], demosaic: Demosaic) -> Option<ImportRe
     let sensor = decode_sensor(bytes, &opts.limits).ok()?;
     let look = fitted_look(bytes, &sensor, &opts);
     let half = photocraft_raw::develop_half(&sensor, &DevelopOptions { camera_look: look.clone(), ..opts });
-    let format = photocraft_raw::identify(bytes).map(|f| f.name()).unwrap_or("camera raw");
+    let format = photocraft_raw::identify(bytes);
     let r = half.ok().and_then(|dev| developed_document(name, bytes, format, dev, "half-size preview").ok());
     PREDECODED.with(|p| *p.borrow_mut() = Some(Predecoded { fingerprint: Fingerprint::of(bytes), demosaic, sensor, look }));
     r
