@@ -2,7 +2,7 @@
 //! cursor as it does linked, OK stores the phase and Cancel discards it.
 
 use craft::draw::ui::pattern::PatternFillDialog;
-use craft::ui::dialog::{DialogId, StackDialog};
+use craft::ui::dialog::DialogId;
 use egui::Modifiers;
 use photocraft_doc::{Document, Fill, LayerContent, LayerId};
 use serde_json::json;
@@ -12,8 +12,8 @@ use crate::PhotocraftApp;
 use crate::dialogs::canvas_input::{self, DialogPick};
 
 const NONE: Modifiers = Modifiers::NONE;
-const START: [f64; 2] = [5.0, 5.0];
-const END: [f64; 2] = [35.0, 25.0];
+const START: [f64; 2] = [20.0, 15.0];
+const END: [f64; 2] = [30.0, 20.0];
 
 /// A document with a Pattern Fill layer at phase 0/0, Link with Layer `link`, and the dialog editing it open.
 fn edit_app(link: bool) -> (Box<PhotocraftApp>, DialogId, LayerId) {
@@ -23,7 +23,6 @@ fn edit_app(link: bool) -> (Box<PhotocraftApp>, DialogId, LayerId) {
     let id = app.run(photocraft_engine::pattern_fill_cmds::CREATE, params).unwrap()["layer"].as_u64().unwrap();
     let dialog = crate::pattern_fill_ui::open(&mut app).unwrap();
     frame(&mut app);
-    app.ui.views[0].zoom = 1.0;
     clear_of_dialogs(&mut app, START);
     (app, dialog, LayerId(id))
 }
@@ -58,13 +57,13 @@ fn an_unlinked_pattern_drag_moves_the_phase_and_ok_stores_it() {
         let (mut app, dialog, id) = edit_app(link);
         assert_eq!(canvas_input::armed(&app), Some(DialogPick::PatternPhase), "link {link}: the canvas arms the pattern drag");
         drag(&mut app);
-        assert_near(phase(&app), [30.0, 20.0], &format!("link {link}: a drag of (+30, +20) moves the phase by 30/20"));
+        assert_near(phase(&app), [10.0, 5.0], &format!("link {link}: a drag of (+10, +5) moves the phase by 10/5"));
         let (shown, _) = crate::pattern_fill_ui::display_doc(&mut app, 0).unwrap();
-        assert_near(stored(&shown, id).0, [30.0, 20.0], "the preview follows the drag");
+        assert_near(stored(&shown, id).0, [10.0, 5.0], "the preview follows the drag");
         let ctx = ctx(&app);
         crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
         let (committed, kept) = stored(&app.session.active().unwrap().doc, id);
-        assert_near(committed, [30.0, 20.0], "OK stores the dragged phase");
+        assert_near(committed, [10.0, 5.0], "OK stores the dragged phase");
         assert_eq!(kept, link, "the drag leaves Link with Layer as it was");
     }
 }
