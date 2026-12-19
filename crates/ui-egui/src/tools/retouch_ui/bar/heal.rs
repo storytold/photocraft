@@ -335,7 +335,12 @@ pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option
         check(ui, tl!("Sample All Layers"), Bind::bound(&mut sample_all), false, None);
         return None;
     }
-    let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
+    let (spot_mode, mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_mode, spot_type, sample_all.spot_healing);
+    let modes: Vec<_> = crate::brush_mode_menu::items(Tool::Healing)
+        .into_iter()
+        .map(|item| item.label().map_or_else(Entry::separator, |label| Entry::new(label.to_ascii_lowercase(), tl!(label).to_owned())))
+        .collect();
+    choose(ui, tl!("Mode"), spot_mode, &modes, true, None);
     Field::new(tl!("Type")).show(ui, |ui, _| {
         radios(ui, tl!("Type"), spot_type.reborrowed(), &types, |_| true);
     });
