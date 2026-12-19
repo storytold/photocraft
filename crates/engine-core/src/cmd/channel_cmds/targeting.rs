@@ -185,6 +185,11 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    if id == crate::adjust_cmds::LEVELS_ID
+        && let Some(r) = crate::adjust_cmds::levels_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     if id == crate::adjust_cmds::CHANNEL_MIXER_ID
         && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
     {

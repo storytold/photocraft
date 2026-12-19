@@ -77,7 +77,8 @@ fn a_hidden_pixel_layer_greys_brightness_contrast_and_changes_nothing() {
     assert!(message(s.execute(BC, json!({"brightness": 50}))).contains(BRIGHTNESS_CONTRAST_UNAVAILABLE));
     assert_eq!(steps(&s), before, "no history state");
     assert_eq!(layer_pixel(&s), pixel, "no pixel change");
-    assert!(s.is_enabled("image.adjustments.levels"), "the other adjustments keep their checks");
+    assert!(!s.is_enabled("image.adjustments.levels"), "Levels also refuses hidden pixels (#25749)");
+    assert!(s.is_enabled("image.adjustments.curves"), "the other adjustments keep their checks");
 }
 
 #[test]

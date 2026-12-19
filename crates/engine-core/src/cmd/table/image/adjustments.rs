@@ -149,12 +149,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 _ => None,
             },
             params,
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // Brightness/Contrast and Levels refuse a hidden pixel layer (#14359, #25749). Channel Mixer refuses
             // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
             // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
             // a hidden layer and a layer mask (#14749).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "levels" => crate::adjust_cmds::levels_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
@@ -165,6 +166,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "levels" {
+                    crate::adjust_cmds::levels_empty_refusal(s, p)?;
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
