@@ -94,3 +94,24 @@ fn the_open_dialog_refuses_a_greyed_mode() {
     assert!(set(&mut app, id, "mode", json!(BlendMode::Luminosity.key().to_string())).is_err(), "a greyed mode was accepted");
     set(&mut app, id, "mode", json!(BlendMode::Multiply.key().to_string())).unwrap();
 }
+
+/// #25801: both New Group dialogs suggest one above the highest "Group N", and an emptied or
+/// spaces-only Name gets that same name from the command.
+#[test]
+fn the_suggested_name_counts_up_from_the_highest_group_n() {
+    for command in [NEW_GROUP, FROM_LAYERS] {
+        for typed in ["", "   "] {
+            let (mut app, _, _) = app();
+            app.run("layer.new.group", json!({"name": "Group 3"})).unwrap();
+            app.run("layer.new.layer", json!({"name": "C"})).unwrap();
+            let ctx = app.ctx().clone();
+            let id = open(&mut app, command);
+            let suggested = crate::new_layer_ui::testing::fields(&app, id).text("name").map(str::to_string);
+            assert_eq!(suggested.as_deref(), Some("Group 4"), "{command}");
+            set(&mut app, id, "name", json!(typed)).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            let names: Vec<String> = groups(&app).into_iter().map(|g| g.name).collect();
+            assert!(names.contains(&"Group 4".to_string()), "{command} with {typed:?}: {names:?}");
+        }
+    }
+}
