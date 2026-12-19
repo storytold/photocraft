@@ -285,8 +285,11 @@ impl<'a> PrefTypes<'a> {
 
     /// `ty` (as written in a field of a struct declared in `from`, wrappers like `Vec<..>`
     /// removed) → where it is declared, its source, struct name and fields, when it is a struct
-    /// with `pub` fields. A `photocraft_<crate>::` path names that crate; any other name is one
-    /// of the declaring source's own types.
+    /// with `pub` fields. A `photocraft_<crate>::` path names that crate's type of the path's last
+    /// segment. A bare name, or a path through `crate`, `self`, `super` or a module the declaring
+    /// source declares ([`local_module`]), names the declaring source's type of that last segment
+    /// (the sources of a crate are joined, so its module tree is flat here). Any other path
+    /// (`std::time::Duration`) is from outside the workspace and resolves to nothing: one setting.
     fn resolve(&self, ty: &str, from: Origin<'a>) -> Option<Resolved<'a>> {
         let ty = elem_type(ty);
         let name = ty.rsplit("::").next()?.trim();
@@ -313,17 +316,28 @@ impl<'a> PrefTypes<'a> {
 }
 
 /// Whether `first`, the first segment of a type path written in `src`, is a module of that source:
-/// `crate`, `self`, `super`, or a `mod first` it declares.
+/// `crate`, `self`, `super`, or a `mod first;` / `mod first {` it declares on a line of its own
+/// (with any visibility). A line inside a comment or a string does not start with `mod`, so it
+/// never counts. A module brought in under another name (`use timing as t;`) is not followed: a
+/// field written `t::Duration` counts as one setting.
 fn local_module(src: &str, first: &str) -> bool {
     if matches!(first, "crate" | "self" | "super") {
         return true;
     }
-    !first.is_empty()
-        && src.match_indices("mod ").any(|(i, _)| {
-            let starts_word = src[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            let rest = &src[i + 4..];
-            starts_word && rest.strip_prefix(first).is_some_and(|r| r.trim_start().starts_with([';', '{']))
-        })
+    if first.is_empty() || !first.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return false;
+    }
+    src.lines().any(|line| {
+        let mut l = line.trim_start();
+        if let Some(rest) = l.strip_prefix("pub") {
+            l = match rest.strip_prefix('(') {
+                Some(r) => r.split_once(')').map_or(rest, |(_, after)| after),
+                None => rest,
+            }
+            .trim_start();
+        }
+        l.strip_prefix("mod ").and_then(|r| r.trim_start().strip_prefix(first)).is_some_and(|r| r.trim_start().starts_with([';', '{']))
+    })
 }
 
 /// `Vec<T>`, `Option<T>`, `Box<T>` (nested too) → `T`.
@@ -1083,6 +1097,10 @@ pub struct Preferences {
         let model = "mod timing;\n\npub struct Duration {\n    pub seconds: u32,\n}\n\npub struct Preferences {\n    pub timeout: std::time::Duration,\n    pub delay: timing::Duration,\n    pub wait: ::core::time::Duration,\n}\n";
         let f: Vec<String> = pref_fields(model).iter().map(PrefField::path).collect();
         assert_eq!(f, ["timeout", "delay.seconds", "wait"]);
+        // A `mod` in a comment or a string declares nothing, so `std::` stays outside; a `pub(crate) mod` does.
+        let model = "// mod std;\nconst NOTE: &str = \"mod std;\";\npub(crate) mod timing {}\n\npub struct Duration {\n    pub seconds: u32,\n}\n\npub struct Preferences {\n    pub timeout: std::time::Duration,\n    pub delay: timing::Duration,\n}\n";
+        let f: Vec<String> = pref_fields(model).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["timeout", "delay.seconds"]);
     }
 
     /// #26257: a workspace type named by another workspace crate's struct is loaded too, so its leaves are counted.
