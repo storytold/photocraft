@@ -152,6 +152,17 @@ impl Live {
             .map_err(|e| format!("task failed: {e}"))
     }
 
+    /// The folders `agent_folders` names: those the window in use applies, else the saved ones
+    /// ([`Self::window_folders`]).
+    pub(crate) async fn agent_folders(&self) -> Result<craft::control::agents::AgentFolders, String> {
+        if let Some(Target::Bridge(window)) = self.current()
+            && let Some(folders) = self.applied_folders(&window).await
+        {
+            return Ok(folders);
+        }
+        self.window_folders().await
+    }
+
     /// Whether the session went headless because the window's agent folders lay outside the
     /// command's roots.
     pub(crate) fn confined(&self) -> bool {
@@ -165,20 +176,31 @@ impl Live {
         self.shared.current().map(Target::from)
     }
 
+    /// The folders the open window applies to agent requests right now: its agent settings as it
+    /// holds them (`agents.settings`), saved or not, and the default agent folder for an empty
+    /// one. `None` when the window can't say, which counts as outside any roots.
+    async fn applied_folders(&self, window: &BridgeClient) -> Option<craft::control::agents::AgentFolders> {
+        let settings = window.call_read("agents.settings", serde_json::json!({})).await.ok()?;
+        let settings: craft::automation::agents::AgentSettings = serde_json::from_value(settings).ok()?;
+        let default = self.default_folder.clone();
+        tokio::task::spawn_blocking(move || settings.folders_with(default.as_deref())).await.ok()
+    }
+
     /// Find the app (or apply the closed-app choice) before a tool call. The error is the tool's
     /// result: it tells the agent, and through it the user, what to do. The lookup blocks (file
     /// reads, a loopback probe, polling while the app starts), so it runs off the async runtime.
     /// A window whose agent folders don't lie inside the command's roots isn't used: the session
-    /// goes headless inside the roots and stays there.
+    /// goes headless inside the roots and stays there. The window is checked by the folders it
+    /// applies (`agents.settings`), which an unsaved Preferences change can have moved away from
+    /// the saved ones.
     pub(crate) async fn resolve(&self) -> Result<(), String> {
         if self.confined() {
             return Ok(());
         }
         let shared = self.shared.clone();
-        let window = tokio::task::spawn_blocking(move || shared.resolve().map(|route| matches!(route, Route::Window(_))))
-            .await
-            .map_err(|e| format!("task failed: {e}"))??;
-        if !window || inside(&self.window_folders().await?, &self.roots) {
+        let route = tokio::task::spawn_blocking(move || shared.resolve()).await.map_err(|e| format!("task failed: {e}"))??;
+        let Route::Window(window) = route else { return Ok(()) };
+        if self.applied_folders(&window).await.is_some_and(|folders| inside(&folders, &self.roots)) {
             return Ok(());
         }
         let (headless, roots) = (self.headless.clone(), self.roots.clone());

@@ -16,6 +16,7 @@ use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, target, target_text};
+use super::editing::edit_home;
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -218,6 +219,10 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
     let Some(list) = picked else { return };
+    // An edit of another document (switched to this frame, not yet committed) is not this document's target.
+    if app.ui.text_edit.as_ref().is_some_and(|ed| edit_home(app, ed) != app.session.active_index()) {
+        return;
+    }
     // A bare caret lists only its own paragraph, the one the buttons show; with no range the command would take the
     // whole text.
     match app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {

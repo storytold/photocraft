@@ -215,3 +215,26 @@ Two
     click(&mut h, BULLETED);
     assert_eq!(lists(h.state(), id), "---");
 }
+
+#[test]
+fn selecting_the_whole_text_counts_the_empty_last_paragraph() {
+    let mut app = new_app(Tool::Type);
+    let made = app.run("type.create", json!({"text": "One\n", "x": 300, "y": 80})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    set_list(&mut app, id, Some([0, 1]), "bullet");
+    assert_eq!(lists(&app, id), "b-", "only the first paragraph is listed");
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 4,
+        anchor: 0,
+        session: "list-whole".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    let mut h = panel(app);
+    assert_eq!(pressed(&h), [false, false], "the whole text mixes a listed and an unlisted paragraph");
+    click(&mut h, BULLETED);
+    assert_eq!(lists(h.state(), id), "bb");
+}

@@ -769,7 +769,10 @@ impl PhotocraftMcp {
             && live.confined()
         {
             format!(
-                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps                  agents to folders outside this session's automation roots. Save any headless work you want to keep before                  restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold                  them, then restart this MCP session."
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps \
+                 agents to folders outside this session's automation roots. Save any headless work you want to keep before \
+                 restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold \
+                 them, then restart this MCP session."
             )
         } else if matches!(&*self.backend, Backend::Live(_)) {
             format!(
@@ -888,7 +891,7 @@ impl PhotocraftMcp {
             return to_result(r);
         }
         match &*self.backend {
-            Backend::Live(live) => match live.window_folders().await {
+            Backend::Live(live) => match live.agent_folders().await {
                 Ok(folders) => Ok(ok_json(&craft::control::agents::folders_answer(&folders))),
                 Err(e) => Ok(fail(e)),
             },
