@@ -223,6 +223,13 @@ impl PhotocraftApp {
         let image = match get() {
             Ok(image) => image,
             Err(error) => {
+                // A browser read that is still running is a live external paste, not an
+                // unavailable clipboard: don't hide it behind an older internal copy.
+                if self.services.clipboard_image_pending.as_ref().is_some_and(|pending| pending()) {
+                    self.ui.status = error.clone();
+                    self.ui.status_error = true;
+                    return Err(error);
+                }
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.

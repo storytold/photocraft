@@ -376,6 +376,25 @@ fn failed_clipboard_reads_preserve_editable_contents_until_retry() {
 }
 
 #[test]
+fn a_pending_browser_image_read_is_reported_over_an_older_copy() {
+    let services = Services {
+        clipboard_get_image: Some(Box::new(|| Err("The pasted image is still being read".into()))),
+        clipboard_image_pending: Some(Box::new(|| true)),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("shape.create", json!({"kind": "rect", "rect": [0, 0, 8, 4], "fill": "#ff0000"})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.clip_unmirrored && !app.clip_external && app.session.clipboard.is_some());
+    let error = app.import_os_clipboard().unwrap_err();
+    assert_eq!(error, "The pasted image is still being read");
+    assert!(app.ui.status_error);
+    assert!(app.session.clipboard.is_some(), "the error must not clear the editable copy");
+}
+
+#[test]
 fn internal_only_clipboard_remains_usable_when_native_access_fails() {
     use std::sync::atomic::{AtomicBool, Ordering};
     for export in [true, false] {

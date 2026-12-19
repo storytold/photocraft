@@ -76,6 +76,9 @@ struct Copied {
     under: Option<Rc<Pixels>>,
     /// The page lost focus since the copy, so another app may have copied something newer.
     left: bool,
+    /// The paste counter when this copy was made: a copy made after a pending browser paste is
+    /// newer than the image that paste is still reading.
+    paste: u64,
 }
 
 impl WebClipboard {
@@ -182,7 +185,7 @@ impl WebClipboard {
     pub fn copied(&self) {
         let mut s = self.0.borrow_mut();
         let under = s.known.clone();
-        s.copied = Some(Copied { under, left: false });
+        s.copied = Some(Copied { under, left: false, paste: s.pastes });
     }
 
     /// The app wrote text to the system clipboard, which therefore holds no image any more.
@@ -213,10 +216,15 @@ impl WebClipboard {
     /// for a paste without an image). `Err` says why there is nothing to paste: the newest paste's
     /// image is still being read, the last paste's image couldn't be read or decoded or isn't
     /// supported ("Couldn't read the pasted image: …"), or the page has lost focus since, so that
-    /// image may be gone and only a paste event shows what is there now ("Press Ctrl+V …").
+    /// image may be gone and only a paste event shows what is there now ("Press Ctrl+V …"). A copy
+    /// made while the newest image is still being read is newer than that image and yields
+    /// `Ok(None)` rather than the wait.
     pub fn image(&self) -> Result<Option<Pixels>, String> {
         let s = self.0.borrow();
         if s.pending.contains_key(&s.pastes) {
+            if s.copied.as_ref().is_some_and(|copied| copied.paste == s.pastes) {
+                return Ok(None);
+            }
             return Err(i18n::t("The pasted image is still being read").to_owned());
         }
         match &s.shown {
@@ -226,14 +234,27 @@ impl WebClipboard {
             None => Ok(None),
         }
     }
+
+    /// The newest browser read is still pending and no copy made after that paste supersedes it:
+    /// `image` returns the "still being read" error rather than an older image.
+    pub fn image_pending(&self) -> bool {
+        let s = self.0.borrow();
+        s.pending.contains_key(&s.pastes) && !s.copied.as_ref().is_some_and(|copied| copied.paste == s.pastes)
+    }
 }
 
-/// `services` with the browser's clipboard: `clipboard_get_image` reads what pastes showed and
-/// `clipboard_copied` hears PhotoCraft's copies. This build doesn't put images on the system
+/// `services` with the browser's clipboard: `clipboard_get_image` reads what pastes showed,
+/// `clipboard_copied` hears PhotoCraft's copies, and `clipboard_image_pending` says when a read
+/// still running is why a paste cannot proceed. This build doesn't put images on the system
 /// clipboard yet, so there is no `clipboard_set_image`.
 pub fn wire(clipboard: &WebClipboard, services: Services) -> Services {
-    let (pasted, copied) = (clipboard.clone(), clipboard.clone());
-    Services { clipboard_get_image: Some(Box::new(move || pasted.image())), clipboard_copied: Some(Box::new(move || copied.copied())), ..services }
+    let (pasted, copied, pending) = (clipboard.clone(), clipboard.clone(), clipboard.clone());
+    Services {
+        clipboard_get_image: Some(Box::new(move || pasted.image())),
+        clipboard_copied: Some(Box::new(move || copied.copied())),
+        clipboard_image_pending: Some(Box::new(move || pending.image_pending())),
+        ..services
+    }
 }
 
 impl State {
@@ -241,9 +262,16 @@ impl State {
     /// before the page lost focus: that image can't mark the cache current or replace a copy made
     /// here. An unreadable image is no evidence that the clipboard's contents changed.
     fn show(&mut self, shown: Option<Shown>, fresh: bool) {
-        if fresh && !matches!(&shown, Some(Shown { pixels: Err(_) })) {
-            let image = shown.as_ref().and_then(Shown::image);
+        let image = shown.as_ref().and_then(Shown::image);
+        // A successfully decoded image is the latest thing known to be on the clipboard even if
+        // the page lost focus while it was being read; a later copy can use it as its baseline.
+        // A failed read leaves the last known image alone.
+        if image.is_some() {
             self.known = image.clone();
+        } else if fresh && shown.is_none() {
+            self.known = None;
+        }
+        if fresh && !matches!(&shown, Some(Shown { pixels: Err(_) })) {
             let clear = if let Some(copied) = &mut self.copied {
                 if !copied.left {
                     // Nothing else could copy since PhotoCraft did: this was already there.

@@ -140,6 +140,23 @@ fn an_unreadable_reread_keeps_the_baseline_for_a_new_copy() {
     assert_eq!(clipboard.image(), Ok(None), "the newer copy still sees the unchanged image beneath it");
 }
 
+/// A successful read captured before focus loss is still the latest decoded image and becomes the
+/// baseline for a copy made afterwards, although it must not become directly pasteable.
+#[test]
+fn a_stale_successful_read_becomes_the_baseline_for_a_later_copy() {
+    let clipboard = WebClipboard::default();
+    paste_image(&clipboard, png(3, 2, RED));
+    let number = clipboard.paste(true, false);
+    clipboard.left();
+    clipboard.read(number, Ok(png(4, 4, BLUE)));
+    assert!(clipboard.image().is_err(), "the stale image is not pasteable");
+    clipboard.copied();
+    clipboard.left();
+    let number = clipboard.paste(true, false);
+    clipboard.read(number, Ok(png(4, 4, BLUE)));
+    assert_eq!(clipboard.image(), Ok(None), "the copy still wins against the unchanged image");
+}
+
 /// While the newest image is being read, a paste must not fall back to the image shown before it,
 /// or to an older internal copy.
 #[test]
@@ -148,13 +165,27 @@ fn a_paste_while_its_image_is_reading_does_not_use_older_content() {
     paste_image(&clipboard, png(3, 2, RED));
     let number = clipboard.paste(true, false);
     assert_eq!(clipboard.image(), Err("The pasted image is still being read".into()));
+    assert!(clipboard.image_pending());
     clipboard.read(number, Ok(png(4, 4, BLUE)));
     assert_eq!(size(&clipboard), Some((4, 4)));
 
     clipboard.copied();
     let number = clipboard.paste(true, false);
     assert_eq!(clipboard.image(), Err("The pasted image is still being read".into()));
+    assert!(clipboard.image_pending(), "the copy predates this paste");
     clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None));
+}
+
+/// A copy made while the newest image is still being read is newer than that image.
+#[test]
+fn a_copy_made_after_a_pending_paste_is_newer_than_its_image() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.copied();
+    assert_eq!(clipboard.image(), Ok(None), "the copy happened after this paste");
+    assert!(!clipboard.image_pending(), "no pending error hides the newer copy");
+    clipboard.read(number, Ok(png(4, 4, BLUE)));
     assert_eq!(clipboard.image(), Ok(None));
 }
 
