@@ -459,6 +459,9 @@ pub struct PhotocraftApp {
     /// screenshots, and the screenshot queue (`app/control.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<craft::automation::ControlChannel>,
+    /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
     /// Live (uncommitted) adjustment edit shown on canvas while a slider is dragged.
     pub live_adjust: Option<(photocraft_doc::LayerId, Value)>,
     /// Lets GPU tests use small fixtures while exercising large-document preview decisions.
