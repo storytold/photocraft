@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -297,13 +297,19 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
-/// The grid and slice values a memoized canvas shows while Preferences is open.
+/// The open draft of the canvas checkerboard. Gamut warnings use the saved settings.
+pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<TransparencyAndGamut> {
+    app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
+}
+
+/// The grid, slice and transparency values a memoized canvas shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
 
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
     let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
+    let checker = draft.get::<TransparencyAndGamut>("transparencyAndGamut").map(|t| (t.grid_size.name(), t.colors()));
     Some(craft::ui::contract::MemoKey::of(&(
         g.grid_color,
         g.grid_style.name(),
@@ -312,6 +318,7 @@ fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
         g.subdivisions,
         g.slice_color,
         g.show_slice_numbers,
+        checker,
     )))
 }
 
@@ -536,6 +543,10 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+#[cfg(test)]
+#[path = "transparency_live_preview_tests.rs"]
+mod transparency_live_preview_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {
