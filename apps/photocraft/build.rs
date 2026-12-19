@@ -1,5 +1,6 @@
 //! Records the checkout's git commit for `--version` (`git_checkout.rs`, every target), and on
-//! Windows only embeds the app icon and version info (VERSIONINFO) into `photocraft.exe`.
+//! Windows only embeds the app icon and version info (VERSIONINFO) into `photocraft.exe` and reserves its main
+//! thread's stack.
 //!
 //! On every other target the Windows part does nothing. A missing resource compiler is a warning, so a
 //! cross-compile from macOS or Linux still links, unless `PHOTOCRAFT_REQUIRE_WINRES=1` (set by the
