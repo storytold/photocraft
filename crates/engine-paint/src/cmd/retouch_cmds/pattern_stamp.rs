@@ -188,7 +188,7 @@ pub(super) fn heal_pattern_setup(s: &Session, p: &Value, cmd: &str, first: &Stro
     // A supplied pattern has to be a string, the guard `sourceMode` carries (#12104): a non-string
     // value would resolve as the empty key and quietly paint the library's current pattern. An
     // absent or null key stays the default.
-    if let Some(v) = p.get("pattern").filter(|v| !v.is_null() && !v.is_string()) {
+    if p.get("pattern").is_some_and(|v| !v.is_null() && !v.is_string()) {
         return Err(bad(cmd, "`pattern` must be a string (a pattern id or name)"));
     }
     let pat = crate::pattern_cmds::resolve_param(s, cmd, p)?;
