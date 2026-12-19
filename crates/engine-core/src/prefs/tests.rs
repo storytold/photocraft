@@ -342,6 +342,72 @@ fn get_set_reset_by_path() {
 }
 
 #[test]
+fn reset_schema_accepts_section_names_and_dotted_keys() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("prefs.reset").unwrap();
+    let schema = crate::param_schema::of(spec).unwrap();
+    for key in ["path", "section"] {
+        let selector = schema.param(key).unwrap();
+        for value in [json!("performance"), json!("performance.historyStates"), Value::Null] {
+            assert!(selector.accepts(&value), "{key}: {value}");
+        }
+        assert!(!selector.accepts(&json!(7)), "{key} must reject numbers");
+    }
+}
+
+#[test]
+fn reset_rejects_bad_parameters_before_changing_preferences() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "general.beepWhenDone": true, "colorSettings.bpc": false}})).unwrap();
+    let prefs = s.prefs().clone();
+    let color = s.color().settings.clone();
+    let revision = s.prefs.rev();
+
+    for (params, expected) in [
+        (json!({"paht": "performance"}), "unknown parameter `paht`"),
+        (json!({"path": 12}), "`path` or `section` must be a string"),
+        (json!({"section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": null, "section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": "performance", "section": true}), "`path` or `section` must be a string"),
+        (json!({"path": "", "section": "performance"}), "the selected preference path must not be empty"),
+        (json!({"section": ""}), "the selected preference path must not be empty"),
+        (json!({"path": null, "section": ""}), "the selected preference path must not be empty"),
+    ] {
+        let err = s.execute("prefs.reset", params).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+        assert_eq!(s.prefs(), &prefs);
+        assert_eq!(s.color().settings, color);
+        assert_eq!(s.prefs.rev(), revision);
+    }
+
+    for section in ["colorSettings", ""] {
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+        s.execute("prefs.reset", json!({"path": "performance", "section": section})).unwrap();
+        assert_eq!(s.prefs().performance.history_states, 50);
+        assert_eq!(s.color().settings, color);
+    }
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"section": "performance"})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    let mut expected = s.prefs().clone();
+    expected.performance = Default::default();
+    s.execute("prefs.reset", json!({"path": null, "section": "performance"})).unwrap();
+    assert_eq!(s.prefs(), &expected);
+    assert!(s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"path": null})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert!(!s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, crate::color_cmds::ColorSettings::default());
+}
+
+#[test]
 fn reset_one_colour_setting() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"colorSettings.bpc": false, "colorSettings.workingRgb": "display-p3"}})).unwrap();
@@ -509,6 +575,39 @@ fn whole_section_set_merges_keys() {
 }
 
 #[test]
+fn spring_timing_requires_valid_milliseconds_in_leaf_and_section_edits() {
+    let mut prefs = Preferences::default();
+    let timing = "tools.springLoadedTimingMs";
+    prefs.set(timing, json!(1500)).unwrap();
+    let before = prefs.tools.clone();
+
+    for invalid in [json!(199), json!(5000), json!(333.7), json!("300")] {
+        assert!(prefs.set(timing, invalid.clone()).is_err(), "leaf accepted {invalid}");
+        assert!(prefs.set("tools", json!({"springLoadedTimingMs": invalid, "springLoadedToolShortcuts": false})).is_err(), "section accepted {invalid}");
+        assert_eq!(prefs.tools, before, "a rejected edit leaves all tool preferences intact");
+    }
+
+    prefs.set("tools", json!({"springLoadedTimingMs": 700})).unwrap();
+    assert_eq!(prefs.get(timing), Some(json!(700)));
+    prefs.set("tools", json!({"springLoadedToolShortcuts": false})).unwrap();
+    assert!(!prefs.tools.spring_loaded_tool_shortcuts);
+}
+
+#[test]
+fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedTimingMs": 700, "overscroll": false}})).unwrap();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedToolShortcuts": false}})).unwrap();
+    let before = s.prefs().tools.clone();
+    assert_eq!(before.spring_loaded_timing_ms, 700);
+    assert!(!before.overscroll);
+    assert!(!before.spring_loaded_tool_shortcuts);
+
+    assert!(s.execute("prefs.set", json!({"path": "tools", "value": {"overscroll": true, "springLoadedTimingMs": 333.7}})).is_err());
+    assert_eq!(s.prefs().tools, before, "an invalid timing rolls back the entire command");
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
@@ -552,6 +651,18 @@ fn units_convert_both_ways() {
     assert_eq!(Unit::Percent.from_px(450.0, 300.0, 900.0, 72.0), 50.0);
     let r = UnitsAndRulers { rulers: Unit::Centimeters, ..Default::default() };
     assert_eq!(r.format(300.0, 300.0, 0.0), "2.54");
+}
+
+#[test]
+fn whole_metric_lengths_land_on_whole_pixels() {
+    for (u, v, dpi) in [(Unit::Centimeters, 1.0, 635.0), (Unit::Millimeters, 12.7, 96.0), (Unit::Millimeters, 25.4, 300.0)] {
+        let px = u.to_px(v, dpi, 0.0, 72.0);
+        assert_eq!(px, px.round(), "{v} {u:?} at {dpi} ppi");
+    }
+    for (u, v, dpi) in [(Unit::Millimeters, 1.0, 96.0), (Unit::Millimeters, 12.69999999, 96.0), (Unit::Pixels, 1e9 + 0.25, 96.0)] {
+        let px = u.to_px(v, dpi, 0.0, 72.0);
+        assert_ne!(px, px.round(), "{v} {u:?} at {dpi} ppi");
+    }
 }
 
 #[test]
@@ -1207,6 +1318,39 @@ fn the_removed_enable_animations_preference_still_loads_and_is_unknown() {
 }
 
 #[test]
+fn resetting_a_tooltips_reader_keeps_the_page_key_and_turns_tooltips_on() {
+    // #17388 review: a file with the page key on and one older reader off loads with tooltips off.
+    // Resetting that older key (or its section) to its default on must turn tooltips back on and must
+    // not write the merged off back over the page's own value.
+    for path in ["interface.showTooltips", "interface"] {
+        let mut s = crate::session();
+        s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "interface": {"showTooltips": false}}"#).unwrap();
+        assert!(s.prefs().notifications.show_tooltips, "the page key loaded on");
+        assert!(!s.prefs().tooltips_on(), "the older reader off keeps tooltips off");
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        assert!(s.prefs().interface.show_tooltips, "the reset key is on again");
+        assert!(s.prefs().notifications.show_tooltips, "the page key stays on through an unrelated reset");
+        assert!(s.prefs().tooltips_on(), "resetting {path} leaves tooltips on");
+    }
+}
+
+#[test]
+fn a_tooltips_reset_never_collapses_the_page_value_and_a_notifications_reset_still_syncs() {
+    // Neighbours: an unrelated reset keeps the raw page value instead of the merged one, and a reset
+    // on the Notifications page still moves the two older readers with it.
+    let mut s = crate::session();
+    s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "tools": {"showTooltips": false}}"#).unwrap();
+    assert!(!s.prefs().tooltips_on(), "a reader off keeps tooltips off");
+    s.execute("prefs.reset", json!({"path": "performance.historyStates"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips, "an unrelated reset keeps the page value raw");
+    s.execute("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
+    assert!(!s.prefs().interface.show_tooltips, "writing the page key moves the older readers");
+    s.execute("prefs.reset", json!({"path": "notifications"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips && s.prefs().interface.show_tooltips, "resetting the page syncs the older readers back on");
+    assert!(s.prefs().tooltips_on());
+}
+
+#[test]
 fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
     let mut s = crate::session();
     let invalid = s
@@ -1261,6 +1405,44 @@ fn the_web_build_caps_memory_usage() {
         assert_eq!(honoured_memory_usage_mb(stored, true), honoured, "web, {stored} MB");
         assert_eq!(honoured_memory_usage_mb(stored, false), stored, "desktop, {stored} MB");
     }
+}
+
+/// A wide map with one unreadable entry first re-read everything laid over so far for every key
+/// (quadratic); the check budget stops that and reports the rest as invalid.
+#[test]
+fn lenient_prefs_reading_is_bounded_on_a_wide_map_with_a_bad_entry() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Wide {
+        m: std::collections::BTreeMap<String, String>,
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("a-bad".into(), json!(1));
+    for i in 0..4_000 {
+        m.insert(format!("k{i:05}"), json!("v"));
+    }
+    let mut invalid = Vec::new();
+    let wide: Wide = read_lenient(json!({"m": m}), &[], &mut invalid);
+    assert!(wide.m.len() <= 2048, "{}", wide.m.len());
+    assert!(invalid.len() > 1_900, "the keys past the budget are reported, not silently dropped");
+}
+
+#[test]
+fn exhausted_lenient_budget_keeps_restored_required_sections() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Sections {
+        a: std::collections::BTreeMap<String, String>,
+        z: std::collections::BTreeMap<String, String>,
+    }
+
+    let mut a = serde_json::Map::new();
+    a.insert("bad".into(), json!(1));
+    for i in 0..2_100 {
+        a.insert(format!("key{i:04}"), json!("saved"));
+    }
+    let sections: Sections = super::store::read_section(json!({"a": a, "z": {"later": "default after exhaustion"}}));
+    assert_eq!(sections.a.get("key0000").map(String::as_str), Some("saved"));
+    assert!(!sections.a.contains_key("bad"));
+    assert!(sections.z.is_empty());
 }
 
 #[test]
@@ -1467,7 +1649,6 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
         "layer.combineShapes.subtractFrontShape",
         "layer.combineShapes.intersectShapeAreas",
         "layer.combineShapes.excludeOverlappingShapes",
-        "layer.combineShapes.mergeShapeComponents",
         "select.convertToShape",
     ] {
         assert!(is_menu_command(id), "{id}");
@@ -1476,6 +1657,44 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
         assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
         s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+}
+
+/// Window › Workspace's commands are the shell's, not bindable items, but they are menu commands: `set` refuses them a
+/// bare key as the dialog does, and still takes an F-key, or any key with `checkMenuKeys: false`.
+#[test]
+fn the_workspace_menu_commands_refuse_a_bare_key() {
+    for id in ["workspace.reset", "workspace.new", "workspace.delete", "workspace.lock"] {
+        assert!(is_menu_command(id), "{id}");
+        let mut s = session();
+        let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true})).unwrap_err().to_string();
+        assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}, "allowUnknown": true})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true, "checkMenuKeys": false})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
+/// A workspace's tool takes a letter key only, as a toolbar tool does, by `set` and by `alternates`; a workspace property
+/// command keeps any key.
+#[test]
+fn a_workspace_tool_refuses_a_key_that_is_not_a_letter() {
+    let mut s = session();
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Cmd+K"}})).unwrap_err().to_string();
+    assert!(e.contains("Cmd+K"), "{e}");
+    assert!(s.execute("edit.keyboardShortcuts", json!({"alternates": {"selectMask.hand": ["F6"]}})).is_err());
+    s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "Cmd+K"}})).expect("a property command takes it");
+    s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Shift+H"}})).expect("a letter with Shift");
+}
+
+/// Two commands of one workspace given the same key in one call are a conflict in the reply, and the same key in two
+/// workspaces is not.
+#[test]
+fn a_clash_inside_one_workspace_is_reported() {
+    let mut s = session();
+    let none = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F6", "fill.smaller": "F6"}})).unwrap();
+    assert!(none["conflicts"].as_array().is_some_and(|c| c.is_empty()), "other workspaces do not clash: {none}");
+    let both = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F7", "maskView.on_white": "F7"}})).unwrap();
+    let found = both["conflicts"].as_array().expect("conflicts");
+    assert!(found.iter().any(|c| c["shortcut"] == "F7" && c["commands"].as_array().is_some_and(|ids| ids.len() == 2)), "{both}");
 }
 
 /// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and

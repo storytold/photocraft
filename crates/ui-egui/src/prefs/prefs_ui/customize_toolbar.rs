@@ -329,7 +329,8 @@ fn taken_letters(app: &PhotocraftApp) -> HashMap<char, String> {
             let chord = Chord::parse(&letter.to_string()).ok()?;
             let holder = keymap.holders(&chord).into_iter().find_map(|command| {
                 let def = keymap.bindable(&command)?;
-                (!matches!(def.kind, CommandKind::Tool { .. })).then(|| def.label.to_string())
+                // A key used inside a workspace (Select and Mask's V) works only there and leaves the letter free.
+                (!matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()).then(|| def.label.to_string())
             })?;
             Some((letter, holder))
         })
@@ -567,12 +568,20 @@ impl Entries {
         }
     }
 
-    /// Where a drop on the line before row `insert` lands: between two rows of one group it joins that group there; on
-    /// any other line (a group's top or foot, either end of the list) it is a group of its own.
-    fn place(&self, insert: usize) -> Place {
+    /// Where a drop on the line before row `insert` lands: between two rows of one group, or under its last row, it joins
+    /// that group there; on any other line (a group's top, the rule after its foot, either end of the list) it is a group
+    /// of its own. The list's last group keeps the line under it for a group of its own (the list has no room after it
+    /// to drop on), unless it is a single tool, which has no line between rows to join by. `grab` is what the drag carries and `own`
+    /// where it comes from in this list, if it does: a tool dropped under its own group's last row leaves the group, and a group never joins one.
+    fn place(&self, insert: usize, grab: Option<&Grab>, own: Option<(usize, usize)>) -> Place {
         let above = insert.checked_sub(1).and_then(|at| self.entries.get(at));
         match (above, self.entries.get(insert)) {
             (Some(Entry::Tool { group: of, .. }), Some(&Entry::Tool { group, index, .. })) if *of == group => Place::Into { group, index },
+            (Some(&Entry::Tool { group: of, index: last, .. }), Some(&Entry::Foot { group, last: end }))
+                if of == group && matches!(grab, Some(Grab::Tool(_))) && own.is_none_or(|(from, _)| from != group) && (!end || last == 0) =>
+            {
+                Place::Into { group, index: last + 1 }
+            }
             (_, Some(&Entry::Tool { group, .. })) => Place::Between(group),
             (_, Some(&Entry::Foot { group, .. })) => Place::Between(group + 1),
             (_, Some(Entry::Empty)) => Place::Between(0),
@@ -649,13 +658,21 @@ fn held_id(side: Side) -> egui::Id {
     })
 }
 
-/// A tool row as the lists draw it: the tool's icon, name and letter (`None` while the field that edits it shows over
-/// its slot).
+/// What a row shows for a tool with no letter, in the letter's place.
+const NO_LETTER: &str = "-";
+
+/// The letter a row shows for `letter` (`""` for none): the letter, or [`NO_LETTER`].
+fn shown_letter(letter: &str) -> &str {
+    if letter.is_empty() { NO_LETTER } else { letter }
+}
+
+/// A tool row as the lists draw it: the tool's icon, name and letter (`""` for none, shown as [`NO_LETTER`] in the row's
+/// ink, so dimmed in Extra Tools; `None` while the field that edits it shows over its slot).
 fn tool_row(tool: Tool, rows: &Rows, letter: Option<&str>, ink: RowInk) -> ListRow<'static> {
     let text = rows.get(&tool).cloned().unwrap_or_else(|| name(tool).to_string());
     let mut row = ListRow::new(label(&text)).icon(IconSpec::svg(crate::icons::tool_icon(tool)));
-    if let Some(letter) = letter.filter(|letter| !letter.is_empty()) {
-        row = row.trailing(label(letter));
+    if let Some(letter) = letter {
+        row = row.trailing(label(shown_letter(letter)));
     }
     row.ink(ink)
 }
@@ -676,7 +693,7 @@ fn letter_spot(ui: &mut egui::Ui, row: usize, tool: Tool, slot: egui::Rect, cx: 
             letter_field(&mut field, &text, editor, cx.out);
         }
         _ => {
-            let letter = cx.letters.get(&tool).map_or("", String::as_str);
+            let letter = shown_letter(cx.letters.get(&tool).map_or("", String::as_str));
             let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", row)), egui::Sense::click());
             let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
             shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
@@ -739,7 +756,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
     let payloads = grabs.clone();
     // A tool lands on any line, a group only between groups.
     let lands = |grab: Option<&Grab>, insert: usize| match grab {
-        Some(Grab::Group(_)) => matches!(shown.place(insert), Place::Between(_)),
+        Some(grab @ Grab::Group(_)) => matches!(shown.place(insert, Some(grab), None), Place::Between(_)),
         Some(Grab::Tool(_)) => true,
         None => false,
     };
@@ -747,7 +764,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
     let over = std::cell::Cell::new(None);
     let (rows, letters) = (cx.rows, cx.letters);
     let editing = cx.editor.as_ref().map(|editor| editor.tool);
-    let letter = |tool: Tool| if editing == Some(tool) { None } else { letters.get(&tool).map(String::as_str) };
+    let letter = |tool: Tool| if editing == Some(tool) { None } else { Some(letters.get(&tool).map_or("", String::as_str)) };
     let out = List::<usize>::new(label(title))
         .min_rows(shown_rows)
         .max_rows(shown_rows)
@@ -810,12 +827,17 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
                 Some(held) => (held.grab.clone(), held.at.0, held.at.1),
                 None => grab_at(after.key)?.clone(),
             };
-            Some(Move { grab, to: side, place: shown.place(insert), from: source(group, index) })
+            Some(Move { place: shown.place(insert, Some(&grab), Some((group, index))), grab, to: side, from: source(group, index) })
         }
         CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
             let carried = payload.get::<Carried>()?;
             let (group, index) = carried.at;
-            Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert), from: Some(Source { side: carried.from, group, index }) })
+            Some(Move {
+                grab: carried.grab.clone(),
+                to: side,
+                place: shown.place(insert, Some(&carried.grab), (carried.from == side).then_some((group, index))),
+                from: Some(Source { side: carried.from, group, index }),
+            })
         }
         _ => None,
     });
@@ -828,7 +850,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
         let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
         let held = held.as_ref().filter(|held| held.row == grabbed)?;
         let (grab, (group, index)) = (held.grab.clone(), held.at);
-        let place = shown.place(insert);
+        let place = shown.place(insert, Some(&grab), Some((group, index)));
         matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then(|| Move { grab, to: side, place, from: source(group, index) })
     });
     // A drag that has made its move is done with.
@@ -853,7 +875,7 @@ fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, letters: &Has
             ui.set_width(source.width());
             ui.multiply_opacity(0.5);
             List::<usize>::new(label(tl!("Dragged tools"))).select(SelectMode::None).show_items(ui, &copy, &mut |key, _| match copy.entries.get(*key) {
-                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, letters.get(&tool).map(String::as_str), ink),
+                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, Some(letters.get(&tool).map_or("", String::as_str)), ink),
                 _ => ListRow::spacer(),
             });
         });
@@ -1107,6 +1129,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
             }
         }
+        // Written now, so a crash right after Done loses neither the layout nor the letters (nor the layout alone when
+        // the letters were refused). A failed write stays pending in the store, which retries it and posts the usual
+        // "couldn't save" notice.
+        let _ = super::save_preferences(app);
         if let Err(error) = done {
             crate::notices::error(app, error.to_string());
         }
@@ -1173,6 +1199,10 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
 mod customize_toolbar_dialog_tests;
 
 #[cfg(test)]
+#[path = "customize_toolbar_done_saves_now_tests.rs"]
+mod customize_toolbar_done_saves_now_tests;
+
+#[cfg(test)]
 #[path = "../../customize_toolbar_presets_tests.rs"]
 mod customize_toolbar_presets_tests;
 
@@ -1187,3 +1217,7 @@ mod customize_toolbar_inline_shortcut_tests;
 #[cfg(test)]
 #[path = "../../customize_toolbar_show_row_tests.rs"]
 mod customize_toolbar_show_row_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_no_letter_dash_tests.rs"]
+mod customize_toolbar_no_letter_dash_tests;

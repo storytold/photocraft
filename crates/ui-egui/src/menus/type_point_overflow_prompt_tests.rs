@@ -177,3 +177,52 @@ fn an_overflowing_vertical_box_converts_without_asking() {
     assert!(point, "converted at once");
     assert_eq!(kept.chars().filter(|c| !c.is_whitespace()).count(), written.chars().filter(|c| !c.is_whitespace()).count(), "{kept:?}");
 }
+
+/// #23854: `ui.menu.invoke` reports the warning it opens as `{"dialog": id}`, the id an agent answers it with, as
+/// other prompts reached through `menus::invoke` do.
+#[test]
+fn the_warning_is_reported_with_its_dialog_id() {
+    let mut h = harness();
+    let reply = convert(&mut h).unwrap();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    assert_eq!(reply, json!({"dialog": id.value().to_string()}));
+}
+
+/// #23854: with another question already open the warning can't open and nothing converts, so the call fails
+/// instead of reporting success.
+#[test]
+fn another_open_question_fails_the_call() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    let other = alerts::open_prompt(h.state_mut(), StandardPrompt::custom("Another question".to_owned())).unwrap();
+    h.run_steps(2);
+    let error = convert(&mut h).unwrap_err();
+    assert!(error.contains("another question"), "{error}");
+    assert_eq!(h.state().framework.dialogs.get::<StandardPrompt>().map(|p| p.id()), Some(other), "the other question stays");
+    assert_eq!((text(&h), steps(&h)), before);
+}
+
+/// The toggle's paragraph branch drops the same hidden text, so it asks the same question first (#11645).
+#[test]
+fn the_toggle_on_an_overflowing_box_asks_first_and_cancel_changes_nothing() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(asking(&h), "the overflow warning opens");
+    assert_eq!((text(&h), steps(&h)), before, "nothing changes before the answer");
+    answer(&mut h, false, true);
+    let (kept, point) = text(&h);
+    assert!(point && kept.chars().count() < TEXT.chars().count(), "OK converts: {kept:?}");
+    assert_eq!(steps(&h), before.1 + 1, "one history step");
+}
+
+#[test]
+fn the_toggle_on_a_fitting_box_converts_without_asking() {
+    let mut h = harness_with(json!({"x": 100.0, "y": 280.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 200.0]}));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.togglePointParagraph", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(!asking(&h) && text(&h).1, "a fitting box converts at once");
+}

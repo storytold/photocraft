@@ -265,7 +265,11 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if want("tools") {
                 for mut preset in file.tool_presets {
-                    preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    // Exact empty names are valid for tool presets (#19126); keep whitespace-only
+                    // and otherwise malformed imported names on the ordinary validation path.
+                    if !preset.name.is_empty() {
+                        preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    }
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
@@ -296,9 +300,24 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 s.brush_presets_changed();
             }
             if want("customShapes") {
+                // Shapes may share a name, so each imported shape replaces a same-named shape of the
+                // library as it was before the import, each of those at most once: the nth "TriS" of
+                // the file replaces the nth "TriS" there, and the rest are added.
+                let before = s.edit_state.custom_shapes.len();
+                let mut replaced = vec![false; before];
                 for c in file.custom_shapes {
-                    match s.edit_state.custom_shapes.iter_mut().find(|x| x.name == c.name) {
-                        Some(x) => *x = c,
+                    let slot = s
+                        .edit_state
+                        .custom_shapes
+                        .iter()
+                        .take(before)
+                        .enumerate()
+                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
+                        Some((x, done)) => {
+                            *x = c;
+                            *done = true;
+                        }
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -345,7 +364,9 @@ pub use find_replace::{
 };
 use find_replace::{can_find_replace, find_replace};
 pub(crate) use presets::current_path;
-pub use presets::{EMPTY_PATH, PRESET_FORMAT, PresetFile, ShapeRefusal, custom_shape_path, define_custom_shape_refusal};
+pub use presets::{
+    EMPTY_PATH, MAX_SHAPE_NAME, PRESET_FORMAT, PresetFile, SHAPE_NAME_REQUIRED, ShapeRefusal, custom_shape_name, custom_shape_path, define_custom_shape_refusal,
+};
 use presets::{can_define_shape, define_brush_preset, define_custom_shape, preset_manager};
 use purge::{can_purge_all, can_purge_clipboard, can_purge_histories, can_purge_undo, purge};
 

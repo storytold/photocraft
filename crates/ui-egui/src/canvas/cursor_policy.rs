@@ -25,7 +25,8 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
+    // Selection Brush has its own marks. Keep Quick Selection's centre clear for the Alt subtraction badge.
+    if tool == Tool::SelectionBrush || (tool == Tool::QuickSelection && option) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -141,12 +142,66 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
     Cursor::Painted(PaintedCursor::arrow(!over))
 }
 
+/// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.
+pub(crate) fn gradient_stop_cursor(precise: bool) -> Cursor {
+    if precise {
+        return PaintedCursor::Crosshair.into();
+    }
+    PaintedCursor::tool(craft::behavior::IconId::new("eyedropper"), egui::vec2(2.0, 22.0), None).into()
+}
+
+/// A selected stop's Alt cursor also covers its overlay part, which otherwise wins over the tool cursor.
+/// The caller has positively identified the active document's primary live-gradient canvas.
+pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom::Rect) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    if pointer::mods(ui.ctx()) != Mods::ALT {
+        return;
+    }
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // Space keeps the normal momentary Hand/Zoom cursor, even over a stop.
+    if space.space_held() {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    let doc = space.view.to_doc(at);
+    if (f64::from(bounds.x0)..f64::from(bounds.x1)).contains(&doc.x) && (f64::from(bounds.y0)..f64::from(bounds.y1)).contains(&doc.y) {
+        // Same part priority, requested after the overlay: a live drag still has its higher Drag priority.
+        cursor::request_within(
+            ui.ctx(),
+            gradient_stop_cursor(space.precise()),
+            CursorPriority::Part,
+            cursor::CursorRegion::new(ui.layer_id(), space.view.rect),
+        );
+    }
+}
+
+/// Direct Selection's own pointer off the path overlay's parts (#13220): its hollow arrow, Path Selection's solid one
+/// while Ctrl/Cmd is held (the reference draws it over a segment), and the crosshair for Precise Other Cursors (or Caps
+/// Lock, `precise`). Shift and Ctrl+Alt were not measured, so they keep the hollow arrow.
+pub(crate) fn direct_selection_cursor(mods: Mods, precise: bool) -> Cursor {
+    if precise {
+        return Cursor::Painted(PaintedCursor::Crosshair);
+    }
+    Cursor::Painted(PaintedCursor::arrow(!mods.cmd))
+}
+
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
-/// Replacement tool #11914).
+/// Replacement tool #11914, the Magic Eraser #11998).
 pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     // Control+Alt is the brush-resize drag (`brush_resize`), not sampling.
-    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement)
+    mods.alt
+        && !mods.ctrl
+        && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
 }
 
 /// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
@@ -183,6 +238,11 @@ pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: 
 /// Whether ⌥ loads the Mixer Brush with paint from the canvas instead of painting.
 pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
+}
+
+/// An 8-bit RGB document: where the #19627 not-allowed targets were measured.
+fn rgb8(state: &photocraft_engine::DocState) -> bool {
+    state.doc.mode == photocraft_doc::ColorMode::Rgb && state.doc.depth == photocraft_color::SampleType::U8
 }
 
 /// Whether the painting tool shows the not-allowed cursor for its current target. The Color
@@ -256,12 +316,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
     // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
-    // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
-    // documents only; in other modes they keep the tip, as do colour channels.
+    // shows the not-allowed cursor over all of them. The #19627 targets were measured in 8-bit RGB
+    // documents only; in other modes and depths they keep the tip (#20162), as do colour channels.
     if tool == Tool::BackgroundEraser {
         let Some(state) = app.session.active() else { return false };
         let target = super::paint_target(app);
-        let single = if state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let single = if rgb8(state) {
             matches!(target.as_str(), Some("mask" | "quickMask")) || target.get("channel").is_some()
         } else {
             target.as_str() == Some("mask") && !crate::adjustment_layer_active(state)
@@ -270,12 +330,12 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         return single || wide;
     }
     // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
-    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in RGB
-    // documents; other modes, a group's mask, a smart filter mask, a vector mask and colour channels
-    // were not and keep the icon.
+    // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in 8-bit RGB
+    // documents; other modes and depths (#20162), a group's mask, a smart filter mask, a vector mask
+    // and colour channels were not and keep the icon.
     if tool == Tool::MagicEraser {
         let Some(state) = app.session.active() else { return false };
-        if state.doc.mode != photocraft_doc::ColorMode::Rgb {
+        if !rgb8(state) {
             return false;
         }
         let target = super::paint_target(app);
@@ -293,7 +353,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
     let Some(layer) = state.doc.layer_at(path) else { return false };
     // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel,
-    // adjustment or fill (#19627) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // adjustment or fill (#19627, 8-bit only: #20162) layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
     // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
     // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
     if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
@@ -305,7 +365,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
             Some("mask") => {
                 settled
                     && layer.mask.as_ref().is_some_and(|m| m.enabled)
-                    && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+                    && (matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+                        || matches!(layer.content, LayerContent::Fill(_)) && rgb8(state))
             }
             Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
             None if target.get("channel").is_some() => true,
@@ -390,6 +451,10 @@ mod marquee_outline_drag_cursor_tests;
 #[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "../quick_selection_show_crosshair_tests.rs"]
+mod quick_selection_show_crosshair_tests;
 
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
@@ -482,3 +547,7 @@ mod caps_lock_other_cursors_tests;
 #[cfg(test)]
 #[path = "line_alt_eyedropper_tests.rs"]
 mod line_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../magic_eraser_alt_eyedropper_tests.rs"]
+mod magic_eraser_alt_eyedropper_tests;
