@@ -41,7 +41,9 @@ pub(super) fn zeros(len: usize) -> Option<Vec<f32>> {
 
 /// Checked contiguous row copy, with the same zero extension as Image::get.
 fn read_row(src: &Image, x0: i32, x1: i32, y: i32, dst: &mut [f32]) -> Option<()> {
-    dst.fill(0.0);
+    if !src.rect.contains_rect(&Rect::new(x0, y, x1, y + 1)) {
+        dst.fill(0.0);
+    }
     if y < src.rect.y0 || y >= src.rect.y1 {
         return Some(());
     }
@@ -129,6 +131,33 @@ pub(super) fn convolve_row(dst: &mut [f32], mut src: &[f32], stride: usize, kern
     Some(())
 }
 
+/// Adjacent samples have independent accumulators. Keep one strip in registers
+/// through all taps, in precisely the order used by the scalar convolution.
+fn filter_row(src: &[f32], dst: &mut [f32], stride: usize, kernel: &[f32]) {
+    for (i, block) in dst.chunks_mut(32).enumerate() {
+        let src = &src[i * 32..];
+        if let Ok(full) = <&mut [f32; 32]>::try_from(&mut *block) {
+            let mut acc = [0.0; 32];
+            for (tap, &weight) in kernel.iter().enumerate() {
+                let samples = &src[tap * stride..][..32];
+                for j in 0..32 {
+                    acc[j] += samples[j] * weight;
+                }
+            }
+            *full = acc;
+        } else {
+            block.fill(0.0);
+            for (tap, &weight) in kernel.iter().enumerate() {
+                for (d, s) in block.iter_mut().zip(&src[tap * stride..]) {
+                    *d += s * weight;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) mod rgba8;
+
 /// The shared inputs of the two separable blur passes.
 struct Pass<'a> {
     src: &'a Image,
@@ -143,24 +172,27 @@ struct Pass<'a> {
 impl Pass<'_> {
     /// Blur horizontally every source row the output (plus kernel halo) needs.
     fn horizontal(&self, row: &mut [f32], tmp: &mut [f32]) -> Option<()> {
-        let (n, row_len) = (self.n, self.row_len);
+        let n = self.n;
         let r = self.kernel.len() / 2;
         let (x0, x1, y0) = (self.out.x0.checked_sub(r as i32)?, self.out.x1.checked_add(r as i32)?, self.out.y0.checked_sub(r as i32)?);
-        for (y, dst) in tmp.chunks_exact_mut(row_len).enumerate() {
+        for (y, dst) in tmp.chunks_exact_mut(self.row_len).enumerate() {
             if self.ctl.cancelled() {
                 return None;
             }
-            read_row(self.src, x0, x1, y0.checked_add(y as i32)?, row)?;
-            premultiply(row, n, self.ctx.alpha);
-            // Tap-major traversal exposes contiguous independent samples to LLVM. No
-            // reduction, tap merging, symmetry or fused multiply-add changes the sums.
-            for (i, weight) in self.kernel.iter().enumerate() {
-                let start = i.checked_mul(n)?;
-                let samples = row.get(start..start.checked_add(row_len)?)?;
-                for (d, s) in dst.iter_mut().zip(samples) {
-                    *d += s * weight;
+            let y = y0.checked_add(y as i32)?;
+            let span = Rect::new(x0, y, x1, y + 1);
+            if self.src.rect.contains_rect(&span) {
+                let samples = self.src.row(span);
+                if !self.ctx.alpha || samples.chunks_exact(n).all(|px| px[n - 1] == 1.0 && px[..n - 1].iter().all(|v| v.is_finite())) {
+                    filter_row(samples, dst, n, self.kernel);
+                    continue;
                 }
+                row.copy_from_slice(samples);
+            } else {
+                read_row(self.src, x0, x1, y, row)?;
             }
+            premultiply(row, n, self.ctx.alpha);
+            filter_row(row, dst, n, self.kernel);
         }
         Some(())
     }
@@ -173,15 +205,16 @@ impl Pass<'_> {
             if self.ctl.cancelled() {
                 return None;
             }
-            for (i, weight) in self.kernel.iter().enumerate() {
-                let start = y.checked_add(i)?.checked_mul(row_len)?;
-                let samples = tmp.get(start..start.checked_add(row_len)?)?;
-                for (d, s) in dst.iter_mut().zip(samples) {
-                    *d += s * weight;
-                }
-            }
-            let originals = originals.get_mut(..row_len)?;
-            read_row(self.src, self.out.x0, self.out.x1, self.out.y0.checked_add(y as i32)?, originals)?;
+            filter_row(&tmp[y * row_len..], dst, row_len, self.kernel);
+            let y = self.out.y0.checked_add(y as i32)?;
+            let span = Rect::new(self.out.x0, y, self.out.x1, y + 1);
+            let originals = if self.src.rect.contains_rect(&span) {
+                self.src.row(span)
+            } else {
+                let row = originals.get_mut(..row_len)?;
+                read_row(self.src, span.x0, span.x1, y, row)?;
+                row
+            };
             self.sharpen_row(dst, originals, &combine)?;
         }
         Some(())
@@ -199,7 +232,13 @@ impl Pass<'_> {
             let a = if alpha { *blurred.last()? } else { 1.0 };
             for (b, o) in blurred.iter_mut().zip(original).take(cc) {
                 // Keep the same cutoff and division as the separate unpremultiply pass.
-                let blurred = if alpha { if a > 1e-7 { *b / a } else { 0.0 } } else { *b };
+                let blurred = if !alpha || (a == 1.0 && b.is_finite()) {
+                    *b
+                } else if a > 1e-7 {
+                    *b / a
+                } else {
+                    0.0
+                };
                 *b = combine(*o, blurred);
             }
             if alpha {
