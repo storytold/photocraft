@@ -1,7 +1,7 @@
 //! #2399: batch conversion exposes the formats and quality its engine already supports.
 //! The menu controls are exercised separately from the existing engine's decoded outputs.
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
 use photocraft_ui_egui::control::{ControlRequest, Reply, handle};
 use photocraft_ui_egui::{PhotocraftApp, menus};
@@ -20,7 +20,11 @@ fn form_fields(h: &mut Harness) -> Value {
 }
 
 fn harness() -> Harness {
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(|cc| {
+    harness_with_size(egui::vec2(1100.0, 760.0))
+}
+
+fn harness_with_size(size: egui::Vec2) -> Harness {
+    let mut h = egui_kittest::Harness::builder().with_size(size).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.session.prefs.edit(|p| p.interface.language = "en".into());
@@ -84,6 +88,29 @@ fn set_source_folder(h: &mut Harness, value: &Path) {
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &req) else { panic!("ui.dialog.set: expected an immediate reply") };
     assert_eq!(reply["ok"], true, "{value:?}: the form takes its source folder: {reply}");
     h.run_steps(2);
+}
+
+fn choose_naming_rule(h: &mut Harness, row: usize, label: &str) {
+    let name = format!("File Naming rule {row}");
+    let pos = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &name).rect().center();
+    naming_pointer_click(h, pos);
+    let popup = h.get_by_role_and_label(egui::accesskit::Role::ListBox, &name);
+    let pos = popup
+        .children_recursive()
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::ListBoxOption && node.accesskit_node().label().as_deref() == Some(label))
+        .expect("the naming rule popup owns the requested option")
+        .rect()
+        .center();
+    naming_pointer_click(h, pos);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &name).accesskit_node().value().as_deref(), Some(label));
+}
+
+fn naming_pointer_click(h: &mut Harness, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(3);
+    }
 }
 
 #[test]
@@ -197,23 +224,28 @@ fn batch_naming_controls_export_the_requested_names_and_reset_on_cancel() {
     for name in ["first.png", "second.png"] {
         std::fs::write(input.join(name), &bytes).unwrap();
     }
-    let mut h = harness();
+    let mut h = harness_with_size(egui::vec2(1400.0, 1600.0));
     open(&mut h, "file.automate.batch");
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "File Naming").click();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "File Naming text 1").click();
     h.run_steps(2);
-    replace_text(&mut h, "cancelled_{serial}");
+    replace_text(&mut h, "cancelled");
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(!output.exists());
     open(&mut h, "file.automate.batch");
     let fields = form_fields(&mut h);
-    assert_eq!(fields["naming"], "");
+    assert_eq!(fields["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
     assert_eq!(fields["startingSerial"], 1);
     set_source_folder(&mut h, &input);
     edit_path(&mut h, "Output Folder", &output);
-    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "File Naming").click();
+    choose_naming_rule(&mut h, 1, "3 Digit Serial Number");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "File Naming text 2").click();
     h.run_steps(2);
-    replace_text(&mut h, "{serial}_{name}.{ext}");
+    replace_text(&mut h, "_");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    choose_naming_rule(&mut h, 3, "Document Name");
+    choose_naming_rule(&mut h, 4, "extension");
     h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Starting Serial Number").click();
     h.run_steps(2);
     h.event(egui::Event::Text("7".into()));
@@ -221,6 +253,7 @@ fn batch_naming_controls_export_the_requested_names_and_reset_on_cancel() {
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(form_fields(&mut h)["startingSerial"], 7, "typing changes the starting serial");
+    assert_eq!(form_fields(&mut h)["namingComponents"], json!([{"component":"serial3"},{"text":"_"},{"component":"name"},{"component":"extension"}]));
     evidence(&mut h, "batch-naming");
     h.get_by_label("OK").click();
     h.run_steps(5);
