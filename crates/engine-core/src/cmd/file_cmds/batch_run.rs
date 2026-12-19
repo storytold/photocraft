@@ -1197,7 +1197,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // holds no eligible image plays nothing.
         let mut open_errors = Vec::new();
         let opened = if open_each_source && source == "folder" {
-            validate_error_log(policy, inputs.iter().map(|input| input.path.clone()), std::iter::empty())?;
+            validate_error_log(&policy, inputs.iter().map(|input| input.path.clone()), std::iter::empty::<String>())?;
             open_batch_source_files(s, &inputs, &mut open_errors)
         } else {
             Vec::new()
