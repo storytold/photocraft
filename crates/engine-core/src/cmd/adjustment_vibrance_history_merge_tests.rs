@@ -46,7 +46,7 @@ fn reset_is_its_own_state_between_runs_of_edits() {
     edit(&mut s, id, 10);
     let after = entries(&s);
     assert_eq!(after.len(), start + 3, "the edit after Reset starts a new state");
-    assert_eq!(after.last().map(String::as_str), Some("Modify Vibrance Layer"));
+    assert_eq!(after.last().map(String::as_str), Some("Modify Color and vibrance Layer"));
     // Undo the edit: the Reset's values; undo the Reset: the run's.
     assert!(s.undo());
     assert_eq!(vibrance(&s, id), 0.0);

@@ -1,6 +1,7 @@
 use super::paths::{file_name, read_file, stem, template_name};
-use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
+use super::{Arc, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
+use crate::prefs::{RawDefaults, RawResolutionUnit};
 
 #[cfg(test)]
 #[path = "place_locked_frame_tests.rs"]
@@ -51,7 +52,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
+    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -188,15 +189,23 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
     raw_resolution(raw_open_resolution(s), warnings, doc);
 }
 
-/// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
+/// RAW resolution in pixels per inch. Nested Batch inputs inherit the caller's converted value.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
+    if let Some(binding) = &s.batch_open {
+        return binding.raw_ppi;
+    }
+    let defaults = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults);
+    let (lo, hi) = RawDefaults::RESOLUTION.into_inner();
+    let resolution = f64::from(defaults.resolution.clamp(lo, hi));
+    match defaults.resolution_unit {
+        RawResolutionUnit::PixelsPerInch => resolution,
+        RawResolutionUnit::PixelsPerCentimeter => resolution * 2.54,
+    }
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
-        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
+        doc.resolution_dpi = ppi as f32;
     }
 }
 
@@ -244,6 +253,7 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
+    let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -268,7 +278,7 @@ pub fn open_bytes_as_with_options(
     {
         warnings.push(notice.into());
     }
-    batch_open_notice(s, name, &warnings, &color);
+    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
@@ -277,7 +287,8 @@ pub fn open_bytes_as_with_options(
 /// (`photocraft_io::raw::EXTENSIONS`) and the Affinity ones (`photocraft_io::affinity::EXTENSIONS`):
 /// the document and vector formats `photocraft_io::import` handles, and `raw`, the Open As type
 /// for any camera raw.
-const OPEN_AS_EXTRA: &[&str] = &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai"];
+const OPEN_AS_EXTRA: &[&str] =
+    &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
 fn is_open_as_format(ext: &str) -> bool {
@@ -394,7 +405,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::BadParams { cmd: "file.approveMemory".into(), msg: "expected boolean for \"approve\"".into() });
         }
     };
-    let _background = match p.get("background") {
+    let background = match p.get("background") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         Some(_) => {
@@ -422,14 +433,19 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
-    let started = s.start_open_approved_with_background(
-        &preflight.name,
-        preflight.source,
-        preflight.confirm_damage,
-        Some(preflight.required),
-        Some(preflight.fingerprint),
-        _background,
-    )?;
+    // A file asked for by Open as Smart Object opens as one once approved (#12262).
+    let started = if preflight.smart_object {
+        super::open_as_smart_object::start_approved(s, preflight, background)?
+    } else {
+        s.start_open_approved_with_background(
+            &preflight.name,
+            preflight.source,
+            preflight.confirm_damage,
+            Some(preflight.required),
+            Some(preflight.fingerprint),
+            background,
+        )?
+    };
     match started {
         crate::jobs::Started::Done(v) => Ok(json!({"id": id, "approved": true, "result": v})),
         crate::jobs::Started::Job(job_id) => Ok(json!({"id": id, "approved": true, "job": job_id.0})),
@@ -484,6 +500,7 @@ pub(crate) struct PlaceInput {
     /// The document's resolution (ppi): a placed file keeps its physical size in it.
     pub(super) ppi: f64,
     pub(super) fmt: PixelFormat,
+    pub(super) profile: Arc<craft_cms::Profile>,
     pub(super) opts: photocraft_io::ImportOptions,
     /// Preferences ▸ General ▸ Resize Image During Place, unless the params say otherwise.
     pub(super) fit: bool,
@@ -496,6 +513,9 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// The PDF page the `page` param picked, once the file is read and known to be a PDF
+    /// ([`PlaceInput::apply_page`]).
+    pub(super) page: Option<u32>,
 }
 
 impl PlaceInput {
@@ -508,6 +528,9 @@ impl PlaceInput {
     /// import settings taken from the session up front.
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(reason) = place_refusal(&d.doc) {
+            return Err(EngineError::Other(reason.into()));
+        }
         let prefs = s.prefs();
         let mut params = p.clone();
         let frame_id = match p.get("frame") {
@@ -515,11 +538,19 @@ impl PlaceInput {
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
-                // frame, place beside it at the canvas centre so the place transform can open.
-                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
-                if locked_frame {
+                // empty frame, place beside it so the place transform can open: at an explicit
+                // `center` when the caller gives one, else at the canvas centre. A filled frame's
+                // Replace Image isn't measured, so it keeps the locked frame's refusal (#20033).
+                // Keep the frame's lock check when a containing group would lock that sibling.
+                let locked_empty_frame = linked.is_none()
+                    && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all && layer.children().is_none_or(|c| c.is_empty()));
+                let locked_parent = d.doc.path_of(id).is_some_and(|mut path| {
+                    path.pop();
+                    let locks = d.doc.locks_at(&path);
+                    locks.all || locks.position
+                });
+                if locked_empty_frame && !locked_parent {
                     if let Some(fields) = params.as_object_mut() {
-                        fields.remove("center");
                         fields.remove("centerOnSelection");
                     }
                     None
@@ -551,6 +582,7 @@ impl PlaceInput {
                 return Err(EngineError::BadParams { cmd: "file.placeEmbedded".into(), msg: "expected boolean for \"approveHighMemory\"".into() });
             }
         };
+        // `page` (#14109) is read once the file's bytes are: see [`PlaceInput::apply_page`].
         let mut opts = crate::jobs::import_options(prefs);
         opts.psd_high_memory_approved = approve;
         opts.psd_approved_estimate = None;
@@ -560,6 +592,7 @@ impl PlaceInput {
             on_selection,
             ppi: f64::from(d.doc.resolution_dpi),
             fmt: d.doc.pixel_format(),
+            profile: crate::smart_cmds::raster_profile(&d.doc),
             opts,
             // The implicit `fit` is Preferences ▸ General ▸ Resize Image During Place (on by default).
             fit: p.get("fit").and_then(Value::as_bool).unwrap_or(prefs.general.resize_image_during_place),
@@ -574,6 +607,7 @@ impl PlaceInput {
             params,
             file,
             linked,
+            page: None,
         })
     }
 
@@ -586,6 +620,49 @@ impl PlaceInput {
     pub(crate) fn command(&self) -> &'static str {
         if self.linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" }
     }
+
+    /// Applies the `page` param (#14109) to the import once the file's `bytes` are read (a path is
+    /// read on the job's worker, not before the job starts): a file the PDF importer reads
+    /// ([`photocraft_io::imports_as_pdf`]) places only that page, over Preferences ▸ File
+    /// Handling's page range. Other files ignore it, whatever its value.
+    ///
+    /// Place Linked refuses it for a PDF (#13136): a linked smart object renders its file again
+    /// (after a transform, when the file changes) with every page, and the link can't keep the page.
+    pub(super) fn apply_page(&mut self, bytes: &[u8]) -> Result<()> {
+        if !photocraft_io::imports_as_pdf(&self.name, bytes) {
+            return Ok(());
+        }
+        if let Some(page) = page_param(&self.params, self.command())? {
+            if self.linked.is_some() {
+                return Err(EngineError::BadParams {
+                    cmd: self.command().into(),
+                    msg: "`page` is for Place Embedded: a linked PDF shows every page of its file".into(),
+                });
+            }
+            self.opts.pdf_pages = Some((page, page));
+            self.page = Some(page);
+        }
+        Ok(())
+    }
+}
+
+/// The `page` param of a place (#14109): the 1-based page of a PDF to place, `None` without it.
+/// A value that is not a whole number from 1 is an error; a page the PDF does not have is
+/// refused by the import.
+fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
+    match p.get("page") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n >= 1) {
+            Some(n) => Ok(Some(n)),
+            None => Err(EngineError::BadParams { cmd: cmd.into(), msg: "`page` is a PDF page number, a whole number from 1".into() }),
+        },
+    }
+}
+
+/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
+/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+pub fn place_refusal(doc: &Document) -> Option<&'static str> {
+    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
@@ -650,6 +727,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         if deselect {
             doc.selection = None;
         }
+        // A linked file's stamp as placed, so a save keeps it (#18180).
+        crate::link_watch::record_read(doc, id);
         Ok(())
     })?;
     Ok(json!({

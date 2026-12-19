@@ -201,9 +201,15 @@ result when the job ends. Meanwhile the server serves other calls (`doc_inspect`
 `notifications/progress` with the job's progress (0–1, `total` 1; for a batch, finished steps
 plus the current step's fraction, `total` the step count) and the job's `message`, increasing
 strictly and at most ten per second. `notifications/cancelled`, or the client dropping the
-request, cancels the job: the document stays unchanged and a cancelled batch runs no further
-step. A job that already finished before the cancellation arrived stays applied. Commands that
+request, cancels the job: the document stays unchanged (except for a filter's rasterize step,
+below) and a cancelled batch runs no further step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
+
+A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
+`"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
+the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
+it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+`edit.undo` takes back.
 
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls

@@ -62,7 +62,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// A hash of the selection's stored tiles and its default value, so OK can tell whether the
 /// selection changed after the dialog opened. Tiles that share one allocation (uniform tiles,
 /// copy-on-write clones) are hashed once.
-fn selection_fingerprint(st: &photocraft_engine::DocState) -> Option<String> {
+pub(crate) fn selection_fingerprint(st: &photocraft_engine::DocState) -> Option<String> {
     let sel = st.doc.selection.as_ref()?;
     let mut h = DefaultHasher::new();
     // A point far outside every tile reads the default value.
