@@ -85,6 +85,8 @@ mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
+#[cfg(test)]
+mod posterize_layer_reset_buttons_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;

@@ -29,7 +29,7 @@ pub(crate) struct PreviousState {
     /// The document revision the settings were last compared at.
     seen: u64,
     /// Whether the settings changed since the record started; it stays set (Color Balance's second Reset step
-    /// needs Reset after the first one returned to `found`).
+    /// needs Reset after the first one returned to `found`); Reset on a Posterize layer starts the record anew (`restart`).
     changed: bool,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
@@ -109,9 +109,23 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if matches!(adj, Adjustment::Posterize { .. }) {
+            restart(app, id);
+        }
         if matches!(adj, Adjustment::BlackWhite { .. }) {
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
+    }
+}
+
+/// Starts the record anew from the layer's settings as they are now, so View previous state and Reset are greyed
+/// again (Posterize after Reset).
+fn restart(app: &mut PhotocraftApp, id: LayerId) {
+    let Some(st) = app.session.active() else { return };
+    let (revision, Some(LayerContent::Adjustment(adj))) = (st.revision, st.doc.layer(id).map(|l| &l.content)) else { return };
+    let found = adj.clone();
+    if let Some(p) = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id && p.layer == id) {
+        (p.found, p.seen, p.changed, p.held, p.shown) = (found, revision, false, None, None);
     }
 }
 
