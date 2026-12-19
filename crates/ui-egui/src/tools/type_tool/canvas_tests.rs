@@ -1555,7 +1555,7 @@ fn postscript_only_style_shows_actual_subfamily() {
 
 /// Whether `check` holds within a few seconds. The type panels don't wait for the shared font
 /// engine (`fonts::faces_unless_busy`), and under `cargo test` other tests' threads use it too.
-fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
+pub(super) fn font_engine_free_within(mut check: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if check() {

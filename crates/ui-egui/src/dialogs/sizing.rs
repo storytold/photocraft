@@ -23,6 +23,8 @@ const CANVAS_COMMAND: &str = "image.canvasSize";
 /// Whether the open Image Size reopened a `keepPrintSize` step: OK keeps that step's intent though this image may
 /// already be at the step's resolution, so that nothing changes here (#11722).
 const KEEP_PRINT_SIZE: &str = "photocraft.image.imageSize.keepPrintSize";
+/// Whether the open Image Size reopened a step with both sides: OK keeps them, also on an image already that size (#25981).
+const FIXED_SIZE: &str = "photocraft.image.imageSize.fixedSize";
 
 /// The dialog unit of the Units & Rulers preference.
 pub(crate) fn pref_unit(u: photocraft_engine::prefs::Unit) -> UnitKind {
@@ -105,7 +107,7 @@ fn extension_param(extension: &CanvasExtension) -> Value {
         CanvasExtension::Background => json!("background"),
         CanvasExtension::White => json!("white"),
         CanvasExtension::Black => json!("black"),
-        // The engine's named Gray, not `#808080`: they differ on 32-bit and Indexed documents.
+        // Keep Gray by name so the engine can decode it to linear light on 32-bit documents.
         CanvasExtension::Gray => json!("gray"),
         CanvasExtension::Other(rgb) => json!(hex(*rgb)),
         CanvasExtension::Transparent => json!("transparent"),
@@ -221,6 +223,9 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, params: &Value, image_foc
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
     let params = &recorded_pixels(command, params, &app.session.active()?.doc);
+    // A recorded step with both sides, also one resolved to both sides, is a fixed size, also on an image that
+    // already has it.
+    let fixed_size = params.get("width").is_some() && params.get("height").is_some();
     let percent = command == IMAGE_COMMAND && recorded_percent(params).is_some();
     let seeded = params.get("width").is_some() || params.get("height").is_some() || percent;
     // A recorded size is in pixels, whatever the ruler unit; a recorded percentage in percent. A step whose pixels
@@ -240,6 +245,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, params: &Value, image_foc
     let interpolation = prefs.general.image_interpolation;
     if command == IMAGE_COMMAND {
         app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(KEEP_PRINT_SIZE), keep_print_size));
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(FIXED_SIZE), fixed_size));
     }
     let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
@@ -429,7 +435,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// The size is what the user asked for, so that a recorded step does the same to an image of another size (#11722,
 /// #15451, #11721): with the sides linked, the side typed alone (its pixels) or the percentage typed; `keepPrintSize`
 /// when the pixels only followed a new resolution, or a reopened `keepPrintSize` step was confirmed unchanged; no size
-/// and Resample off when the size stayed (an action file states a resolution alone that way). Otherwise both sides.
+/// and Resample off when the size stayed (an action file states a resolution alone that way), unless the reopened step
+/// had both sides. Otherwise both sides.
 fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
     let doc = app.session.active().map(|st| (st.doc.size, f64::from(st.doc.resolution_dpi)));
     let own = doc.map(|(_, dpi)| dpi);
@@ -440,6 +447,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "scaleStyles": r.scale_styles,
     });
     let kept_print_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(KEEP_PRINT_SIZE))).unwrap_or(false);
+    let fixed_size = app.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique(FIXED_SIZE))).unwrap_or(false);
     let same = |size: photocraft_doc::Size| (size.width, size.height) == (r.size.width, r.size.height);
     let size = match (r.linked && r.resample.is_some(), r.typed, doc) {
         (true, Some(TypedSide { unit: UnitKind::Percent, value, .. }), _) => json!({"percent": value}),
@@ -447,7 +455,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         (true, Some(_), _) => json!({"height": r.size.height}),
         (true, None, Some((size, dpi))) if r.resolution_changed && follows_resolution(size, dpi, r) => json!({"keepPrintSize": true}),
         (true, None, Some((size, _))) if kept_print_size && same(size) => json!({"keepPrintSize": true}),
-        (_, None, Some((size, _))) if same(size) => json!({"resample": "none"}),
+        (_, None, Some((size, _))) if same(size) && !fixed_size => json!({"resample": "none"}),
         _ => json!({"width": r.size.width, "height": r.size.height}),
     };
     if let (Some(params), Value::Object(size)) = (params.as_object_mut(), size) {

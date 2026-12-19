@@ -1144,6 +1144,9 @@ pub fn native(
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
     Services {
+        // Select Subject and Remove Background through the Craft suite's shared AI layer. Reads
+        // settings only when asked; the model is fetched only after a person agrees.
+        subject_model: crate::subject_ai::shared(),
         import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);
