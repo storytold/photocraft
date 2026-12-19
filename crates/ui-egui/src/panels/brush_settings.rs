@@ -15,16 +15,17 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 use crate::theme::Tokens;
 
+const SHAPE_DYNAMICS: usize = 1;
 const TRANSFER: usize = 6;
 
 /// The section rows for `brush`: switches from [`CHECKBOX_ONLY_START`], an enable box and a lock
 /// on every section but Brush Tip Shape. A section `tool` does not use shows greyed and takes no
 /// input; its stored flag and lock stay ([`section_usable`]).
-fn sections(brush: &mut BrushSettings, pressure_opacity: bool, tool: Tool) -> Vec<BrushSection<usize>> {
+fn sections(brush: &mut BrushSettings, pressure_size: bool, pressure_opacity: bool, tool: Tool) -> Vec<BrushSection<usize>> {
     (0..SECTIONS.len())
         .map(|i| {
             let name = tl!(SECTIONS[i].0);
-            let on = section_flag(brush, i).map(|flag| *flag || (i == TRANSFER && pressure_opacity));
+            let on = section_flag(brush, i).map(|flag| *flag || (i == SHAPE_DYNAMICS && pressure_size) || (i == TRANSFER && pressure_opacity));
             let row = match (i >= CHECKBOX_ONLY_START, on) {
                 (true, on) => BrushSection::switch(i, name, on.unwrap_or(false)),
                 (false, Some(on)) => BrushSection::pane(i, name).enabled(on),
@@ -50,8 +51,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.brush_section = 0;
     }
     let tool = app.ui.tool;
-    let pressure_opacity = tool == Tool::Pencil && brush.pressure_opacity;
-    let rows = sections(&mut brush, pressure_opacity, tool);
+    let pressure_size = brush_sections::pressure_toggles_shown(tool) && brush.pressure_size;
+    let pressure_opacity = brush_sections::pressure_toggles_shown(tool) && brush.pressure_opacity;
+    let rows = sections(&mut brush, pressure_size, pressure_opacity, tool);
     let can_update =
         app.session.tools.current_preset.as_deref().is_some_and(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
     // The section is bound through a copy so the pane closure can borrow the whole app.
@@ -82,6 +84,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // intact so turning pressure off immediately restores the preset's Transfer setting.
         if pressure_opacity {
             out.sections.retain(|event| !matches!(event, BrushSectionEvent::Enable { key: TRANSFER, .. }));
+        }
+        if pressure_size {
+            out.sections.retain(|event| !matches!(event, BrushSectionEvent::Enable { key: SHAPE_DYNAMICS, .. }));
         }
         if apply_section_events(&mut brush, &mut app.ui.brush_section, out.sections) {
             let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({}));

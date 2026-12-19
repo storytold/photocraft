@@ -84,6 +84,7 @@ impl Prepared {
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.navigator_styled = Default::default();
         preview.bare = self.bare;
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
@@ -1242,6 +1243,11 @@ impl Above {
     /// Leave the covering layers out of `layers` (the document under the box).
     pub(super) fn hide_in(&self, layers: &mut [photocraft_doc::Layer]) {
         hide_ids(&self.ids, layers);
+    }
+
+    /// How many composites were made, which changes whenever the texels do.
+    pub(super) fn composites(&self) -> u64 {
+        self.revision
     }
 
     /// The map that places the composite's unit square on the canvas area it covers; `None` when

@@ -277,6 +277,42 @@ fn several_type_layers(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
+/// [`shown_scale`] as the target would read with an open, changed Skew box over several layers applied: the
+/// length of the vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is
+/// skewed by 23.26 degrees read 65.31 pt, as in the reference application (#25390). A Skew corner on type slides its
+/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, outside the
+/// Skew mode (Scale, Rotate and Free Transform boxes were not measured), for a target the box does not move, for one
+/// layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp, a placed
+/// object, a selection, mask, channel or path).
+fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
+    let t = app.ui.transform.as_ref()?;
+    if t.session.current_mode() != craft::behavior::geometry::TransformMode::Skew {
+        return None;
+    }
+    if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
+        return None;
+    }
+    if t.untouched() {
+        return None;
+    }
+    let (id, _) = target(app)?;
+    if !t.layers.contains(&id) {
+        return None;
+    }
+    let layer = text_layer(&app.session.active()?.doc, LayerId(id))?;
+    let (r, [a, b, _, d]) = (t.session.rect(), t.session.quad());
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // The box's map, from the corners at the top left, top right and bottom left: where it sends a unit step across
+    // and a unit step down.
+    let (across, down) = (((b.x - a.x) / w, (b.y - a.y) / w), ((d.x - a.x) / h, (d.y - a.y) / h));
+    let [_, _, c, e, _, _] = layer.transform.m;
+    let k = (across.0 * c + down.0 * e).hypot(across.1 * c + down.1 * e) as f32;
+    (k.is_finite() && k > 1e-3).then_some(k)
+}
+
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
@@ -288,7 +324,9 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     let k = shown_scale(app);
-    v.size = v.size.map(|s| s * k);
+    // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
+    let size_k = shown_scale_in_box(app).unwrap_or(k);
+    v.size = v.size.map(|s| s * size_k);
     v.leading = v.leading.map(|l| match l {
         Leading::Fixed(p) => Leading::Fixed(p * k),
         other => other,

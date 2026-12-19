@@ -155,6 +155,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
     let wrap = app.ui.view.pattern_preview;
+    let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
     if slot.document.is_some_and(|id| id != st.doc.id) && photocraft_engine::channel_cmds::gray_target(&json!({"target": target})).is_some() {
@@ -168,7 +169,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     // The overlay shows the source at full strength whatever the brush Opacity and Flow; only the
     // panel's overlay Opacity applies (measured in #13177).
     let key = format!(
-        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}",
+        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{ignore_adjustments}:{}:{}:{}:{wrap}:{}:{}:{}",
         st.doc.id,
         st.revision,
         st.active_layer,
@@ -204,7 +205,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             ),
         };
         let mut buf = if tool == Tool::Healing {
-            photocraft_engine::retouch_cmds::healing_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
+            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap, ignore_adjustments)
         } else {
             photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
         }
@@ -264,8 +265,8 @@ impl EngineStroke {
 
     /// The brush engine's strokes can change while the pointer is held still (see
     /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does (and
-    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge stroke with the brush's
-    /// Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
+    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge or Burn stroke with the
+    /// brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682, #12665).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
@@ -357,6 +358,18 @@ impl PencilAutoEraseChain {
 }
 
 impl LiveStroke {
+    /// Drag points handed to the stroke so far (tests).
+    #[cfg(test)]
+    pub(crate) fn fed(&self) -> usize {
+        self.fed
+    }
+
+    /// Steps painted so far, plus the document before the stroke (tests).
+    #[cfg(test)]
+    pub(crate) fn damage_len(&self) -> usize {
+        self.damage.len()
+    }
+
     /// The document as the stroke last painted it.
     pub(super) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
         &self.paint.shown().doc
@@ -426,6 +439,22 @@ impl CommittedStroke {
 pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke> {
     let st = app.session.documents().get(idx)?;
     app.live_stroke.as_ref().filter(|l| l.doc == st.doc.id && l.revision == st.revision)
+}
+
+/// Starts the live preview of `d` again on the document as it is now, when something else (a
+/// control-channel edit) changed the document under a stroke that is still held. The old preview
+/// is a copy of the document from before that edit, so it would be hidden (`live_stroke`) until
+/// the release; the stroke's points are all still in the drag, so the new one renders them all and
+/// shows the edit with the stroke on top. The commit at the release is unchanged.
+pub(super) fn rebase_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
+    let Some(st) = app.session.active() else { return };
+    let stale = app.live_stroke.as_ref().is_some_and(|l| l.doc == st.doc.id && l.revision != st.revision);
+    if stale {
+        // The stroke keeps the jitter seed its stale preview showed: a seed taken from the longer
+        // drag would move the dabs already on screen, and the release commit reuses this one.
+        let seed = app.live_stroke.as_ref().and_then(|l| l.seed);
+        app.live_stroke = begin_live_stroke_seeded(app, d, seed);
+    }
 }
 
 /// `paint.stroke` params for a Brush/Eraser drag (shared by the live preview and the commit). The
@@ -518,29 +547,46 @@ pub(super) fn brush_seed(app: &PhotocraftApp, d: &PaintStroke) -> Option<u64> {
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
 pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
+    begin_live_stroke_seeded(app, d, None)
+}
+
+/// [`begin_live_stroke`] with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
+/// preview that already showed dabs placed by that seed.
+fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
+    // The points the press rendered: a drag's first, or both ends of a ⇧-click line. A retouching
+    // preview begins with only these, so restarting it under a long held drag doesn't render the
+    // whole drag on the calling thread (#17592).
+    let pressed = d.points.get(..if d.line { 2 } else { 1 }).unwrap_or(&d.points);
+    // Drag points the engine stroke already holds; `feed_live_stroke` hands it the rest.
+    let mut fed = pressed.len();
     let stroke = if d.tool == Tool::MixerBrush {
+        fed = 1;
         let points = app.stylus.stroke_points(&d.points);
-        let p = stroke_params(app, d, points.get(..1)?);
+        let mut p = stroke_params(app, d, points.get(..1)?);
+        if let Some(seed) = seed {
+            p["seed"] = json!(seed);
+        }
         EngineStroke::Mixer(Box::new(photocraft_engine::brush_cmds::mixer_live::LiveMixer::begin(&app.session, &p).ok()?))
     } else if d.tool == Tool::ColorReplacement {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = crate::retouch_ui::color_replacement_params(app);
-        p["points"] = json!(d.points);
+        p["points"] = json!(pressed);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::brush_cmds::live_color_replacement(&app.session, &p).ok()?))
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
-        p["points"] = crate::retouch_ui::dab_points(app, d.tool, &d.points);
+        crate::retouch_ui::alt_swap(d.tool, d.modifiers.alt, &mut p);
+        p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::retouch_cmds::LiveDab::begin(&app.session, cmd, &p).ok()?))
     } else if d.tool == Tool::PatternStamp {
         // The params `retouch_ui::finish_stroke` commits.
-        let mut p = crate::retouch_ui::pattern_stamp_params(app, &d.points);
-        p["points"] = json!(d.points);
+        let mut p = crate::retouch_ui::pattern_stamp_params(app, pressed);
+        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         if app.ui.tool_options.pattern_stamp_impressionist {
@@ -550,7 +596,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         }
     } else if d.tool == Tool::BackgroundEraser {
         // The params `eraser_ui::finish_stroke` commits (layer pixels only).
-        let mut p = crate::eraser_ui::background_eraser_params(app, &d.points, d.line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen));
+        let mut p = crate::eraser_ui::background_eraser_params(app, pressed, d.line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen));
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::eraser_cmds::live_background_eraser(&app.session, &p).ok()?))
     } else if let Some(cmd) = live_retouch_command(d.tool) {
@@ -560,13 +606,18 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         } else {
             crate::retouch_ui::clone_params(app)?
         };
-        p["points"] = json!(d.points);
+        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
     } else {
-        let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
-        if let Some(seed) = brush_seed(app, d) {
+        // Only the first point is rendered here, on the calling thread: the rest go to the paint thread
+        // through `feed_live_stroke`, as a stroke fed point by point, so a long held drag never
+        // blocks the UI while its preview restarts.
+        let points = app.stylus.stroke_points(&d.points);
+        fed = points.len().min(1);
+        let mut p = stroke_params(app, d, points.get(..1).unwrap_or_default());
+        if let Some(seed) = seed.or_else(|| brush_seed(app, d)) {
             p["seed"] = json!(seed);
         }
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
@@ -581,7 +632,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         revision: st.revision,
         key: (1 << 44) | (n << 20),
         damage,
-        fed: if d.tool == Tool::MixerBrush { 1 } else { d.points.len() },
+        fed,
         preview_failed: false,
         smoothing: app.session.tools.brush.smoothing.clone(),
     })
@@ -1081,6 +1132,7 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
 
+#[cfg(test)]
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;

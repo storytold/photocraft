@@ -2,6 +2,9 @@
 //! type layer while not editing, or the edit selection while editing — the colour request that reaches the picker
 //! opens Color Picker (Text Color) at white. One colour in the target keeps today's picker start. OK applies the
 //! chosen colour to every targeted character in one history step; Cancel changes nothing.
+//!
+//! #21480: the well of such a target paints a black "?" on white on the options bar, the Character panel and the
+//! task bar, and still reads "Mixed"; one colour in the target keeps its colour well.
 
 use crate::app::framework::BuildApp;
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
@@ -366,4 +369,141 @@ fn a_non_type_layer_target_is_untouched() {
     assert_eq!(h.state().session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "the answer still goes to the tool foreground, as today");
     assert_ne!(h.state().session.tools.foreground, before, "the non-type target answers through the foreground picker");
     assert_eq!(history_len(&h), steps, "the answer wrote no type history step");
+}
+
+/// Every shape the last frame painted, with nested groups flattened.
+fn painted_shapes(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<egui::Shape> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| collect(&clipped.shape, out)),
+            shape => out.push(shape.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut out));
+    out
+}
+
+/// What the last frame painted in the well labelled `label`: the colours of the question marks centred inside it, and
+/// the fills of the rects that cover its centre while staying inside it (to a point of slack), its own face.
+fn well_face(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+    let well = h.get_by_label(label).rect();
+    let shapes = painted_shapes(h);
+    let marks = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "?" && well.contains(egui::Rect::from_min_size(text.pos, text.galley.size()).center()) => {
+                text.galley.job.sections.first().map(|section| section.format.color)
+            }
+            _ => None,
+        })
+        .collect();
+    let fills = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.contains(well.center()) && well.expand(1.0).contains_rect(rect.rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect();
+    (marks, fills)
+}
+
+/// The well labelled `label` is a mixed one in the reference application's look: one black question mark on a white
+/// face, with at least the 3:1 a control needs, and it still reads "Mixed" to assistive technology.
+fn assert_question_on_white(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) {
+    let (white, black) = (egui::Color32::from(Srgba::WHITE), egui::Color32::from(Srgba::BLACK));
+    assert_eq!(h.get_by_label(label).accesskit_node().value().as_deref(), Some("Mixed"), "{label}: the mixed well still reads Mixed");
+    let (marks, fills) = well_face(h, label);
+    assert_eq!(marks, vec![black], "{label}: one question mark, in black, inside the well");
+    assert!(fills.contains(&white), "{label}: the well under the mark is white: {fills:?}");
+    let ratio = craft::theme::contrast_ratio(craft::theme::Rgba::from(marks[0]), craft::theme::Rgba::from(white));
+    assert!(ratio >= 3.0, "{label}: the mark has 3:1 on its well: {ratio}");
+}
+
+/// The well labelled `label` shows its one colour: it names it, and paints no question mark and no white face.
+fn assert_plain_color(h: &Harness<'static, Box<PhotocraftApp>>, label: &str, color: &str) {
+    let white = egui::Color32::from(Srgba::WHITE);
+    assert_eq!(h.get_by_label(label).accesskit_node().value().as_deref(), Some(color), "{label}: the well names its colour");
+    let (marks, fills) = well_face(h, label);
+    assert!(marks.is_empty(), "{label}: one colour shows no question mark: {marks:?}");
+    assert!(!fills.contains(&white), "{label}: and keeps its own colour, not the white face: {fills:?}");
+}
+
+#[test]
+fn the_options_bar_well_of_mixed_colors_is_a_black_question_mark_on_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    select(&mut app, &[id]);
+    let h = bar_harness(app);
+    assert_question_on_white(&h, "Text color");
+}
+
+#[test]
+fn the_options_bar_well_of_one_color_keeps_that_color() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    select(&mut app, &[id]);
+    let h = bar_harness(app);
+    assert_plain_color(&h, "Text color", "#00ff00");
+}
+
+/// The edit selection is the target while editing: a selection over both colours is mixed.
+#[test]
+fn the_options_bar_well_of_a_mixed_edit_selection_is_a_black_question_mark_on_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    select(&mut app, &[id]);
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 4,
+        anchor: 1,
+        session: "mixed-mark-edit".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    let h = bar_harness(app);
+    assert_question_on_white(&h, "Text color");
+}
+
+#[test]
+fn the_character_panel_well_of_mixed_colors_is_a_black_question_mark_on_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    select(&mut app, &[id]);
+    let h = panel_harness(app);
+    assert_question_on_white(&h, "Text color");
+}
+
+#[test]
+fn the_character_panel_well_of_one_color_keeps_that_color() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    select(&mut app, &[id]);
+    let h = panel_harness(app);
+    assert_plain_color(&h, "Text color", "#00ff00");
+}
+
+#[test]
+fn the_task_bar_swatch_of_mixed_colors_is_a_black_question_mark_on_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    session(&mut app, id, 4, 1);
+    let h = task_bar_harness(app);
+    assert_question_on_white(&h, "Set text color");
+}
+
+#[test]
+fn the_task_bar_swatch_of_one_color_keeps_that_color() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    session(&mut app, id, 0, 0);
+    let h = task_bar_harness(app);
+    assert_plain_color(&h, "Set text color", "#00ff00");
 }

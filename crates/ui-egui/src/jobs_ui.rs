@@ -212,6 +212,10 @@ pub struct JobsUi {
     pub focus: Option<JobId>,
     /// The job the latest [`run`] started (the control channel waits on it).
     pub(crate) last_started: Option<JobId>,
+    /// The command waiting for the subject model's download.
+    pub(crate) subject_model_pending: Option<crate::subject_model_prompt::Pending>,
+    /// What the Select Subject job started from an options bar says when it finds nothing.
+    pub(crate) subject_empty: Option<(JobId, String)>,
     /// The file being placed in the background, if any. One at a time: files dropped meanwhile
     /// wait in the app's drop queue.
     pub place: Option<PlaceJob>,
@@ -803,6 +807,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     }
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
+    if crate::subject_model_prompt::on_job_event(app, &e) {
+        return;
+    }
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
@@ -877,11 +884,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
             let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             let group = v.get("group").and_then(Value::as_str).unwrap_or_default();
-            app.ui.status = crate::i18n::fmt(
+            let imported = crate::i18n::fmt(
                 &crate::i18n::trn(crate::i18n::current(), n, "Imported {n} brush from {group}", "Imported {n} brushes from {group}"),
                 &[("group", group)],
             );
+            app.ui.status = imported.clone();
             app.ui.status_error = false;
+            crate::notices::io_result_warnings(app, &v, &imported);
             // The import's result is in the Brushes panel.
             let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
         }
@@ -911,6 +920,14 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = e.label;
             app.ui.status_error = false;
             crate::dialogs::batch_result(app, result);
+        }
+        // On the model, Select Subject is a job: its empty result arrives only now (the built-in
+        // method's is reported where the command ran).
+        JobOutcome::Done(ref result) if e.command == "select.subject" && result.get("changed").and_then(Value::as_bool) == Some(false) => {
+            app.sync_views();
+            let hint = app.jobs.subject_empty.take().filter(|(job, _)| *job == e.id).map(|(_, hint)| hint);
+            app.ui.status = hint.unwrap_or_else(|| tl!("No subject found — try Object Selection or the Lasso").into());
+            app.ui.status_error = false;
         }
         JobOutcome::Done(ref result) => {
             app.sync_views();

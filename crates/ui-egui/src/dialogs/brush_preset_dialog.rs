@@ -29,10 +29,12 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// The name the dialog suggests, as Photoshop does (#19843): the tip's name, the size in px and
 /// the first free number ("Hard Round 40 1"), so OK never overwrites a preset. The tip's name is
-/// the current preset's: the built-in presets are named after their tips. A brush that isn't a
-/// preset's has no tip name, so it keeps "Brush N".
+/// the current preset's: the built-in presets are named after their tips. A preset this dialog
+/// named keeps its tip's name before the size and number, so saving again suggests "Hard Round
+/// 40 2", not "Hard Round 40 1 40 1" (#20457). A brush that isn't a preset's has no tip name, so it
+/// keeps "Brush N".
 pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
-    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))) {
+    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(tip_name) {
         Some(tip) => {
             let size = size.round() as i64;
             first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
@@ -53,6 +55,22 @@ pub(super) fn capped_define_name(presets: &[BrushPreset], name: String) -> Strin
 
 fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<Item = String>) -> String {
     candidates.find(|name| !taken(presets.iter().map(|p| p.name.as_str()), name)).unwrap_or_else(|| crate::brush_panel::new_preset_name(presets))
+}
+
+/// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
+/// appends ("Hard Round 40 1" is the Hard Round tip). A name that is only numbers stays whole.
+fn tip_name(preset: &str) -> &str {
+    let mut tip = preset.trim();
+    loop {
+        let mut words = tip.rsplitn(3, ' ');
+        let (Some(number), Some(size), Some(rest)) = (words.next(), words.next(), words.next()) else { return tip };
+        let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+        let rest = rest.trim_end();
+        if !numeric(number) || !numeric(size) || rest.is_empty() {
+            return tip;
+        }
+        tip = rest;
+    }
 }
 
 /// Whether `name` is one of `names`, as presets compare names.
@@ -141,6 +159,24 @@ fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The brush a confirm would save: the supplied brush (the Brush Settings panel's copy) merged onto the tool's brush.
+fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
+    match params::captured(app, KEY).get("brush").filter(|v| v.is_object()) {
+        Some(patch) => photocraft_engine::brush_cmds::merge_brush(&app.session.tools.brush, patch, "brush.presets.save").map_err(|e| e.to_string()),
+        None => Ok((*app.session.tools.brush).clone()),
+    }
+}
+
+/// Refuses an OK that `brush.presets.save` would refuse, so the dialog stays open with the reason and keeps the name,
+/// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if let Some(why) = problem(&preset_names(app), name(&result.fields)) {
+        return Err(Label::from(why));
+    }
+    let brush = pending_brush(app).map_err(Label::from)?;
+    photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
 }
 
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.

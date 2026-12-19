@@ -49,7 +49,7 @@ fn stroke_emboss_shades_the_stroke_band_only() {
             s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "color": "#c0c0c0"})).unwrap();
         }
         if let Some(style) = bevel {
-            s.execute("layer.layerStyle.bevelEmboss", json!({"style": style, "size": 6, "depth": 200})).unwrap();
+            s.execute("layer.layerStyle.bevelEmboss", json!({"style": style, "size": 6, "depth": 200, "highlightOpacity": 75, "shadowOpacity": 75})).unwrap();
         }
         let d = &s.active().unwrap().doc;
         photocraft_compose::render(d, d.bounds()).into_px()
