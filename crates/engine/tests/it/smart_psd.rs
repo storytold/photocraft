@@ -1114,6 +1114,52 @@ fn convert_to_layers_restates_linked_psd_placed_layer_without_rereading_source()
     assert!((cx - bx).abs() <= 1.0 && (cy - by).abs() <= 1.0, "centred at ({cx}, {cy}), displayed frame centred at ({bx}, {by})");
 }
 
+/// When a PSD placed layer's stored `Sz  ` matches a fractional native `vector_preview` frame
+/// (e.g. `8.3 × 6.2`) while its decoded contents canvas is whole pixels (`8 × 6`), `place` scales
+/// the contents by `F/C`, so `asks_to_retain_transforms` must also return `true` (#25526).
+#[test]
+fn asks_to_retain_transforms_matches_place_for_fractional_vector_preview() {
+    use std::sync::Arc;
+
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Layer, VectorPreview};
+    use photocraft_geom::{Affine, Size};
+    use photocraft_raster::Surface;
+
+    // Build a real decodable PDF source whose decoded canvas is whole pixels (8 × 6 at 300 DPI).
+    let mut src_doc = Document::new("art", Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
+    src_doc.resolution_dpi = 300.0;
+    let mut fill = Surface::new(src_doc.pixel_format());
+    fill.fill_rect(Rect::new(0, 0, 8, 6), &[1.0, 0.0, 0.0, 1.0]);
+    src_doc.layers.push(Layer::new("art", LayerContent::Raster(fill)));
+    let pdf = photocraft_io::export(&src_doc, "pdf", &Default::default()).unwrap().bytes;
+    let decoded = decode_source("Artwork.pdf", &pdf).unwrap().bounds();
+    let (cw, ch) = (decoded.width(), decoded.height());
+    assert!(cw > 0 && ch > 0, "decoded PDF canvas is non-empty: {decoded:?}");
+
+    // Attach a fractional vector preview `(cw + 0.3) × (ch + 0.2)` with identity raw transform.
+    let (fw, fh) = (f64::from(cw) + 0.3, f64::from(ch) + 0.2);
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{fw}" height="{fh}"><rect width="{cw}" height="{ch}" fill="red"/></svg>"#);
+    let mut doc = Document::new("host", Size::new(cw + 16, ch + 16), ColorMode::Rgb, SampleType::U8);
+    let mut cache = Surface::new(doc.pixel_format());
+    cache.fill_rect(Rect::new(0, 0, cw as i32, ch as i32), &[1.0, 0.0, 0.0, 1.0]);
+    let mut sm = SmartObject::new(SmartSource::Embedded { file_name: "Artwork.pdf".into(), bytes: Arc::new(pdf.clone()) }, Affine::IDENTITY, Some(cache));
+    sm.vector_preview = Some(VectorPreview { source_hash: *blake3::hash(&pdf).as_bytes(), svg: Arc::new(svg.into_bytes()) });
+    doc.layers.push(Layer::new("Artwork", LayerContent::Smart(sm)));
+
+    // PSD export writes the fractional preview size `(fw, fh)` into `SoLd`'s `Sz  ` and keeps `pcVP`.
+    let out = photocraft_io::export(&doc, "psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("fractional.psd", &out.bytes).unwrap().document;
+    let (bid, back_sm) = smart(&back);
+    let placed = photocraft_io::smart_map::parse_sold(back_sm.psd_raw.as_ref().unwrap()).unwrap();
+    assert_eq!(photocraft_io::smart_map::stored_size(&placed.descriptor), Some((fw, fh)));
+    assert_eq!(back_sm.transform, Affine::IDENTITY, "raw PSD placement is identity");
+    assert!(
+        photocraft_engine::smart_cmds::asks_to_retain_transforms(&back, back.layer(photocraft_doc::LayerId(bid)).unwrap()),
+        "prompt must agree with place when Sz ({fw}x{fh}) differs from decoded canvas ({cw}x{ch})"
+    );
+}
+
 /// Convert to Layers embeds nested PSD placed layers and drops their `SoLd` records: a nested
 /// placed layer whose stored `Sz  ` differs from its contents' pixel size must have its placement
 /// restated in source pixels before its record is dropped (#25526).

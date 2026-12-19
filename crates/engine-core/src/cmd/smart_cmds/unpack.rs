@@ -86,9 +86,10 @@ fn embed_nested(doc: &Document, meta: &Metadata, l: &mut Layer) {
     }
 }
 
-/// `sm`'s placement restated in source pixels when its PSD record stored another size (#10553).
-fn restated_with<'a>(sm: &'a SmartObject, fit: Option<(photocraft_geom::Affine, [f64; 4])>) -> std::borrow::Cow<'a, SmartObject> {
-    match fit {
+/// `sm`'s placement restated against the pixel `canvas` of its decoded contents (#10553).
+fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, SmartObject> {
+    let pixels = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
+    match super::contents::psd_units_fit_for(sm, pixels) {
         Some((m, pixels)) => {
             let mut sm = sm.clone();
             super::contents::compose_fit(&mut sm, &m, None, pixels);
@@ -96,16 +97,6 @@ fn restated_with<'a>(sm: &'a SmartObject, fit: Option<(photocraft_geom::Affine, 
         }
         None => std::borrow::Cow::Borrowed(sm),
     }
-}
-
-fn restated<'a>(doc: &Document, sm: &'a SmartObject) -> std::borrow::Cow<'a, SmartObject> {
-    restated_with(sm, super::contents::psd_units_fit(doc, sm))
-}
-
-/// `sm`'s placement restated against the pixel `canvas` of contents already loaded (#10553).
-fn restated_for<'a>(sm: &'a SmartObject, canvas: Rect) -> std::borrow::Cow<'a, SmartObject> {
-    let pixels = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
-    restated_with(sm, super::contents::psd_units_fit_for(sm, pixels))
 }
 
 fn warped(sm: &SmartObject) -> bool {
@@ -123,8 +114,18 @@ fn transformed(sm: &SmartObject) -> bool {
 /// scaled, rotated, skewed or distorted. One that is only moved converts without asking; a warped
 /// one, or one whose contents can't be read (a missing linked file), is refused before any question.
 pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
-    matches!(&layer.content, LayerContent::Smart(sm)
-        if !warped(sm) && super::source_bytes(&doc.metadata, &sm.source).is_some() && transformed(&restated(doc, sm)))
+    let LayerContent::Smart(sm) = &layer.content else { return false };
+    if warped(sm) {
+        return false;
+    }
+    let Some((name, bytes)) = super::source_bytes(&doc.metadata, &sm.source) else { return false };
+    if super::contents::placed_frame(sm).is_some() {
+        // Restate against the same decoded canvas `place` uses, not a fractional preview frame.
+        let Ok(src) = decode_source(&name, &bytes) else { return false };
+        transformed(&restated_for(sm, src.bounds()))
+    } else {
+        transformed(sm)
+    }
 }
 
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
