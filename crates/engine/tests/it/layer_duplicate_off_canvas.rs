@@ -239,8 +239,7 @@ fn a_group_with_a_copy_on_the_canvas_keeps_all_its_places() {
     assert_eq!(landed(&s, &r, 0), (20, 20));
 }
 
-/// A fill layer has no pixel bounds to measure, so it falls back to the source canvas, which meets the destination's:
-/// it keeps its place, its mask where it was.
+/// A fill whose mask meets the destination keeps its place.
 #[test]
 fn a_masked_fill_layer_keeps_its_place() {
     let (mut s, _) = docs(&[]);
@@ -251,4 +250,185 @@ fn a_masked_fill_layer_keeps_its_place() {
     let copied = LayerId(r["layers"][0].as_u64().unwrap());
     let mask = s.documents()[1].doc.layer(copied).unwrap().mask.as_ref().expect("the selection became its mask").surface.content_bounds();
     assert_eq!((mask.x0, mask.y0), (20, 20));
+}
+
+#[test]
+fn an_off_canvas_fill_with_a_pixel_mask_is_centred() {
+    let (mut s, _) = docs(&[]);
+    s.execute("select.rect", json!({"x": 175, "y": 125, "width": 50, "height": 50})).unwrap();
+    let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+    let id = LayerId(fill["layer"].as_u64().unwrap());
+    let r = copy(&mut s, &[id], true);
+    let copied = LayerId(r["layers"][0].as_u64().unwrap());
+    let mask = s.documents()[1].doc.layer(copied).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.surface.content_bounds(), Rect::new(75, 25, 125, 75));
+    assert_eq!(s.documents()[0].doc.layer(id).unwrap().mask.as_ref().unwrap().surface.content_bounds(), Rect::new(175, 125, 225, 175));
+}
+
+#[test]
+fn an_off_canvas_adjustment_with_a_vector_mask_is_centred() {
+    let (mut s, _) = docs(&[]);
+    let adjustment = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = LayerId(adjustment["layer"].as_u64().unwrap());
+    let path = json!({"subpaths": [{"closed": true, "knots": [[250, 150], [290, 150], [290, 170], [250, 170]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer": id.0, "path": path})).unwrap();
+    let r = copy(&mut s, &[id], true);
+    let copied = LayerId(r["layers"][0].as_u64().unwrap());
+    let mask = s.documents()[1].doc.layer(copied).unwrap().vector_mask.as_ref().unwrap();
+    assert_eq!(mask.path.control_bounds(), Some((80.0, 40.0, 120.0, 60.0)));
+}
+
+#[test]
+fn a_mask_that_reveals_the_rest_of_the_canvas_or_is_unlinked_does_not_recentre_a_fill() {
+    for (enabled, linked, density) in [(false, true, 1.0), (true, false, 1.0), (true, true, 0.5)] {
+        let (mut s, _) = docs(&[]);
+        s.execute("select.rect", json!({"x": 175, "y": 125, "width": 50, "height": 50})).unwrap();
+        let fill = s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap();
+        let id = LayerId(fill["layer"].as_u64().unwrap());
+        s.edit("Set mask properties", |doc, _| {
+            let mask = doc.layer_mut(id).unwrap().mask.as_mut().unwrap();
+            (mask.enabled, mask.linked, mask.density) = (enabled, linked, density);
+            Ok(())
+        })
+        .unwrap();
+        let r = copy(&mut s, &[id], true);
+        assert_eq!(r["offset"], json!([0, 0]));
+    }
+}
+
+fn masked_fill(s: &mut Session, x: i32, y: i32) -> LayerId {
+    s.execute("select.rect", json!({"x": x, "y": y, "width": 40, "height": 20})).unwrap();
+    LayerId(s.execute("layer.newFillLayer.solidColor", json!({"color": "#3366cc"})).unwrap()["layer"].as_u64().unwrap())
+}
+
+#[test]
+fn linked_group_masks_centre_only_the_visible_part_of_a_fill() {
+    for vector in [false, true] {
+        let (mut s, _) = docs(&[]);
+        s.execute("select.rect", json!({"x":210, "y":110, "width":180, "height":180})).unwrap();
+        let fill = s.execute("layer.newFillLayer.solidColor", json!({"color":"#3366cc"})).unwrap()["layer"].as_u64().unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":fill})).unwrap()["layer"].as_u64().unwrap());
+        if vector {
+            let path = json!({"subpaths":[{"closed":true, "knots":[[350,250],[390,250],[390,290],[350,290]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer":group.0,"path":path})).unwrap();
+        } else {
+            s.edit("Mask group", |doc, _| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(Rect::new(350, 250, 390, 290), &[1.0]);
+                doc.layer_mut(group).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!([100 - 370, 50 - 270]));
+    }
+}
+
+#[test]
+fn linked_group_masks_respect_a_stationary_descendant() {
+    for vector in [false, true] {
+        let (mut s, _) = docs(&[]);
+        let fill = masked_fill(&mut s, 250, 150);
+        s.edit("Unlink", |doc, _| {
+            doc.layer_mut(fill).unwrap().mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        let inner = s.execute("layer.groupLayers", json!({"layer":fill.0})).unwrap()["layer"].as_u64().unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":inner})).unwrap()["layer"].as_u64().unwrap());
+        if vector {
+            let path = json!({"subpaths":[{"closed":true,"knots":[[250,150],[290,150],[290,170],[250,170]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer":group.0,"path":path})).unwrap();
+        } else {
+            s.edit("Mask group", |doc, _| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(Rect::new(250, 150, 290, 170), &[1.0]);
+                doc.layer_mut(group).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!([0, 0]));
+    }
+}
+
+#[test]
+fn stationary_masks_prevent_recentring_into_a_hole_or_out_of_a_group() {
+    for grouped in [true, false] {
+        let (mut s, _) = docs(&[]);
+        let fill = masked_fill(&mut s, 250, 150);
+        let target = if grouped { LayerId(s.execute("layer.groupLayers", json!({"layer": fill.0})).unwrap()["layer"].as_u64().unwrap()) } else { fill };
+        let path = json!({"subpaths": [{"closed": true, "knots": [[80,40], [120,40], [120,60], [80,60]]}]});
+        s.execute("layer.vectorMask.add", json!({"layer":target.0, "path":path})).unwrap();
+        s.edit("Keep the hole fixed", |doc, _| {
+            let mask = doc.layer_mut(target).unwrap().vector_mask.as_mut().unwrap();
+            mask.linked = false;
+            mask.path.inverted = true;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[target], true)["offset"], json!([0, 0]));
+    }
+}
+
+#[test]
+fn stationary_masks_keep_a_mixed_selection_together() {
+    let (mut s, _) = docs(&[]);
+    let fixed = masked_fill(&mut s, 20, 20);
+    let movable = masked_fill(&mut s, 250, 150);
+    s.edit("Unlink", |doc, _| {
+        doc.layer_mut(fixed).unwrap().mask.as_mut().unwrap().linked = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(copy(&mut s, &[fixed, movable], true)["offset"], json!([0, 0]));
+}
+
+#[test]
+fn stationary_reveal_all_does_not_strand_a_group_off_canvas() {
+    let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+    let group = LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap());
+    s.edit("Unlink Reveal All", |doc, _| {
+        doc.layer_mut(group).unwrap().mask = Some(photocraft_doc::LayerMask { linked: false, ..photocraft_doc::LayerMask::reveal_all() });
+        Ok(())
+    })
+    .unwrap();
+    let result = copy(&mut s, &[group], true);
+    assert_eq!(result["offset"], json!([-170, -110]));
+}
+
+#[test]
+fn stationary_vector_reveal_all_allows_centring_groups_and_masked_fills() {
+    for grouped in [true, false] {
+        let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+        let target = if grouped {
+            LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap())
+        } else {
+            masked_fill(&mut s, 250, 150)
+        };
+        s.execute("layer.vectorMask.revealAll", json!({"layer":target.0})).unwrap();
+        s.edit("Unlink Reveal All", |doc, _| {
+            doc.layer_mut(target).unwrap().vector_mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[target], true)["offset"], json!([-170, -110]));
+    }
+}
+
+#[test]
+fn stationary_pixel_mask_only_blocks_centring_when_it_can_clip_the_destination() {
+    for (x, y, offset) in [(255, 155, [-170, -110]), (90, 50, [0, 0])] {
+        let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Stationary hole", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.write_pixel(x, y, &[0.0]);
+            doc.layer_mut(group).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset));
+    }
 }
