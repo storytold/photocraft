@@ -824,13 +824,16 @@ fn inside_stroke_overprint_composites_on_the_cpu() {
         assert!(!stroke_replaces(&d), "a Multiply layer, Multiply stroke, Overprint {overprint}: today's plan blends over the layer");
     }
     // The exact configuration the review named: a Multiply layer with Blend Interior Effects as
-    // Group never reaches the stroke rule at all - the pre-existing Advanced Blending guard
-    // (`check_advanced`) sends the whole layer to the CPU, so the two compositors cannot split.
-    let mut d = doc(BlendMode::Normal, false, &blue);
-    d.layers[1].blend = BlendMode::Multiply;
-    d.layers[1].advanced.blend_interior = true;
-    let e = plan(&d).unwrap_err();
-    assert!(e.0.contains("Advanced Blending") && !e.0.contains("Overprint"), "Blend Interior as Group: {e}");
+    // Group. The stroke rule must stay out of it - the layer blends in Multiply, so
+    // `stroke_overprint_shown` is false and the flag stays ignored for every combination.
+    // main composites Blend Interior as Group on the GPU now (75b797512b, #16964), so the plan
+    // succeeds with today's flags instead of deferring the whole layer to the CPU.
+    for overprint in [false, true] {
+        let mut d = doc(BlendMode::Normal, overprint, &blue);
+        d.layers[1].blend = BlendMode::Multiply;
+        d.layers[1].advanced.blend_interior = true;
+        assert!(stroke_replaces(&d), "a Multiply layer with Blend Interior as Group, Overprint {overprint}: today's plan keeps the replace");
+    }
     // Not measured: an RGB raster layer in a CMYK document. Whatever else the planner decides
     // there, it must not refuse the layer because of the Overprint flag: the document is RGB-gated.
     let mut cmyk = Document::with_background("cmyk overprint", Size::new(64, 48), ColorMode::Cmyk, SampleType::U8, Color::WHITE);
