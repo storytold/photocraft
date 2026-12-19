@@ -833,6 +833,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     {
         let _ = focus::request(&ctx, FocusTarget::Doc(target));
     }
+    // Keep the Layers panel's external file drop target live across `DockArea` / `MemoView`
+    // replays while Layers is shown in front, and clear it when hidden or behind another tab.
+    if !panels_hidden && is_front(app, "layers") {
+        super::layers::finish_external_drop(app, ui);
+    } else {
+        app.drop_layers = None;
+    }
     // Files dropped on a floating panel's own window open as documents, and the main window comes forward.
     if !window_files.is_empty() {
         let files = window_files.into_iter().flat_map(|dropped| dropped.files).collect();

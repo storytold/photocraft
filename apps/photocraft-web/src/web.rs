@@ -21,6 +21,7 @@ mod type_clipboard;
 
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
+use photocraft_ui_egui::file_open::DropDest;
 
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl) and swatches (.aco, .act, .ase), which go to the preset libraries.
@@ -548,6 +549,7 @@ impl eframe::App for WebShell {
         eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);
     }
 
+    /// Capture drop destinations before asynchronously reading files in drop order.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let dropped = std::mem::take(&mut self.dropped);
         if !dropped.is_empty() {
@@ -555,12 +557,12 @@ impl eframe::App for WebShell {
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
             // Decided now, where the drop landed: on the document's canvas the files are placed
             // as layers (as on the desktop), elsewhere opened.
-            let places = self.app.dropped_on_canvas(ctx, &names);
+            let places = self.app.dropped_destinations(ctx, &names);
             let target_doc = self.app.session.active().map(|st| st.doc.id);
             let mut files: Vec<_> = dropped.into_iter().zip(names).zip(places).map(|((f, name), place)| (f, name, place, target_doc)).collect();
             // Files to open go in name order (`page_2` before `page_10`), as on the desktop, not
             // the order the browser lists them in (#12806); placed ones stay in drop order.
-            if files.iter().all(|(_, _, place, _)| !place) {
+            if files.iter().all(|(_, _, place, _)| *place == DropDest::Open) {
                 files.sort_by(|a, b| photocraft_ui_egui::file_open::natural_cmp(&a.1, &b.1));
             }
             let (inbox, place_inbox) = (self.inbox.clone(), self.place_inbox.clone());
@@ -570,14 +572,14 @@ impl eframe::App for WebShell {
                 for (f, name, place, target_doc) in files {
                     match f.bytes_async().await {
                         Ok(bytes) => {
-                            if place {
+                            if place != DropDest::Open {
                                 if let Some(doc) = target_doc {
                                     let mut queued = place_inbox.lock().unwrap_or_else(PoisonError::into_inner);
-                                    let held = queued.iter().fold(0usize, |sum, (_, _, b)| sum.saturating_add(b.len()));
+                                    let held = queued.iter().fold(0usize, |sum, (_, _, b, _)| sum.saturating_add(b.len()));
                                     // Reads that finish before the next frame drains the inbox are
                                     // bounded like the app's own drop queue.
                                     if photocraft_ui_egui::file_open::place_inbox_takes(queued.len(), held, bytes.len()) {
-                                        queued.push((doc, name, bytes));
+                                        queued.push((doc, name, bytes, place));
                                     } else {
                                         log::warn!("dropped file {name} wasn't placed: too many dropped files are waiting");
                                     }

@@ -16,6 +16,21 @@ pub(crate) fn blend_options(groups: bool, current: BlendMode) -> Vec<(BlendMode,
     std::iter::once(BlendMode::PassThrough).filter(|_| groups).chain(BlendMode::LAYER_MODES).chain(own).map(|m| (m, m.label())).collect()
 }
 
+/// Files the OS drops on the Layers panel: taken anywhere over the panel, with the pointer.
+struct LayersFileDrop(egui::Rect);
+
+impl craft::ui::contract::DropTarget<craft::ui::contract::OsFiles> for LayersFileDrop {
+    type Drop = (craft::ui::contract::OsFiles, egui::Pos2);
+
+    fn accept(&self, files: &craft::ui::contract::OsFiles, at: egui::Pos2, _op: craft::ui::contract::DropOperation) -> Option<Self::Drop> {
+        (!files.files.is_empty()).then(|| (files.clone(), at))
+    }
+
+    fn mark(&self, _drop: &Self::Drop) -> craft::ui::contract::DropMark {
+        craft::ui::contract::DropMark::Into(self.0)
+    }
+}
+
 /// In Quick Mask the active layer's row takes the Quick Mask overlay colour at the overlay's opacity over its
 /// selection fill, also with a layer mask on that layer (#17796). Several selected layers were not measured: their rows
 /// keep the plain selection fill, as out of Quick Mask.
@@ -31,7 +46,7 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
 
 /// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
 /// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
-/// the two fields.
+/// the two fields. Files dropped from the OS onto the panel are placed beside its rows.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let keys = |set: &mut craft::ui::runtime::env::Overrides| {
         set.values.set(craft::ui::text::NumberKeys::Bar);
@@ -55,6 +70,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
     let Some(st) = app.session.active_tracked() else {
+        app.drop_layers = None;
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
         with_env(
@@ -76,6 +92,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     // A pending crop lists its own rows in place of the layers (#17661).
     if let Some(rows) = crate::layer_row_ui::CropRows::of(app) {
+        app.drop_layers = None;
         crop_rows(app, ui, st, rows);
         return;
     }
@@ -135,6 +152,7 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
+    let doc_id = st.doc.id;
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();
@@ -175,7 +193,81 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    // Record the Layers panel's geometry and last listed row for external file drops. Both docked
+    // (`Background`) and floating in-root (`Middle`) Layers panels take drops; `finish_external_drop`
+    // (called from `panel_docking::show` outside `DockArea` / `MemoView`) refreshes `frame`/`slots`
+    // and registers `zone_target` on every visible frame, including memoized replays (#24071).
+    if waiting || ctx.viewport_id() != egui::ViewportId::ROOT || !matches!(ui.layer_id().order, egui::Order::Background | egui::Order::Middle) {
+        app.drop_layers = None;
+    } else {
+        let list = out.response.rect.intersect(ui.clip_rect());
+        let hovered = app.hover_layer.filter(|&id| app.session.active().is_some_and(|st| st.doc.layer(id).is_some()));
+        let slots = hovered.map(|id| vec![(list, id)]).unwrap_or_default();
+        let last = last_listed_row(&**tree, crate::layer_filter_ui::listing(&app.ui), None);
+        app.drop_layers = Some(crate::file_open::DropLayers { doc: doc_id, frame: ctx.cumulative_frame_nr(), layer: Some(ui.layer_id()), list, slots, last });
+    }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// Keeps the Layers panel's external file drop zone live on every visible pass, including
+/// `DockArea` / `MemoView` replays where `layers_body` did not re-run (#24071). Called outside
+/// `DockArea` from `panel_docking::show` while Layers is in front; hiding or tabbing away clears
+/// `app.drop_layers`. `zone_target` enforces layer stacking and blocks modals/covering overlays,
+/// and `DropLayers::layer` applies the same top-layer check for `drop_to` (web and window-wide drops).
+pub(super) fn finish_external_drop(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let Some(active_doc) = app.session.active().map(|st| st.doc.id) else {
+        app.drop_layers = None;
+        return;
+    };
+    let hovered = app.hover_layer.filter(|&id| app.session.active().is_some_and(|st| st.doc.layer(id).is_some()));
+    let (layer, list) = match app.drop_layers.as_mut() {
+        Some(dl) if dl.doc == active_doc => {
+            let Some(layer) = dl.layer else { return };
+            dl.frame = ctx.cumulative_frame_nr();
+            dl.slots = hovered.map(|id| vec![(dl.list, id)]).unwrap_or_default();
+            (layer, dl.list)
+        }
+        _ => return,
+    };
+    let zone = craft::ui::contract::DropZone::new(layer, list);
+    if let Some((files, at)) = craft::ui::runtime::drag::zone_target(ui, egui::Id::unique("layers-file-drop"), zone, &LayersFileDrop(list)) {
+        let slot = app.layers_drop_at(&ctx, at).flatten();
+        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Layers(slot));
+    }
+}
+
+/// The bottom-most visible row `tree` lists under `parent`, in panel order: a listed layer, then
+/// the rows of an open group, bounded at [`photocraft_doc::MAX_GROUP_DEPTH`] so deeply nested or
+/// malformed trees never overflow the stack. Used when a file is dropped in the empty space below
+/// the last row.
+fn last_listed_row(
+    tree: &impl LayerTree<Id = photocraft_doc::LayerId>,
+    filter: &craft::layers::ui::filter::LayerFilter,
+    parent: Option<&photocraft_doc::LayerId>,
+) -> Option<photocraft_doc::LayerId> {
+    last_listed_row_within(tree, filter, parent, 0)
+}
+
+fn last_listed_row_within(
+    tree: &impl LayerTree<Id = photocraft_doc::LayerId>,
+    filter: &craft::layers::ui::filter::LayerFilter,
+    parent: Option<&photocraft_doc::LayerId>,
+    depth: usize,
+) -> Option<photocraft_doc::LayerId> {
+    let mut last = None;
+    for id in tree.children(parent) {
+        if tree.listed(&id, filter) {
+            last = Some(id);
+        }
+        if depth < photocraft_doc::MAX_GROUP_DEPTH
+            && tree.is_open(&id)
+            && let Some(child) = last_listed_row_within(tree, filter, Some(&id), depth + 1)
+        {
+            last = Some(child);
+        }
+    }
+    last
 }
 
 /// What a layer Free Transform holds in the Layers panel's header; the rows and the footer stay live.
@@ -430,3 +522,7 @@ mod name_middle_ellipsis_tests;
 #[cfg(test)]
 #[path = "layers_remove_wait_paint_tests.rs"]
 mod remove_wait_paint_tests;
+
+#[cfg(test)]
+#[path = "layers_external_drop_tests.rs"]
+mod external_drop_tests;

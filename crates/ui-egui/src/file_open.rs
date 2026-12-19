@@ -37,35 +37,45 @@ pub(crate) enum DropTo {
     },
     /// The tab strip: opened with their tabs from this document position.
     Slot(usize),
+    /// The Layers panel's list: placed like a canvas drop, directly above the row under the
+    /// pointer, or below the last row over the empty space under it (`None`: no row known, above
+    /// the active layer).
+    Layers(Option<RowSlot>),
     /// Anywhere else (panels, a dialog, no document): opened like File › Open.
     Window,
 }
 
 impl DropTo {
     /// What a dropped file called `name` does here. Preset files (brushes, gradients) go to their
-    /// libraries wherever they land, so only a canvas drop of anything else is placed.
+    /// libraries wherever they land, so only a canvas or Layers drop of anything else is placed.
     pub(crate) fn route(self, name: &str) -> DropRoute {
-        if matches!(self, DropTo::Canvas { .. }) && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
+        let placing = matches!(self, DropTo::Canvas { .. } | DropTo::Layers(_));
+        if placing && !crate::preset_files_ui::is_preset_file(name) { DropRoute::Place } else { DropRoute::Open }
     }
 }
 
 /// What happens to one dropped file, by [`DropTo::route`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropRoute {
-    /// Placed on the active document's canvas (File › Place Embedded), in Free Transform.
+    /// Placed on the active document (File › Place Embedded), in Free Transform: on its canvas,
+    /// or beside a Layers row.
     Place,
     /// Opened like File › Open (at the drop's tab position when it landed on the tab strip).
     Open,
 }
 
-/// Where a web-build drop at `at` lands, from what the last frame drew: the canvas (a drop is
-/// placed only while a document is open) and whether `at` is free of windows and dialogs above
-/// the workspace (`uncovered`). No pointer, a covered one, or no canvas means [`DropTo::Window`].
+/// Where a web-build drop at `at` lands, from what the last frame drew: the spot on the active
+/// document's Layers panel under `at` (`layers`), the canvas (a drop is placed only while a
+/// document is open) and whether `at` is free of windows and dialogs above the workspace
+/// (`uncovered`). No pointer, a covered one, or none of those regions means [`DropTo::Window`].
 /// The web build's own drop path until FW-264, and native drops the tab strip does not take (`canvas::window_drop`).
-pub(crate) fn target_at(at: Option<egui::Pos2>, uncovered: bool, canvas: Option<egui::Rect>, has_document: bool) -> DropTo {
+pub(crate) fn target_at(at: Option<egui::Pos2>, uncovered: bool, layers: Option<Option<RowSlot>>, canvas: Option<egui::Rect>, has_document: bool) -> DropTo {
     let Some(p) = at.filter(|_| uncovered) else {
         return DropTo::Window;
     };
+    if let Some(row) = layers {
+        return DropTo::Layers(row);
+    }
     // The canvas shown last frame may belong to a document closed since.
     if has_document && canvas.is_some_and(|r| r.contains(p)) {
         return DropTo::Canvas { at: None };
@@ -105,8 +115,9 @@ pub(crate) fn log_drag_over(ctx: &egui::Context, hovering: usize) {
 /// (queued with its [`DocId`] in `drop_places`), or one of several files chosen at once in File ›
 /// Place Embedded's dialog, waiting its turn in the document the command was given in.
 pub(crate) enum DropPlace {
-    /// Destination captured when the file is dropped, before a later pointer move.
-    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId> },
+    /// Destination captured when the file is dropped, before a later pointer move: the frame
+    /// under the pointer, and the Layers spot it was dropped on (`None`: above the active layer).
+    At { source: Box<DropPlace>, frame: Option<photocraft_doc::LayerId>, row: Option<RowDrop> },
     /// Dropped onto the window (desktop): read from its path, or from the bytes the OS gave.
     File(OsFile),
     /// Read by the shell itself (the browser reads dropped files asynchronously): its name and
@@ -143,6 +154,51 @@ impl DropPlace {
             Self::Bytes(..) => true,
         }
     }
+}
+
+/// A spot beside a Layers row that a dropped file goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowSlot {
+    Above(photocraft_doc::LayerId),
+    Below(photocraft_doc::LayerId),
+}
+
+/// A drop on the Layers panel. All its files carry the same spot and `group`: each is placed above
+/// the layer the one before it made, and only a file that fails to land leaves the spot to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowDrop {
+    pub slot: RowSlot,
+    pub group: u64,
+}
+
+/// The Layers panel as it was drawn last frame, for routing a file dropped on it.
+pub(crate) struct DropLayers {
+    pub doc: DocId,
+    /// The frame it was drawn in: a panel that is no longer shown must not take drops.
+    pub frame: u64,
+    /// The egui layer the panel drew in (docked `Background` or in-root floating `Middle`); `None`
+    /// in unit tests that synthesize a panel without drawing one.
+    pub layer: Option<egui::LayerId>,
+    /// The visible list.
+    pub list: egui::Rect,
+    /// Each drawn row with the gap above it, and the layer it stands for.
+    pub slots: Vec<(egui::Rect, photocraft_doc::LayerId)>,
+    /// The bottom-most listed row, for drops in the empty space below the list when `slots` only
+    /// carries the hovered row.
+    pub last: Option<photocraft_doc::LayerId>,
+}
+
+/// What a shell that reads dropped files itself does with one (see [`PhotocraftApp::dropped_destinations`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropDest {
+    /// Open it like File › Open.
+    Open,
+    /// Place it on the canvas.
+    Canvas,
+    /// Place it on the Layers panel with no specific row (above the active layer, never in a frame).
+    Layers,
+    /// Place it at this Layers spot (dropped on the Layers panel).
+    Row(RowDrop),
 }
 
 /// The most browser drops, each holding its whole file, that can wait for their document to come
@@ -569,28 +625,26 @@ impl PhotocraftApp {
         // brings the main window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         let mut files: Vec<(String, OsFile)> = files.into_iter().map(|f| (dropped_name(&f), f)).collect();
-        if !matches!(to, DropTo::Canvas { .. }) {
+        if !matches!(to, DropTo::Canvas { .. } | DropTo::Layers(_)) {
             files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
         }
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
+        // A Layers drop goes beside a row, never into a frame.
         let frame = match to {
             DropTo::Canvas { at } => at.and_then(|p| crate::frame_tool::frame_at(self, p)),
-            DropTo::Slot(_) | DropTo::Window => None,
+            DropTo::Slot(_) | DropTo::Layers(_) | DropTo::Window => None,
         };
+        let row = if let DropTo::Layers(Some(slot)) = to { Some(RowDrop { slot, group: self.next_drop_group() }) } else { None };
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
-            DropTo::Canvas { .. } | DropTo::Window => None,
+            DropTo::Canvas { .. } | DropTo::Layers(_) | DropTo::Window => None,
         };
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
-        if matches!(to, DropTo::Canvas { .. })
-            && self.ui.transform.is_some()
-            && !self.place_refused()
-            && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
-        {
+        if self.ui.transform.is_some() && !self.place_refused() && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place) {
             crate::transform_tool::commit(self);
         }
         // Away from the tab strip the files are a set opened together, like File › Open's: a
@@ -613,7 +667,7 @@ impl PhotocraftApp {
                     continue;
                 }
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
-                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame });
+                    self.queue_drop(doc, DropPlace::At { source: Box::new(DropPlace::File(f)), frame, row });
                 }
                 continue;
             }
@@ -635,16 +689,16 @@ impl PhotocraftApp {
         self.services.cursor_pos.as_mut().and_then(|f| f(ctx)).or_else(|| ctx.input(|i| i.pointer.latest_pos()))
     }
 
-    /// Which of the files called `names`, dropped onto the window just now, are placed on the
-    /// canvas under the pointer rather than opened, for a shell that reads dropped files itself
-    /// (the browser reads them asynchronously, so the web shell can't hand them to
-    /// [`open_dropped`](Self::open_dropped)). It delivers those through
-    /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
+    /// Where each of the files called `names`, dropped onto the window just now, goes: placed on
+    /// the document under the pointer (on its canvas, or beside a Layers row) or opened, for a
+    /// shell that reads dropped files itself (the browser reads them asynchronously, so the web
+    /// shell can't hand them to [`open_dropped`](Self::open_dropped)). It delivers the placed ones
+    /// through [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
-    /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833). A canvas drop activates the document that
-    /// canvas shows, so the active document is the one the files are placed in.
-    pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
+    /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free Transform still
+    /// open is applied first (#4833), and a canvas drop activates the document that canvas shows
+    /// (#24251). Files dropped on the Layers panel share one [`RowDrop`], as on the desktop.
+    pub fn dropped_destinations(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<DropDest> {
         let at = self.cursor_pos(ctx);
         let mut to = self.drop_to(ctx, at);
         // The files go to the document the canvas shows there, which the drop activates, as on the desktop
@@ -664,12 +718,23 @@ impl PhotocraftApp {
             crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
-        let canvas = matches!(to, DropTo::Canvas { .. });
-        let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
-        if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
+        let layers_drop = matches!(to, DropTo::Layers(_));
+        let row = if let DropTo::Layers(Some(slot)) = to { Some(RowDrop { slot, group: self.next_drop_group() }) } else { None };
+        let dests: Vec<DropDest> = names
+            .iter()
+            .map(|n| match (to.route(n), row) {
+                (DropRoute::Open, _) => DropDest::Open,
+                (DropRoute::Place, Some(row)) => DropDest::Row(row),
+                (DropRoute::Place, None) if layers_drop => DropDest::Layers,
+                (DropRoute::Place, None) => DropDest::Canvas,
+            })
+            .collect();
+        // The shell reads the files after this returns: they go to this document even if the
+        // tab changes before they arrive.
+        if dests.iter().any(|d| *d != DropDest::Open) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
-        places
+        dests
     }
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
@@ -695,14 +760,25 @@ impl PhotocraftApp {
     }
 
     /// Where a web-build or window-wide drop at `at` lands (`canvas::window_drop`). Over a
-    /// window or dialog it's not the canvas. On the canvas it carries the document point under `at`.
+    /// window or dialog it's not the canvas; over the active document's Layers panel (docked or
+    /// floating in-root, and uncovered by modals or higher windows) it goes beside its rows. On
+    /// the canvas it carries the document point under `at`.
     pub(crate) fn drop_to(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTo {
-        let uncovered = at.is_some_and(|p| {
+        let canvas_uncovered = at.is_some_and(|p| {
             ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
                 && (self.ui.document_windows.arrangement != Some(craft::behavior::dock::Arrangement::Tile)
                     || crate::canvas::arranged_cells(self, self.last_canvas_rect).is_none_or(|cells| cells.iter().any(|(_, rect)| rect.contains(p))))
         });
-        match target_at(at, uncovered, self.drop_canvas_rect, self.session.active().is_some()) {
+        let layers = at.and_then(|p| {
+            let l = self.drop_layers.as_ref()?;
+            let uncovered = !self.dialog_open()
+                && match l.layer {
+                    Some(layer) => ctx.layer_id_at(p).is_none_or(|top| top == layer),
+                    None => ctx.layer_id_at(p).is_none_or(|top| top.order == egui::Order::Background),
+                };
+            uncovered.then(|| self.layers_drop_at(ctx, p)).flatten()
+        });
+        match target_at(at, canvas_uncovered || layers.is_some(), layers, self.drop_canvas_rect, self.session.active().is_some()) {
             DropTo::Canvas { .. } => DropTo::Canvas {
                 at: at.and_then(|p| {
                     crate::canvas::document_display::active_view(self).map(|view| {
@@ -713,6 +789,50 @@ impl PhotocraftApp {
             },
             to => to,
         }
+    }
+
+    /// The spot a drop at `p` goes to, if `p` is on the active document's Layers panel as drawn
+    /// last frame: above the row there, else below the last row.
+    pub(crate) fn layers_drop_at(&self, ctx: &egui::Context, p: egui::Pos2) -> Option<Option<RowSlot>> {
+        let l = self.drop_layers.as_ref().filter(|l| l.frame + 1 >= ctx.cumulative_frame_nr() && l.list.contains(p))?;
+        if self.session.active().is_none_or(|st| st.doc.id != l.doc) {
+            return None;
+        }
+        let above = l.slots.iter().find(|(r, _)| r.contains(p)).map(|&(_, id)| RowSlot::Above(id));
+        let below = l.last.or_else(|| l.slots.last().map(|&(_, id)| id)).map(RowSlot::Below);
+        Some(above.or(below))
+    }
+
+    /// A new id for the files of one drop on the Layers panel.
+    fn next_drop_group(&mut self) -> u64 {
+        self.drop_group = self.drop_group.wrapping_add(1);
+        self.drop_group
+    }
+
+    /// The Layers spot for the next file of `row`'s drop: above the layer the file before it made,
+    /// or the drop's own spot while none has landed.
+    fn row_slot(&self, row: RowDrop) -> RowSlot {
+        let landed = self.drop_chains.get(&row.group).copied();
+        match (landed, self.session.active()) {
+            (Some(id), Some(st)) if st.doc.layer(id).is_some() => RowSlot::Above(id),
+            _ => row.slot,
+        }
+    }
+
+    /// Remember the layer the file being placed made, so the next one of its drop goes above it.
+    pub(crate) fn note_landed(&mut self, result: &serde_json::Value) {
+        if let (Some(group), Some(id)) = (self.placing_group.take(), result.get("layer").and_then(serde_json::Value::as_u64)) {
+            self.drop_chains.insert(group, photocraft_doc::LayerId(id));
+        }
+        self.prune_drop_chains();
+    }
+
+    /// Forget chained layers for drop groups that have no files left in flight or queued.
+    fn prune_drop_chains(&mut self) {
+        self.drop_chains.retain(|group, _| {
+            self.placing_group == Some(*group)
+                || self.drop_places.iter().any(|(_, place)| matches!(place, DropPlace::At { row: Some(r), .. } if r.group == *group))
+        });
     }
 
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
@@ -774,26 +894,36 @@ impl PhotocraftApp {
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
-            let (next, frame) = match next {
-                DropPlace::At { source, frame } => (*source, Some(frame)),
+            let (next, dest) = match next {
+                DropPlace::At { source, frame, row } => (*source, Some((frame, row))),
                 next => (next, None),
             };
-            let params = frame.map_or_else(
+            self.placing_group = dest.and_then(|(_, row)| row).map(|row| row.group);
+            let params = dest.map_or_else(
                 || serde_json::json!({}),
-                |frame| serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))}),
+                |(frame, row)| {
+                    let mut p = serde_json::json!({"frame": frame.map_or(serde_json::Value::Bool(false), |id| serde_json::json!(id.0))});
+                    match row.map(|row| self.row_slot(row)) {
+                        Some(RowSlot::Above(id)) => p["above"] = serde_json::json!(id.0),
+                        Some(RowSlot::Below(id)) => p["below"] = serde_json::json!(id.0),
+                        None => {}
+                    }
+                    p
+                },
             );
-            // A PDF of several pages dropped on the canvas (not on a frame, which takes one image)
-            // is placed page by page, a layer each, instead of as one layer holding every page
-            // side by side (#13136). Only a drop: a desktop drop is a `File` (with the frame under
-            // the pointer, if any), a web drop a bare `Bytes`. Files chosen in File › Place
-            // Embedded's dialog (a `Path`, or `Bytes` with `frame: Some(None)`) are placed as that
-            // dialog places a single file.
-            let canvas_drop = match &next {
-                DropPlace::File(_) => matches!(frame, None | Some(None)),
-                DropPlace::Bytes(..) => frame.is_none(),
+            // A PDF of several pages dropped on the canvas or Layers panel (not on a frame, which
+            // takes one image) is placed page by page, a layer each, instead of as one layer
+            // holding every page side by side (#13136). Only a drop: a desktop drop is a `File`
+            // (with the frame under the pointer, if any), a web canvas drop is a bare `Bytes` and
+            // a web Layers drop carries a `row`. Files chosen in File › Place Embedded's dialog
+            // (a `Path`, or `Bytes` with `frame: None, row: None`) are placed as that dialog
+            // places a single file.
+            let split_pdf = match &next {
+                DropPlace::File(_) => dest.is_none_or(|(frame, _)| frame.is_none()),
+                DropPlace::Bytes(..) => dest.is_none() || dest.is_some_and(|(frame, row)| frame.is_none() && row.is_some()),
                 _ => false,
             };
-            let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
+            let next = match split_pdf.then(|| self.dropped_pdf_pages(&next)).flatten() {
                 Some(pages) => DropPlace::Pages { source: Box::new(next), pages },
                 None => next,
             };
@@ -841,7 +971,12 @@ impl PhotocraftApp {
                     // dropped later. A page that fails is reported and the next one placed, as a
                     // page that fails in a background job is.
                     if !pages.is_empty() {
-                        self.drop_places.push_front((active, DropPlace::Pages { source, pages }));
+                        let rest = DropPlace::Pages { source, pages };
+                        let queued = match dest.and_then(|(_, row)| row) {
+                            Some(row) => DropPlace::At { source: Box::new(rest), frame: None, row: Some(row) },
+                            None => rest,
+                        };
+                        self.drop_places.push_front((active, queued));
                     }
                     (name, placed)
                 }
@@ -850,6 +985,7 @@ impl PhotocraftApp {
                 // Running in the background: Free Transform starts when the layer has landed.
                 Ok(started) if crate::jobs_ui::track_place(self, &name, &started) => return,
                 Ok(result) => {
+                    self.note_landed(&result);
                     crate::notices::io_result_warnings(self, &result, &name);
                     if result.get("frame").and_then(serde_json::Value::as_u64).is_some() {
                         continue;
@@ -961,7 +1097,7 @@ impl PhotocraftApp {
                 crate::file_dialog::PickedFile::Path(path) => DropPlace::Path(path),
                 crate::file_dialog::PickedFile::Contents(name, bytes) => DropPlace::Bytes(name, bytes),
             };
-            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None }));
+            self.drop_places.push_back((doc, DropPlace::At { source: Box::new(place), frame: None, row: None }));
         }
         self.place_next_dropped(ctx);
     }
@@ -970,10 +1106,18 @@ impl PhotocraftApp {
     /// ([`Services::place_inbox`](crate::Services::place_inbox)), for the document they were
     /// dropped on.
     pub(crate) fn queue_web_places(&mut self) {
-        let arrived: Vec<(DocId, String, Vec<u8>)> =
+        let arrived: Vec<(DocId, String, Vec<u8>, DropDest)> =
             self.services.place_inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (doc, name, bytes) in arrived {
-            self.queue_drop(doc, DropPlace::Bytes(name, bytes));
+        for (doc, name, bytes, dest) in arrived {
+            let place = DropPlace::Bytes(name, bytes);
+            self.queue_drop(
+                doc,
+                match dest {
+                    DropDest::Row(row) => DropPlace::At { source: Box::new(place), frame: None, row: Some(row) },
+                    DropDest::Layers => DropPlace::At { source: Box::new(place), frame: None, row: None },
+                    DropDest::Canvas | DropDest::Open => place,
+                },
+            );
         }
     }
 
@@ -1002,6 +1146,7 @@ impl PhotocraftApp {
         self.drop_places.retain(|(doc, _)| open.contains(doc));
         let discarded = self.drop_places.len() < before;
         if discarded {
+            self.prune_drop_chains();
             self.ui.status = tl!("Dropped files weren't placed: their document was closed.").into();
             self.ui.status_error = false;
         }

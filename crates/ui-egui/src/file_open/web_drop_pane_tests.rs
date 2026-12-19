@@ -1,4 +1,4 @@
-//! #24251: the web shell asks `dropped_on_canvas` where a drop lands and places the files in the active document. A
+//! #24251: the web shell asks `dropped_destinations` where a drop lands and places the files in the active document. A
 //! drop on a canvas showing another document activates that document first, as a desktop drop does
 //! (`canvas::window_drop`), so the files go to the document they were dropped on.
 
@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::file_open::DropDest;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -24,11 +25,11 @@ fn harness() -> H {
     h
 }
 
-/// What `dropped_on_canvas` answers for one image dropped with the pointer at `at`.
-fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<bool> {
+/// What `dropped_destinations` answers for one image dropped with the pointer at `at`.
+fn drop_at(h: &mut H, at: egui::Pos2) -> Vec<DropDest> {
     let ctx = h.ctx.clone();
     h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(at)));
-    h.state_mut().dropped_on_canvas(&ctx, &["photo.png".to_string()])
+    h.state_mut().dropped_destinations(&ctx, &["photo.png".to_string()])
 }
 
 #[test]
@@ -41,7 +42,7 @@ fn a_web_drop_on_another_arranged_pane_activates_that_pane_s_document() {
     let app = h.state();
     let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
     let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
-    assert_eq!(drop_at(&mut h, first.center()), [true], "a canvas drop places the image");
+    assert_eq!(drop_at(&mut h, first.center()), [DropDest::Canvas], "a canvas drop places the image");
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the pane's document, which the shell places in");
 }
 
@@ -59,7 +60,7 @@ fn a_web_drop_on_the_main_canvas_while_a_floating_document_is_active_activates_t
         .flat_map(|i| (1..10).map(move |j| canvas.lerp_inside(vec2(i as f32 / 10.0, j as f32 / 10.0))))
         .find(|&p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background))
         .expect("part of the main canvas is uncovered");
-    assert_eq!(drop_at(&mut h, at), [true], "a canvas drop places the image");
+    assert_eq!(drop_at(&mut h, at), [DropDest::Canvas], "a canvas drop places the image");
     assert_eq!(h.state().session.active_index(), Some(0), "the drop activates the document the canvas shows");
 }
 
@@ -85,7 +86,7 @@ fn a_web_drop_on_another_pane_keeps_the_file_placed_in_the_open_transform_of_the
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1);
     let cells = crate::canvas::arranged_cells(app, app.last_canvas_rect).expect("two documents are tiled");
     let first = cells.iter().find(|(d, _)| *d == 0).expect("the first document has a pane").1;
-    assert_eq!(drop_at(&mut h, first.center()), [true]);
+    assert_eq!(drop_at(&mut h, first.center()), [DropDest::Canvas]);
     let app = h.state();
     assert_eq!(app.session.active_index(), Some(0));
     assert_eq!(app.session.documents()[1].doc.layers.len(), layers + 1, "the file placed in the other pane stays");
