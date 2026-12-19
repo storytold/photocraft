@@ -494,6 +494,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
         let [r, g, b, _] = Rgba::from(color).0;
         doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
+        // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
+        if key == super::custom_rows::CANVAS_CUSTOM {
+            doc.draft_mut().set(super::custom_rows::CANVAS_COLOR, &"custom");
+        }
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
