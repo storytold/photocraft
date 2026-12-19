@@ -9,7 +9,7 @@ struct View {
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
 };
-struct Tile { r: vec4<f32>, core: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1
+struct Tile { r: vec4<f32>, core: vec4<f32>, m: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1; mip levels
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var samp: sampler;
@@ -49,9 +49,10 @@ fn matrix_display(c: vec3<f32>) -> vec3<f32> {
 
 struct VOut { @builtin(position) pos: vec4<f32> };
 
+// Corner `i` of the quad's two triangles: (0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1). Picked with selects, not
+// read from an array: GLSL ES on Mali refuses an array with no precision (#23355).
 fn corner(i: u32) -> vec2<f32> {
-    var c = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
-    return c[i];
+    return vec2(select(0.0, 1.0, i == 1u || i >= 4u), select(0.0, 1.0, i == 2u || i == 3u || i >= 5u));
 }
 
 fn px_to_clip(p: vec2<f32>) -> vec4<f32> {
@@ -90,6 +91,48 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 // --- document tiles ------------------------------------------------------------------------
 
+// The fraction of the span [lo, hi) that texel `i` covers.
+fn box_weight(lo: f32, hi: f32, i: f32) -> f32 {
+    return max(min(hi, i + 1.0) - max(lo, i), 0.0) / (hi - lo);
+}
+
+// Zoomed out: the average of the texels under one screen pixel, `lod` levels below the
+// texture's (`c`: level-0 texel coordinates of the pixel centre), read over the pixel's whole
+// footprint (one to two texels a side) on the finer of the two levels around `lod`. Trilinear
+// filtering blends that level with the coarser one, which blurs every zoom between them
+// (#24460). At whole levels (50 %, 25 %) the footprint is one texel, centred on it: the same
+// texels as before. This is the level the background redraw's reduced picture goes to
+// (`preview_level`), and a footprint of at most two texels stays inside a viewport page's
+// one-texel apron.
+fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
+    let level = clamp(floor(lod), 0.0, tile.m.x - 1.0);
+    let dims = vec2<i32>(textureDimensions(tex, i32(level)));
+    // A level's side is half the one before, rounded down, and its texels average their share of
+    // the whole side (`MIP_WGSL`): map by the level's real size, which an odd side makes a little
+    // more than half.
+    let k = vec2<f32>(dims) / vec2<f32>(textureDimensions(tex, 0));
+    let at = c * k;
+    let r = clamp(exp2(lod) * k, vec2(1.0), vec2(2.0)) * 0.5;
+    let lo = at - r;
+    let hi = at + r;
+    // Texel `i` covers [i, i + 1): the span starts in texel floor(lo) and covers at most three.
+    let first = floor(lo);
+    var sum = vec4(0.0);
+    for (var y = 0; y < 3; y++) {
+        let ty = first.y + f32(y);
+        let wy = box_weight(lo.y, hi.y, ty);
+        if (wy <= 0.0) { continue; }
+        for (var x = 0; x < 3; x++) {
+            let tx = first.x + f32(x);
+            let w = box_weight(lo.x, hi.x, tx) * wy;
+            if (w <= 0.0) { continue; }
+            let q = clamp(vec2<i32>(vec2(tx, ty)), vec2(0), dims - 1);
+            sum += textureLoad(tex, q, i32(level)) * w;
+        }
+    }
+    return sum;
+}
+
 @vertex
 fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     // The texels are drawn from the snapped origin (crisp at 100 %), but the document's outer edge sits where the
@@ -119,8 +162,8 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
     let mode = view.c.x;
     var col: vec4<f32>;
     if (mode < 0.5) {
-        // Zoomed out: trilinear through the mip chain.
-        col = textureSampleLevel(tex, samp, t / size, view.c.y);
+        let per = vec2<f32>(textureDimensions(tex, 0)) / size;
+        col = area_average(t * per, view.c.y + log2(max(per.x, per.y)));
     } else if (mode < 1.5) {
         col = textureSampleLevel(tex, samp, t / size, 0.0);
     } else {
@@ -199,19 +242,61 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 pub(super) const MIP_WGSL: &str = r#"
 @group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-
-struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 @vertex
-fn vs(@builtin(vertex_index) vi: u32) -> V {
+fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     let uv = vec2(f32((vi << 1u) & 2u), f32(vi & 2u));
-    return V(vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+    return vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
 }
 
+// The source texels a destination texel `i` of `n` covers along one axis of `m` source texels,
+// [i·m/n, (i+1)·m/n): the first one, and the weight of each of the (at most four) from there.
+// With `n = max(m / 2, 1)` the span is two texels for an even side and up to three for an odd
+// one, so this is the exact area average either way, never a point sample (#17425). The first texel and the
+// weights come apart, as a number and a vector: GLSL ES on Mali refuses an array with no precision (#23355).
+fn span_first(i: f32, n: f32, m: f32) -> f32 {
+    return floor(i * m / n);
+}
+
+fn span_weights(i: f32, n: f32, m: f32) -> vec4<f32> {
+    let a = i * m / n;
+    let b = (i + 1.0) * m / n;
+    let lo = vec4(floor(a)) + vec4(0.0, 1.0, 2.0, 3.0);
+    return max(min(vec4(b), lo + 1.0) - max(vec4(a), lo), vec4(0.0));
+}
+
+// One texel of the next mip level: the area average of the source texels it covers.
 @fragment
-fn fs(in: V) -> @location(0) vec4<f32> {
-    // A bilinear tap at the destination texel centre averages the 2×2 source block.
-    return textureSampleLevel(src, samp, in.uv, 0.0);
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let m = vec2<f32>(textureDimensions(src, 0));
+    let n = max(floor(m / 2.0), vec2(1.0));
+    let d = floor(pos.xy);
+    let sx = span_weights(d.x, n.x, m.x);
+    let sy = span_weights(d.y, n.y, m.y);
+    let last = vec2<i32>(m) - 1;
+    let origin = vec2(i32(span_first(d.x, n.x, m.x)), i32(span_first(d.y, n.y, m.y)));
+    // Sum differences from the first texel, so an area of one colour comes back exactly: the
+    // weights' rounding can't darken it a step per level (a half-float target may round down).
+    let base = textureLoad(src, min(origin, last), 0);
+    var diff = vec4(0.0);
+    var total = 0.0;
+    for (var y = 0; y < 4; y++) {
+        let wy = sy[y];
+        if (wy <= 0.0) { continue; }
+        let ty = min(origin.y + y, last.y);
+        for (var x = 0; x < 4; x++) {
+            let w = sx[x] * wy;
+            if (w <= 0.0) { continue; }
+            diff += (textureLoad(src, vec2(min(origin.x + x, last.x), ty), 0) - base) * w;
+            total += w;
+        }
+    }
+    return base + diff / max(total, 1e-6);
+}
+
+// Writes a scratch level into the canvas texture texel for texel (`separate_mip_targets`).
+@fragment
+fn fs_copy(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src, vec2<i32>(pos.xy), 0);
 }
 "#;

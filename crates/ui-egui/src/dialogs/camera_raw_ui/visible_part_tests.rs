@@ -139,14 +139,16 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     assert!(detail.refined().len() >= 2);
 }
 
-/// A stage that reads the whole frame (here the vignette, centred on the frame) still refines the whole area.
+/// A stage that reads the whole frame (here the vignette, centred on the frame, and Dehaze, measured over it) refines
+/// only the part on screen too (#21857).
 #[test]
-fn a_stage_that_reads_the_whole_frame_refines_the_whole_area() {
+fn a_stage_that_reads_the_whole_frame_refines_only_the_part_on_screen() {
     let app = large_app();
     let source = source(&app);
-    drop(source.preview(&request(1, &settings(|s| s.vignette_amount = -40.0), RasterRect::new(400, 300, 900, 700), 1.0)));
+    drop(source.preview(&request(1, &settings(|s| (s.vignette_amount, s.dehaze) = (-40.0, 30.0)), RasterRect::new(400, 300, 900, 700), 1.0)));
     let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert_eq!(detail.developing(), Some(detail.area()));
+    let developing = detail.developing().expect("a refinement started");
+    assert!(developing.contains_rect(&Rect::new(400, 300, 900, 700)) && developing != detail.area(), "{developing:?}");
 }
 
 /// What the canvas shows of a part refined on its own equals the whole develop there, with Detail's filters at their

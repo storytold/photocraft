@@ -4,8 +4,11 @@
 
 use craft::automation::actions::{ActionPlayer, ActionRunner, ActionStep, PlaybackBudget, PlaybackRefusal, PlaybackReport, StepOutcome};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedCanvasSize, HostedImageSize, HostedParamDialog};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 use web_time::Duration;
 
@@ -56,10 +59,12 @@ pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usi
     Ok(last)
 }
 
-/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, or Step by Step and
-/// Pause For's wait before the next step.
+/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, a Perspective Crop
+/// session, or Step by Step and Pause For's wait before the next step.
 fn waiting_dialog(paused: &Value) -> Option<&Value> {
-    paused.get("dialog").filter(|d| d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | playback::PLAYBACK_TIMER)))
+    paused.get("dialog").filter(|d| {
+        d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | crate::perspective_crop_ui::PLAYBACK_SESSION | playback::PLAYBACK_TIMER))
+    })
 }
 
 /// The token of the paused playback waiting at `dialog` (see [`waiting_dialog`]).
@@ -67,6 +72,7 @@ fn paused_token(app: &PhotocraftApp, dialog: &Value) -> Option<u64> {
     match dialog.as_u64() {
         Some(id) => app.paused_playbacks.paused.iter().find(|(_, p)| p.dialog.is_some_and(|d| d.value() == id)).map(|(token, _)| *token),
         None if dialog.as_str() == Some(playback::PLAYBACK_TIMER) => playback::waiting(app),
+        None if dialog.as_str() == Some(crate::perspective_crop_ui::PLAYBACK_SESSION) => crate::perspective_crop_ui::playback_token(app),
         None => app.ui.type_panels.spell.as_ref().and_then(|d| d.resume),
     }
 }
@@ -79,7 +85,8 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 
 /// Replay edits synchronously, with view steps handled by the shell in the same order.
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
-pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
+    actions_cmds::check_playback_params(params)?;
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -90,8 +97,8 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
 /// like a Play Action step (inside the same `budget`), so the branch's steps keep their pacing, step
 /// dialogs and Stop messages. The result is the engine command's, with the branch's `paused` or
 /// `stopped`. Branch selection and scope validation use the engine's planner.
-fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> Result<Value, String> {
-    let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p).map_err(|e| e.to_string())?;
+fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> EngineResult<Value> {
+    let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p)?;
     let mut out = json!({"if": p["if"], "holds": holds, "played": null});
     if let Some(params) = target {
         let r = play_owned(app, &params, None, &[], budget)?;
@@ -199,6 +206,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
     }
+    // A saved center belongs to the action even when the current method hides its row.
+    if id == crate::filter_dialog::rows::RADIAL_BLUR
+        && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field("center", FieldValue::Point(center));
+    }
     Ok(dialog)
 }
 
@@ -225,6 +239,7 @@ fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &
         paused.dialog = Some(dialog);
         paused.filter_receiver = receiver;
         paused.explicit_layer = params.get("layer").filter(|layer| !layer.is_null()).cloned();
+        paused.hidden = crate::filter_dialog::hidden_values(id, params);
     }
     Ok(dialog)
 }
@@ -240,7 +255,8 @@ fn play_owned(
     suspended: Option<Value>,
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
-) -> Result<Value, String> {
+) -> photocraft_engine::Result<Value> {
+    actions_cmds::check_playback_params(params)?;
     // An action automation wrote plays under automation's gate even when the user starts it (its
     // key, the panel, Button Mode); nested calls, a paused step's dialog and the steps' own
     // commands see that gate too.
@@ -310,8 +326,13 @@ fn called(app: &mut PhotocraftApp, caller: &str, i: usize, id: &str, value: &Val
 
 /// The `failed` entry of a playback report: step `step` (`id`) failed with `error`, and `result` is
 /// the nested command's own result when it carries detail (a Batch's file outcomes).
-fn failure(step: usize, id: &str, error: &str, result: Option<Value>) -> Value {
+fn failure(step: usize, id: &str, error: &str, result: Option<Value>, code: Option<AutomationErrorCode>) -> Value {
     let mut failed = json!({"step": step, "id": id, "error": error});
+    if let Some(code) = code {
+        failed["errorCode"] = json!(code);
+    } else if let Some(code) = result.as_ref().and_then(actions_cmds::nested_failure_code) {
+        failed["errorCode"] = code;
+    }
     if let Some(result) = result {
         failed["result"] = result;
     }
@@ -423,6 +444,7 @@ struct ShellRunner<'a> {
     ending: Option<Value>,
     /// The nested command's own result, when the step failed because of it.
     detail: Option<Value>,
+    failure_code: Option<AutomationErrorCode>,
     /// The wait after the step that returned [`StepOutcome::Wait`].
     wait: Option<Duration>,
 }
@@ -435,10 +457,14 @@ impl ShellRunner<'_> {
     }
 
     /// The outcome of a nested call's result, as [`called`] reads it.
-    fn after_call(&mut self, action: &Action, i: usize, id: &str, result: Result<Value, String>, target: Option<photocraft_doc::DocId>) -> StepOutcome {
+    fn after_call(&mut self, action: &Action, i: usize, id: &str, result: EngineResult<Value>, target: Option<photocraft_doc::DocId>) -> StepOutcome {
         let value = match result {
             Ok(value) => value,
-            Err(error) => return StepOutcome::Failed(error),
+            Err(error) => {
+                let code = error.automation_code();
+                self.failure_code = (matches!(id, "actions.play" | "actions.conditional") || code == AutomationErrorCode::PathNotAuthorized).then_some(code);
+                return StepOutcome::Failed(error.to_string());
+            }
         };
         match called(self.app, &action.name, i, id, &value, target) {
             // Step by Step and Pause For: the canvas shows this step before the next one runs.
@@ -470,9 +496,19 @@ impl ActionRunner for ShellRunner<'_> {
 
     /// The gate judges the step before its dialog opens: a denied step neither runs nor pauses.
     fn authorize(&mut self, step: &ActionStep) -> Result<(), String> {
-        let resolved = actions_cmds::playback_params(&self.app.session, &step.command, &step.params).map_err(|e| e.to_string())?;
-        if let Some(gate) = self.app.session.authorize {
-            gate(&step.command, &resolved).map_err(|e| e.to_string())?;
+        let resolved = match actions_cmds::playback_params(&self.app.session, &step.command, &step.params) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.failure_code = (step.command == "actions.play").then(|| error.automation_code());
+                return Err(error.to_string());
+            }
+        };
+        if let Some(gate) = self.app.session.authorize
+            && let Err(error) = gate(&step.command, &resolved)
+        {
+            let code = error.automation_code();
+            self.failure_code = (code == AutomationErrorCode::PathNotAuthorized).then_some(code);
+            return Err(error.to_string());
         }
         self.resolved = Some(resolved);
         Ok(())
@@ -502,7 +538,9 @@ impl ActionRunner for ShellRunner<'_> {
         // next step when it is confirmed (`resume`). Agents play headlessly.
         if show_dialog
             && interactive
-            && (crate::filter_dialog::has_dialog(id)
+            && (id == "image.duplicate"
+                || crate::sizing::is_sizing(id)
+                || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
         {
@@ -510,6 +548,24 @@ impl ActionRunner for ShellRunner<'_> {
                 Ok(dialog) => self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),
                 Err(error) => StepOutcome::Failed(error),
             };
+        }
+        // A Perspective Crop step opens the tool's session on its stored quad and fields; ↵ crops and
+        // continues the action, Esc stops it (#18090). Agents play the stored settings.
+        if show_dialog
+            && interactive
+            && id == "image.perspectiveCrop"
+            && let Some(stored) = crate::perspective_crop_ui::playback_params(self.app, &p)
+        {
+            if crate::perspective_crop_ui::playback_token(self.app).is_some() {
+                return StepOutcome::Failed("Perspective Crop is already open for another action".into());
+            }
+            let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
+            let doc = self.app.session.active().map(|d| d.doc.id);
+            if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
+                entry.doc = doc;
+            }
+            crate::perspective_crop_ui::open_playback(self.app, token, &stored);
+            return self.pause(json!({"step": i, "id": id, "dialog": crate::perspective_crop_ui::PLAYBACK_SESSION}));
         }
         // Check Spelling's dialog opens with Check All Layers as recorded; Done continues the action.
         // While the dialog is open (for another action or by hand), this step fails and the open
@@ -534,30 +590,86 @@ impl ActionRunner for ShellRunner<'_> {
             return self.pause(json!({"step": i, "id": id, "dialog": crate::type_panels_ui::SPELLING}));
         }
         let app = &mut *self.app;
+        // Engine steps skip `run_command`: View › Snap To follows the document a step before this
+        // one activated, so a document this step creates starts with its targets (#19610).
+        crate::view_cmds::sync_snap_to(app);
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
-            _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})).map_err(|e| e.to_string()),
+            // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
+            "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
+            // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157); Isolate Layers its
+            // Selected type (#10882).
+            "select.findLayers" | "select.isolateLayers" => app.run_typed(id, p.clone()),
+            _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a
                 // background save.
                 let background = std::mem::replace(&mut app.background_jobs, false);
                 let r = app.replay_save(id, &p);
                 app.background_jobs = background;
-                r
+                r.map_err(EngineError::Other)
             }
             _ if actions_cmds::shell_view_command(id) => {
                 app.sync_views();
-                app.run(id, p.clone())
+                app.run_typed(id, p.clone())
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
-            "edit.paste" if p.get("as").is_some() => app.run(id, p.clone()),
-            _ => app.session.execute(id, p.clone()).map_err(|e| e.to_string()),
+            "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
+            // Headless action playback retains the engine's session-only semantics.
+            "tool.presets.select" => {
+                let defer_brush = p.get("deferBrush") == Some(&Value::Bool(true)) && matching_next_tool_preset_brush_step(app, action, i, &p);
+                crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
+            }
+            // The same successful-command rule as `run_command`, which these steps bypass.
+            _ => {
+                if id == "file.scripts.browse" {
+                    let ctx = app.ctx().clone();
+                    crate::tool_memory::persist_accepted_profiles(app, &ctx);
+                }
+                let journal_start = app.session.journal.len();
+                let r = app.session.execute(id, p.clone());
+                if id == "tools.swapColors" && r.is_ok() {
+                    crate::tool_memory::colors_swapped(app);
+                }
+                if let Ok(reply) = &r
+                    && (PhotocraftApp::command_resets_pencil_chain(id, &p)
+                        || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
+                {
+                    app.last_pencil_auto_erase = None;
+                }
+                // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
+                // run from `PhotocraftApp::run` does (CodeRabbit on #16146).
+                if id == "image.canvasSize" && r.is_ok() {
+                    crate::sizing::note_canvas_extension(app, crate::sizing::canvas_extension_of_params(&p));
+                }
+                r
+            }
         };
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
+}
+
+/// The live shell records `tools.setBrush` after selecting a tool preset. When that exact brush
+/// command is the next enabled step in this playback, leave the patch to it so it still runs when
+/// the user plays from that step or edits the destination brush during a Step by Step pause.
+fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
+    let Some((_, next)) = action.enabled_steps().find(|(step_index, _)| *step_index > index) else { return false };
+    if next.command != "tools.setBrush" {
+        return false;
+    }
+    let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
+    let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .and_then(|preset| preset.options.get("brush"))
+        .is_some_and(|patch| patch == brush)
 }
 
 /// Why the player refused a playback the engine's plan let through.
@@ -578,8 +690,8 @@ fn play_steps(
     suspended: Option<Value>,
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
-) -> Result<Value, String> {
-    let planned = actions_cmds::playback_plan(&app.session, params).map_err(|e| e.to_string());
+) -> photocraft_engine::Result<Value> {
+    let planned = actions_cmds::playback_plan(&app.session, params);
     let (index, action, from) = match planned {
         Ok(plan) => plan,
         Err(e) => {
@@ -593,7 +705,7 @@ fn play_steps(
         Err(e) => {
             actions_cmds::finish_pending_history(&mut app.session);
             restore_recording(app, suspended.as_ref());
-            return Err(e.to_string());
+            return Err(e);
         }
     };
     let owner = recording
@@ -611,12 +723,14 @@ fn play_steps(
     if let Some(((name, child_from), rest)) = inner.split_first() {
         let step = from.saturating_sub(1);
         let target = app.session.active().map(|d| d.doc.id);
-        let outcome = match play_owned(app, &json!({"action": name, "from": child_from}), None, rest, budget) {
-            Ok(value) => called(app, &action.name, step, "actions.play", &value, target),
-            Err(error) => Called::Failed(error, None),
-        };
+        let outcome = play_owned(app, &json!({"action": name, "from": child_from}), None, rest, budget)
+            .map(|value| called(app, &action.name, step, "actions.play", &value, target));
         match outcome {
-            Called::Done => {
+            Err(error) => {
+                failed = Some(failure(step, "actions.play", &error.to_string(), None, Some(error.automation_code())));
+                ended = true;
+            }
+            Ok(Called::Done) => {
                 ran = 1;
                 // A paced Play waits after the call as after any other step.
                 if let Some(wait) = wait_after(app, &action, step) {
@@ -624,15 +738,15 @@ fn play_steps(
                     ended = true;
                 }
             }
-            Called::Failed(error, result) => {
-                failed = Some(failure(step, "actions.play", &error, result));
+            Ok(Called::Failed(error, result)) => {
+                failed = Some(failure(step, "actions.play", &error, result, None));
                 ended = true;
             }
-            Called::Paused(entry) => {
+            Ok(Called::Paused(entry)) => {
                 paused = Some(entry);
                 ended = true;
             }
-            Called::Stopped(entry) => {
+            Ok(Called::Stopped(entry)) => {
                 stopped = Some(entry);
                 ended = true;
             }
@@ -641,18 +755,18 @@ fn play_steps(
     if !ended {
         // The runner borrows the app for the whole play, so the player reads its own copy of the playable list.
         let list = app.session.actions().playable().clone();
-        let mut runner = ShellRunner { app: &mut *app, interactive, resolved: None, ending: None, detail: None, wait: None };
+        let mut runner = ShellRunner { app: &mut *app, interactive, resolved: None, ending: None, detail: None, failure_code: None, wait: None };
         let report: PlaybackReport = ActionPlayer::play(&list, index, from, &mut runner, budget);
-        let ShellRunner { ending, detail, wait, .. } = runner;
+        let ShellRunner { ending, detail, failure_code, wait, .. } = runner;
         ran = ran.saturating_add(report.ran);
         if let Some(f) = report.failed {
-            failed = Some(failure(f.step, &f.command, &f.message, detail));
+            failed = Some(failure(f.step, &f.command, &f.message, detail, failure_code));
         } else if let Some(refusal) = &report.refused {
             // A refusal is the whole call's, not one step's: it is reported at the step Play
             // starts at, under the Play label. `playback_plan` pre-refuses a recursion or a 17th
             // level at the calling step (which fails as the call's own step, with that label), so
             // the player's refusal is what a resumed or rebased playback reports.
-            failed = Some(failure(from, "actions.play", &refusal_text(refusal), None));
+            failed = Some(failure(from, "actions.play", &refusal_text(refusal), None, None));
         } else if report.waiting {
             if let (Some(at), Some(wait)) = (report.paused_at, wait) {
                 let id = action.steps.get(at).map(|s| s.command.clone()).unwrap_or_default();
@@ -735,6 +849,9 @@ pub(crate) fn run_view(app: &mut PhotocraftApp, id: &str, params: Value) -> Resu
 
 /// Journals the view command `id` that ran, which records it into the action being recorded.
 pub(crate) fn journal_view(app: &mut PhotocraftApp, id: &str, params: Value) {
+    if id == "view.resetView" {
+        crate::canvas::tools::follow_rotation(app, 0.0);
+    }
     actions_cmds::note_automation_step(&mut app.session, id, &params);
     app.session.journal.push((id.into(), params));
 }
@@ -783,7 +900,7 @@ fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
         )
         .into();
     }
-    // The refusals the status bar spells out (Global Light's Background-only reason, #14681).
+    // Translate recognized command refusals without changing the action step prefix.
     crate::app::translated_refusal(error).map_or(error.into(), Into::into)
 }
 
@@ -864,7 +981,7 @@ pub(crate) fn authorize_owned(app: &PhotocraftApp, id: &str, params: &Value, gat
     if (automated || app.automation_input || app.session.authorize.is_some())
         && let Some(check) = app.services.automation_command.as_ref()
     {
-        check(id, params)?;
+        check(id, params).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -913,6 +1030,9 @@ pub(crate) struct PausedPlayback {
     /// The layer the recorded step names. The settings editor has no row for it, so the confirmed command takes it
     /// from here: the step keeps its receiver, whatever layer is active at OK.
     pub(super) explicit_layer: Option<Value>,
+    /// The recorded values the settings editor hides ([`crate::filter_dialog::hidden_values`]): the confirmed
+    /// command takes them from here, as the recorded step made them.
+    pub(super) hidden: serde_json::Map<String, Value>,
     /// Descriptor-free menu playback owns this settings dialog and the concrete command it opened.
     pub(super) menu_editor: Option<(DialogId, String)>,
     /// The actions that called this one through Play Action steps, nearest first, each with the
@@ -975,6 +1095,7 @@ impl PausedPlaybacks {
                 dialog: None,
                 filter_receiver: None,
                 explicit_layer: None,
+                hidden: serde_json::Map::new(),
                 menu_editor: None,
                 callers: Vec::new(),
                 allow_continue: false,
@@ -984,6 +1105,12 @@ impl PausedPlaybacks {
             },
         );
         self.last
+    }
+
+    /// Whether no playback waits at a dialog, a session or a paced step.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paused.is_empty()
     }
 
     /// Consume the continuation `token` names; an expired token identifies no playback.
@@ -1060,6 +1187,12 @@ pub(crate) fn run_step_dialog(app: &mut PhotocraftApp, dialog: DialogId, command
     }
 }
 
+/// [`run_step_dialog`] for a playback that waits at no dialog of its own: the Perspective Crop
+/// session's commit (#18090).
+pub(crate) fn run_paused(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
+    run_paused_command(app, token, command, params)
+}
+
 /// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.
 fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
     let paused = app.paused_playbacks.paused.get(&token).ok_or("this dialog doesn't belong to a paused action")?;
@@ -1067,6 +1200,7 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     if let (Some(layer), Some(object)) = (&paused.explicit_layer, params.as_object_mut()) {
         object.entry("layer").or_insert_with(|| layer.clone());
     }
+    crate::filter_dialog::add_hidden_values(&mut params, &paused.hidden);
     check_menu_editor(app, paused, command, &params)?;
     if let Some(receiver) = paused.filter_receiver
         && !document_target(&params)
@@ -1083,7 +1217,7 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
-        authorize(command, &params)?;
+        authorize(command, &params).map_err(|error| error.to_string())?;
     }
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
     prepare_history(app, token)?;
@@ -1244,7 +1378,11 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     // A dialog's own step runs on its confirm; a paced wait's step already ran and was counted.
     let own = u64::from(!paused.timed);
     app.session.authorize = gate;
-    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new());
+    let journal_from = app.session.journal.len();
+    let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
+    // The steps played after the pause run outside `PhotocraftApp::run`, so the dialogs they skipped
+    // are updated here, as for a step played before it (#14209). A failed step journaled nothing.
+    crate::filter_dialog::remember_runs(app, journal_from);
     // Paused again at a later dialog of the same call: that dialog carries the rest of the set.
     if let Ok(v) = &played
         && let Some(dialog) = v.get("paused").and_then(waiting_dialog)
@@ -1305,6 +1443,35 @@ pub fn stopped(app: &mut PhotocraftApp, token: u64) {
 mod tests {
     use super::*;
     use crate::panels::actions::stop_tests::{answer, assert_idle, count, stop_app, stop_prompt};
+
+    #[test]
+    fn conditional_reports_the_same_plan_error_as_direct_play() {
+        let mut app = stop_app(false, false);
+        let branch = json!({"if": "always", "then": "Missing"});
+        let direct = play(&mut app, &json!({"action": "Missing"})).unwrap_err();
+        let error = conditional(&mut app, &branch, &mut PlaybackBudget::new()).unwrap_err();
+        assert_eq!(error.automation_code(), AutomationErrorCode::InvalidParameters);
+        assert_eq!(error.to_string(), direct.to_string());
+
+        let action = Action::new("Conditional", vec![ActionStep::new("actions.conditional", branch)]);
+        app.session.actions_mut().list.push(action).unwrap();
+        let report = play(&mut app, &json!({"action": "Conditional"})).unwrap();
+        assert_eq!(report["failed"]["errorCode"], "invalid_parameters");
+        assert_eq!(report["failed"]["error"], direct.to_string());
+        assert!(report["failed"].get("result").is_none(), "{report}");
+    }
+
+    #[test]
+    fn resuming_a_nested_play_preserves_its_plan_error() {
+        let mut app = stop_app(false, false);
+        let action = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": "Missing"}))]);
+        app.session.actions_mut().list.push(action).unwrap();
+        let direct = play(&mut app, &json!({"action": "Missing"})).unwrap_err();
+        let resumed = play_owned(&mut app, &json!({"action": "Caller", "from": 1}), None, &[("Missing".into(), 0)], &mut PlaybackBudget::new()).unwrap();
+        assert_eq!(resumed["failed"], json!({"step": 0, "id": "actions.play", "error": direct.to_string(), "errorCode": "invalid_parameters"}),);
+        assert_eq!(resumed["ran"], 0);
+        assert_idle(&app);
+    }
 
     /// A paused call that already has the longest caller chain refuses one more caller, and a
     /// chain whose caller is gone ends the resumed playback with an error.

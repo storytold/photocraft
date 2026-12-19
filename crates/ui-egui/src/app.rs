@@ -22,8 +22,8 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::adjustment_layer_active;
-pub(crate) use thumbs::layer_thumb_frame;
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
+pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
     /// Creates the application state without a window: it makes the one context it runs on,
@@ -50,6 +50,8 @@ impl PhotocraftApp {
         let mut app = Self {
             session,
             ui: UiState::default(),
+            shown_scratch_error: None,
+            blocked_scratch_status: None,
             services,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
@@ -65,6 +67,7 @@ impl PhotocraftApp {
             live_stroke: None,
             committed_stroke: None,
             retouch_from_live: false,
+            transform_controls_ignore_press: false,
             trail: None,
             selection_brush_preview: None,
             remove_pending: Vec::new(),
@@ -72,10 +75,12 @@ impl PhotocraftApp {
             remove_trail: None,
             texture_serials: Default::default(),
             menu_model: None,
+            menu_show_all: Default::default(),
             toolbar_slots: Default::default(),
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_drop: None,
             move_hover: None,
             move_boundary: None,
             move_distance: None,
@@ -91,6 +96,7 @@ impl PhotocraftApp {
             data_set_preview: Default::default(),
             held_erase: false,
             standard_maximized: false,
+            last_pencil_auto_erase: None,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
@@ -132,6 +138,8 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            tool_picker_converters: HashMap::new(),
+            tool_ink_converters: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
@@ -139,7 +147,10 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            opened_on_satin: false,
+            vanishing_committing: Vec::new(),
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -158,14 +169,17 @@ impl PhotocraftApp {
             input_queued_for: None,
             automation_input: false,
             programmatic_playback: false,
+            control_invoked: false,
             run_depth: 0,
             paused_playbacks: Default::default(),
             type_layout: None,
+            recorded_type_edit: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,
             type_box_preview: None,
             type_font_preview: None,
+            match_font: Default::default(),
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),
@@ -173,6 +187,9 @@ impl PhotocraftApp {
             commands_run: 0,
             hover_layer: None,
             layers_rename: None,
+            layers_rows_clicked: false,
+            layers_rows_focus: None,
+            layers_held_arrows: Default::default(),
             smart_filter_picks: HashMap::new(),
             find_layers_focus: false,
             canvas_hover_layer: None,
@@ -182,6 +199,8 @@ impl PhotocraftApp {
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
+            os_clip_export: None,
+            os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
             smart_svg: Default::default(),
@@ -202,6 +221,7 @@ impl PhotocraftApp {
             raw_reply: None,
             raw_shelf: Vec::new(),
             raw_redevelop: Vec::new(),
+            raw_save: None,
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
@@ -229,6 +249,8 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            close_request_active: None,
+            save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
@@ -242,8 +264,10 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            tip_cell: None,
             ring_backdrop: Default::default(),
             snap_cache: Default::default(),
+            guide_dragging: false,
             doc_queries: Default::default(),
             workspaces: Default::default(),
             // Off until `prefs_ui::load` sets the saved interval.
@@ -266,6 +290,7 @@ impl PhotocraftApp {
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
         histogram_panel::restore_options(&mut app);
+        crate::brush_panel::brushes::restore_view(&mut app);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
@@ -312,7 +337,8 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
-        self.framework_before_input(ctx);
+        let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
@@ -325,9 +351,31 @@ impl eframe::App for PhotocraftApp {
         }
         // Native menu clicks become the commands they fire (see `native_menu`).
         native_menu::poll(self, ctx);
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
+        crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
+        // The open tool preset picker's keys, before its list's key focus takes them (#19790).
+        crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
+        // Another application can change the OS clipboard only while this window is away: probe it again on return.
+        let focus_id = egui::Id::unique("photocraft-window-was-focused");
+        if raw_input.focused && !ctx.data(|d| d.get_temp::<bool>(focus_id)).unwrap_or(true) {
+            crate::menus::forget_clipboard_kinds(ctx);
+        }
+        ctx.data_mut(|d| d.insert_temp(focus_id, raw_input.focused));
+        let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
+        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
+        // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
+        if let Some(read) = self.services.pen_barrel.as_mut() {
+            let input = read();
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            // The runtime turns a pen press made with the button down into the tools' secondary press; the rewrite
+            // below leaves it only the Alt presses (pen_barrel.rs, #25086).
+            stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
+            self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
+        }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);
@@ -349,15 +397,52 @@ impl eframe::App for PhotocraftApp {
             return;
         }
         photocraft_compose::discard_unreadable_pixel_caches();
-        if let Err(error) = photocraft_raster::spill::check_integrity() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        } else if let Some(error) = photocraft_raster::spill::last_error() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        }
+        let integrity = photocraft_raster::spill::check_integrity();
+        let last_error = photocraft_raster::spill::last_error();
+        show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
+        crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
     }
+}
+
+/// Shows the scratch disk's state in the status bar. An unreadable tile (`integrity`) blocks
+/// editing and saving, so it is shown on every frame. The last scratch error stays recorded after
+/// the tile reads again or its document closes: it is shown once, when it changes (`shown` is the
+/// one shown last), so later status messages aren't overwritten by it. `blocked` is the
+/// unreadable-tile message shown last: the first healthy frame clears it from the status bar if it
+/// still holds it, as nothing is blocked any more.
+pub(crate) fn show_scratch_status(
+    ui: &mut UiState,
+    shown: &mut Option<String>,
+    blocked: &mut Option<String>,
+    integrity: Result<(), String>,
+    last_error: Option<String>,
+) {
+    if let Err(error) = integrity {
+        // Recorded as shown only when it is the message shown: a newer one shows on the next
+        // healthy frame.
+        if last_error.as_ref() == Some(&error) {
+            *shown = last_error;
+        }
+        *blocked = Some(error.clone());
+        ui.status = error;
+        ui.status_error = true;
+        return;
+    }
+    if let Some(message) = blocked.take()
+        && ui.status == message
+    {
+        ui.status.clear();
+        ui.status_error = false;
+    }
+    if last_error == *shown {
+        return;
+    }
+    if let Some(error) = &last_error {
+        ui.status = error.clone();
+        ui.status_error = true;
+    }
+    *shown = last_error;
 }
 
 /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in

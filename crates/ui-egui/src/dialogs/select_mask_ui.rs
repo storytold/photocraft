@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use web_time::Instant;
 
 use craft::behavior::PixelSize;
 use craft::host::queue::Cancel;
@@ -23,7 +23,7 @@ use craft::imaging::ui::select_mask::{
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::RasterSource;
-use craft::ui::dialog::{DialogId, HostedWorkspace};
+use craft::ui::dialog::{DialogId, DialogResult, HostedWorkspace};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::pending::Job as PendingJob;
 use photocraft_doc::{Document, LayerId};
@@ -51,9 +51,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The selection after the first `edits` (document coordinates) on the copy reduced by `k`.
+/// The full-size selection after the first `edits`, reusable across preview qualities.
 #[derive(Clone)]
 struct BaseCache {
+    /// The reduction factor of the associated preview document.
     k: u32,
     /// The document revision the base was computed from.
     revision: u64,
@@ -156,6 +157,8 @@ pub(crate) struct PcSelectMaskSource {
     display: Option<Arc<photocraft_engine::display_color::CanvasDisplay>>,
     image: Arc<SharedPicture>,
     shared: Arc<Shared>,
+    /// A held OK ran `select.refineEdge` ([`run_held_ok`]), so the result the workspace closes with is not run again.
+    held_ok_ran: AtomicBool,
 }
 
 impl PcSelectMaskSource {
@@ -179,7 +182,7 @@ impl PcSelectMaskSource {
             error: Mutex::new(None),
             last_request: Mutex::new(None),
         });
-        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared }
+        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared, held_ok_ran: AtomicBool::new(false) }
     }
 
     /// The source over the active document as it is now.
@@ -302,12 +305,6 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     }))
 }
 
-/// Whether the open workspace is the top dialog, so Undo and Redo step its history, not the document's (#22023, as
-/// Content-Aware Fill does).
-pub(crate) fn owns_history_shortcuts(app: &PhotocraftApp) -> bool {
-    app.select_mask_target.as_ref().is_some_and(|(id, ..)| app.top_dialog() == Some(*id))
-}
-
 /// The source of the open workspace: the app keeps its own handle beside the dialog's.
 pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
     app.select_mask_target.as_ref().map(|(.., source)| &**source)
@@ -315,11 +312,21 @@ pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
 
 /// Opens the workspace on the selection (or the active layer's mask).
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, true)
+}
+
+/// Opens the workspace for the options-bar button, which stays enabled with no selection and no layer mask (#18178):
+/// the workspace opens on the document and its tools make the selection. The Select menu keeps [`open`]'s refusal.
+pub(crate) fn open_without_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, false)
+}
+
+fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId, String> {
     // Opening again would drop the open workspace's work: edit it with `ui`, or cancel it.
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
-    if let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
+    if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
     // A targeted layer mask is what is refined (Photoshop opens on it from the mask's thumbnail).
@@ -337,9 +344,13 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         settings.refine.output = OutputTo::LayerMask;
     }
     let limits = SelectMaskLimits::new(MAX_EDITS, MAX_EDIT_POINTS, MAX_STROKES, MAX_STROKE_POINTS);
-    // PLAN: the navigation, transparency-grid and cursor preferences have no app accessor in this tree; the workspace
-    // opens with the framework's defaults for them.
-    let open = SelectMaskOpen::new(size, subject, limits).settings(settings).target_mask(target_mask).remember(REMEMBERED);
+    // PLAN: the transparency-grid and cursor preferences are not passed yet; the workspace opens with the framework's
+    // defaults for them.
+    let open = SelectMaskOpen::new(size, subject, limits)
+        .settings(settings)
+        .target_mask(target_mask)
+        .remember(REMEMBERED)
+        .navigation(crate::canvas::document_display::navigation(app));
     let hosted = HostedWorkspace::new(SelectMaskWorkspace::new(open), Arc::clone(&source) as Arc<dyn SelectMaskSource>).held_ok();
     let dialog = app.framework.dialogs.open(hosted);
     app.select_mask_target = Some((dialog, document, layer, source));
@@ -363,8 +374,23 @@ pub(crate) fn stale(app: &PhotocraftApp) -> Option<&'static str> {
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(id) = app.select_mask_target.as_ref().map(|t| t.0) else { return };
     if !app.framework.dialogs.is_open::<Hosted>() {
-        // Finished: OK ran its command when it was held, so the result carries nothing more to do.
-        let _ = app.framework.dialogs.take::<Hosted>();
+        // Finished. A held OK already ran its command; the workspace's own OK button closes it without holding, so
+        // its result runs the command here (#21541).
+        let result = app.framework.dialogs.take::<Hosted>();
+        let ran = source(app).is_some_and(|s| s.held_ok_ran.load(Ordering::Acquire));
+        if let Some(DialogResult::Ok(done)) = result
+            && !ran
+        {
+            match stale(app) {
+                Some(why) => {
+                    app.ui.status = why.into();
+                    app.ui.status_error = true;
+                }
+                None => {
+                    let _ = run_ok(app, &done.command);
+                }
+            }
+        }
         app.select_mask_target = None;
         return;
     }
@@ -412,42 +438,26 @@ fn follow_revision(app: &mut PhotocraftApp, id: DialogId) {
 /// is lost.
 fn run_held_ok(app: &mut PhotocraftApp, id: DialogId) {
     let Some(done) = app.framework.dialogs.get_mut_by_id::<Hosted>(id).and_then(Hosted::take_ok) else { return };
-    let target_mask = source(app).is_some_and(|s| s.target_mask);
-    let answer = app.run(CMD, command_params(&done.command, target_mask));
-    if let Err(e) = &answer {
-        app.ui.status = e.clone();
-        app.ui.status_error = true;
+    let answer = run_ok(app, &done.command);
+    if answer.is_ok()
+        && let Some(s) = source(app)
+    {
+        s.held_ok_ran.store(true, Ordering::Release);
     }
     if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
         hosted.answer_ok(answer.map(|_| ()).map_err(Into::into));
     }
 }
 
-/// `e` (document coordinates) on the copy reduced by `k`: points, sizes and rectangles scale by
-/// `1 / k`.
-fn scale_edit(e: &Value, k: u32) -> Value {
-    let k = f64::from(k.max(1));
-    let mut e = e.clone();
-    let Some(o) = e.as_object_mut() else { return e };
-    let scale = |v: &mut Value| {
-        if let Some(n) = v.as_f64() {
-            *v = json!(n / k);
-        }
-    };
-    if let Some(pts) = o.get_mut("points").and_then(Value::as_array_mut) {
-        for p in pts.iter_mut().filter_map(Value::as_array_mut) {
-            p.iter_mut().for_each(scale);
-        }
+/// Runs `select.refineEdge` for OK's `command`; a failure goes to the status bar.
+fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value, String> {
+    let target_mask = source(app).is_some_and(|s| s.target_mask);
+    let answer = app.run(CMD, command_params(command, target_mask));
+    if let Err(e) = &answer {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
     }
-    for key in ["point", "rect"] {
-        if let Some(a) = o.get_mut(key).and_then(Value::as_array_mut) {
-            a.iter_mut().for_each(scale);
-        }
-    }
-    if let Some(size) = o.get("size").and_then(Value::as_f64) {
-        o.insert("size".into(), json!((size / k).max(1.0)));
-    }
-    e
+    answer
 }
 
 /// Count selected pixels without allocating a canvas-sized mask. Missing tiles use the surface's
@@ -500,8 +510,57 @@ fn with_engine_cancel<T>(_cancel: &Cancel, run: impl FnOnce(&JobCtx) -> T) -> T 
     run(&JobCtx::new())
 }
 
-/// The preview of `job`: the edits applied (from where the cache left off), the edge refined and the result shown as
-/// the recipe says.
+/// Reduce a selection by maximum coverage, so thin edits survive between proxy sample points.
+/// Visit stored tiles rather than a full-size buffer; only the bounded preview is dense.
+fn reduced_selection(surface: &Surface, canvas: Rect, k: u32) -> Result<Surface, String> {
+    if k <= 1 {
+        return Ok(surface.clone());
+    }
+    let (w, h) = (canvas.width().div_ceil(k) as usize, canvas.height().div_ceil(k) as usize);
+    let len = w.checked_mul(h).filter(|n| *n <= PROXY_SIDE * PROXY_SIDE).ok_or("selection preview is too large")?;
+    let outside = surface.default_pixel().first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let mut coverage = vec![0.0_f32; len];
+    // A nonzero default contributes wherever a block includes pixels outside stored tiles.
+    let mut stored = if outside > 0.0 { vec![0_u64; len] } else { Vec::new() };
+    for (coord, _) in surface.tiles() {
+        let area = coord.rect().intersect(&canvas);
+        if area.is_empty() {
+            continue;
+        }
+        let values = photocraft_algo::selection::mask_from_surface(Some(surface), area);
+        for (y, row) in values.chunks_exact(area.width() as usize).enumerate() {
+            let oy = ((area.y0 - canvas.y0) as u32 + y as u32) / k;
+            for (x, value) in row.iter().enumerate() {
+                let ox = ((area.x0 - canvas.x0) as u32 + x as u32) / k;
+                let i = oy as usize * w + ox as usize;
+                if let Some(v) = coverage.get_mut(i) {
+                    *v = v.max(*value);
+                }
+                if let Some(n) = stored.get_mut(i) {
+                    *n += 1;
+                }
+            }
+        }
+    }
+    for (i, count) in stored.into_iter().enumerate() {
+        let (x, y) = ((i % w) as u64, (i / w) as u64);
+        let k = u64::from(k);
+        let width = u64::from(canvas.width()).saturating_sub(x * k).min(k);
+        let height = u64::from(canvas.height()).saturating_sub(y * k).min(k);
+        if count < width * height
+            && let Some(v) = coverage.get_mut(i)
+        {
+            *v = v.max(outside);
+        }
+    }
+    let mut out = Surface::with_default(surface.format(), &surface.default_pixel());
+    out.write_region(Rect::new(0, 0, w as i32, h as i32), &coverage);
+    out.prune();
+    Ok(out)
+}
+
+/// Apply tool edits at full resolution so preview quality cannot change their selection, then
+/// reduce the mask for edge refinement and display. Completed edits reuse the cached selection.
 fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
@@ -515,26 +574,30 @@ fn compute(job: Job, cancel: &Cancel) -> Result<Computed, String> {
     let layer = job.layer.filter(|id| doc.layer(*id).is_some());
     let mut params = job.params;
     let start = || {
-        let mask = layer.and_then(|id| doc.layer(id)).and_then(|l| l.mask.as_ref()).map(|m| m.surface.clone());
-        if job.target_mask { mask.or_else(|| doc.selection.clone()) } else { doc.selection.clone().or(mask) }
+        let mask = layer.and_then(|id| job.doc.layer(id)).and_then(|l| l.mask.as_ref()).map(|m| m.surface.clone());
+        if job.target_mask { mask.or_else(|| job.doc.selection.clone()) } else { job.doc.selection.clone().or(mask) }
     };
-    let scaled = |list: &[Value]| -> Result<Vec<select_mask_edits::SelectionEdit>, String> {
-        let list: Vec<Value> = list.iter().map(|e| scale_edit(e, k)).collect();
+    let parse = |list: &[Value]| -> Result<Vec<select_mask_edits::SelectionEdit>, String> {
         select_mask_edits::parse(&json!({ "edits": list })).map_err(|e| e.to_string())
     };
     // With no edits yet, the selection Select and Mask starts from is where the first one starts.
     let mut base_cache = BaseCache { k, revision: job.revision, edits: Vec::new(), base: start() };
     if !job.edits.is_empty() {
-        // The selection after the edits already applied, when they still lead the list.
-        let (from, done) = match job.cache.map(|c| c.base).filter(|c| c.k == k && c.revision == job.revision && job.edits.starts_with(&c.edits)) {
+        let edits = parse(&job.edits)?;
+        select_mask_edits::check_size(&edits, job.doc.bounds()).map_err(|e| e.to_string())?;
+        // The full-size selection after the edits already applied, when they still lead the list; it does not
+        // depend on the preview quality.
+        let (from, done) = match job.cache.map(|c| c.base).filter(|c| c.revision == job.revision && job.edits.starts_with(&c.edits)) {
             Some(c) => (c.base, c.edits.len()),
             None => (start(), 0),
         };
-        let rest = scaled(job.edits.get(done..).unwrap_or_default())?;
-        let base = select_mask_edits::apply(&doc, layer, from, &rest);
+        let base = select_mask_edits::apply(&job.doc, layer, from, edits.get(done..).unwrap_or_default());
         base_cache = BaseCache { k, revision: job.revision, edits: job.edits.clone(), base: base.clone() };
         // Nothing selected is an empty selection, not "use the layer mask".
-        doc.selection = Some(base.unwrap_or_else(|| Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        doc.selection = Some(match base {
+            Some(s) => reduced_selection(&s, job.doc.bounds(), k)?,
+            None => Surface::new(photocraft_color::PixelFormat::GRAY8),
+        });
         if let Some(o) = params.as_object_mut() {
             o.remove("target");
         }

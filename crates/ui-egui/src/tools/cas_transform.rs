@@ -38,28 +38,31 @@ use crate::state::{ContentAwareOptions, FreeTransform};
 pub const COMMAND: &str = "edit.contentAwareScale";
 
 /// UI-only restrictions aren't visible to the engine's disabled-reason lookup (#7107).
-pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<&'static str> {
-    let background_needs_selection =
-        app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
-            && app.session.is_enabled(COMMAND);
+pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<String> {
+    let layer_refusal = crate::enable_rules::refusal(app, COMMAND, &Value::Null);
+    let background_needs_selection = layer_refusal.is_none()
+        && app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
+        && app.session.is_enabled(COMMAND);
     if crate::crop_ui::blocks(app, COMMAND) {
         // Resolve the pending edit before selecting pixels or converting the Background.
-        return Some(if background_needs_selection {
+        let reason = if background_needs_selection {
             "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
         } else {
             "commit or cancel the current crop first"
-        });
+        };
+        return Some(reason.into());
     }
     if crate::transform_tool::is_enabled(app, COMMAND) == Some(false) {
-        return Some(if crate::transform_tool::committing(app).is_some() {
+        let reason = if crate::transform_tool::committing(app).is_some() {
             "wait for the transform to finish"
         } else if background_needs_selection {
             "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
         } else {
             "commit or cancel the current transform first"
-        });
+        };
+        return Some(reason.into());
     }
-    background_needs_selection.then_some("choose Select > All or Layer > New > Layer from Background")
+    layer_refusal.or_else(|| background_needs_selection.then(|| "choose Select > All or Layer > New > Layer from Background".into()))
 }
 
 /// Long side of the live preview's reduced copy, px: carving it takes milliseconds, so the
@@ -199,11 +202,13 @@ fn bounds(t: &FreeTransform) -> (f64, f64, f64, f64) {
         .fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |(x0, y0, x1, y1), q| (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y)))
 }
 
-/// `edit.contentAwareScale`'s params for the box: its size and options, and with `place` its
+/// `edit.contentAwareScale`'s params for the box: its layer (so a selection that grew to several
+/// layers since it opened does not refuse the commit), its size and options, and with `place` its
 /// position.
 pub(crate) fn params(t: &FreeTransform, o: &ContentAwareOptions, place: bool) -> Value {
     let [w, h] = box_size(t);
     let mut p = json!({
+        "layer": t.layer,
         "width": w,
         "height": h,
         "amount": o.amount.clamp(0.0, 100.0),
@@ -219,14 +224,11 @@ pub(crate) fn params(t: &FreeTransform, o: &ContentAwareOptions, place: bool) ->
 }
 
 /// ↩: run the command for the box. An untouched box changes nothing and adds no step.
-pub(crate) fn commit(app: &mut PhotocraftApp, t: &FreeTransform, o: &ContentAwareOptions) {
+pub(crate) fn commit(app: &mut PhotocraftApp, t: &FreeTransform, o: &ContentAwareOptions) -> Result<Value, String> {
     if t.session.is_untouched() {
-        return;
+        return Ok(json!({"changed":false}));
     }
-    if let Err(e) = app.run(COMMAND, params(t, o, true)) {
-        app.ui.status = e;
-        app.ui.status_error = true;
-    }
+    app.run(COMMAND, params(t, o, true))
 }
 
 /// Once per frame while the box is open: take a finished preview, cancel one gone stale and start
@@ -416,6 +418,34 @@ mod tests {
         assert_eq!(st.history.undo_label(), Some("Content-Aware Scale"));
         let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
         assert_eq!([b.x0, b.y0, b.width() as i32, b.height() as i32], [8, 8, 24, 24]);
+    }
+
+    /// A selection that grows to several layers while the box is open does not lose the scale: the
+    /// commit names the layer the box was opened on.
+    #[test]
+    fn commit_scales_the_boxs_layer_after_the_selection_grew() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let a = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let b = app.session.active().unwrap().active_layer.unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 24})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.sync_views();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [Point::new(8.0, 8.0), Point::new(32.0, 8.0), Point::new(32.0, 32.0), Point::new(8.0, 32.0)]);
+        app.session.restore_layer_selection(Some(b), &[a, b], Some(a)).unwrap();
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        let past = app.session.active().unwrap().history.past_len();
+        crate::transform_tool::commit(&mut app);
+        assert!(app.ui.transform.is_none());
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), past + 1, "{}", app.ui.status);
+        let bounds = st.doc.layer(b).unwrap().surface().unwrap().content_bounds();
+        assert_eq!(bounds.width(), 24);
     }
 
     /// On the Background the box's preview shows the vacated area in the background colour, as

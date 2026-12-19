@@ -67,7 +67,7 @@ PhotoCraft is a native image editor in Rust (egui/eframe on wgpu; the web build 
 
 Layout, by layer (`cargo xtask layers` checks it; register new crates in `xtask/src/layers.rs`):
 
-- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw tablet` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-egui automation`: L6, the egui shell and MCP server. `testkit` and `oil-round-proof` are test helpers.
+- `crates/geom color raster`: L0, with the standalone L0 crates `ipp raw` (no workspace dependencies). `doc`: L1. `ops paint algo text vector`: L2. `compose gpu format`: L3. `io plugins`: L4. `engine`: L5, the session and command registry. `ui-egui automation`: L6, the egui shell and MCP server. `testkit` and `oil-round-proof` are test helpers.
 - `apps/photocraft` (desktop), `apps/photocraft-cli` (headless CLI, MCP), `apps/photocraft-web`, `xtask/`.
 - Every action is an engine command; ids match `crates/ui-egui/src/menu_catalog.rs`, which makes the menu item live. Panels dispatch command ids.
 
@@ -86,7 +86,7 @@ cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 
 Conventions and paths:
 
-- `unsafe` is allowed only in `crates/tablet/src/macos.rs`, `windows.rs` and `wayland.rs`; the workspace sets `unsafe_code = "forbid"`. The example plug-in in `examples/plugins/` is outside the workspace and uses `unsafe` for the WebAssembly host calls. Every new crate sets `[lints] workspace = true`.
+- No crate in the workspace allows `unsafe`; the workspace sets `unsafe_code = "forbid"`. Pen tablet input comes from craft-libs' `craft-tablet`, whose platform calls live in craft-libs' `craft-appkit`, `craft-win32` and `craft-wayland`. The example plug-in in `examples/plugins/` is outside the workspace and uses `unsafe` for the WebAssembly host calls. Every new crate sets `[lints] workspace = true`.
 - Parity headless column ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): `cargo xtask parity` marks a catalog item `headless: yes` only when `photocraft_engine::commands::find` has its id, the registry `photocraft-cli` and the MCP server load. Panel toggles, workspaces and tool shortcuts that are live only in the desktop app are `no` (window). Other ids take a `no`/`partial` mark with a `window`, `os` or `engine-gap` reach from `HEADLESS` in `crates/ui-egui/src/menus/parity.rs`, or read `unknown`. Never write `yes` there; stale marks fail `headless_marks_are_current`.
 - MCP for agents: install the CLI onto `PATH` (`cargo install --path apps/photocraft-cli --locked`; `cargo build --release -p photocraft-cli` leaves it in `target/release`, not on `PATH`), then register it in your agent tool as a stdio MCP server that the tool starts as `photocraft-cli mcp --headless --automation-read-root <dir> --automation-write-root <dir>` (or the binary's absolute path), with absolute folders; file access stays inside them. Client config and flags: `docs/mcp.md`. Scripts and tests that drive a running app use `photocraft --control <port>` with `mcp --bridge` (`docs/development.md` › MCP).
 - Attribution file: `ATTRIBUTION.md`. Fonts come from storytold/craft-fonts through `CRAFT_FONTS_DIR` (`docs/development.md` > Fonts).
