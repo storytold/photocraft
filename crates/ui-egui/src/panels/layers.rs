@@ -120,14 +120,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => {
             app.reorder_preview = None;
             app.reorder_hover = None;
-            // The last preview shown is kept for the damage when a drag is cancelled or its drop lands, while its
-            // document is as it was or one step on (the drop); once the document moves further, nothing reads it and
-            // its copy of the document (embedded objects' data included) goes.
-            if app.reorder_shown.as_ref().is_some_and(|(doc, revision, ..)| {
-                !app.session.documents().iter().any(|st| st.doc.id == *doc && (st.revision == *revision || st.revision == *revision + 1))
-            }) {
-                app.reorder_shown = None;
-            }
+            // The last preview shown stays for the damage when a drag is cancelled or its drop lands; it goes in
+            // `PhotocraftApp::sync_views` once nothing reads it, whether or not this panel is drawn.
         }
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);

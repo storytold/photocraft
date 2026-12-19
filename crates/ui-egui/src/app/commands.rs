@@ -668,8 +668,13 @@ impl PhotocraftApp {
         self.navigator_textures.retain(|doc, _| ids.contains(doc));
         // Closing a document cancels its page work; its GPU pages go with `retain_gpu_documents`.
         self.streams.retain(|doc, _| ids.contains(doc));
-        // The last drop preview shown holds a copy of its document: it goes with the document.
-        if self.reorder_shown.as_ref().is_some_and(|(doc, ..)| !ids.contains(doc)) {
+        // The last drop preview shown holds a copy of its document (embedded objects' data included), kept for the
+        // damage when a drag is cancelled or its drop lands: while its document is as it was or one step on (the
+        // drop). Once the document moves further or closes, nothing reads it and the copy goes. This runs every frame,
+        // so it goes whether or not the Layers panel is drawn (closed, hidden, or a crop's rows in its place).
+        if self.reorder_shown.as_ref().is_some_and(|(doc, revision, ..)| {
+            !self.session.documents().iter().any(|st| st.doc.id == *doc && (st.revision == *revision || st.revision == *revision + 1))
+        }) {
             self.reorder_shown = None;
         }
         // A parameter dialog holds a target in a document that has left the session: it closes with it.

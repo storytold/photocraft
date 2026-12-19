@@ -642,6 +642,24 @@ mod tests {
         );
     }
 
+    /// The last preview's copy of its document stays while the drop's damage may need it (the drop itself) and goes
+    /// once the document moves further, even with the Layers panel not drawn: the copy would otherwise keep every
+    /// tile a later edit replaces.
+    #[test]
+    fn the_last_previews_document_goes_once_the_document_moves_on_without_the_panel() {
+        let ctx = egui::Context::default();
+        let (mut app, drop) = reorder_app(64, 64);
+        preview_reorder(&mut app, &ctx, &drop);
+        assert!(app.reorder_shown.is_some(), "the preview shown is kept");
+        app.reorder_preview = None;
+        app.session.execute("layer.moveTo", drop).unwrap();
+        app.sync_views();
+        assert!(app.reorder_shown.is_some(), "kept for the drop's damage");
+        app.session.execute("layer.new.layer", json!({"name": "later"})).unwrap();
+        app.sync_views();
+        assert!(app.reorder_shown.is_none(), "gone once the document moved past the drop, with no Layers panel drawn");
+    }
+
     fn app_with_document() -> Box<PhotocraftApp> {
         let mut session = Session::new();
         session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
