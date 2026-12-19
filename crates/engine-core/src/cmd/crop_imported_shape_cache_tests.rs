@@ -124,8 +124,7 @@ fn extending_a_crop_renders_shape_geometry_past_the_old_canvas() {
     assert!(alpha.is_some_and(|value| value > 0.99), "expected extended shape geometry, got {alpha:?}");
 }
 
-#[test]
-fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
+fn canvas_gradient_scene() -> (Session, LayerId) {
     let (mut session, shape) = scene(Rect::new(4, 4, 32, 32), 40, 40, false);
     session
         .edit("Set a canvas-aligned gradient", |doc, _| {
@@ -150,6 +149,12 @@ fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
         })
         .unwrap();
 
+    (session, shape)
+}
+
+#[test]
+fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
+    let (mut session, shape) = canvas_gradient_scene();
     session.execute("image.crop", json!({"x": 3, "y": 2, "width": 35, "height": 36})).unwrap();
 
     let doc = &session.active().unwrap().doc;
@@ -159,6 +164,38 @@ fn shifted_crop_refreshes_canvas_aligned_shape_gradient_paint() {
     for (x, y) in [(2, 8), (10, 18), (24, 25)] {
         assert_eq!(cache.pixel(x, y), fresh.pixel(x, y), "cached paint differs from current renderer at ({x}, {y})");
     }
+}
+
+#[test]
+fn layers_to_files_trim_preserves_cached_canvas_gradient_pixels() {
+    let (session, _) = canvas_gradient_scene();
+    let original = session.active().unwrap().doc.clone();
+    let export = |trim| {
+        let mut bytes = None;
+        crate::file_cmds::export_layers_with(&session, &json!({"format": "png", "prefix": "crop", "trim": trim}), |name, png| {
+            if name.ends_with("_Imported-shape.png") {
+                bytes = Some(png.to_vec());
+            }
+            Ok(())
+        })
+        .unwrap();
+        photocraft_io::import("exported-shape.png", &bytes.expect("the shape is exported")).unwrap().document
+    };
+
+    let full = export(false);
+    let trimmed = export(true);
+    assert_eq!(full.bounds(), Rect::new(0, 0, 40, 40));
+    assert_eq!(trimmed.bounds(), Rect::new(0, 0, 28, 28));
+    let full = full.layers[0].surface().unwrap();
+    let trimmed = trimmed.layers[0].surface().unwrap();
+    let rgba = |surface: &Surface, x, y| photocraft_raster::to_rgba(&surface.format(), &surface.pixel(x, y));
+    assert_ne!(rgba(full, 4, 16), rgba(full, 31, 16), "the reference export contains a nonuniform gradient");
+    for y in 0..28 {
+        for x in 0..28 {
+            assert_eq!(rgba(trimmed, x, y), rgba(full, x + 4, y + 4), "trimmed pixel ({x}, {y})");
+        }
+    }
+    assert_eq!(session.active().unwrap().doc, original);
 }
 
 #[test]
