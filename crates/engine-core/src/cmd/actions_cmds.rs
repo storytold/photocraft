@@ -178,6 +178,16 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         && let Some(object) = p.as_object_mut()
     {
         object.remove("__atnCustom");
+        // Steps recorded before kernel validation required int[25] can hold a short, long or
+        // non-integer kernel, which the handler ran padded, truncated or zeroed. Replay those
+        // with that same tolerant rule; new invocations stay strict. A valid kernel is left
+        // untouched, and a non-array kernel was rejected before too, so it still fails.
+        if let Some(kernel) = object.get("kernel").and_then(Value::as_array)
+            && !(kernel.len() == 25 && kernel.iter().all(|v| v.as_f64().is_some_and(|f| f.fract() == 0.0)))
+        {
+            let normalized: Vec<Value> = (0..25).map(|i| json!(kernel.get(i).and_then(Value::as_f64).unwrap_or(0.0).clamp(-999.0, 999.0) as i64)).collect();
+            object.insert("kernel".into(), Value::Array(normalized));
+        }
     }
     if id == "edit.contentAwareFill" {
         crate::atn_cmds::caf_remembered(&mut p, s.prefs())?;
