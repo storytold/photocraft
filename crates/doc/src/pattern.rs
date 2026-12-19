@@ -2,9 +2,11 @@
 //! and brush textures. Pure data; rendering lives in `photocraft-compose`, the PSD mapping
 //! (`Patt`/`Pat2`/`Pat3` global blocks) in `photocraft-io`.
 
-use photocraft_color::SampleType;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{AllocationError, Interrupt, Surface};
+
+use crate::ColorTable;
 
 /// Largest pattern edge a file may declare (the PSD reader's limit; Define Pattern stops at 8000).
 pub const MAX_EDGE: u32 = 30_000;
@@ -67,12 +69,30 @@ pub struct Pattern {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// The colour mode of the source this pattern was made from, when that is known: Edit ›
+    /// Define Pattern names the document's mode. The pixels keep their own format either way (an
+    /// Indexed source stores an RGB surface), so this is the only place the mode survives. `None`
+    /// for a pattern whose source is not a document of a known mode: the built-ins, and patterns
+    /// read from a `.pat` or PSD block, which say what their pixels are but not what they came
+    /// from. The mode alone is not part of the id. The library and document deduplicate by id.
+    pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed Color document Edit › Define Pattern took this pattern
+    /// from, alongside [`Self::source_mode`] (#16726): a Pattern Stamp stroke in an Indexed
+    /// document paints only a pattern carrying that document's own table, as the reference does.
+    /// `None` for every other source, and for patterns saved before the table was recorded. Not
+    /// part of the id for legacy patterns. New Indexed definitions use the table's ordered colors
+    /// for their identity; the transparent index does not affect Pattern Stamp compatibility.
+    pub source_table: Option<ColorTable>,
     pub surface: Surface,
 }
 
 /// 64-bit FNV-1a, used for deterministic pattern ids.
 fn fnv(h: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn pattern_id(h1: u64, h2: u64) -> String {
+    format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff)
 }
 
 impl Pattern {
@@ -117,8 +137,8 @@ impl Pattern {
         }
         ctl.check().map_err(|_| PatternBuildError::Cancelled)?;
         let h2 = fnv(h1 ^ 0x9e37_79b9_7f4a_7c15, format!("{:?}", surface.format()).as_bytes());
-        let id = format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff);
-        Ok(Pattern { id, name, width, height, surface })
+        let id = pattern_id(h1, h2);
+        Ok(Pattern { id, name, width, height, source_mode: None, source_table: None, surface })
     }
 
     /// A pattern with an id derived from its name and pixels (same content → same id, so
@@ -139,8 +159,23 @@ impl Pattern {
             }
         }
         let h2 = fnv(h1 ^ 0x9e37_79b9_7f4a_7c15, format!("{:?}", surface.format()).as_bytes());
-        let id = format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (h1 >> 32) as u32, (h1 >> 16) as u16, h1 as u16, (h2 >> 48) as u16, h2 & 0xffff_ffff_ffff);
-        Pattern { id, name, width, height, surface }
+        let id = pattern_id(h1, h2);
+        Pattern { id, name, width, height, source_mode: None, source_table: None, surface }
+    }
+
+    /// Assign a newly created pattern the identity of its name, pixels and Indexed source colors.
+    pub fn with_indexed_source(mut self, table: ColorTable) -> Self {
+        let content = self.id.as_bytes();
+        let mut h1 = fnv(0xcbf2_9ce4_8422_2325, b"indexed-pattern");
+        h1 = fnv(h1, content);
+        for color in &table.colors {
+            h1 = fnv(h1, color);
+        }
+        let h2 = fnv(h1 ^ 0x9e37_79b9_7f4a_7c15, content);
+        self.id = pattern_id(h1, h2);
+        self.source_mode = Some(ColorMode::Indexed);
+        self.source_table = Some(table);
+        self
     }
 
     /// The name shown in UIs: Photoshop's localisation keys (`$$$/Patterns/…=Water`) show
@@ -343,8 +378,15 @@ mod tests {
 
     #[test]
     fn working_bytes_keep_a_pattern_exact_in_less_memory() {
-        let sparse =
-            |format: PixelFormat, width: u32, height: u32| Pattern { id: String::new(), name: String::new(), width, height, surface: Surface::new(format) };
+        let sparse = |format: PixelFormat, width: u32, height: u32| Pattern {
+            id: String::new(),
+            name: String::new(),
+            width,
+            height,
+            source_mode: None,
+            source_table: None,
+            surface: Surface::new(format),
+        };
         let float = PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::F32, true);
         // What fits is expanded as before.
         assert_eq!(sparse(PixelFormat::RGBA8, 10, 10).working_bytes(), 1600);
@@ -362,8 +404,15 @@ mod tests {
 
     #[test]
     fn a_pattern_that_paints_nothing_says_why() {
-        let sparse =
-            |format: PixelFormat, width: u32, height: u32| Pattern { id: String::new(), name: String::new(), width, height, surface: Surface::new(format) };
+        let sparse = |format: PixelFormat, width: u32, height: u32| Pattern {
+            id: String::new(),
+            name: String::new(),
+            width,
+            height,
+            source_mode: None,
+            source_table: None,
+            surface: Surface::new(format),
+        };
         let float = PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::F32, true);
         assert_eq!(sparse(PixelFormat::RGBA8, 8000, 8000).paint_problem(), None);
         assert_eq!(sparse(PixelFormat::RGBA8, 0, 4).paint_problem().as_deref(), Some("it is empty"));

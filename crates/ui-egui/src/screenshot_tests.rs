@@ -127,6 +127,37 @@ fn verify_unchanged_capture(fixture: &mut ActualCallbackFixture) {
     assert_successful_capture(fixture, vec2(600.0, 400.0), 1.0, false);
 }
 
+#[test]
+fn a_completed_screenshot_preserves_the_writer_refusal_code() {
+    let mut fixture = actual_callback_fixture();
+    fixture.app.services.automation_write = Some(Box::new(|path, bytes| {
+        assert_eq!(path, "fixture/current.png");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: "screenshot write denied".into(),
+        })
+    }));
+    actual_capture_frame(&mut fixture.app, &fixture.ctx, vec2(600.0, 400.0), 1.0, false);
+    assert_eq!(fixture.reply.try_recv().unwrap(), json!({"ok": false, "error": "screenshot write denied", "errorCode": "path_not_authorized"}));
+    assert!(fixture.writes.borrow().is_empty());
+    assert_eq!(captures(&fixture.app).pending(), 0);
+    assert_eq!(captures(&fixture.app).reserved_bytes(), 0);
+}
+
+#[test]
+fn a_completed_screenshot_without_write_authority_reports_a_path_refusal() {
+    let mut fixture = actual_callback_fixture();
+    fixture.app.services.automation_write = None;
+    actual_capture_frame(&mut fixture.app, &fixture.ctx, vec2(600.0, 400.0), 1.0, false);
+    assert_eq!(
+        fixture.reply.try_recv().unwrap(),
+        json!({"ok": false, "error": "automation write authority is not configured", "errorCode": "path_not_authorized"})
+    );
+    assert!(fixture.writes.borrow().is_empty());
+    assert_eq!(captures(&fixture.app).reserved_bytes(), 0);
+}
+
 fn verify_changed_capture(fixture: &mut ActualCallbackFixture, size: egui::Vec2, scale: f32, minimized: bool) {
     let output = actual_capture_frame(&mut fixture.app, &fixture.ctx, size, scale, minimized);
     assert!(fixture.writes.borrow().is_empty(), "no stale write on the first changed input");

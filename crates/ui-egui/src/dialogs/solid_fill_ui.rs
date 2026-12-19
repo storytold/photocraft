@@ -31,11 +31,24 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let LayerContent::Fill(Fill::Solid(color)) = st.doc.layer(layer)?.content else { return None };
+    if let Some(alert) = refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
     let document = st.doc.id;
     // A CMYK fill reopens showing its own inks, not ones recomputed from its sRGB stand-in (#8568).
     let kept = (color.mode == photocraft_color::ColorMode::Cmyk).then(|| inks_model(color.c));
     let start = Srgba::from_rgb_array(color.to_rgb());
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::SolidFill { document, layer }))
+}
+
+/// A fill `layer` whose pixels are locked (Lock Image Pixels or Lock All, its own or a group's)
+/// can't take a new colour or pattern: the alert the engine would give at OK, shown before the
+/// picker or Pattern Fill dialog opens, so no pick is wasted (#18346). `None` when it is unlocked.
+pub(crate) fn refuse_locked(app: &mut PhotocraftApp, layer: LayerId) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let why = photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).err()?;
+    Some(crate::dialogs::alerts::alert(app, why.to_string()))
 }
 
 /// Creating a Solid Color fill is transactional: the document is unchanged until OK.
@@ -46,8 +59,36 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Option<DialogId> {
     let rgb = [foreground[0], foreground[1], foreground[2]];
     // A foreground picked as CMYK opens showing those inks, as its own picker does, so OK keeps
     // them even when the foreground is finer than the picker's hex (#8568).
-    let kept = app.session.tools.picked_cmyk(rgb).map(inks_model);
+    let kept = app.session.tools.picked_role_cmyk(0).map(inks_model);
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::NewSolidFill { document }))
+}
+
+/// The Color Picker of an interactive `layer.newFillLayer.solidColor` or `layer.fillBehind` (`id`).
+pub(crate) fn open_interactive(app: &mut PhotocraftApp, id: &str) -> Option<DialogId> {
+    if id == cmds::FILL_BEHIND { open_fill_behind(app) } else { open_new(app) }
+}
+
+/// Fill behind the active layer (the cut-out bar's bucket, #19674): the picker opens with the foreground as for a new
+/// Solid Color fill, and OK adds the fill layer below that layer in one step. Cancel adds nothing.
+pub(crate) fn open_fill_behind(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let (document, layer) = (st.doc.id, st.active_layer?);
+    let foreground = app.session.tools.foreground;
+    let rgb = [foreground[0], foreground[1], foreground[2]];
+    let kept = app.session.tools.picked_role_cmyk(0).map(inks_model);
+    Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", Srgba::from_rgb_array(rgb), kept, PickTarget::FillBehind { document, layer }))
+}
+
+pub(crate) fn confirm_fill_behind(app: &mut PhotocraftApp, document: DocId, layer: LayerId, picked: &PickedColor) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    if st.doc.id != document {
+        return Err("the target document is no longer active".into());
+    }
+    let mut params = json!({"layer": layer.0, "color": rgb_hex(picked.color)});
+    if let Some(inks) = inks_of(picked) {
+        params["cmyk"] = json!(inks);
+    }
+    app.run(cmds::FILL_BEHIND, params)
 }
 
 pub(crate) fn confirm_new(app: &mut PhotocraftApp, document: DocId, picked: &PickedColor) -> Result<Value, String> {
@@ -112,6 +153,12 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, document: DocId, layer: LayerId, 
     app.run(cmds::SET, params)
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
+    let (dialog, _) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. }))?;
+    color_picker_ui::shown_key(app, dialog)
+}
+
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let Some((dialog, PickTarget::SolidFill { document, layer })) = color_picker_ui::find(app, |t| matches!(t, PickTarget::SolidFill { .. })) else {
         app.solid_fill_preview = None;
@@ -153,3 +200,6 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_tests;

@@ -35,6 +35,8 @@ with name and dimensions; its outline becomes an empty frame, including custom-s
 
 `layer.new.frame`, `layer.new.frameFromLayers`, `layer.frame.set`, `layer.frame.convert`,
 `layer.frame.setContent`, `layer.frame.fit`, and the read-only `layer.frame.info` expose the operations to CLI, MCP, and control clients.
+`layer.frame.setContent` on a frame that already has content is refused unless the call passes
+`"replace": true`, which replaces the old content (#17321).
 A frame is a group with `Layer::frame` (unit-square path, affine placement, stroke) and a vector
 clipping mask. Contents remain independently transformable Smart Objects. UI selection and
 pending gestures live in `frameTool`; `ui.set` accepts `frameShape`, `frameSides`, and

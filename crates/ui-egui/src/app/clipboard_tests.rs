@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -174,7 +175,7 @@ fn action_vector_paste_reads_the_current_svg_source() {
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
     app.session
-        .actions
+        .actions_mut()
         .list
         .push(photocraft_engine::actions_cmds::Action::new("SVG", vec![photocraft_engine::actions_cmds::ActionStep::new("edit.paste", json!({"as": "shape"}))]))
         .unwrap();
@@ -429,8 +430,23 @@ fn external_clipboard_enables_and_centres_paste() {
     assert!(!crate::menus::is_enabled(&plain, "edit.paste"));
 }
 
-/// #368: an image copied in another app opens as a document of its own, from File › New
-/// from Clipboard or from Paste with nothing open.
+#[test]
+fn external_clipboard_paste_prefers_the_selection_to_the_view_center() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    *os.lock().unwrap() = Some((6, 4, [255u8, 0, 0, 255].repeat(24)));
+    app.ui.views[0].center = [40.0, 20.0];
+    app.run("select.rect", serde_json::json!({"x": 9, "y": 43, "width": 6, "height": 4})).unwrap();
+    let ctx = app.ctx().clone();
+    let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    assert_eq!(result["offset"], serde_json::json!([9, 43]));
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.mask.is_none());
+    assert_eq!(layer.surface().unwrap().rgba(14, 46), [1.0, 0.0, 0.0, 1.0]);
+}
+
+/// An image copied in another app opens as its own document through File › New from Clipboard.
 #[test]
 fn os_clipboard_image_becomes_a_new_document() {
     let (os, reads) = (OsClip::default(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
@@ -445,20 +461,21 @@ fn os_clipboard_image_becomes_a_new_document() {
     let items = crate::menus::menu_rows(&app);
     let at = items.iter().position(|i| i.command.id == "file.new").unwrap();
     assert_eq!(items[at + 1].command.id, "file.newFromClipboard");
-    assert!(items[at + 1].enabled && crate::menus::is_enabled(&app, "edit.paste"));
+    assert!(items[at + 1].enabled);
+    assert!(!crate::menus::is_enabled(&app, "edit.paste"));
     assert!(!crate::menus::is_enabled(&app, "edit.pasteSpecial.pasteInPlace"), "Paste in Place needs a document");
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     // An empty clipboard is a quiet no-op.
     let r = crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(r["pasted"], serde_json::json!(false));
     assert!(app.session.documents().is_empty() && !app.ui.status_error);
-    // Paste with nothing open makes the document.
+    // New from Clipboard still opens a document with no other document present.
     *os.lock().unwrap() = Some((5, 3, [0u8, 0, 255, 255].repeat(15)));
-    crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     let d = &app.session.active().unwrap().doc;
     assert_eq!((d.size.width, d.size.height, d.layers.len()), (5, 3, 1));
     assert_eq!(app.ui.views.len(), 1, "the new document has a view");
-    assert!(app.has_unsaved_work(), "closing after Paste must ask to save");
+    assert!(app.has_unsaved_work(), "closing a clipboard document must ask to save");
     // New from Clipboard with a document open adds another.
     crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(app.session.documents().len(), 2);
@@ -551,6 +568,77 @@ fn paste_with_the_mask_targeted_goes_into_the_mask() {
     let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
     assert!((mask.value(32, 32) - 128.0 / 255.0).abs() < 2.0 / 255.0, "the grey, centred in the view: {}", mask.value(32, 32));
     assert_eq!(mask.value(0, 0), 0.0, "the rest of the mask is unchanged");
+}
+
+/// A new adjustment layer with its grey-clipboard paste: `(layer count before, adjustment layer, its mask at the
+/// view centre before)`, the paste done through the Edit menu with the view centred on (32, 32).
+fn paste_grey_on_new_adjustment_layer(app: &mut PhotocraftApp, os: &OsClip, show_mask: bool) -> (usize, photocraft_doc::LayerId, f32) {
+    app.run("layer.newAdjustmentLayer.blackWhite", serde_json::json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let adjustment = st.active_layer.unwrap();
+    let before = st.doc.layer(adjustment).unwrap().mask.as_ref().expect("a new adjustment layer has a mask").value(32, 32);
+    assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+    if show_mask {
+        app.run(photocraft_engine::mask_view_cmds::ID, serde_json::json!({"layer": adjustment.0, "mode": "gray"})).unwrap();
+    }
+    app.ui.views[0].center = [32.0, 32.0];
+    *os.lock().unwrap() = Some((4, 4, [128u8, 128, 128, 255].repeat(16)));
+    let layers = app.session.active().unwrap().doc.layer_count();
+    let app_ctx = app.ctx().clone();
+    crate::menus::invoke(app, &app_ctx, "edit.paste", serde_json::json!({})).unwrap();
+    (layers, adjustment, before)
+}
+
+/// #9863: ⌘V on a new adjustment layer, its mask targeted as creation leaves it, pastes the picture as a new layer;
+/// the adjustment layer's mask keeps its values.
+#[test]
+fn paste_on_an_adjustment_layer_makes_a_new_layer() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    let (layers, adjustment, before) = paste_grey_on_new_adjustment_layer(&mut app, &os, false);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer_count(), layers + 1, "the paste made a layer");
+    let pasted = st.active_layer.unwrap();
+    assert_ne!(pasted, adjustment, "the pasted layer is active");
+    let px = st.doc.layer(pasted).unwrap().surface().expect("the pasted layer has pixels").rgba(32, 32);
+    assert!(px[3] > 0.99 && (px[0] - 128.0 / 255.0).abs() < 2.0 / 255.0, "the grey, on the new layer: {px:?}");
+    let mask = st.doc.layer(adjustment).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.value(32, 32), before, "the adjustment layer's mask is unchanged");
+}
+
+/// #1035 on an adjustment layer: with its mask shown (⌥-click on the thumbnail), ⌘V still pastes into the mask.
+#[test]
+fn paste_on_an_adjustment_layer_with_its_mask_shown_goes_into_the_mask() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    let (layers, adjustment, before) = paste_grey_on_new_adjustment_layer(&mut app, &os, true);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer_count(), layers, "no new layer");
+    assert_eq!(st.active_layer, Some(adjustment));
+    let mask = st.doc.layer(adjustment).unwrap().mask.as_ref().unwrap();
+    assert_ne!(mask.value(32, 32), before, "the paste changed the mask");
+    assert!((mask.value(32, 32) - 128.0 / 255.0).abs() < 2.0 / 255.0, "the grey, in the mask: {}", mask.value(32, 32));
+}
+
+/// The layer Paste Into makes has a mask of its own; the mask target of the adjustment layer it was made from
+/// doesn't carry over to it, so strokes and the next paste don't write that mask.
+#[test]
+fn paste_into_from_an_adjustment_layer_targets_the_new_layers_pixels() {
+    let (os, reads) = (OsClip::default(), Arc::default());
+    let mut app = app_with_os_clipboard(&os, &reads);
+    app.run("layer.newAdjustmentLayer.blackWhite", serde_json::json!({})).unwrap();
+    assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+    let adjustment = app.session.active().unwrap().active_layer.unwrap();
+    app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    *os.lock().unwrap() = Some((4, 4, [128u8, 128, 128, 255].repeat(16)));
+    app.import_os_clipboard().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &app_ctx, "edit.pasteSpecial.pasteInto", serde_json::json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let pasted = st.active_layer.unwrap();
+    assert_ne!(pasted, adjustment, "the paste made a layer");
+    assert!(st.doc.layer(pasted).unwrap().mask.is_some(), "Paste Into masks the new layer");
+    assert!(!app.ui.mask_target && !app.layer_mask_targeted(), "the new layer's pixels are targeted");
 }
 
 /// #2166, measured in Photoshop 25.1: adding a layer mask targets it with white/black, and
@@ -680,4 +768,152 @@ fn pixel_paste_reads_the_bitmap_when_the_svg_read_fails() {
     let mut app = app_with_svg_and_image(&svg, &Arc::new(Mutex::new(None)));
     app.run("file.new", json!({"width":24,"height":20})).unwrap();
     assert!(app.run("edit.paste", json!({"as":"pixels"})).is_err());
+}
+
+/// An app whose OS clipboard setter stores the image in `os`.
+fn app_mirroring_to(os: &OsClip) -> Box<PhotocraftApp> {
+    let a = os.clone();
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    PhotocraftApp::new(Session::new(), services)
+}
+
+/// A document too large to copy inline with everything selected, but quick to copy: a
+/// transparent layer painted only at 0,0 – 8,4. Background jobs on, as in the desktop app.
+fn large_copy_document(app: &mut PhotocraftApp) {
+    // Comfortably past the engine's inline limit (a 4K UHD frame).
+    app.session.execute("file.new", serde_json::json!({"width": 4000, "height": 3000})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", serde_json::json!({})).unwrap();
+    app.session
+        .edit("patch", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.write_region(photocraft_geom::Rect::new(0, 0, 8, 4), &[0.8, 0.2, 0.1, 1.0].repeat(8 * 4));
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.all", serde_json::json!({})).unwrap();
+    app.background_jobs = true;
+}
+
+/// Runs the app's per-frame polling until `done` or 10 s pass.
+fn tick_until(app: &mut PhotocraftApp, mut done: impl FnMut(&PhotocraftApp) -> bool) {
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while !done(app) && start.elapsed() < std::time::Duration::from_secs(10) {
+        crate::jobs_ui::tick(app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn nothing_reads_the_older_clip_while_a_copy_job_runs() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    large_copy_document(&mut app);
+    // A small copy is done at once, as before copies could run as jobs.
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    let small = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_ne!(small.get("pending"), Some(&serde_json::Value::Bool(true)), "a small copy runs inline: {small}");
+    assert_eq!(app.new_document_clipboard(), Some(craft::behavior::PixelSize::new(2, 2)));
+    app.run("select.all", serde_json::json!({})).unwrap();
+    let started = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_eq!(started.get("pending"), Some(&serde_json::Value::Bool(true)), "the large copy runs as a job: {started}");
+    // File › New's Clipboard preset and Paste don't take the 2 × 2 clip it replaces.
+    assert_eq!(app.new_document_clipboard(), None);
+    assert!(app.ui.status.contains("still running"), "{}", app.ui.status);
+    let e = app.run("edit.paste", serde_json::json!({})).unwrap_err();
+    assert!(e.contains("still running"), "{e}");
+    tick_until(&mut app, |app| !app.session.has_jobs());
+    assert_eq!(app.new_document_clipboard(), Some(craft::behavior::PixelSize::new(8, 4)), "the landed clip");
+}
+
+#[test]
+fn paste_during_a_background_export_takes_a_newer_external_image_and_keeps_it() {
+    let os: OsClip = Arc::default();
+    let (a, b) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *a.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        clipboard_get_image: Some(Box::new(move || Ok(b.lock().unwrap().clone()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    // The next copy's conversion is still running when another app copies a 3 × 2 image.
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some());
+    *os.lock().unwrap() = Some((3, 2, [255u8, 0, 0, 255].repeat(6)));
+    app.run("edit.paste", serde_json::json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(surf.content_bounds().width(), 3, "the newer external image was pasted");
+    // The conversion that lands afterwards doesn't overwrite it.
+    let ctx = egui::Context::default();
+    for _ in 0..20 {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(os.lock().unwrap().as_ref().map(|(w, h, _)| (*w, *h)), Some((3, 2)), "the external image stays on the OS clipboard");
+    // Text copied in another app while the next copy converts is newer too.
+    app.run("select.all", serde_json::json!({})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert!(app.os_clip_export.is_some());
+    *os.lock().unwrap() = None;
+    let _ = app.run("edit.paste", serde_json::json!({}));
+    for _ in 0..20 {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(os.lock().unwrap().is_none(), "the text copied since stays on the OS clipboard");
+}
+
+#[test]
+fn a_copy_run_as_a_job_reaches_the_os_clipboard_when_it_lands() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    large_copy_document(&mut app);
+    let started = app.run("edit.copy", serde_json::json!({})).unwrap();
+    assert_eq!(started.get("pending"), Some(&serde_json::Value::Bool(true)), "the copy runs as a job: {started}");
+    assert!(os.lock().unwrap().is_none(), "nothing is mirrored before the copy lands");
+    tick_until(&mut app, |_| os.lock().unwrap().is_some());
+    let (w, h, px) = os.lock().unwrap().clone().expect("the landed copy reached the OS clipboard");
+    assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
+}
+
+#[test]
+fn a_background_export_reaches_the_os_clipboard_and_one_runs_at_a_time() {
+    let os: OsClip = Arc::default();
+    let mut app = app_mirroring_to(&os);
+    app.session.execute("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", serde_json::json!({"x": 0, "y": 0, "width": 8, "height": 4})).unwrap();
+    app.run("edit.copy", serde_json::json!({})).unwrap();
+    *os.lock().unwrap() = None;
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    assert!(app.os_clip_export.is_some(), "the conversion runs on a worker");
+    // A second request while it runs waits for it instead of starting another worker.
+    app.export_os_clipboard();
+    assert!(app.os_clip_export_again);
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while (app.os_clip_export.is_some() || os.lock().unwrap().is_none()) && start.elapsed() < std::time::Duration::from_secs(10) {
+        app.poll_os_clipboard_export(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.os_clip_export.is_none() && !app.os_clip_export_again, "nothing left pending");
+    let (w, h, px) = os.lock().unwrap().clone().expect("the export reached the OS clipboard");
+    assert_eq!((w, h, px.len()), (8, 4, 8 * 4 * 4));
 }

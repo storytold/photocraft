@@ -50,7 +50,7 @@ pub fn develop_half(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
     opts.limits.check(hw as u64, hh as u64, 12)?;
 
     let sc = Scale::new(s);
-    let mut colour = DevelopColor::new(s, opts, &sc)?;
+    let mut colour = DevelopColor::new(s, opts, &sc, s.warnings.clone())?;
     let mult = colour.mult;
     if opts.tone != Tone::default() || s.black_point != 0.0 {
         colour.warnings.push("half-size preview: tone sliders and the black point are not applied".into());

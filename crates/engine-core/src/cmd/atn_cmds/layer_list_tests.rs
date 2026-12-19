@@ -1,5 +1,6 @@
 use super::*;
 use crate::actions_cmds::ActionStep;
+use crate::actions_cmds::ActionsExt;
 use craft_psd::atn::{AtnAction, AtnEvent, AtnFile, AtnItem};
 use craft_psd::descriptor::{Descriptor, ReferenceItem, UnicodeString, Value as D};
 use serde_json::json;
@@ -32,15 +33,15 @@ fn opacities(s: &Session) -> Vec<f64> {
 #[test]
 fn the_layers_list_survives_a_strict_roundtrip() {
     let (mut s, first, second) = two_layers();
-    s.actions.list.push(Action::new("Targets", vec![ActionStep::new("layer.setProps", json!({"layers": [first, second], "opacity": 0.5}))])).unwrap();
-    s.actions.list.assign_set(0, Some("S".into())).unwrap();
+    s.actions_mut().list.push(Action::new("Targets", vec![ActionStep::new("layer.setProps", json!({"layers": [first, second], "opacity": 0.5}))])).unwrap();
+    s.actions_mut().list.assign_set(0, Some("S".into())).unwrap();
 
     s.execute("actions.play", json!({"action": "Targets"})).unwrap();
     assert_eq!(opacities(&s), [0.5, 0.5]);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(opacities(&s), [1.0, 1.0]);
 
-    let action = s.actions.list.actions()[0].clone();
+    let action = s.actions().list.actions()[0].clone();
     let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
     assert_eq!(skipped, []);
     let file = atn::parse(&bytes).unwrap();
@@ -130,6 +131,27 @@ fn export_refuses_a_rename_carrying_a_layers_list() {
     let action = Action::new("Targets", vec![ActionStep::new("layer.setProps", json!({"layers": [1, 2], "name": "Both"}))]);
     let e = export("S", &[&action], &[], false).unwrap_err();
     assert!(e.contains("layer.setProps"), "{e}");
+}
+
+/// The opacity keys with several layers selected record the selection, not a list: that step
+/// writes as Photoshop records the keystroke, one Set of the target layers (no layer named),
+/// which Photoshop applies to every selected layer. A rename can't be aimed at several layers.
+#[test]
+fn the_current_selection_exports_as_a_set_of_the_target_layers() {
+    for key in ["opacity", "fill"] {
+        let action = Action::new("Keys", vec![ActionStep::new("layer.setProps", json!({"layers": "selectedNonBackground", key: 0.5}))]);
+        let expected = export_item("layer.setProps", &json!({key: 0.5}), "S").unwrap();
+        let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+        assert_eq!(skipped, []);
+        let items = &atn::parse(&bytes).unwrap().actions[0].items;
+        assert_eq!(items.len(), 1, "{key}");
+        assert_eq!((&items[0].event, &items[0].descriptor), (&expected.event, &expected.descriptor), "{key}");
+        let d = items[0].descriptor.as_ref().unwrap();
+        let [ReferenceItem::Enumerated { class, type_id, value }] = get_ref(d, "null").unwrap() else { panic!("{d:?}") };
+        assert!(class.class_id.is("Lyr ") && type_id.is("Ordn") && value.is("Trgt"), "{d:?}");
+    }
+    let rename = Action::new("Keys", vec![ActionStep::new("layer.setProps", json!({"layers": "selectedNonBackground", "name": "Both"}))]);
+    assert!(export("S", &[&rename], &[], false).unwrap_err().contains("layer.setProps"));
 }
 
 /// A present `layers` that isn't an array ("7,8" etc.) can't be exact either: exporting it as
