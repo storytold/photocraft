@@ -20,24 +20,18 @@ impl Surface {
                 drop(bytes);
                 tile.scratch_health()
             } else {
-                let data = {
-                    let src = tile.try_bytes()?;
-                    let mut map = mapper(src.as_chunks::<4>().0);
-                    let mut dst = scratch::take_cap(src.len());
-                    let (blocks, tail) = src.as_chunks::<256>();
-                    for block in blocks {
-                        let mut chunk = *block;
-                        map(chunk.as_chunks_mut::<4>().0);
-                        dst.extend_from_slice(&chunk);
-                    }
-                    let (pixels, trailing_bytes) = tail.as_chunks::<4>();
-                    let start = dst.len();
-                    dst.extend_from_slice(pixels.as_flattened());
-                    map(dst[start..].as_chunks_mut::<4>().0);
-                    dst.extend_from_slice(trailing_bytes);
-                    dst
-                };
-                *tile = Arc::new(Tile::from_vec(data));
+                let src = tile.try_bytes()?;
+                let mut map = mapper(src.as_chunks::<4>().0);
+                let mut dst = scratch::try_take_exact(src.len(), 0u8).ok_or_else(|| "not enough memory to allocate tile".to_string())?;
+                dst.copy_from_slice(&src);
+                map(dst.as_chunks_mut::<4>().0);
+                if *dst == *src {
+                    drop(src);
+                    scratch::give(dst);
+                    return Ok(());
+                }
+                drop(src);
+                *tile = Arc::new(Tile::from_vec(dst));
                 Ok(())
             }
         };
@@ -70,5 +64,24 @@ mod tests {
         assert_eq!(&*actual, &*unique.tile(coord).unwrap().bytes());
         assert_eq!(&actual[264..], &input[264..]);
         assert_eq!(&actual[260..264], &rotate(input[260..264].try_into().unwrap()));
+    }
+
+    #[test]
+    fn unchanged_shared_tile_retains_its_arc() {
+        let coord = Rect::new(0, 0, 1, 1).tiles().next().unwrap();
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        let clear = s.solid_tile(&[0.0; 4]);
+        s.put_tiles([(coord, clear.clone())]);
+        s.map_stored_rgba8(|_| {
+            |block: &mut [[u8; 4]]| {
+                for px in block {
+                    if px[3] != 0 {
+                        px[0] = 255 - px[0];
+                    }
+                }
+            }
+        })
+        .unwrap();
+        assert!(Arc::ptr_eq(s.tile(coord).unwrap(), &clear));
     }
 }

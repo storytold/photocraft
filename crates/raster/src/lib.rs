@@ -87,9 +87,9 @@ impl fmt::Display for RowWriteError {
 
 impl std::error::Error for RowWriteError {}
 pub mod memory;
+mod rgba8_map;
 mod scratch_file;
 pub mod spill;
-mod rgba8_map;
 pub mod stage_file;
 
 /// One shared tile per pixel value (and tile size), for [`Surface::share_uniform_tiles`].
