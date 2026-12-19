@@ -382,10 +382,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if p.key == "profile"
                     && let Some(allowed) = &allowed
                 {
-                    options.retain(|(id, _)| allowed.contains(id));
-                    if let Some(AssignOpen { id, description: Some(description) }) = &own_profile {
-                        options.push((id.clone(), Label::from(description.clone())));
-                    }
+                    assign_profile_restrict(options, allowed, own_profile.as_ref());
                 }
             }
             // Find What / Change To stop at 255 characters (#18269).
@@ -397,7 +394,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.not_remembered();
             }
             // The document's own profile wins over the one last confirmed in another document (#14233).
-            if document_derived(command, &p.key) || (command == "edit.assignProfile" && p.key == "profile" && assign_profile_measured(app)) {
+            if document_derived(command, &p.key) || assign_profile_row_follows_document(app, command, &p.key) {
                 p = p.not_remembered();
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
@@ -1234,6 +1231,20 @@ struct AssignOpen {
     id: String,
     /// The entry's label when the menu does not list it yet (a profile only the document carries).
     description: Option<String>,
+}
+
+/// Keeps the Assign Profile entries the document's colour mode can take, plus the document's own
+/// profile when the menu does not list it (#14233).
+fn assign_profile_restrict(options: &mut Vec<(String, Label)>, allowed: &[String], own_profile: Option<&AssignOpen>) {
+    options.retain(|(id, _)| allowed.contains(id));
+    if let Some(AssignOpen { id, description: Some(description) }) = own_profile {
+        options.push((id.clone(), Label::from(description.clone())));
+    }
+}
+
+/// Whether this row is Assign Profile's profile menu, opening on the document's own profile (#14233).
+fn assign_profile_row_follows_document(app: &PhotocraftApp, command: &str, key: &str) -> bool {
+    command == "edit.assignProfile" && key == "profile" && assign_profile_measured(app)
 }
 
 /// Whether the active document is one whose opening choice is specified (#14233). Duotone and
