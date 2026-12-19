@@ -2593,6 +2593,27 @@ fn self_labelled_performance_rows_show_their_label_once() {
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
 }
 
+#[test]
+fn foreground_composite_caching_checkbox_persists_its_choice() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
+    let label = "Foreground composite caching";
+    let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
+    checkbox.scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, label).click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    assert!(h.state().session.prefs().performance.foreground_composite_caching, "the checkbox edits the draft");
+    crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
+    save_preferences(h.state_mut()).unwrap();
+    assert!(!app_on(&files).session.prefs().performance.foreground_composite_caching);
+}
+
 /// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
 /// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
 /// pressing OK saves it.
