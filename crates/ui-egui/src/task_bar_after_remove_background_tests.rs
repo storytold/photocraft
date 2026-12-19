@@ -140,6 +140,22 @@ fn open_settings(h: &mut AppHarness) {
     h.run_steps(3);
 }
 
+#[test]
+fn translated_command_buttons_in_cutout_task_bar() {
+    let Some(lang) = crate::i18n::Lang::from_code("tr") else { return };
+    let (mut h, _) = harness();
+    h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "tr"})).unwrap();
+    h.run_steps(4);
+    h.get_by_label(crate::i18n::tr(lang, "Settings")).click();
+    h.run_steps(4);
+    let translated = crate::i18n::tr(lang, "Select and Mask…");
+    assert_ne!(translated, "Select and Mask…");
+    assert!(h.query_by_role_and_label(Role::Button, "Select and Mask…").is_none());
+    h.get_by_role_and_label(Role::Button, translated).click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some("select.selectAndMask")));
+}
+
 /// Types `text` into the Settings popover's field named `name` and commits it with Enter.
 fn type_property(h: &mut AppHarness, name: &str, text: &str) {
     h.query_all_by_label(name)
@@ -192,6 +208,18 @@ fn bar_shows_after_remove_background_and_after_undoing_back_to_it() {
     assert!(!shown(&h), "another layer, no bar");
     run(&mut h, "layer.select", json!({"layer": id.0}));
     assert!(!shown(&h), "back on the masked layer: not measured, so no bar");
+}
+
+#[test]
+fn bar_shows_after_remove_background_at_history_states_one() {
+    let (mut h, id) = photo();
+    h.state_mut().session.active_mut().unwrap().history.max_states = 1;
+    h.state_mut().run("layer.removeBackground", json!({})).unwrap();
+    settle(&mut h, |h| h.state().session.active().unwrap().history.current_label() == "Remove Background");
+    let st = h.state().session.active().unwrap();
+    assert!(st.doc.layer(id).unwrap().mask.is_some(), "Remove Background masks the layer");
+    assert_eq!((st.history.past_len(), st.history.undo_label()), (0, None), "limit 1 keeps only the current state");
+    assert!(shown(&h), "the bar shows although no past state is kept");
 }
 
 #[test]

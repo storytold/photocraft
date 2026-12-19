@@ -47,15 +47,15 @@ enum Body {
 }
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> &'static str {
+fn kind_icon(content: &LayerContent) -> IconId {
     match content {
-        LayerContent::Adjustment(_) | LayerContent::Filter(_) => "adjustments",
-        LayerContent::Group(_) => "folder",
-        LayerContent::Fill(_) => "paint-bucket",
-        LayerContent::Text(_) => "type",
-        LayerContent::Shape(_) => "vector-shape",
-        LayerContent::Smart(_) => "app-window",
-        LayerContent::Raster(_) => "image",
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
+        LayerContent::Group(_) => IconId::new("folder"),
+        LayerContent::Fill(_) => IconId::new("paint_bucket"),
+        LayerContent::Text(_) => IconId::new("type"),
+        LayerContent::Shape(_) => IconId::new("vector-shape"),
+        LayerContent::Smart(_) => IconId::new("app_window"),
+        LayerContent::Raster(_) => IconId::new("image"),
     }
 }
 
@@ -114,9 +114,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if shown != Body::Document => {
-            inspector.header(l.name.clone()).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!(&kind_label(l)).to_string())
-        }
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
