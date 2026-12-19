@@ -1106,8 +1106,8 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
 /// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
-/// the sample's luma, removing the cast while keeping its brightness. The composite record is
-/// kept. Grayscale: Black/White move the composite input; there is no gray picker.
+/// the sample's luma, removing the cast while keeping its brightness. A new white point clears
+/// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode)?;
@@ -1127,6 +1127,9 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
         CurvesEyedropper::Black | CurvesEyedropper::White => {
             for (c, v) in per_channel.iter_mut().zip(sample) {
                 set_levels_input(c, v, picker == CurvesEyedropper::Black);
+                if picker == CurvesEyedropper::White {
+                    c.gamma = 1.0;
+                }
             }
         }
         CurvesEyedropper::NeutralGray => {
@@ -1729,7 +1732,7 @@ fn gradient_source(cmd: &str, v: &Value) -> Result<photocraft_doc::adjust::Gradi
         None | Some(Value::Null) => vec![0.5; segments],
         Some(Value::Array(a)) if a.len() == segments => a
             .iter()
-            .map(|m| m.as_f64().filter(|m| m.is_finite() && (0.05..=0.95).contains(m)).map(|m| m as f32))
+            .map(|m| m.as_f64().filter(|m| m.is_finite() && *m <= 0.95).map(|m| m.max(0.05) as f32))
             .collect::<Option<Vec<f32>>>()
             .ok_or_else(|| bad(cmd, "`source.midpoints` must be numbers in 0.05..0.95"))?,
         Some(_) => return Err(bad(cmd, format!("`source.midpoints` must hold {segments} numbers, one per segment"))),
@@ -1757,6 +1760,8 @@ pub fn user_keys(p: &Value) -> Map<String, Value> {
 #[cfg(test)]
 mod curves_point_params_tests;
 #[cfg(test)]
+mod gradient_map_midpoint_clamp_tests;
+#[cfg(test)]
 mod gradient_map_script_params_tests;
 #[cfg(test)]
 mod tests;
@@ -1769,3 +1774,7 @@ mod gradient_map_default_gradient_tests;
 
 #[cfg(test)]
 mod hue_saturation_sets_tests;
+
+#[cfg(test)]
+#[path = "levels_white_eyedropper_gamma_tests.rs"]
+mod levels_white_eyedropper_gamma_tests;

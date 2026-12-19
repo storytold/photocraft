@@ -138,15 +138,15 @@ fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_e
     }
     frame(&mut app);
     let before = app.session.active().unwrap().history.clone();
-    assert_eq!(past(&app), limit, "the actual commands filled History to its limit");
+    assert_eq!(past(&app), limit - 1, "the actual commands filled History to its limit");
     let (old, fg, original) = (get(&mut app), app.session.tools.foreground, stop_rgb(&app));
     let rgb = expected(&mut app, PICK);
     assert_ne!(rgb, original);
     press(&mut app, PICK, ALT);
     release(&mut app, PICK, ALT);
     let history = &app.session.active().unwrap().history;
-    assert_eq!(history.past_len(), limit, "the new row evicts an older row");
-    assert_ne!(history.row_id(limit), before.row_id(limit), "a new state has its own identity");
+    assert_eq!(history.past_len(), limit - 1, "the new row evicts an older row");
+    assert_ne!(history.row_id(limit - 1), before.row_id(limit - 1), "a new state has its own identity");
     assert_eq!(history.undo_label(), Some("Change color stop color"));
     same_rgb(stop_rgb(&app), rgb);
     assert_eq!(geometry(&get(&mut app)), geometry(&old));

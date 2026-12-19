@@ -467,7 +467,7 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
 /// key shares with another frame's change is a step still, so taking it back can't drop that change. The documents
 /// share their unchanged tiles, so the comparison doesn't read their pixels.
 fn step_unchanged(st: &crate::DocState) -> bool {
-    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
+    st.history.current_label() == SET_FRAME_STROKE && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;

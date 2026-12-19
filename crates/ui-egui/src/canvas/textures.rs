@@ -283,9 +283,9 @@ pub(crate) fn effect_reach(layers: &[photocraft_doc::Layer]) -> i32 {
         .iter()
         .filter(|l| l.visible)
         .map(|l| {
-            let fx = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
             // Effects are drawn from the masked layer, so they reach past the feather's halo.
-            let own = fx.saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
+            let own = (if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::bounds_margin(l) } else { 0 })
+                .saturating_add(photocraft_compose::masks::pixel_feather_reach(l));
             let inner = match &l.content {
                 LayerContent::Group(g) => effect_reach(&g.children),
                 _ => 0,

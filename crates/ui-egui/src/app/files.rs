@@ -282,24 +282,28 @@ impl PhotocraftApp {
         // (including an unlocked transparent PNG) can keep its flat format; editable contents,
         // masks and layer appearance settings need a layered format even with just one layer.
         let flat = plain_raster(&st.doc).is_some();
-        let ext = st.path.as_deref().and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
+        let source_name = st.path.as_deref().or(st.source_filename.as_deref());
+        let ext = source_name.and_then(|p| std::path::Path::new(p).extension()).map(|e| e.to_string_lossy().to_ascii_lowercase());
         // An OpenRaster file only when it holds the whole document (#3806): else PSD is offered.
-        let holds_ora = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
+        let holds_ora = source_name.is_some_and(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p));
         // A JPEG whose lone layer has transparency it can't keep is offered as a PNG, as
         // Photoshop's Save does once pixels are deleted (#2223).
         let transparent_jpeg = ext.as_deref().and_then(photocraft_formats::from_extension) == Some(photocraft_formats::Format::Jpeg)
             && plain_raster(&st.doc).is_some_and(|l| !crate::opaque_layer(&st.doc, l));
         let writable = ext.is_some_and(|e| {
-            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb" | "tif" | "tiff")
+            matches!(e.as_str(), photocraft_format::EXTENSION | "psd" | "psb")
+                || (matches!(e.as_str(), "tif" | "tiff") && photocraft_io::tiff_layers::keeps_layers(&st.doc))
                 || (e == "ora" && holds_ora)
                 || (flat && photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
         });
-        let suggested = match &st.path {
-            Some(p) if mockup_export_loses_editability(&st.doc, p) => std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned(),
+        let suggested = match source_name {
+            Some(p) if st.path.is_some() && mockup_export_loses_editability(&st.doc, p) => {
+                std::path::Path::new(p).with_extension("pcraft").to_string_lossy().into_owned()
+            }
             Some(p) if transparent_jpeg => std::path::Path::new(p).with_extension("png").to_string_lossy().into_owned(),
-            Some(p) if writable => p.clone(),
+            Some(p) if writable => p.to_string(),
             p => {
-                let source = p.as_deref().unwrap_or(&st.doc.name);
+                let source = p.unwrap_or(&st.doc.name);
                 let ext = match photocraft_engine::file_cmds::extension(source).as_deref() {
                     Some("pdn") => "pcraft",
                     Some("kra" | "krz") => "ora",
@@ -463,7 +467,7 @@ impl PhotocraftApp {
     /// or its own for a document never saved ("Untitled" for one with no name).
     fn own_file_stem(&self) -> Option<String> {
         let st = self.session.active()?;
-        let source = st.path.as_deref().unwrap_or(&st.doc.name);
+        let source = st.path.as_deref().or(st.source_filename.as_deref()).unwrap_or(&st.doc.name);
         let stem = std::path::Path::new(source).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
         Some(stem.unwrap_or_else(|| "Untitled".into()))
     }
@@ -618,7 +622,9 @@ impl PhotocraftApp {
         // so the editable document isn't marked saved after losing them (#3806).
         let st = self.session.active().ok_or("no document")?;
         let tiff = |p: &str| matches!(photocraft_engine::file_cmds::extension(p).as_deref(), Some("tif" | "tiff"));
-        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path) || (tiff(path) && photocraft_engine::file_cmds::losses_at(&st.doc, path).is_empty());
+        // A TIFF holds the layers, except those of a Lab or Multichannel document, which it saves flat.
+        let holds = photocraft_engine::file_cmds::holds_at(&st.doc, path)
+            || (tiff(path) && photocraft_io::tiff_layers::keeps_layers(&st.doc) && photocraft_engine::file_cmds::losses_at(&st.doc, path).is_empty());
         let lives_layered = st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::saves_in_place(p) || tiff(p));
         let lossy_ora = photocraft_engine::file_cmds::extension(path).as_deref() == Some("ora") && !holds;
         Ok(tiff_layers == Some(false) || lossy_ora || (!holds && (plain_raster(&st.doc).is_none() || lives_layered)))

@@ -7,6 +7,8 @@
 //! - `brush.presets.importImage` turns an image file (anything File › Open reads: PNG, JPEG,
 //!   TIFF, PSD…) into a sampled-tip brush preset, as Edit › Define Brush Preset does with a
 //!   selection: dark pixels paint, white and transparent ones don't (TOOL-213-12).
+//! - `brush.presets.exportAbr` writes chosen brushes, groups or folders as an `.abr` file
+//!   (version 6) that the import reads back, with their tips, textures and folders.
 //! - `gradient.presets.importGrd` adds the gradients of a `.grd` file (version 5) to the
 //!   Gradients panel library under its file group: the file's top folders become subgroups, deeper
 //!   folders stay on each preset for a later export.
@@ -156,15 +158,15 @@ fn group_prefix(name: &str, max_bytes: usize, max_chars: usize) -> &str {
     if end < name.len() { name[..end].trim_end() } else { name }
 }
 
-/// `name`, or `name (2)`, `name (3)`… when `taken` says it is in use.
-fn free_group(name: &str, max_bytes: usize, max_chars: usize, taken: impl Fn(&str) -> bool) -> String {
+/// `name`, or `name 2`, `name 3`… (`name (2)`, `name (3)`… when `parens`) when `taken` says it is in use.
+fn free_group(name: &str, max_bytes: usize, max_chars: usize, parens: bool, taken: impl Fn(&str) -> bool) -> String {
     let name = group_prefix(name, max_bytes, max_chars);
     if !taken(name) {
         return name.to_string();
     }
     (2..=u32::MAX)
         .map(|i| {
-            let suffix = format!(" ({i})");
+            let suffix = if parens { format!(" ({i})") } else { format!(" {i}") };
             // The suffix is ASCII and uses the same number of bytes and characters.
             let prefix = group_prefix(name, max_bytes.saturating_sub(suffix.len()), max_chars.saturating_sub(suffix.len()));
             format!("{prefix}{suffix}")
@@ -206,7 +208,7 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
-        free_group(&group, max_bytes, max_chars, |g| groups.contains(g))
+        free_group(&group, max_bytes, max_chars, false, |g| groups.contains(g))
     };
     let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
     let mut names = Vec::with_capacity(imp.presets.len());
@@ -233,6 +235,65 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         s.tools.presets.iter().filter(|x| !x.builtin && x.group == group).flat_map(|x| (1..=x.folder.len()).filter_map(|d| x.folder.get(..d))).collect();
     let folders = folders.len();
     Ok(json!({ "group": group, "imported": names, "count": names.len(), "folders": folders, "version": imp.version, "warnings": imp.warnings }))
+}
+
+const EXPORT_ABR: &str = "brush.presets.exportAbr";
+
+/// Writes the brushes named in `presets` and those in `groups` (a folder includes the folders
+/// below it), in library order, each inside its group's folder of the file. With neither, it writes
+/// the current preset.
+fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = export_path(p, EXPORT_ABR)?;
+    let groups = selected_groups(p, EXPORT_ABR)?;
+    let names = selected_names(p, "presets", EXPORT_ABR)?;
+    let current = if p.get("presets").is_none() && p.get("groups").is_none() { s.tools.current_preset_index() } else { None };
+    let mut missing_groups = groups.clone();
+    let mut missing_names = names.clone();
+    let mut picked = Vec::new();
+    for (i, preset) in s.tools.presets.iter().enumerate() {
+        let folder: Vec<&str> = std::iter::once(preset.group.as_str()).filter(|g| !g.is_empty()).chain(preset.folder.iter().map(String::as_str)).collect();
+        let mut chosen = current == Some(i) || names.contains(preset.name.as_str());
+        missing_names.remove(preset.name.as_str());
+        // An ungrouped brush's folders are no group's, so `groups` can't name them.
+        if !preset.group.is_empty() {
+            for depth in 1..=folder.len() {
+                missing_groups.remove(&folder[..depth]);
+                chosen |= groups.contains(&folder[..depth]);
+            }
+        }
+        if chosen {
+            picked.push((i, folder.into_iter().map(str::to_owned).collect::<Vec<_>>()));
+        }
+    }
+    if let Some(path) = missing_groups.first() {
+        return Err(bad(EXPORT_ABR, format!("unknown brush group {}", group_label(path))));
+    }
+    if let Some(name) = missing_names.first() {
+        return Err(bad(EXPORT_ABR, format!("unknown brush preset {name:?}")));
+    }
+    if picked.is_empty() {
+        return Err(bad(EXPORT_ABR, "select at least one brush"));
+    }
+    let mut writer = photocraft_io::abr_map::export::AbrWriter::default();
+    for (i, folder) in picked {
+        let Some(mut preset) = s.tools.presets.get(i).cloned() else { continue };
+        // The library keeps previews of stored tips (#1843): the file needs the real ones.
+        s.load_brush_tips(&mut preset.brush).map_err(|e| bad(EXPORT_ABR, format!("brush preset {:?}: {e}", preset.name)))?;
+        writer.add(&preset, folder).map_err(|e| bad(EXPORT_ABR, e))?;
+    }
+    let file = writer.finish().map_err(|e| bad(EXPORT_ABR, e))?;
+    // Never write a file the import refuses.
+    if file.bytes.len() as u64 > MAX_ABR_FILE_BYTES {
+        return Err(bad(EXPORT_ABR, format!("the file would be too large (the limit is {}): export fewer brushes at a time", bytes_text(&MAX_ABR_FILE_BYTES))));
+    }
+    let mut result = json!({ "count": file.count, "bytes": file.bytes.len(), "warnings": file.warnings });
+    if let Some(path) = path {
+        super::file_cmds::write_file(path, &file.bytes)?;
+        result["path"] = json!(path);
+    } else {
+        result["data"] = json!(photocraft_paint::tile::b64_encode(&file.bytes));
+    }
+    Ok(result)
 }
 
 /// Largest canvas (268 MP) a brush may be made from.
@@ -307,20 +368,21 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     let (v, w, h) = image_paint(&doc, cmd)?;
     let (brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
     let name = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&name);
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
+    let preset = photocraft_paint::BrushPreset {
         name: name.clone(),
-        brush: brush.clone(),
+        brush,
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
         captures: photocraft_paint::PresetCaptures { tool_settings: false, ..Default::default() },
-    });
+    };
+    // Selected at once, the new tip keeps the options bar's tool settings, Smoothing and locked
+    // sections, as a later pick does (#23118). The preset captures its size, so the tip keeps it.
+    let picked = preset.picked_over(&s.tools.brush);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
-        // Selected at once, the new tip keeps the options bar's tool settings, as a later pick does (#23118).
-        let mut brush = brush;
-        brush.keep_tool_settings(&s.tools.brush);
-        *s.tools.brush = brush;
+        *s.tools.brush = picked;
         s.tools.current_preset = Some(name.clone());
         s.tools.current_preset_occurrence = 0;
         s.tools.pending_preset_entry = None;
@@ -337,7 +399,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Brushes…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".abr file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete the non-built-in presets of a group of the same name; false imports beside it as <group> (2)),"select":bool=false (make the first imported preset current)} → {group, imported, count, folders (nested folders kept from the file), version, warnings}"##,
+            params: r##"{"path":".abr file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete the non-built-in presets of a group of the same name; false imports beside it as <group> 2),"select":bool=false (make the first imported preset current)} → {group, imported, count, folders (nested folders kept from the file), version, warnings}"##,
             enabled: always,
             run: import_abr,
             journal: true,
@@ -351,6 +413,16 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: import_image,
             journal: true,
+        },
+        CommandSpec {
+            id: EXPORT_ABR,
+            label: "Export Selected Brushes…",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":".abr file"?, "presets":[string]? (exact brush names), "groups":[string | [string]]? (exact group names or full folder paths, with the folders below them)} → {count, bytes, warnings (settings the format can't hold), path? or data (base64 with no path)}"##,
+            enabled: always,
+            run: export_abr,
+            journal: false,
         },
         CommandSpec {
             id: "gradient.presets.importGrd",
@@ -367,7 +439,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Selected Gradients…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            params: r##"{"path":".grd file"?, "presets":[string | [name] | [parent, subgroup, name]]? (legacy names, top-level names, or exact subgroup paths), "groups":[string | [string]]? (exact group names, or [group, subgroup, deeper folders…] paths)} → {count, bytes, path? or data (base64 with no path)}"##,
             enabled: always,
             run: export_grd,
             journal: false,
@@ -379,44 +451,76 @@ pub fn specs() -> Vec<CommandSpec> {
 
 const EXPORT_GRD: &str = "gradient.presets.exportGrd";
 
-fn selected_names<'a>(p: &'a Value, key: &str) -> Result<std::collections::BTreeSet<&'a str>> {
+/// The exact preset names listed under `key`, for an export command `cmd`.
+fn selected_names<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<std::collections::BTreeSet<&'a str>> {
     let Some(value) = p.get(key) else { return Ok(Default::default()) };
-    let invalid = || bad(EXPORT_GRD, format!("`{key}` must be an array of non-empty names"));
-    value.as_array().ok_or_else(invalid)?.iter().map(|entry| gradient_selection_name(entry).ok_or_else(invalid)).collect()
+    let invalid = || bad(cmd, format!("`{key}` must be an array of non-empty names"));
+    value.as_array().ok_or_else(invalid)?.iter().map(|entry| selection_name(entry).ok_or_else(invalid)).collect()
 }
 
-fn gradient_selection_name(value: &Value) -> Option<&str> {
+fn selection_name(value: &Value) -> Option<&str> {
     value.as_str().filter(|name| !name.trim().is_empty())
 }
 
-fn selected_gradient_groups(p: &Value) -> Result<std::collections::BTreeSet<Vec<&str>>> {
+/// The groups and folder paths listed under `groups`, for an export command `cmd`.
+fn selected_groups<'a>(p: &'a Value, cmd: &str) -> Result<std::collections::BTreeSet<Vec<&'a str>>> {
     let Some(value) = p.get("groups") else { return Ok(Default::default()) };
-    let invalid = || bad(EXPORT_GRD, "`groups` must be an array of non-empty names or folder paths");
+    let invalid = || bad(cmd, "`groups` must be an array of non-empty names or folder paths");
     value
         .as_array()
         .ok_or_else(invalid)?
         .iter()
         .map(|entry| match entry {
             Value::String(name) if !name.trim().is_empty() => Ok(vec![name.as_str()]),
-            Value::Array(path) if !path.is_empty() => path.iter().map(|part| gradient_selection_name(part).ok_or_else(invalid)).collect(),
+            Value::Array(path) if !path.is_empty() => path.iter().map(|part| selection_name(part).ok_or_else(invalid)).collect(),
             _ => Err(invalid()),
         })
         .collect()
+}
+
+/// Preset selectors may be legacy names or exact row paths.
+fn selected_gradient_presets(p: &Value) -> Result<std::collections::BTreeSet<(bool, Vec<&str>)>> {
+    let Some(value) = p.get("presets") else { return Ok(Default::default()) };
+    let invalid = || bad(EXPORT_GRD, "`presets` must contain names or preset paths");
+    value
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|entry| match entry {
+            Value::String(name) if !name.trim().is_empty() => Ok((false, vec![name.as_str()])),
+            Value::Array(path) if matches!(path.len(), 1 | 3) => {
+                path.iter().map(|part| selection_name(part).ok_or_else(invalid)).collect::<Result<Vec<_>>>().map(|parts| (true, parts))
+            }
+            _ => Err(invalid()),
+        })
+        .collect()
+}
+
+/// The file an export command `cmd` writes; `None` (no `path`, or null) asks for the bytes instead.
+fn export_path<'a>(p: &'a Value, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) if !path.trim().is_empty() => Ok(Some(path)),
+        Some(_) => Err(bad(cmd, "`path` must be a non-empty string")),
+    }
+}
+
+/// How an error names the unknown group or folder `path`.
+fn group_label(path: &[&str]) -> String {
+    match path {
+        [name] => format!("{name:?}"),
+        _ => format!("{path:?}"),
+    }
 }
 
 fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::presets::gradients::StopColor;
     use craft_psd::grd::{GrdColor, GrdGradient, GrdStop};
 
-    let path = match p.get("path") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(path)) if !path.trim().is_empty() => Some(path),
-        Some(_) => return Err(bad(EXPORT_GRD, "`path` must be a non-empty string")),
-    };
-    let groups = selected_gradient_groups(p)?;
-    let presets = selected_names(p, "presets")?;
+    let path = export_path(p, EXPORT_GRD)?;
+    let groups = selected_groups(p, EXPORT_GRD)?;
     let mut missing_groups = groups.clone();
-    let mut missing_presets = presets.clone();
+    let mut missing_presets = selected_gradient_presets(p)?;
     let mut gradients = Vec::new();
     let mut folders = Vec::new();
     // The library in drawing order (a group's subgroups before its own presets, as `Group::all_items`), each preset
@@ -431,12 +535,14 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         }
         entries.extend(group.items.iter().map(|preset| (vec![group.name.as_str()], preset)));
     }
-    // A preset named in `presets` is the first one of that name in drawing order, as `find` picks it.
-    let mut named = std::collections::BTreeSet::new();
     for (base, preset) in entries {
         {
             let name = preset.name.as_str();
-            missing_presets.remove(name);
+            let mut row_path = base.clone();
+            row_path.push(name);
+            // Consume each selector at its first match, even when another selector or group also selects this item.
+            let legacy = missing_presets.remove(&(false, vec![name]));
+            let exact = if base.len() == 1 { missing_presets.remove(&(true, vec![name])) } else { missing_presets.remove(&(true, row_path)) };
             let folder_path: Vec<_> = base.into_iter().chain(preset.folder.iter().map(String::as_str)).collect();
             let mut group_selected = false;
             // Match exact path components. Selecting a folder includes its descendants.
@@ -445,7 +551,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
                 missing_groups.remove(prefix);
                 group_selected |= groups.contains(prefix);
             }
-            if !group_selected && !(presets.contains(name) && named.insert(name)) {
+            if !group_selected && !exact && !legacy {
                 continue;
             }
             let stops = preset
@@ -472,11 +578,7 @@ fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if let Some(path) = missing_groups.first() {
-        let label = match path.as_slice() {
-            [name] => format!("{name:?}"),
-            _ => format!("{path:?}"),
-        };
-        return Err(bad(EXPORT_GRD, format!("unknown gradient group {label}")));
+        return Err(bad(EXPORT_GRD, format!("unknown gradient group {}", group_label(path))));
     }
     if let Some(name) = missing_presets.first() {
         return Err(bad(EXPORT_GRD, format!("unknown gradient preset {name:?}")));
@@ -642,7 +744,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         st.gradients.retain(|g| g.name != group);
         group
     } else {
-        free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
+        free_group(&group, usize::MAX, usize::MAX, true, |g| st.gradients.iter().any(|x| x.name == g))
     };
     imported.name.clone_from(&group);
     st.gradients.push(imported);
@@ -653,6 +755,10 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "gradient_export_grd_tests.rs"]
 mod gradient_export_grd_tests;
+
+#[cfg(test)]
+#[path = "preset_import_group_suffix_tests.rs"]
+mod preset_import_group_suffix_tests;
 
 #[cfg(test)]
 mod tests {
@@ -736,7 +842,7 @@ mod tests {
     }
 
     /// Importing a file named like an existing group keeps that group's brushes, edited or moved
-    /// in ones included: the new brushes become "Kit (2)", "Kit (3)"… Only `replace` drops them (#10640).
+    /// in ones included: the new brushes become "Kit 2", "Kit 3"… Only `replace` drops them (#10640).
     #[test]
     fn reimport_keeps_the_groups_brushes_unless_replace() {
         let mut s = crate::session();
@@ -748,16 +854,16 @@ mod tests {
         own.name = "My Ink".into();
         std::sync::Arc::make_mut(&mut *s.tools.presets).push(own);
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit"})).unwrap();
-        assert_eq!(r["group"], "Kit (2)");
+        assert_eq!(r["group"], "Kit 2");
         let in_group = |s: &Session, g: &str| s.tools.presets.iter().filter(|p| p.group == g).count();
-        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit (2)")), (3, 2));
+        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit 2")), (3, 2));
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit", "replace": false})).unwrap();
-        assert_eq!(r["group"], "Kit (3)");
+        assert_eq!(r["group"], "Kit 3");
         assert!(s.tools.presets.iter().any(|p| p.name == "My Ink" && p.group == "Kit"));
         // `replace` drops only that group's non-built-in presets.
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit", "replace": true})).unwrap();
         assert_eq!(r["group"], "Kit");
-        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit (2)"), in_group(&s, "Kit (3)")), (2, 2, 2));
+        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit 2"), in_group(&s, "Kit 3")), (2, 2, 2));
         assert!(!s.tools.presets.iter().any(|p| p.name == "My Ink"));
         assert_eq!(s.tools.presets.iter().filter(|p| p.builtin).count(), builtin);
     }
@@ -768,8 +874,8 @@ mod tests {
         let data = photocraft_paint::tile::b64_encode(&abr_v2());
         let long = format!("{}x extra", "筆".repeat(85));
         let base = format!("{}x", "筆".repeat(85));
-        let second = format!("{} (2)", "筆".repeat(84));
-        let third = format!("{} (3)", "筆".repeat(84));
+        let second = format!("{} 2", "筆".repeat(84));
+        let third = format!("{} 3", "筆".repeat(84));
         for (group, replace, expected) in [(&long, false, &base), (&long, false, &second), (&long, false, &third), (&base, true, &base)] {
             let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": group, "replace": replace})).unwrap();
             assert_eq!(out["group"].as_str(), Some(expected.as_str()));
@@ -819,9 +925,10 @@ mod tests {
 
     #[test]
     fn free_group_numbers_past_taken_names() {
-        let taken = ["Kit", "Kit (2)"];
-        assert_eq!(free_group("Set", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Set");
-        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Kit (3)");
+        let taken = ["Kit", "Kit (2)", "Kit 2"];
+        assert_eq!(free_group("Set", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Set");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Kit (3)");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, false, |g| taken.contains(&g)), "Kit 3");
     }
 
     #[test]
@@ -1040,6 +1147,26 @@ mod tests {
         assert!(r["name"].as_str().unwrap().starts_with("pc-brush-tip-"), "{r}");
         let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
         assert!((8..=10).contains(&w) && (16..=18).contains(&h), "JPEG ringing aside, the bar: {r}");
+    }
+
+    #[test]
+    fn importing_an_image_brush_and_selecting_it_keeps_smoothing_and_locked_sections() {
+        // The review of photocraft#23118's fix: Smoothing and a locked section stay the tool's too.
+        let mut s = crate::session();
+        let mut current = (*s.tools.brush).clone();
+        current.smoothing.amount = 0.4;
+        current.smoothing.pulled_string = true;
+        current.texture.enabled = true;
+        current.locks.texture = true;
+        *s.tools.brush = current.clone();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        let r = s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip is the current brush");
+        assert_eq!(b.smoothing, current.smoothing, "Smoothing stays the tool's");
+        assert_eq!((b.locks.texture, b.texture.enabled), (true, true), "the locked Texture section stays");
+        let name = r["name"].as_str().unwrap();
+        assert_eq!(b.size, s.tools.presets.iter().find(|p| p.name == name).unwrap().brush.size, "the new tip keeps its own size");
     }
 
     #[test]

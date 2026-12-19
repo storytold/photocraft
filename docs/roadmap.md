@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-12 · **Change:** minor (release history completed: all 33 published releases now listed through v0.24.6 (2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-12 · **Change:** minor (Current focus 5: 0 fully missing of Photoshop's 68 tools, the Art History Brush partial, estimate 2–9 h, #15348; previously: release history completed: all 33 published releases now listed through v0.24.6 (2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged; previously M11: the desktop app connects to MCP clients from Edit › Preferences › AI Integrations, no terminal, no restart; alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
 
 - UI.5: Panels can detach, join other tab groups, split, resize and redock through shared docking transactions. Custom layouts persist with workspaces, respect workspace locking, and retain collapse flags for intact native groups.
 
@@ -126,7 +126,7 @@ Ranked; each item links to its gap entry. Pick from the top unless an issue is a
 4. **Brush and transform feel** ([G4](gaps.md#g4-brush-feel), [G5](gaps.md#g5-transform-handles-and-modifiers)):
    [`brush-parity.md`](brush-parity.md) and [`ui-parity.md`](ui-parity.md) rows marked partial
    or missing. 150–250 h.
-5. **Missing tools** ([G6](gaps.md#g6-missing-tools)): 14 of Photoshop's 68. 60–100 h.
+5. **Missing tools** ([G6](gaps.md#g6-missing-tools)): 0 fully missing of Photoshop's 68; all 68 present, 1 partial (the Art History Brush). 2–9 h.
 
 ## What's next, with estimates
 
@@ -172,6 +172,7 @@ Each milestone has a **definition of done (DoD)** and must leave `main` green on
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-12 | minor | Release history completed: all 33 published releases listed (latest v0.24.6, 2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); unfinished scope kept as unversioned work; alpha gate and estimates unchanged |
+| 2026-12-12 | minor | Current focus 5: 0 fully missing of Photoshop's 68 tools (all present, the Art History Brush partial), estimate 60–100 h → 2–9 h (#15348); milestones and alpha gate unchanged |
 | 2026-11-12 | minor | M11: Edit › Preferences › AI Integrations connects MCP clients to the running app without a terminal or restart; milestones, alpha gate and estimates unchanged |
 | 2026-10-11 | minor | Linked adaptive Unsharp Mask performance and quality evidence; milestones, alpha gate and estimates unchanged |
 | 2026-10-10 | minor | Photomerge is implemented; real-world quality validation remains open |

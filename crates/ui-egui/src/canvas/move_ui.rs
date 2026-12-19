@@ -539,12 +539,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             .unwrap_or(0);
         let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
         let dependent = mockups.iter().any(|id| !moving.contains(id));
-        let plane_projection = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
-            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
-                f.visible && f.params["__mockupMode"] == "architecture" && f.params["__mockupPerspective"].as_f64().unwrap_or(100.0) > 0.0
-            ))
-        });
-        let bounds = if dependent || plane_projection { None } else { bounds };
+        let bounds = if dependent { None } else { bounds };
         let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
@@ -554,7 +549,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         // the outline too (#16770).
         // Layers on different boards (or some on a board, some loose) are cut by different
         // edges, which one picture can't follow: those drags keep the outline too.
-        let clip = snapshot_clip(&doc, &ids, canvas);
+        let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
+                f.visible && f.params["__mockupSurface"] == true
+            ))
+        });
+        let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
         let snapshot = match clip {
             Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
                 bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
@@ -613,8 +613,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved =
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap).and_then(|d| moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap));
+        let moved = if p.whole.is_empty() {
+            moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap)
+        } else {
+            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
+                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) })
+        };
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -753,8 +757,7 @@ fn snapshot_clip(doc: &Document, ids: &[LayerId], canvas: Rect) -> Option<Rect> 
 fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return None };
     let b = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds()?;
-    let m = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
-    Some(b.inflate(m))
+    Some(photocraft_compose::effects::output_bounds(l, b))
 }
 
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the

@@ -285,6 +285,73 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
     set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
 }
 
+/// Preferences ▸ Type ▸ Automatic detection of Bulleted and Numbered lists while typing (#17396). When the space just
+/// typed before char `caret` completes "1. ", "a) ", "* " or "- " at the start of a paragraph that is no list item yet,
+/// those characters go and the paragraph becomes a numbered, lettered or bulleted list item (a bullet is the typed
+/// character), in the typing session's history step. Returns the caret, now at the paragraph start; `None` keeps the
+/// text as typed. Other triggers were not measured in the reference application and stay text.
+pub(super) fn start_list(app: &mut PhotocraftApp, caret: usize) -> Option<usize> {
+    if !app.session.prefs().type_.auto_list_detection {
+        return None;
+    }
+    let ed = app.ui.text_edit.clone()?;
+    let t = text_layer(&app.session.active()?.doc, LayerId(ed.layer))?;
+    let end = super::byte_of(&t.text, caret);
+    let start = t.text.get(..end)?.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let typed = t.text.get(start..end)?;
+    // The marker as the list model stores it: a bullet is the typed character.
+    let list = match typed {
+        "1. " => json!({"numbering": "decimal", "suffix": "."}),
+        "a) " => json!({"numbering": "lowerAlpha", "suffix": ")"}),
+        "* " | "- " => json!({"bullet": typed.get(..1)?}),
+        _ => return None,
+    };
+    // In a paragraph that already is a list item the characters stay.
+    if paragraph_list_at(t, start).is_some() {
+        return None;
+    }
+    // A style chosen at the caret is for the item's text, which starts where the removed characters did.
+    let pending = super::insertion_style::pending(app).cloned();
+    let first = caret.checked_sub(typed.chars().count())?;
+    // One command, so the session gets one undo step: none shows the paragraph without both the characters and the list.
+    let params = json!({
+        "layer": ed.layer,
+        "replace": {"start": first, "end": caret, "text": ""},
+        "paragraph": {"list": list},
+        "coalesce": ed.session,
+    });
+    crate::type_transform::finish(app);
+    if let Err(e) = app.run("type.edit", params) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+        return None;
+    }
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        ed.caret = first;
+        ed.anchor = first;
+    }
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
+        p.caret = first;
+        p.revision = app.session.active()?.revision;
+        Some(p)
+    });
+    Some(first)
+}
+
+/// The list style of the paragraph that starts at byte `start` of `t`.
+fn paragraph_list_at(t: &TextLayer, start: usize) -> Option<photocraft_doc::text::ListStyle> {
+    let mut at = 0usize;
+    let mut list = None;
+    for r in t.paragraph_runs() {
+        if at > start {
+            break;
+        }
+        list = r.style.list;
+        at = at.saturating_add(r.len);
+    }
+    list
+}
+
 /// End the editing session. A new layer left empty is deleted; a new layer is named after its text.
 pub fn commit(app: &mut PhotocraftApp) {
     commit_with(app, egui::Modifiers::NONE);
@@ -304,6 +371,24 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
     let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
+}
+
+/// End a matching nonempty ordinary Type creation before Lock All makes its target uneditable.
+/// Empty and conversion commits leave their layer in place until the panel lock has applied.
+pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.created && !ed.mask) else { return };
+    let layer = LayerId(ed.layer);
+    if edit_home(app, ed) != app.session.active_index() || !targets.contains(&ed.layer) || current_text(app, layer).is_none_or(|text| text.trim().is_empty()) {
+        return;
+    }
+    // These commits delete the working layer or turn it into a selection/ink fill. Keep the
+    // panel's lock target alive by applying Lock All without ending those sessions first.
+    let Some(state) = app.session.active() else { return };
+    let Some(text) = text_layer(&state.doc, layer) else { return };
+    if photocraft_engine::type_cmds::commits_as_selection(state.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(state, layer) {
+        return;
+    }
+    commit_ending(app, true);
 }
 
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
@@ -860,6 +945,10 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }
 }
+
+#[cfg(test)]
+#[path = "auto_list_detection_tests.rs"]
+mod auto_list_detection_tests;
 
 #[cfg(test)]
 #[path = "bare_caret_pending_style_tests.rs"]
