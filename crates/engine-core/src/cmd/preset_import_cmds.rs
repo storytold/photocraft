@@ -158,15 +158,15 @@ fn group_prefix(name: &str, max_bytes: usize, max_chars: usize) -> &str {
     if end < name.len() { name[..end].trim_end() } else { name }
 }
 
-/// `name`, or `name (2)`, `name (3)`… when `taken` says it is in use.
-fn free_group(name: &str, max_bytes: usize, max_chars: usize, taken: impl Fn(&str) -> bool) -> String {
+/// `name`, or `name 2`, `name 3`… (`name (2)`, `name (3)`… when `parens`) when `taken` says it is in use.
+fn free_group(name: &str, max_bytes: usize, max_chars: usize, parens: bool, taken: impl Fn(&str) -> bool) -> String {
     let name = group_prefix(name, max_bytes, max_chars);
     if !taken(name) {
         return name.to_string();
     }
     (2..=u32::MAX)
         .map(|i| {
-            let suffix = format!(" ({i})");
+            let suffix = if parens { format!(" ({i})") } else { format!(" {i}") };
             // The suffix is ASCII and uses the same number of bytes and characters.
             let prefix = group_prefix(name, max_bytes.saturating_sub(suffix.len()), max_chars.saturating_sub(suffix.len()));
             format!("{prefix}{suffix}")
@@ -208,7 +208,7 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
-        free_group(&group, max_bytes, max_chars, |g| groups.contains(g))
+        free_group(&group, max_bytes, max_chars, false, |g| groups.contains(g))
     };
     let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
     let mut names = Vec::with_capacity(imp.presets.len());
@@ -399,7 +399,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Brushes…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".abr file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete the non-built-in presets of a group of the same name; false imports beside it as <group> (2)),"select":bool=false (make the first imported preset current)} → {group, imported, count, folders (nested folders kept from the file), version, warnings}"##,
+            params: r##"{"path":".abr file"?,"data":base64 bytes?,"group":string?=file name,"replace":bool=false (first delete the non-built-in presets of a group of the same name; false imports beside it as <group> 2),"select":bool=false (make the first imported preset current)} → {group, imported, count, folders (nested folders kept from the file), version, warnings}"##,
             enabled: always,
             run: import_abr,
             journal: true,
@@ -744,7 +744,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         st.gradients.retain(|g| g.name != group);
         group
     } else {
-        free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
+        free_group(&group, usize::MAX, usize::MAX, true, |g| st.gradients.iter().any(|x| x.name == g))
     };
     imported.name.clone_from(&group);
     st.gradients.push(imported);
@@ -755,6 +755,10 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "gradient_export_grd_tests.rs"]
 mod gradient_export_grd_tests;
+
+#[cfg(test)]
+#[path = "preset_import_group_suffix_tests.rs"]
+mod preset_import_group_suffix_tests;
 
 #[cfg(test)]
 mod tests {
@@ -838,7 +842,7 @@ mod tests {
     }
 
     /// Importing a file named like an existing group keeps that group's brushes, edited or moved
-    /// in ones included: the new brushes become "Kit (2)", "Kit (3)"… Only `replace` drops them (#10640).
+    /// in ones included: the new brushes become "Kit 2", "Kit 3"… Only `replace` drops them (#10640).
     #[test]
     fn reimport_keeps_the_groups_brushes_unless_replace() {
         let mut s = crate::session();
@@ -850,16 +854,16 @@ mod tests {
         own.name = "My Ink".into();
         std::sync::Arc::make_mut(&mut *s.tools.presets).push(own);
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit"})).unwrap();
-        assert_eq!(r["group"], "Kit (2)");
+        assert_eq!(r["group"], "Kit 2");
         let in_group = |s: &Session, g: &str| s.tools.presets.iter().filter(|p| p.group == g).count();
-        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit (2)")), (3, 2));
+        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit 2")), (3, 2));
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit", "replace": false})).unwrap();
-        assert_eq!(r["group"], "Kit (3)");
+        assert_eq!(r["group"], "Kit 3");
         assert!(s.tools.presets.iter().any(|p| p.name == "My Ink" && p.group == "Kit"));
         // `replace` drops only that group's non-built-in presets.
         let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Kit", "replace": true})).unwrap();
         assert_eq!(r["group"], "Kit");
-        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit (2)"), in_group(&s, "Kit (3)")), (2, 2, 2));
+        assert_eq!((in_group(&s, "Kit"), in_group(&s, "Kit 2"), in_group(&s, "Kit 3")), (2, 2, 2));
         assert!(!s.tools.presets.iter().any(|p| p.name == "My Ink"));
         assert_eq!(s.tools.presets.iter().filter(|p| p.builtin).count(), builtin);
     }
@@ -870,8 +874,8 @@ mod tests {
         let data = photocraft_paint::tile::b64_encode(&abr_v2());
         let long = format!("{}x extra", "筆".repeat(85));
         let base = format!("{}x", "筆".repeat(85));
-        let second = format!("{} (2)", "筆".repeat(84));
-        let third = format!("{} (3)", "筆".repeat(84));
+        let second = format!("{} 2", "筆".repeat(84));
+        let third = format!("{} 3", "筆".repeat(84));
         for (group, replace, expected) in [(&long, false, &base), (&long, false, &second), (&long, false, &third), (&base, true, &base)] {
             let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": group, "replace": replace})).unwrap();
             assert_eq!(out["group"].as_str(), Some(expected.as_str()));
@@ -921,9 +925,10 @@ mod tests {
 
     #[test]
     fn free_group_numbers_past_taken_names() {
-        let taken = ["Kit", "Kit (2)"];
-        assert_eq!(free_group("Set", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Set");
-        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Kit (3)");
+        let taken = ["Kit", "Kit (2)", "Kit 2"];
+        assert_eq!(free_group("Set", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Set");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, true, |g| taken.contains(&g)), "Kit (3)");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, false, |g| taken.contains(&g)), "Kit 3");
     }
 
     #[test]
