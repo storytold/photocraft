@@ -333,7 +333,7 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let Some(st) = app.session.active() else { return false };
-    if !crate::adjustment_layer_active(st) || app.ui.mask_target || st.channel_view.target == ChannelTarget::LayerMask {
+    if !crate::adjustment_layer_active(st) || app.ui.mask_target || app.vector_mask_targeted() || st.channel_view.target == ChannelTarget::LayerMask {
         return false;
     }
     if photocraft_engine::mask_view_cmds::current(st).is_some() {

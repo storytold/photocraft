@@ -61,7 +61,8 @@ impl PathRef {
             PathRef::TypePath(id) => json!({"name": "layer", "layer": id, "typePath": true}),
             PathRef::Saved(i) => {
                 let name = app.session.active().and_then(|st| st.doc.paths.get(i)).map(|p| p.name.clone()).unwrap_or_default();
-                json!({"name": name})
+                // A bare "layer" is the active layer's path to the engine (#21546).
+                if name == "layer" { json!({"name": name, "saved": true}) } else { json!({"name": name}) }
             }
             // Never sent: edits to the Pen path being drawn don't go through the engine.
             PathRef::Pen => json!({}),
@@ -156,6 +157,8 @@ pub(crate) struct Owner {
     revision: u64,
     layer: Option<photocraft_doc::LayerId>,
     selected_path: Option<String>,
+    /// The target is a saved path, which can share its name with the layer's own path.
+    saved: bool,
     vector_mask: bool,
     tool: Tool,
     validation: std::cell::RefCell<SelectionValidation>,
@@ -164,8 +167,8 @@ pub(crate) struct Owner {
 impl PartialEq for Owner {
     fn eq(&self, other: &Self) -> bool {
         self.source.ptr_eq(&other.source)
-            && (self.document, self.revision, self.layer, &self.selected_path, self.vector_mask, self.tool)
-                == (other.document, other.revision, other.layer, &other.selected_path, other.vector_mask, other.tool)
+            && (self.document, self.revision, self.layer, &self.selected_path, self.saved, self.vector_mask, self.tool)
+                == (other.document, other.revision, other.layer, &other.selected_path, other.saved, other.vector_mask, other.tool)
     }
 }
 
@@ -178,6 +181,7 @@ impl Owner {
             revision: st.revision,
             layer: st.active_layer,
             selected_path: app.ui.selected_path.clone(),
+            saved: app.ui.selected_path_saved,
             vector_mask: app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask,
             tool: app.ui.tool,
             validation: Default::default(),
@@ -199,6 +203,7 @@ impl Owner {
                 && st.active_layer == self.layer
                 && (app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask) == self.vector_mask
         }) && app.ui.selected_path == self.selected_path
+            && app.ui.selected_path_saved == self.saved
     }
 
     fn valid(&self, app: &PhotocraftApp) -> bool {

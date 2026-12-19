@@ -209,10 +209,14 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
-        None => match s.active().ok_or(EngineError::NoDocument)?.channel_view.target {
-            ChannelTarget::Alpha(i) => i,
-            _ => return Err(bad(cmd, "missing `channel`")),
-        },
+        None => {
+            let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            view.refuse_all_inks(cmd)?;
+            match view.target {
+                ChannelTarget::Alpha(i) => i,
+                _ => return Err(bad(cmd, "missing `channel`")),
+            }
+        }
     };
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
@@ -384,7 +388,11 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                 apply(ch)?;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
-                if before.0 && ch.spot.is_none() && ch.indicates != before.1 {
+                // A spot channel stores ink density and its thumbnail and ink read it the other way
+                // round, so turning a channel into one (or back) inverts the plane to keep the gray
+                // it shows, and the ink lands on the black pixels (#23040).
+                let spot_switched = before.0 != ch.spot.is_none();
+                if spot_switched || (before.0 && ch.spot.is_none() && ch.indicates != before.1) {
                     invert_region(&mut ch.surface, area)?;
                 }
                 Ok(())

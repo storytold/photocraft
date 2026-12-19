@@ -47,6 +47,9 @@ pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Resul
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     if is_mask_target(p) {
         l.mask.as_mut().map(|m| &mut m.surface).ok_or_else(|| EngineError::Other("layer has no mask".into()))
+    } else if l.generative.is_some() {
+        // Its pixels are one of its variations: painted, they would no longer be (#17243).
+        Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()))
     } else {
         l.surface_mut().ok_or_else(|| EngineError::Other("not a pixel layer".into()))
     }

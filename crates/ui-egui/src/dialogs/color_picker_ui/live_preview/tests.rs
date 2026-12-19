@@ -219,6 +219,17 @@ fn shield_picker(app: &mut PhotocraftApp) -> DialogId {
     open_for_target(app, "cropShield", "Color Picker (Shield Color)", custom).expect("the shield picker opens")
 }
 
+/// OK in the Pen's Path Options colour picker stores the colour in the gear's options (#25230).
+#[test]
+fn the_path_options_colour_picker_sets_the_gears_colour() {
+    let mut app = app();
+    assert!(app.ui.tool_options.path_options.color.is_none());
+    let picker = open_for_target(&mut app, "pathOptionsColor", "Color Picker (Path Color)", [0.0; 3]).expect("the picker opens");
+    pick(&mut app, picker, "#336699");
+    crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+    assert_eq!(app.ui.tool_options.path_options.color, Some([0x33, 0x66, 0x99]));
+}
+
 /// A shield colour set elsewhere (`ui.set cropShield`) while its picker is open is what Cancel restores.
 #[test]
 fn the_crop_shield_keeps_a_colour_set_while_its_picker_is_open() {

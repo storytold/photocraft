@@ -57,6 +57,59 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
     Some(message.to_owned())
 }
 
+/// Rows the marquee and lasso selection menus grey for the state of the active layer, on top of
+/// `menus::is_enabled` (#19571, measured with a rectangular selection over a pixel layer):
+/// - no layer selected: Select and Mask, Layer Via Copy and every row below;
+/// - several layers selected with a type layer among them: Select and Mask, Layer Via Cut, Fill,
+///   Stroke, Content-Aware Fill, Delete and Fill Selection and the filters;
+/// - a type layer or smart object: Free Transform;
+/// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
+///   filters;
+/// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
+///   through [`locked_layer_blocks`]);
+/// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
+///
+/// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
+/// measured keep their state: several pixel layers, a lock or visibility held by a group, hidden
+/// type, smart or adjustment layers, and the menu bar.
+pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    const ROWS: [&str; 8] = [
+        "select.selectAndMask",
+        "layer.new.layerViaCopy",
+        "layer.new.layerViaCut",
+        "edit.freeTransform",
+        "edit.fill",
+        "edit.stroke",
+        "edit.contentAwareFill",
+        "edit.deleteAndFillSelection",
+    ];
+    let filter = id.starts_with("filter.");
+    if !filter && !ROWS.contains(&id) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|a| st.doc.layer(a)) else { return true };
+    let selected = st.selected_layers();
+    if selected.len() > 1 && selected.iter().any(|l| st.doc.layer(*l).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))) {
+        return filter || !matches!(id, "layer.new.layerViaCopy" | "edit.freeTransform");
+    }
+    let target = crate::canvas::paint_target(app);
+    if target == "mask" {
+        return matches!(id, "layer.new.layerViaCut" | "edit.deleteAndFillSelection");
+    }
+    if target != "pixels" {
+        return false;
+    }
+    match &layer.content {
+        LayerContent::Text(_) | LayerContent::Smart(_) => id == "edit.freeTransform",
+        LayerContent::Raster(_) if !layer.visible => {
+            filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
+        }
+        LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
+        _ => false,
+    }
+}
+
 /// Commands Photoshop greys while the Background layer is the active layer.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
@@ -97,10 +150,12 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
         "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
-        // What the command converts: type, shape, fill and Smart Object layers, and vector masks
-        // ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
+        // What the command converts: type, shape, fill, Smart Object and generative layers, and
+        // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
-            l.vector_mask.is_none() && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
+            l.vector_mask.is_none()
+                && l.generative.is_none()
+                && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
@@ -240,6 +295,14 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Whether the Type tool's editing session is in the active document. A session records the
+/// document it was opened in (none: the active one), so an edit left open in one document does not
+/// grey commands in another.
+fn editing_here(app: &crate::PhotocraftApp) -> bool {
+    let active = app.session.active().map(|st| st.doc.id.0);
+    app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
@@ -248,6 +311,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
     if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
+        return true;
+    }
+    // Both convert commands remake the layer's text shape, which an open editing session holds the
+    // caret and the selected range in: Photoshop greys them while the Type tool is editing and
+    // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
+    // Type menu entries stay enabled while editing, as they do there.
+    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
@@ -320,10 +390,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             return true;
         }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
-        // still follows its own rule, and artboards keep the existing menu state.
+        // still follows its own rule.
         if id == "edit.transform.warp"
             && app.ui.transform.is_none()
-            && active.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+            && active.is_some_and(|layer| layer.is_group())
             && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({"target": target}))
                 .is_ok_and(|target| target.is_none())
         {
