@@ -150,30 +150,33 @@ fn composite(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
     composite_sampled(doc, r, factor)
 }
 
-/// A CMYK document's inks (see [`ink_samples`]) of `r` at `factor` stride, from the [`proxy`]
-/// when there is one.
-fn inks(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
+/// A CMYK or Lab document's native channel values (see [`native_samples`]) of `r` at `factor`
+/// stride, from the [`proxy`] when there is one.
+fn native_channels(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
     if let Some(p) = proxy(doc, r, factor) {
         let (w, h) = (r.width().div_ceil(factor) as i32, r.height().div_ceil(factor) as i32);
         let (xs, ys): (Vec<i32>, Vec<i32>) = ((0..w).collect(), (0..h).collect());
-        return ink_samples(&p, &xs, &ys);
+        return native_samples(&p, &xs, &ys);
     }
     let f = factor as usize;
     let xs: Vec<i32> = (r.x0..r.x1).step_by(f).collect();
     let ys: Vec<i32> = (r.y0..r.y1).step_by(f).collect();
-    ink_samples(doc, &xs, &ys)
+    native_samples(doc, &xs, &ys)
 }
 
-/// The C, M, Y and K inks of `doc` flattened onto white paper (no ink) at document pixels `xs` ×
-/// `ys` (both ascending), row by row. These are the document's own inks, as Photoshop's channel
-/// views show them, not the composite separated again from RGB: a 100/100/100/0 black has no K
-/// (#8359). Composited in bands, so no full-size ink composite is held.
-pub(crate) fn ink_samples(doc: &Document, xs: &[i32], ys: &[i32]) -> Vec<[f32; 4]> {
+/// The native colour channels of a CMYK (C, M, Y, K) or Lab (L, a, b) document flattened onto
+/// white paper at document pixels `xs` × `ys` (both ascending), row by row. These are the
+/// document's own channels, as Photoshop's channel views show them, not the composite converted
+/// back from sRGB: a 100/100/100/0 CMYK black keeps K = 0 (#8359), and out-of-sRGB-gamut Lab
+/// chromaticity stays in its channel without clamping or bleeding across L, a and b (#13373).
+/// Composited in bands, so no full-size native composite is held.
+pub(crate) fn native_samples(doc: &Document, xs: &[i32], ys: &[i32]) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(xs.len() * ys.len());
     let (Some(&x0), Some(&x1)) = (xs.first(), xs.last()) else {
         return out;
     };
     let fmt = PixelFormat { alpha: false, ..doc.pixel_format() };
+    let ch = fmt.channels();
     let rows = photocraft_compose::band_rows_for((x1 - x0 + 1) as u32, 0);
     let mut row = Vec::new();
     let mut i = 0;
@@ -181,12 +184,13 @@ pub(crate) fn ink_samples(doc: &Document, xs: &[i32], ys: &[i32]) -> Vec<[f32; 4
         let y0 = ys[i];
         let end = i + ys[i..].iter().take_while(|&&y| y < y0.saturating_add(rows)).count();
         let band = Rect::new(x0, y0, x1 + 1, ys[end - 1] + 1);
-        let inks = photocraft_compose::composite_to_surface(doc, band, fmt, Some([1.0; 3]));
+        let native = photocraft_compose::composite_to_surface(doc, band, fmt, Some([1.0; 3]));
         for &y in &ys[i..end] {
-            inks.read_region_into(Rect::new(x0, y, x1 + 1, y + 1), &mut row);
+            native.read_region_into(Rect::new(x0, y, x1 + 1, y + 1), &mut row);
             out.extend(xs.iter().map(|&x| {
-                let p = &row[(x - x0) as usize * 4..];
-                [p[0], p[1], p[2], p[3]]
+                let base = (x - x0) as usize * ch;
+                let p = &row[base..base + ch];
+                [p[0], p.get(1).copied().unwrap_or(0.0), p.get(2).copied().unwrap_or(0.0), p.get(3).copied().unwrap_or(0.0)]
             }));
         }
         i = end;
@@ -194,12 +198,12 @@ pub(crate) fn ink_samples(doc: &Document, xs: &[i32], ys: &[i32]) -> Vec<[f32; 4
     out
 }
 
-/// Whether `v` shows some but not all colour channels of a CMYK document: that view reads the
-/// document's inks (see [`inks`]), every other one the composite.
-fn shows_inks(doc: &Document, v: &ChannelView) -> bool {
+/// Whether `v` shows some but not all colour channels of a CMYK or Lab document: that view reads
+/// the document's native channels (see [`native_channels`]), every other one the sRGB composite.
+fn shows_native(doc: &Document, v: &ChannelView) -> bool {
     let colors = color_count(doc);
     let vis = v.visible_colors(colors);
-    doc.mode == ColorMode::Cmyk && vis > 0 && vis < colors
+    matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) && vis > 0 && vis < colors
 }
 
 /// [`composite`] sampled from the full-resolution composite, rendered in bands.
@@ -221,9 +225,9 @@ fn composite_sampled(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
     out
 }
 
-/// The samples of `r` (see [`composite`], or [`inks`] when `ink`).
-fn composite_px(doc: &Document, r: Rect, factor: u32, ink: bool) -> Vec<[f32; 4]> {
-    if ink { inks(doc, r, factor) } else { composite(doc, r, factor) }
+/// The samples of `r` (see [`composite`], or [`native_channels`] when `native`).
+fn composite_px(doc: &Document, r: Rect, factor: u32, native: bool) -> Vec<[f32; 4]> {
+    if native { native_channels(doc, r, factor) } else { composite(doc, r, factor) }
 }
 
 /// The samples of `r` (see [`composite`]) at the grid indices `inked` (ascending), in that order.
@@ -382,16 +386,16 @@ fn render_with_source(
         let fmt = doc.pixel_format();
         let mode = fmt.mode;
         let shown: Vec<usize> = (0..colors).filter(|k| v.color_visible(*k)).collect();
-        let ink = shows_inks(doc, v);
-        let pixels = composite_px(doc, r, factor, ink);
+        let native_mode = shows_native(doc, v);
+        let pixels = composite_px(doc, r, factor, native_mode);
         // The inks show through the document's own CMYK profile, as in its composite.
         let space = photocraft_compose::cmyk_space(doc);
         photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
             pixels
                 .iter()
                 .map(|&px| {
-                    // CMYK samples are inks already (opaque: flattened onto paper).
-                    let mut native = if ink { px.into_iter().chain(fmt.alpha.then_some(1.0)).collect() } else { from_rgba(&fmt, px) };
+                    // CMYK and Lab samples are already in the document's colour model (opaque: flattened onto paper).
+                    let mut native = if native_mode { px[..colors].iter().copied().chain(fmt.alpha.then_some(1.0)).collect() } else { from_rgba(&fmt, px) };
                     if shown.len() == 1 && !in_color {
                         let x = native[shown[0]];
                         // Ink channels read dark where there is ink.
@@ -400,10 +404,16 @@ fn render_with_source(
                     }
                     for (k, x) in native[..colors].iter_mut().enumerate() {
                         if !v.color_visible(k) {
-                            // Hidden channels contribute nothing (Lab: neutral a/b, and a neutral
-                            // Lightness under Show Channels in Color, so an isolated a/b channel
-                            // tints over mid gray instead of black, as the reference editor does).
-                            *x = if mode == ColorMode::Lab && (k > 0 || in_color) { 0.5 } else { 0.0 };
+                            // Hidden channels contribute nothing (Lab: neutral a/b at 128/255, and
+                            // neutral Lightness under Show Channels in Color, so an isolated a/b
+                            // channel tints over mid gray instead of black, as the reference editor does).
+                            *x = if mode == ColorMode::Lab && k > 0 {
+                                128.0 / 255.0
+                            } else if mode == ColorMode::Lab && in_color {
+                                0.5
+                            } else {
+                                0.0
+                            };
                         }
                     }
                     let c = to_rgba(&fmt, &native);
