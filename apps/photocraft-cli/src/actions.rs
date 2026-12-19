@@ -196,9 +196,9 @@ fn count_array_items(text: &str) -> Option<usize> {
 
 /// A one-line file that is a single `[id, params]` step: as a whole-file array it would read as the
 /// bare id and a second entry, the params object (#23845). Only that exact shape, a string then an
-/// object, counts; any longer or multi-line array is the list of steps.
+/// object (or null), counts; any longer or multi-line array is the list of steps.
 fn is_one_line_pair(text: &str, list: &[Value]) -> bool {
-    matches!(list, [Value::String(_), Value::Object(_)]) && text.lines().filter(|l| !l.trim().is_empty()).count() == 1
+    matches!(list, [Value::String(_), Value::Object(_) | Value::Null]) && text.lines().filter(|l| !l.trim().is_empty()).count() == 1
 }
 
 /// Engine commands to run in order: `(id, params)`.
@@ -310,6 +310,9 @@ mod tests {
         // The same pair among other lines was already one entry; a pretty-printed array is still the list.
         let lines = parse_commands("[\"layer.new.layer\", {\"name\": \"x\"}]\n\"layer.delete\"\n").unwrap();
         assert_eq!(lines.len(), 2);
+        // A pair with null params is one step too, as inside an outer array (CodeRabbit on #23845).
+        let null = parse_commands("[\"layer.new.layer\", null]\n").unwrap();
+        assert_eq!(null, vec![("layer.new.layer".to_string(), Value::Null)]);
         let list = parse_commands("[\n\"layer.new.layer\",\n{\"command\": \"layer.delete\"}\n]").unwrap();
         assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.new.layer", "layer.delete"]);
     }
