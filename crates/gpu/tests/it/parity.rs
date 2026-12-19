@@ -241,6 +241,7 @@ pub(crate) fn base_doc(w: u32, h: u32) -> Document {
 
 /// Largest premultiplied difference between `cpu` and `gpu` pixels, and its index.
 fn worst_diff(cpu: &[[f32; 4]], gpu: &[[f32; 4]]) -> (f32, usize) {
+    assert_eq!(cpu.len(), gpu.len(), "CPU and GPU parity buffers have different pixel counts");
     let mut worst = (0.0f32, 0usize);
     for (i, (c, o)) in cpu.iter().zip(gpu).enumerate() {
         let pc = [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
@@ -253,6 +254,13 @@ fn worst_diff(cpu: &[[f32; 4]], gpu: &[[f32; 4]]) -> (f32, usize) {
         }
     }
     worst
+}
+
+#[test]
+#[should_panic(expected = "CPU and GPU parity buffers have different pixel counts")]
+fn parity_rejects_a_short_readback_with_matching_pixels() {
+    let pixel = [0.25, 0.5, 0.75, 1.0];
+    worst_diff(&[pixel, pixel], &[pixel]);
 }
 
 /// One `diff_rect` pass, kept: the whole-texture compositor's pixels and stats and the paged
@@ -599,7 +607,12 @@ fn prefix_partial_damage_context_occlusion_and_budget_are_conservative() {
     doc.layers[2].opacity = 0.4;
     assert!(diff_rect(&mut g, &doc, region, "partial rectangle in a covered chunk").unwrap().prefix_hits > 0);
     let outside = Rect::new(10, 260, 50, 290);
-    assert_eq!(diff_rect(&mut g, &doc, outside, "outside the document").unwrap().prefix_hits, 0);
+    // Readback clips to the document, while the CPU compositor keeps the requested extent.
+    for (mode, comp) in [("whole", &mut g.comp), ("paged", &mut g.paged)] {
+        let (pixels, stats) = photocraft_gpu::render_to_vec_stats(comp, &g.device, &g.queue, &doc, outside).unwrap();
+        assert!(pixels.is_empty(), "{mode}: out-of-document readback must be empty");
+        assert_eq!(stats.prefix_hits, 0, "{mode}: out-of-document readback must not hit the prefix cache");
+    }
     doc.layers[2].opacity = 0.7;
     assert!(diff_rect(&mut g, &doc, region, "same partial rectangle").unwrap().prefix_hits > 0);
     doc.layers[0].surface_mut().unwrap().write_pixel(280, 245, &[1.0, 0.0, 1.0, 0.9]);
@@ -824,6 +837,10 @@ fn special_eight_fill_matches_cpu() {
             check(&mut g, &d, &format!("{mode:?} fill {fill}"));
             d.layers[0] = noise_layer("bg", PixelFormat::RGBA8, Rect::from_xywh(0, 0, 64, 48), 5, 1.0);
             check(&mut g, &d, &format!("{mode:?} fill {fill} opaque"));
+            // Clipped to a pixel layer, Fill stays inside the blend too (#15696).
+            d.layers.last_mut().unwrap().clipped = true;
+            d.layers.insert(1, noise_layer("base", PixelFormat::RGBA8, Rect::from_xywh(8, 6, 40, 30), 9, 1.0));
+            check(&mut g, &d, &format!("{mode:?} fill {fill} clipped"));
         }
     }
 }
@@ -2686,6 +2703,15 @@ fn layer_effects_on_groups_clipping_and_fills() {
     grp.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 3.0, 2.0, 0.0))];
     d.layers.push(grp);
     fx_check(&mut g, &d, "group effects around a child's stroke");
+    // A plain group's gradient stroke spans the canvas, not its children's bounds (#24131).
+    let mut d = fx_doc(40, 200, SampleType::U8);
+    let mut rect = Layer::raster("rect", d.pixel_format());
+    rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+    let black_red = Gradient { stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(0.59, 0.14, 0.13))], angle: 90.0, align: true, ..Gradient::default() };
+    let mut grp = Layer::group("g", vec![rect]);
+    grp.effects.items = vec![Effect::Stroke(stroke(5.0, StrokePosition::Inside, FxPaint::Gradient(black_red)))];
+    d.layers.push(grp);
+    fx_check(&mut g, &d, "group gradient stroke over the canvas");
     // An effect layer as a clipping base, and a clipped layer with effects.
     let mut d = fx_doc(100, 80, SampleType::U8);
     let mut base = blob("base", d.pixel_format(), 45.0, 40.0, 24.0, [0.3, 0.8, 0.4]);
@@ -2960,7 +2986,9 @@ fn stroke_effects_on_filled_and_stroked_shapes() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         // Fill kind 2: no fill, so the interior effects cover the vector stroke (#16271). Fill kind 3:
         // no fill, interior effects grouped at Fill 0, so the vector stroke stays.
-        for (fill_kind, vector_stroke, masked) in [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (3, true, false)] {
+        for (fill_kind, vector_stroke, masked) in
+            [(0, false, false), (1, false, true), (0, true, false), (1, true, true), (2, true, false), (2, true, true), (3, true, false)]
+        {
             let mut d = fx_doc(90, 70, depth);
             let path = Path::new(vec![Subpath::polygon(&[(14.3, 12.6), (70.2, 18.1), (60.7, 58.4), (24.9, 50.2)])]);
             let mut clear = Color::rgb(0.9, 0.3, 0.1);
@@ -3028,21 +3056,31 @@ fn outside_strokes_under_the_edge_of_an_unfilled_line() {
     }
 }
 
-/// The same line across the border of the compositor's chunks: the edge pixels on either side
-/// estimate their coverage from the neighbours across it (#9659).
+/// A line crossing a chunk border (#9659), and lines running along it whose partly covered
+/// pixels need neighbours from the next or previous chunk (#25140).
 #[test]
 fn outside_strokes_under_an_unfilled_line_across_a_chunk_border() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
-    let mut d = fx_doc(1200, 70, SampleType::U8);
-    let path = Path::new(vec![Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)])]);
-    let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
-    let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
-    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
-    let mut l = Layer::new("line", LayerContent::Shape(sh));
-    l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(1.0, 1.0, 1.0))))];
-    d.layers.push(l);
-    fx_check(&mut g, &d, "unfilled line across a chunk border");
+    let mut check_line = |w, h, paths, opacity, what: &str| {
+        let mut d = fx_doc(w, h, SampleType::U8);
+        let path = Path::new(paths);
+        let line = ShapeStroke { width: 6.0, align: StrokeAlign::Center, opacity, paint: Fill::Solid(Color::rgb(0.9, 0.1, 0.1)), ..ShapeStroke::default() };
+        let mut sh = ShapeLayer { path, fill: None, stroke: Some(line), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+        sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), d.bounds()));
+        let mut l = Layer::new("line", LayerContent::Shape(sh));
+        l.effects.items = vec![Effect::Stroke(stroke(2.0, StrokePosition::Outside, FxPaint::Color(Color::WHITE)))];
+        d.layers.push(l);
+        fx_check(&mut g, &d, what);
+    };
+    let crossing = Subpath::polyline(&[(900.0, 30.3), (1030.0, 38.7), (1150.0, 24.1)]);
+    check_line(1200, 70, vec![crossing], 1.0, "unfilled line across a chunk border");
+    let vertical = |x| Subpath::polyline(&[(x, 8.0), (x, 62.0)]);
+    check_line(1200, 70, vec![vertical(1026.5)], 1.0, "edge at x=1023");
+    check_line(70, 1200, vec![Subpath::polyline(&[(8.0, 1021.5), (62.0, 1021.5)])], 0.5, "faded edge at y=1024");
+    // Only half a pixel of the last line is on the canvas. The first line leaves opaque
+    // pixels at pool x=176, just past the final chunk's width, which must not count.
+    check_line(1200, 70, vec![vertical(176.5), vertical(1202.5)], 1.0, "partial final chunk");
 }
 
 /// Whole-level gray rounds half down at Blend If cutoffs; fractional gray retains its precision.
@@ -3492,6 +3530,125 @@ fn premerged_vector_stroke_takes_the_layer_blend_mode() {
     d.layers[1].opacity = 0.6;
     d.layers[1].blend = BlendMode::Screen;
     check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
+}
+
+/// A premerged special-eight shape layer below 100 % Fill takes Fill inside its blend, in its fill and its vector
+/// stroke, with layer effects as without them, as on the CPU (#23394).
+#[test]
+fn premerged_special_eight_fill_stays_in_the_blend() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    for mode in [BlendMode::ColorBurn, BlendMode::LinearDodge, BlendMode::VividLight, BlendMode::HardMix, BlendMode::Difference] {
+        let mut d = Document::with_background("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+        let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+        let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+        let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(0.3, 0.6, 0.8))), stroke: Some(stroke), ..ShapeLayer::default() };
+        shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+        let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+        layer.blend = mode;
+        layer.fill_opacity = 0.5;
+        layer.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Normal, 1.0, 180.0, 6.0, 0.0, 0.0))];
+        layer.effects.items.push(Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.4), color: Color::rgb(0.9, 0.9, 0.2) });
+        d.layers.push(layer);
+        check(&mut g, &d, &format!("premerged {mode:?} at Fill 50 %"));
+        // At Fill 0 the vector stroke keeps its whole blend, as without effects.
+        if let Some(l) = d.layers.last_mut() {
+            l.fill_opacity = 0.0;
+        }
+        check(&mut g, &d, &format!("premerged {mode:?} at Fill 0"));
+        // Over a partly transparent backdrop the stroke's Fill-aware blend replaces the premerged pixel by its coverage.
+        let mut over = Document::new("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        over.layers.push(noise_layer("back", over.pixel_format(), over.bounds(), 7, 0.2));
+        if let Some(mut l) = d.layers.last().cloned() {
+            l.fill_opacity = 0.5;
+            over.layers.push(l);
+        }
+        check(&mut g, &over, &format!("premerged {mode:?} at Fill 50 % over a partly transparent backdrop"));
+    }
+}
+
+/// #23867: a premerged layer with effects over a partly transparent backdrop must not double-count
+/// the backdrop's alpha on CPU or GPU, including with outside strokes and emboss bevels.
+#[test]
+fn premerged_layer_with_effects_over_partial_alpha_backdrop() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::{Effect, FxCommon, FxPaint, StrokeFx, StrokePosition};
+    use photocraft_raster::Surface;
+
+    let mut d = Document::new("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut bg = Surface::new(fmt);
+    bg.write_region(Rect::new(0, 0, 64, 64), &vec![0.5f32; 64 * 64 * 4]);
+    d.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(fmt);
+    let mut px = Vec::with_capacity(28 * 28 * 4);
+    for y in 0..28 {
+        for x in 0..28 {
+            let a = if x == 0 || y == 0 || x == 27 || y == 27 { 0.5 } else { 1.0 };
+            px.extend_from_slice(&[0.8, 0.2, 0.1, a]);
+        }
+    }
+    fg.write_region(Rect::new(16, 16, 44, 44), &px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.blend = BlendMode::Difference;
+    layer.fill_opacity = 0.5;
+    layer.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 120.0, 6.0, 2.0, 0.0))];
+    d.layers.push(layer);
+
+    check(&mut g, &d, "premerged Difference with drop shadow over partial alpha");
+    d.layers[1].effects.items.push(Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 0.8),
+        fill: Default::default(),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(Color::rgb(0.1, 0.6, 0.9)),
+        overprint: false,
+    }));
+    check(&mut g, &d, "premerged Difference with outside stroke over partial alpha");
+    d.layers[1].blend = BlendMode::Normal;
+    d.layers[1].fill_opacity = 0.0;
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.5), color: Color::rgb(1.0, 0.5, 0.0) }];
+    check(&mut g, &d, "premerged Normal with Multiply Color Overlay over partial alpha");
+
+    // Translucent Normal Inside stroke on a premerged layer over partial-alpha and opaque backdrops.
+    d.layers[1].blend = BlendMode::Multiply;
+    d.layers[1].fill_opacity = 1.0;
+    d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 0.2),
+        fill: Default::default(),
+        size: 4.0,
+        position: StrokePosition::Inside,
+        paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+    })];
+    check(&mut g, &d, "premerged Multiply with translucent Normal Inside stroke over partial alpha");
+    let mut opaque_bg = Surface::new(fmt);
+    let mut opaque_px = Vec::with_capacity(64 * 64 * 4);
+    for _ in 0..64 * 64 {
+        opaque_px.extend_from_slice(&[0.0, 1.0, 0.0, 1.0]);
+    }
+    opaque_bg.write_region(Rect::new(0, 0, 64, 64), &opaque_px);
+    d.layers[0].content = LayerContent::Raster(opaque_bg);
+    check(&mut g, &d, "premerged Multiply with translucent Normal Inside stroke over opaque backdrop");
+
+    // Lab document edge coverage mixing on a premerged layer.
+    let mut lab = Document::new("lab", Size::new(32, 32), ColorMode::Lab, SampleType::U8);
+    let lfmt = lab.pixel_format();
+    lab.layers.push(Layer::new("bg", LayerContent::Fill(Fill::Solid(Color::rgb(1.0, 0.0, 0.0)))));
+    let mut lfg = Surface::new(lfmt);
+    let mut lfg_px = Vec::with_capacity(16 * 16 * 4);
+    for _ in 0..16 * 16 {
+        lfg_px.extend_from_slice(&[1.0, 0.5, 0.5, 0.5]);
+    }
+    lfg.write_region(Rect::new(8, 8, 24, 24), &lfg_px);
+    let mut llayer = Layer::new("fg", LayerContent::Raster(lfg));
+    llayer.blend = BlendMode::Multiply;
+    llayer.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 1.0, 0.0) }];
+    lab.layers.push(llayer);
+    check(&mut g, &lab, "premerged Lab layer edge coverage mix");
 }
 
 #[test]
@@ -4109,7 +4266,7 @@ fn the_focused_view_stays_resident_after_a_full_refresh() {
     comp.set_composite_cache_budget(0);
     comp.set_texture_limit(PAGED_LIMIT);
     let view = Rect::new(520, 300, 760, 500);
-    photocraft_gpu::render_to_vec(&mut comp, &g.device, &g.queue, &d, view).unwrap();
+    comp.render(&g.device, &g.queue, &d, view, |_, _| {}).unwrap();
     // A budget holding just the view's pages: a full refresh evicts as it goes, and draws the
     // view's cells last, so the next edit in the view uploads nothing.
     // The working set of a region is what rendering it makes resident.
@@ -4118,12 +4275,13 @@ fn the_focused_view_stays_resident_after_a_full_refresh() {
     comp.set_resident_budget(comp.resident_bytes());
     assert!(comp.fits_budget(&d, view) && !comp.fits_budget(&d, d.bounds()));
     comp.set_focus(Some(view));
+    let cpu = timed("focused-view CPU reference", || photocraft_compose::render(&d, view));
     for _ in 0..2 {
-        let s = photocraft_gpu::render_to_vec_stats(&mut comp, &g.device, &g.queue, &d, d.bounds()).unwrap().1;
+        // Submit the full refresh. Only the focused view needs a readback for the comparison.
+        let s = comp.render(&g.device, &g.queue, &d, d.bounds(), |_, _| {}).unwrap();
         assert!(s.evicted > 0, "{s:?}");
         let (out, s) = photocraft_gpu::render_to_vec_stats(&mut comp, &g.device, &g.queue, &d, view).unwrap();
         assert_eq!(s.tiles_uploaded, 0, "{s:?}");
-        let cpu = timed("focused-view CPU reference", || photocraft_compose::render(&d, view));
         assert!(worst_diff(&cpu.px, &out).0 <= TOL);
     }
 }
@@ -4299,7 +4457,8 @@ fn soft_shapes_match_the_cpu() {
 }
 
 /// A stack of `n` noise layers over an opaque background, cycling Normal, Multiply and Screen,
-/// every third one with a Multiply drop shadow: affine in its backdrop all the way up.
+/// the Normal ones with a Multiply drop shadow: affine in its backdrop all the way up. A
+/// Multiply or Screen layer with effects is premerged, which the cache refuses (#23887).
 fn affine_stack(depth: SampleType, n: u32) -> Document {
     let mut d = Document::new("suffix", Size::new(320, 180), ColorMode::Rgb, depth);
     let fmt = d.pixel_format();
@@ -4308,7 +4467,7 @@ fn affine_stack(depth: SampleType, n: u32) -> Document {
         let mut l = noise_layer("layer", fmt, Rect::new(10 * i as i32, 0, 320, 180), 10 + i, 0.15);
         l.blend = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen][i as usize % 3];
         l.opacity = 0.6 + 0.03 * i as f32;
-        if i % 3 == 2 {
+        if i % 3 == 0 {
             l.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 135.0, 6.0, 8.0, 0.0))];
         }
         d.layers.push(l);
@@ -4365,9 +4524,12 @@ fn stacks_that_arent_affine_in_their_backdrop_are_never_cached() {
     adjusted.layers.insert(8, Layer::new("invert", LayerContent::Adjustment(Adjustment::Invert)));
     let mut blend_if = affine_stack(SampleType::U8, 12);
     blend_if.layers[10].blend_if.set(0, [photocraft_doc::BlendRange::FULL, photocraft_doc::BlendRange { black: [30, 140], white: [150, 230] }]);
+    // A Screen layer with an effect is premerged with its backdrop (#23887).
+    let mut premerged = affine_stack(SampleType::U8, 12);
+    premerged.layers[9].effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 135.0, 6.0, 8.0, 0.0))];
     // One layer above the edited one: a single pass, not worth three renders.
     let short = affine_stack(SampleType::U8, 5);
-    for (what, mut doc) in [("overlay", overlay), ("adjustment", adjusted), ("blend if", blend_if), ("few passes", short)] {
+    for (what, mut doc) in [("overlay", overlay), ("adjustment", adjusted), ("blend if", blend_if), ("premerged", premerged), ("few passes", short)] {
         check(&mut g, &doc, what);
         for opacity in [0.5, 0.8, 0.3] {
             doc.layers[4].opacity = opacity;
@@ -4778,6 +4940,113 @@ fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
     }
 }
 
+#[test]
+fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
+    let Some(mut g) = gpu() else { return };
+    let make = |width: u32, source: Rect, distance: f32| {
+        let mut d = Document::with_background("distant drop shadow", Size::new(width, 200), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut layer = Layer::raster("source", d.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(source, &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items = vec![Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle: 180.0,
+            use_global_light: false,
+            distance,
+            spread: 0.0,
+            size: 0.0,
+            contour: photocraft_doc::Contour::Linear,
+            anti_alias: false,
+            noise: 0.0,
+            knocks_out: true,
+        })];
+        d.layers.push(layer);
+        d
+    };
+
+    let mut d = make(5_200, Rect::new(32, 50, 132, 150), 600.0);
+    for (distance, former) in [(600, None), (1_000, Some(600)), (5_000, Some(1_000))] {
+        let Effect::DropShadow(shadow) = &mut d.layers[1].effects.items[0] else { unreachable!() };
+        shadow.distance = distance as f32;
+        let x = 82 + distance;
+        let dest = Rect::new(x, 100, x + 1, 101);
+        let shadow = diff_rect_full(&mut g, &d, dest, "distant shadow, no source in the requested region").unwrap();
+        assert!(shadow.whole[0][0] < 0.01 && shadow.whole[0][3] > 0.99, "{distance}px shadow: {:?}", shadow.whole);
+        if let Some(former) = former {
+            let old = Rect::new(82 + former, 100, 83 + former, 101);
+            let background = diff_rect_full(&mut g, &d, old, "former shadow footprint must clear").unwrap();
+            assert!(background.whole[0][0] > 0.99, "{distance}px left old shadow coverage");
+        }
+    }
+
+    let mut round_trip = make(1_100, Rect::new(24, 50, 324, 150), 40.0);
+    let Effect::DropShadow(mut padding) = round_trip.layers[1].effects.items[0].clone() else { unreachable!() };
+    // A slightly longer ordinary shadow fixes the region and page apron through the round
+    // trip. Its zero opacity leaves the edited shadow's coverage visible in isolation.
+    padding.distance = 45.0;
+    padding.common.opacity = 0.0;
+    round_trip.layers[1].effects.items.push(Effect::DropShadow(padding));
+    let tail = Rect::new(340, 100, 357, 101);
+    let short = diff_rect_full(&mut g, &round_trip, tail, "short shadow before switching").unwrap();
+    assert!(short.whole[0][0] < 0.01 && short.whole[16][0] < 0.01);
+
+    let Effect::DropShadow(shadow) = &mut round_trip.layers[1].effects.items[0] else { unreachable!() };
+    shadow.distance = 600.0;
+    let distant = diff_rect_full(&mut g, &round_trip, tail, "ordinary map slot suspended").unwrap();
+    assert!(distant.whole.iter().all(|p| p[0] > 0.99));
+    round_trip.layers[1].surface_mut().unwrap().fill_rect(Rect::new(292, 90, 308, 110), &[0.0; 4]);
+    let edited = diff_rect_full(&mut g, &round_trip, tail, "shape edited while ordinary map is suspended").unwrap();
+    assert!(edited.whole_stats.fx_shapes > 0 && edited.paged_stats.fx_shapes > 0);
+
+    let Effect::DropShadow(shadow) = &mut round_trip.layers[1].effects.items[0] else { unreachable!() };
+    shadow.distance = 40.0;
+    let short = diff_rect_full(&mut g, &round_trip, tail, "restored short shadow uses the edited shape").unwrap();
+    assert!(short.whole[0][0] > 0.99 && short.whole[16][0] < 0.01, "the hole clears only the affected shadow pixels");
+
+    for id in [d.id, round_trip.id] {
+        g.comp.forget_doc(id);
+        g.paged.forget_doc(id);
+    }
+    // A 300px-wide shadow from outside the canvas straddles two 256px effect-map pages.
+    let max = make(380, Rect::new(-29_960, 50, -29_660, 150), 30_000.0);
+    let dest = Rect::new(248, 92, 264, 108);
+    let shadow = diff_rect_full(&mut g, &max, dest, "30000px shadow across effect-map pages").unwrap();
+    assert!(shadow.whole.iter().all(|p| p[0] < 0.01 && p[3] > 0.99));
+    assert!(shadow.whole_stats.fx_pixels > 0 && shadow.paged_stats.fx_pixels > 0);
+    assert!(g.comp.fx_cache_bytes() < 1 << 20 && g.paged.fx_cache_bytes() < 1 << 20, "translation must not pad the GPU maps");
+    g.comp.forget_doc(max.id);
+    g.paged.forget_doc(max.id);
+
+    // The shifted source bounds cover about 1.7M pixels but only one corner enters this canvas.
+    // Its tiny visible fragment must not allocate the rest of the below-device-limit footprint.
+    let mut corner = make(64, Rect::new(-594, 6, -590, 10), 600.0);
+    corner.layers[1].surface_mut().unwrap().fill_rect(Rect::new(-1_900, -1_300, -1_899, -1_299), &[1.0, 0.0, 0.0, 1.0]);
+    let shadow = diff_rect_full(&mut g, &corner, Rect::new(7, 7, 8, 8), "only the distant shadow's corner enters the canvas").unwrap();
+    assert!(shadow.whole[0][0] < 0.01 && shadow.whole[0][3] > 0.99);
+    assert!(g.comp.fx_cache_bytes() < 64 * 1024 && g.paged.fx_cache_bytes() < 64 * 1024, "off-canvas source must not pad the GPU maps");
+}
+
+#[test]
+fn distant_drop_shadows_preserve_the_backdrop_and_each_other_in_one_crop() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("disjoint drop shadows", Size::new(900, 200), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("source", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(32, 50, 132, 150), &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.items = [(600.0, Color::BLACK), (715.0, Color::rgb(0.0, 0.0, 1.0))]
+        .into_iter()
+        .map(|(distance, color)| Effect::DropShadow(Shadow { color, ..shadow(BlendMode::Normal, 1.0, 180.0, distance, 0.0, 0.0) }))
+        .collect();
+    d.layers.push(layer);
+
+    // Both shadow samples and the gap between them lie in the same 256px GPU page.
+    let crop = Rect::new(300, 100, 780, 101);
+    let pass = diff_rect_full(&mut g, &d, crop, "disjoint distant shadows and backdrop").unwrap();
+    for (x, want) in [(300, [1.0; 4]), (682, [0.0, 0.0, 0.0, 1.0]), (740, [1.0; 4]), (760, [0.0, 0.0, 1.0, 1.0])] {
+        let got = pass.whole[(x - crop.x0) as usize];
+        assert!(worst_diff(&[want], &[got]).0 <= TOL, "pixel at x={x}: {got:?}, expected {want:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // #14881: the Drop Shadow's Anti-aliased checkbox has to reach the GPU map program too.
 
@@ -4979,4 +5248,28 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     ] {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
+}
+
+#[test]
+fn inside_pattern_stroke_matches_cpu_with_reduced_fill_and_effects() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon, Pattern};
+
+    let mut d = Document::with_background("pattern", Size::new(320, 64), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut tile = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
+    let pattern = Pattern::new("blue", tile, 1, 1);
+    let paint = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    d.patterns.push(pattern);
+    let path = Path::new(vec![Subpath::polygon(&[(240.0, 8.0), (280.0, 8.0), (280.0, 48.0), (240.0, 48.0)])]);
+    let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint, ..ShapeStroke::default() };
+    let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), stroke: Some(stroke), ..ShapeLayer::default() };
+    shape.cache = Some(photocraft_compose::shape_paint::render_shape(&d, &shape, d.pixel_format(), d.bounds()));
+    let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+    layer.fill_opacity = 0.5;
+    d.layers.push(layer);
+    check(&mut g, &d, "pattern stroke at partial Fill");
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::WHITE }];
+    check(&mut g, &d, "pattern stroke above overlay");
 }

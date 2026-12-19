@@ -20,6 +20,7 @@ pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
 pub mod pattern;
+pub mod psd_merged;
 pub mod slices;
 pub mod text;
 pub mod text_styles;
@@ -46,6 +47,7 @@ pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 pub use photocraft_geom::{Affine, Rect, Size};
 pub use photocraft_raster::Surface;
+pub use psd_merged::{CompositeState, PsdMergedImage};
 use serde::{Deserialize, Serialize};
 pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
@@ -1110,6 +1112,9 @@ pub struct Metadata {
     /// its layers last read it, by stored path. Saved with the document, so a file that changed
     /// while the document was closed makes its layers out of date when it is opened (#18180).
     pub linked_stamps: std::collections::BTreeMap<String, (u64, u128)>,
+    /// The merged image of the layered PSD/PSB the document was opened from, which a PSD save
+    /// writes back while the document is unchanged (#4089). Not kept in `.pcraft`.
+    pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -1183,6 +1188,10 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
+    /// artboard. The render still lays their effects out as inside one (see
+    /// [`Document::in_artboard`]). Empty in a document being edited.
+    pub from_artboard: Vec<LayerId>,
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1260,6 +1269,7 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            from_artboard: Vec::new(),
         }
     }
 
@@ -1577,22 +1587,25 @@ impl Document {
     }
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
-    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
-    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
-    /// was not measured. A group node itself still counts at either eligible position.
-    /// Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
-    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
+    /// the names of every layer and group in the document, at any depth (#17366, #19650,
+    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
+    /// large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
-        let layers = self.layers.iter().flat_map(|layer| {
-            let children = match &layer.content {
-                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
-                _ => &[],
-            };
-            std::iter::once(layer).chain(children)
-        });
-        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
-        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
+        fn highest(layers: &[Layer]) -> Option<u64> {
+            layers
+                .iter()
+                .flat_map(|layer| {
+                    let own = layer.name.strip_prefix("Layer ").and_then(|digits| digits.parse::<u64>().ok());
+                    let inner = match &layer.content {
+                        LayerContent::Group(group) => highest(&group.children),
+                        _ => None,
+                    };
+                    own.into_iter().chain(inner)
+                })
+                .max()
+        }
+        format!("Layer {}", highest(&self.layers).unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then

@@ -466,18 +466,21 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
 }
 
-/// Reach, in points, of a corner handle: a double-click this close to one is the handle's, not the quad's (#11806).
+/// Reach, in points, of a corner or edge midpoint handle: a double-click this close to one is the handle's, not the
+/// quad's (#11806, #11801).
 const HANDLE_REACH: f32 = 8.0;
 
 /// Whether a double-click at screen point `at` commits the pending quad (#11806): inside it (wound either way, as a
-/// quad flipped on one axis is), off its corner handles. A double-click on a handle or outside does nothing.
+/// quad flipped on one axis is), off its corner and edge midpoint handles. A double-click on a handle or outside does
+/// nothing.
 fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
     let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
     if !view.rect.contains(at) {
         return false;
     }
     let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
-    if screen.iter().any(|c| c.distance(at) <= HANDLE_REACH) {
+    let mids = (0..4).map(|i| screen[i].lerp(screen[(i + 1) % 4], 0.5));
+    if screen.iter().copied().chain(mids).any(|c| c.distance(at) <= HANDLE_REACH) {
         return false;
     }
     let sides: Vec<f32> = (0..4)

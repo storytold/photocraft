@@ -22,12 +22,20 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "properties_combine_shapes_visibility_tests.rs"]
+mod combine_shapes_visibility_tests;
+
+#[cfg(test)]
 #[path = "properties_transform_union_tests.rs"]
 mod transform_union_tests;
 
 #[cfg(test)]
 #[path = "properties_mixed_selection_page_tests.rs"]
 mod mixed_selection_page_tests;
+
+#[cfg(test)]
+#[path = "properties_type_size_in_box_tests.rs"]
+mod type_size_in_box_tests;
 
 /// The page a selection of several layers shows (#25385).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +127,11 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Pixel, type and smart object layers: a selection of only these has nothing for Combine Shapes to act on.
+fn is_plain_kind(content: &LayerContent) -> bool {
+    matches!(content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_))
+}
+
 /// The panel's inspector; whether it shows an adjustment layer's controls.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
@@ -134,6 +147,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         inspector.show(ui, |_, _| {});
         return false;
     }
+    let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer);
     let layer = match page {
         MixedPage::Layer(id) => doc.layer(id),
@@ -157,7 +171,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
-        if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
+        if combine && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
         }
         // Path components selected with Path Selection: their Transform comes first, whatever the body below is, as

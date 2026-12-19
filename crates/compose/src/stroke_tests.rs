@@ -325,6 +325,101 @@ fn a_premerged_layers_vector_stroke_takes_the_layer_blend_mode() {
     }
 }
 
+/// In the special eight blend modes Fill below 100 % is part of the blend. A layer effect that does not touch the
+/// interior (a drop shadow beside the shape) leaves the layer's own colour as it is without effects, in its fill and
+/// its vector stroke (#23394).
+#[test]
+fn a_special_eight_layers_fill_stays_in_its_blend_with_layer_effects() {
+    let modes = [
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+    ];
+    for mode in modes {
+        assert!(psblend::fill_is_special(mode), "{mode:?} is one of the special eight");
+        let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+        let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+        let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(0.3, 0.6, 0.8)), Some(vs));
+        l.blend = mode;
+        l.fill_opacity = 0.5;
+        d.layers.push(l);
+        let plain = (px(&d, 20, 20), px(&d, 12, 20));
+        d.layers[1].effects.items = vec![Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle: 180.0,
+            distance: 6.0,
+            size: 0.0,
+            use_global_light: false,
+            spread: 0.0,
+            contour: Contour::Linear,
+            anti_alias: false,
+            noise: 0.0,
+            knocks_out: true,
+        })];
+        assert!(effects::premerges_layer(&d.layers[1]));
+        let fx = (px(&d, 20, 20), px(&d, 12, 20));
+        assert!(within_a_level(fx.0, plain.0), "{mode:?}: the fill with an effect {:?} matches it without {:?}", fx.0, plain.0);
+        assert!(within_a_level(fx.1, plain.1), "{mode:?}: the vector stroke with an effect {:?} matches it without {:?}", fx.1, plain.1);
+    }
+}
+
+/// The issue's ±1 level (#23394).
+fn within_a_level(a: [f32; 4], b: [f32; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1.0 / 255.0 + 1e-4)
+}
+
+/// The edges of the special-eight Fill rule with an effect that premerges the layer: a stroked shape at Fill 50 % over
+/// transparency keeps its partial cover, unfilled or over its own fill (the stroke replaces the premerged pixel, whose
+/// backdrop its blend already holds), and at Fill 0 the stroke keeps its whole blend, each as without the effect
+/// (#23394).
+#[test]
+fn a_special_eight_stroke_keeps_its_cover_over_transparency_and_at_fill_zero() {
+    let shadow = Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::BLACK,
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    });
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.8, 0.3, 0.6)), ..ShapeStroke::default() };
+    // (over transparency, unfilled, Fill)
+    for (transparent, unfilled, fill) in [(true, true, 0.5), (true, false, 0.5), (false, false, 0.0), (false, true, 0.0)] {
+        let mut d = if transparent {
+            Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8)
+        } else {
+            Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5))
+        };
+        let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(0.3, 0.6, 0.8)), Some(vs.clone()));
+        if unfilled && let LayerContent::Shape(sh) = &mut l.content {
+            sh.fill = None;
+            sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+        }
+        l.blend = BlendMode::Difference;
+        l.fill_opacity = fill;
+        d.layers.push(l);
+        let top = d.layers.len() - 1;
+        let plain = px(&d, 12, 20);
+        d.layers[top].effects.items = vec![shadow.clone()];
+        assert!(effects::premerges_layer(&d.layers[top]));
+        let fx = px(&d, 12, 20);
+        let case = format!("transparent {transparent}, unfilled {unfilled}, Fill {fill}");
+        assert!(plain[3] > 0.0, "{case}: the stroke shows without the effect: {plain:?}");
+        assert!(within_a_level(fx, plain), "{case}: the stroke with an effect {fx:?} matches it without {plain:?}");
+    }
+}
+
 /// The premerged layer's vector stroke covers an opaque colour overlay (it sits above the
 /// interior effects) and blends against the backdrop, not the overlay; the Stroke effect stays
 /// on top, and the layer Opacity and mask apply once (#21901).
@@ -854,6 +949,73 @@ fn inverted_shape_masked_short_of_the_border_strokes_the_mask_edge() {
     );
 }
 
+/// #24131: the issue's 40 × 200 document with a white rectangle at y 170..190 under a 5 px Inside
+/// gradient stroke (Linear 90°, Align with Layer on, black to (151, 36, 34)) on `holder`.
+fn tall_stroke_doc(holder: impl FnOnce(Layer, Effect) -> Layer) -> Document {
+    let mut d = doc(40, 200);
+    let mut rect = Layer::raster("rect", PixelFormat::RGBA8);
+    rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+    let g = Gradient {
+        stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+        angle: 90.0,
+        align: true,
+        ..Gradient::default()
+    };
+    d.layers.push(holder(rect, stroke(5.0, StrokePosition::Inside, FxPaint::Gradient(g))));
+    d
+}
+
+/// Red at `(x, y)` of the 90° black-to-red stroke gradient laid out in `frame`.
+fn tall_stroke_red(frame: Rect, x: i32, y: i32) -> f32 {
+    let (a, s, o) = crate::fill_layout::gradient_layout(GradientStyle::Linear, 90.0, 1.0, (0.0, 0.0), frame);
+    effects::gradient_t(GradientStyle::Linear, a, s, false, o, frame, x as f32 + 0.5, y as f32 + 0.5) * 151.0 / 255.0
+}
+
+#[test]
+fn gradient_stroke_on_a_group_spans_the_canvas() {
+    // The reference application lays a plain group's gradient stroke over the document canvas, not
+    // over its children's bounds: the stroke's top edge near the canvas bottom is nearly black.
+    let d = tall_stroke_doc(|rect, st| {
+        let mut g = Layer::group("group", vec![rect]);
+        g.effects.items = vec![st];
+        g
+    });
+    let (canvas, children) = (Rect::new(0, 0, 40, 200), Rect::new(5, 170, 35, 190));
+    for y in [170, 174, 185, 189] {
+        let p = px(&d, 20, y);
+        assert!((p[0] - tall_stroke_red(canvas, 20, y)).abs() <= E, "row {y}: {p:?}");
+    }
+    let p = px(&d, 20, 170);
+    assert!(p[0] < 0.2 && (tall_stroke_red(children, 20, 170) - p[0]).abs() > 0.3, "the children's frame would be red: {p:?}");
+}
+
+#[test]
+fn gradient_stroke_on_a_pixel_layer_or_an_artboard_keeps_its_own_frame() {
+    // The same stroke on the rectangle's pixel layer spans the rectangle, as before.
+    let d = tall_stroke_doc(|mut rect, st| {
+        rect.effects.items = vec![st];
+        rect
+    });
+    let children = Rect::new(5, 170, 35, 190);
+    for y in [170, 189] {
+        let p = px(&d, 20, y);
+        assert!((p[0] - tall_stroke_red(children, 20, y)).abs() <= E, "pixel layer row {y}: {p:?}");
+    }
+    // An artboard keeps today's frame (the issue measures plain groups only).
+    let d = tall_stroke_doc(|rect, st| {
+        let mut g = Layer::group("board", vec![rect]);
+        if let LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 100, 40, 200)));
+        }
+        g.effects.items = vec![st];
+        g
+    });
+    let Effect::Stroke(st) = &d.layers[1].effects.items[0] else { panic!("the artboard holds the stroke") };
+    assert_eq!(crate::stroke_frame(&d, &d.layers[1], st), Some(children), "artboard frame");
+    let p = px(&d, 20, 170);
+    assert!((p[0] - tall_stroke_red(children, 20, 170)).abs() <= E, "artboard: {p:?}");
+}
+
 /// A feathered fill has no hard edge to fill beneath: an outside stroke leaves its soft ramp alone.
 #[test]
 fn outside_stroke_does_not_show_through_a_feathered_fill() {
@@ -867,5 +1029,124 @@ fn outside_stroke_does_not_show_through_a_feathered_fill() {
     for x in [26, 30, 34] {
         let p = px(&d, x, 60);
         assert!(p[0] - p[1] < 0.02, "the stroke tints the soft edge at x={x}: {p:?}");
+    }
+}
+
+fn add_pattern_stroke(d: &mut Document, align: StrokeAlign, patterned_fill: bool) {
+    let mut tile = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
+    tile.fill_rect(Rect::new(1, 0, 2, 1), &[0.0, 1.0, 0.0, 1.0]);
+    let pattern = photocraft_doc::Pattern::new("stripes", tile, 2, 1);
+    let paint = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+    d.patterns.push(pattern);
+    let fill = if patterned_fill { paint.clone() } else { Fill::Solid(Color::rgb(1.0, 0.0, 0.0)) };
+    let stroke = ShapeStroke { width: 4.0, align, paint, ..ShapeStroke::default() };
+    let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]);
+    let mut sh = ShapeLayer { path, fill: Some(fill), stroke: Some(stroke), ..ShapeLayer::default() };
+    sh.cache = Some(shape_paint::render_shape(d, &sh, d.pixel_format(), d.bounds()));
+    d.layers.push(Layer::new("shape", LayerContent::Shape(sh)));
+}
+
+#[test]
+fn pattern_stroke_survives_zero_fill_on_both_sides_of_the_path() {
+    for patterned in [false, true] {
+        for (align, start) in [(StrokeAlign::Inside, 10), (StrokeAlign::Center, 8), (StrokeAlign::Outside, 6)] {
+            let mut d = doc(40, 40);
+            add_pattern_stroke(&mut d, align, patterned);
+            let before = render(&d, d.bounds());
+            d.layers[1].fill_opacity = 0.0;
+            let after = render(&d, d.bounds());
+            assert!(close4(after.px[20 * 40 + 20], [1.0; 4]));
+            for x in start..start + 4 {
+                let i = 20 * 40 + x;
+                assert!(!close4(before.px[i], [1.0; 4]));
+                assert!(close4(after.px[i], before.px[i]), "{align:?}, pattern fill {patterned}, x={x}: {:?} vs {:?}", after.px[i], before.px[i]);
+            }
+        }
+    }
+}
+
+#[test]
+fn pattern_stroke_stays_above_clipped_pixels_and_interior_effects() {
+    let mut d = doc(40, 40);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, true);
+    let edge = px(&d, 10, 20);
+    let mut clip = Layer::raster("clip", PixelFormat::RGBA8);
+    clip.surface_mut().unwrap().fill_rect(d.bounds(), &[1.0, 0.0, 0.0, 1.0]);
+    clip.clipped = true;
+    d.layers.push(clip);
+    assert!(close4(px(&d, 20, 20), [1.0, 0.0, 0.0, 1.0]));
+    assert!(close4(px(&d, 10, 20), edge));
+    d.layers.pop();
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::BLACK }];
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 0.0, 1.0]));
+    assert!(close4(px(&d, 10, 20), edge));
+}
+
+#[test]
+fn pattern_stroke_cache_distinguishes_same_id_with_different_pixels() {
+    let mut d = doc(40, 40);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    d.layers[1].fill_opacity = 0.0;
+    let first = px(&d, 10, 20);
+    d.patterns[0].surface.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 0.5]);
+    let second = px(&d, 10, 20);
+    assert!(!close4(first, second));
+    assert!(close4(second, [0.5, 0.5, 0.5, 1.0]), "{second:?}");
+}
+
+#[test]
+fn pattern_stroke_keeps_its_inks_across_cmyk_tiles() {
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    let before = cmyk::render_cmyk(&d, d.bounds()).unwrap();
+    d.layers[0].fill_opacity = 0.0;
+    let after = cmyk::render_cmyk_tiled(&d, d.bounds(), 11).unwrap();
+    assert_eq!(after.px[20 * 40 + 20][4], 0.0);
+    for x in 10..14 {
+        let i = 20 * 40 + x;
+        assert!(before.px[i][4] > 0.0);
+        assert_eq!(after.px[i], before.px[i]);
+    }
+}
+
+#[test]
+fn cmyk_strokes_share_the_prepared_pattern() {
+    use crate::pattern::{PREPARED_PATTERN_BYTES, PreparedPatterns};
+    use crate::shape_split::RenderCmykShapes;
+    use std::sync::Arc;
+
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    let patterns = PreparedPatterns::new(&d.patterns, PREPARED_PATTERN_BYTES).in_doc(&d);
+    let tile = patterns.get(&d.patterns[0].id, "").unwrap();
+    let shapes = RenderCmykShapes::default();
+    let LayerContent::Shape(first) = &d.layers[0].content else { panic!("expected a stroked shape") };
+    let second = first.clone();
+    for shape in [first, &second] {
+        let refs = Arc::strong_count(&tile);
+        let _ = shapes.split(shape, d.bounds(), d.bounds(), SampleType::U8, &patterns);
+        assert!(Arc::strong_count(&tile) > refs, "each compiled stroke should reuse the prepared pixels");
+    }
+}
+
+#[test]
+fn cmyk_strokes_release_pattern_pixels_past_the_render_budget() {
+    use crate::pattern::PreparedPatterns;
+    use crate::shape_split::RenderCmykShapes;
+    use std::sync::Arc;
+
+    let mut d = Document::new("inks", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+    add_pattern_stroke(&mut d, StrokeAlign::Inside, false);
+    let patterns = PreparedPatterns::new(&d.patterns, 0).in_doc(&d);
+    let shapes = RenderCmykShapes::default();
+    let LayerContent::Shape(sh) = &d.layers[0].content else { panic!("expected a stroked shape") };
+    for _ in 0..2 {
+        let tile = patterns.get(&d.patterns[0].id, "").unwrap();
+        let weak = Arc::downgrade(&tile);
+        let (_, stroke) = shapes.split(sh, d.bounds(), d.bounds(), SampleType::U8, &patterns);
+        assert!(!stroke.content_bounds().is_empty());
+        drop(tile);
+        assert!(weak.upgrade().is_none(), "an uncached stroke tile must not live for the rest of the render");
     }
 }

@@ -389,11 +389,21 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         {
             return true;
         }
+        // One smart object locked in place (Lock position or Lock all, its own or a group's): Free Transform refuses it
+        // before a box opens, so the items are greyed rather than opening an alert. Lock image pixels alone keeps them.
+        if app.ui.transform.is_none()
+            && target == "pixels"
+            && active.is_some_and(|layer| {
+                matches!(layer.content, LayerContent::Smart(_)) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, layer.id)
+            })
+        {
+            return true;
+        }
         // Before a box opens, Warp already refuses an ordinary group. A separately targeted mask
-        // still follows its own rule, and artboards keep the existing menu state.
+        // still follows its own rule.
         if id == "edit.transform.warp"
             && app.ui.transform.is_none()
-            && active.is_some_and(|layer| layer.is_group() && layer.artboard().is_none())
+            && active.is_some_and(|layer| layer.is_group())
             && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({"target": target}))
                 .is_ok_and(|target| target.is_none())
         {
@@ -758,6 +768,10 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "transform_locked_smart_object_enabled_tests.rs"]
+mod transform_locked_smart_object_enabled_tests;
 
 #[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]

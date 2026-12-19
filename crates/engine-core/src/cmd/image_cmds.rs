@@ -21,6 +21,15 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
+fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
+        return Err("not available in Indexed Color mode".into());
+    }
+    Ok(())
+}
+
 /// Applies `f` to every pixel surface of a layer tree: content (raster or
 /// cached text/shape/smart pixels), fill caches, stored video frames (current and original),
 /// a generative layer's variations, and (if `masks`) masks.
@@ -310,9 +319,10 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     let (ow, oh) = (d.doc.size.width, d.doc.size.height);
     let resample = parse_resample(p.get("resample").and_then(Value::as_str).unwrap_or("bicubic"));
     // An Indexed Color document holds only its colour table's colours, and a save quantises to
-    // them: interpolation showed blends that the saved file didn't have (#6019).
+    // them: interpolation showed blends that the saved file didn't have (#6019). A Bitmap
+    // document likewise holds only black and white (#14791).
     let resample = match resample {
-        Method::Filter(_) | Method::Automatic if d.doc.mode == ColorMode::Indexed => Method::Filter(Resample::Nearest),
+        Method::Filter(_) | Method::Automatic if matches!(d.doc.mode, ColorMode::Indexed | ColorMode::Bitmap) => Method::Filter(Resample::Nearest),
         m => m,
     };
     let mut pw = p.get("width").and_then(Value::as_f64);
@@ -376,6 +386,9 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
     s.edit("Image Size", |doc, _| {
+        // Image Size clears the active Ruler Tool line for both resampled and resolution-only
+        // changes, while keeping the measurement scale and logged rows (#16545).
+        doc.measurement.ruler = None;
         if let Some(r) = dpi {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
             crate::canvas_geom::set_resolution(doc, r as f32);
@@ -705,8 +718,12 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     }
     if extends {
         drop_fill_caches(&mut doc.layers);
+        // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+    } else {
+        // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes);
     }
-    crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
     Ok(())
 }
 
@@ -834,10 +851,6 @@ fn extension_color(s: &Session, p: &Value) -> [f32; 4] {
         // The reference application's Gray: 128,128,128 (#14543). A 32-bit document holds linear
         // light, so there it is grey 128 decoded as `change_depth` decodes it (0.2159).
         "gray" => {
-            // An Indexed document was not measured (#14543) and keeps today's background colour.
-            if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
-                return s.tools.background;
-            }
             let v = 128.0 / 255.0;
             let v = match s.active().map(|d| (d.doc.mode, d.doc.depth)) {
                 Some((mode @ (ColorMode::Rgb | ColorMode::Grayscale), SampleType::F32)) => {
@@ -1533,7 +1546,8 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
     }
-    s.edit("Bit Depth", |doc, active| {
+    // Named after the menu item, e.g. "16 Bits/Channel", as the reference application does.
+    s.edit(&format!("{} Bits/Channel", depth.bits()), |doc, active| {
         if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
@@ -1825,13 +1839,13 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
         spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
-        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U16, p)),
+        spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", bit_depth_enabled, |s, p| convert_depth(s, SampleType::U16, p)),
         spec!(
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
             r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
-            has_doc,
+            bit_depth_enabled,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
         spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":text,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
@@ -1841,6 +1855,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_bit_depth_tests.rs"]
+mod mode_indexed_bit_depth_tests;
 
 #[cfg(test)]
 #[path = "mode_change_vibrance_layer_tests.rs"]
@@ -1888,6 +1906,10 @@ mod crop_indexed_palette_tests;
 #[cfg(test)]
 #[path = "crop_bitmap_turn_tests.rs"]
 mod crop_bitmap_turn_tests;
+
+#[cfg(test)]
+#[path = "crop_imported_shape_cache_tests.rs"]
+mod crop_imported_shape_cache_tests;
 
 #[cfg(test)]
 #[path = "image_size_layer_edge_tests.rs"]

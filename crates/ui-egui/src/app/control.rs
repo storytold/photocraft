@@ -32,6 +32,8 @@ impl PhotocraftApp {
         self.finish_captures(finished, None);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = channel.next_request() {
+            // A Color panel preference an earlier request changed reaches the panel before this one edits it.
+            crate::color_panel_ui::adopt_outside_change(self);
             let reply = crate::control::handle(self, ctx, &req);
             channel.settle(req, reply, self.document_identity(), settle);
             // `ui.set` may have changed the edit target: the next request sees its colours.
@@ -80,21 +82,23 @@ impl PhotocraftApp {
         for capture in finished {
             let mut write_error = None;
             let mut reply = match capture.result {
-                Ok(image) => screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), &mut |path, bytes| {
-                    self.services
-                        .automation_write
-                        .as_mut()
-                        .ok_or_else(|| photocraft_engine::EngineError::Automation {
-                            code: AutomationErrorCode::PathNotAuthorized,
-                            message: "automation write authority is not configured".into(),
-                        })
-                        .and_then(|write| write(path, bytes))
-                        .map_err(|error| {
-                            let message = error.to_string();
-                            write_error = Some(error);
-                            message
-                        })
-                }),
+                Ok(image) => {
+                    screenshot_reply(capture.token, image, capture.region, capture.geometry, capture.path.as_deref(), capture.form, &mut |path, bytes| {
+                        self.services
+                            .automation_write
+                            .as_mut()
+                            .ok_or_else(|| photocraft_engine::EngineError::Automation {
+                                code: AutomationErrorCode::PathNotAuthorized,
+                                message: "automation write authority is not configured".into(),
+                            })
+                            .and_then(|write| write(path, bytes))
+                            .map_err(|error| {
+                                let message = error.to_string();
+                                write_error = Some(error);
+                                message
+                            })
+                    })
+                }
                 Err(error) => {
                     let mut reply = serde_json::json!({"ok": false, "error": error});
                     if let Some(code) = failure_code {
