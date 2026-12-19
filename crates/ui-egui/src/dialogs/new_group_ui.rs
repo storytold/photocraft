@@ -60,7 +60,10 @@ fn mode_param(greyed: &[String]) -> Param {
 /// Only the New Group params are passed to the engine.
 pub fn params(f: &DialogFields) -> Value {
     let mut p = Map::new();
-    for key in ["name", "color", "mode"] {
+    if let Some(name) = f.text("name") {
+        p.insert("name".into(), json!(name.trim_matches(' ')));
+    }
+    for key in ["color", "mode"] {
         if let Some(text) = f.text(key) {
             p.insert(key.into(), json!(text));
         }
