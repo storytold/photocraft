@@ -1405,6 +1405,24 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+/// The export-to-files options of `command`'s dialog values `map`, as [`command_params`] sends them.
+fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
+    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
+    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
+        map.remove("quality");
+    }
+    // Layer Comps to Files sends the chosen file type's options only, its quality among them (#13949).
+    if command == "file.export.layerCompsToFiles" {
+        crate::menus::view_cmds::nest_layer_comps_export_options(map);
+    }
+    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
+    // file type's Export Options only while that box is ticked (#13636).
+    if command == "file.export.artboardsToFiles" {
+        crate::menus::view_cmds::strip_artboard_name_options(map);
+        crate::menus::view_cmds::nest_artboard_export_options(map);
+    }
+}
+
 /// The command parameters of the dialog values `fields`: the plain map, colours as `#rrggbb`,
 /// document choices as indices, and Radial Blur's centre as `centerX` / `centerY`. The preview and
 /// OK both build their parameters here, so they cannot differ.
@@ -1438,16 +1456,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if matches!(command, "file.automate.batch" | "file.automate.createDroplet") && map.get("set").and_then(Value::as_str) == Some("") {
         map.remove("set");
     }
-    // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
-    if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
-        map.remove("quality");
-    }
-    // Artboards to Files sends its Name Options only while Include Artboard Name is ticked (#13637), and the chosen
-    // file type's Export Options only while that box is ticked (#13636).
-    if command == "file.export.artboardsToFiles" {
-        crate::menus::view_cmds::strip_artboard_name_options(&mut map);
-        crate::menus::view_cmds::nest_artboard_export_options(&mut map);
-    }
+    export_to_files_params(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -2022,10 +2031,15 @@ pub(super) fn finish(
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
     settle_preview(app, &cmd, &params, outcome.is_ok() && running);
-    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
-        crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
+    // (a PNG-8 not interlaced, a profile a PDF with JPEG encoding drops) is reported as well (#13949).
+    if let Ok(r) = &outcome
+        && cmd == "file.export.layerCompsToFiles"
+    {
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
+        let label = photocraft_engine::commands::find(&cmd).map_or("Command", |c| c.label);
+        let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+        crate::notices::io_result_warnings(app, r, &what);
     }
     // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.artboardsToPdf" {

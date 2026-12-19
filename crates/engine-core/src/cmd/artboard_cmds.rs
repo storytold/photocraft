@@ -1451,11 +1451,38 @@ pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
     write_file(path, &bytes)
 }
 
+/// Writes `one` to `path` as a one-page PDF whose page is `one` flattened over white as a JPEG of `quality` (0-12), at
+/// the document's resolution, as Layer Comps to Files' PDF type with JPEG encoding does (#13949). The page is
+/// untagged DeviceRGB, which viewers read as sRGB: a tagged document's colours are converted to sRGB first, and the
+/// JPEG holds no profile. A Duotone document's page shows its inks, written as RGB as the flat exporter writes it; the
+/// returned warnings say so.
+pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, cmd: &str) -> Result<Vec<String>> {
+    let guard = ScratchGuard::new(one)?;
+    let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
+    let mut warnings = Vec::new();
+    // The grey samples of a Duotone document take their ink colours from a display adjustment (the gray profile can't
+    // add them back), so the page is flattened from an RGB copy that has it.
+    let page = match crate::mode_cmds::display_document(one) {
+        Some(mut shown) => {
+            warnings.push(format!("Duotone ({} inks) written as RGB", one.duotone.as_ref().map_or(0, |d| d.inks.len())));
+            shown.mode = ColorMode::Rgb;
+            shown.icc_profile = None;
+            shown.duotone = None;
+            jpeg_page_masked(&shown, save, PageColours::Srgb, false, cmd)?.0
+        }
+        None => jpeg_page_masked(one, save, PageColours::Srgb, false, cmd)?.0,
+    };
+    guard.check()?;
+    write_file(path, &raster_pdf(&[(one.size.width, one.size.height, one.resolution_dpi, page)]))?;
+    Ok(warnings)
+}
+
 /// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as
-/// Layer Comps to Files' PNG-24 type does.
-pub fn write_png24(one: &Document, path: &str, save: SaveOpts) -> Result<()> {
-    let (bytes, _) = if one.mode == ColorMode::Rgb { encode(one, path, save)? } else { encode(&rgb_copy(one)?, path, save)? };
-    write_file(path, &bytes)
+/// Layer Comps to Files' PNG-24 type does. Returns the encoder's warnings (a PNG too big to interlace, for one).
+pub fn write_png24(one: &Document, path: &str, save: SaveOpts) -> Result<Vec<String>> {
+    let (bytes, warnings) = if one.mode == ColorMode::Rgb { encode(one, path, save)? } else { encode(&rgb_copy(one)?, path, save)? };
+    write_file(path, &bytes)?;
+    Ok(warnings)
 }
 
 /// `one` converted to RGB (its depth, layers and transparency kept), for a truecolour file.
@@ -1467,22 +1494,37 @@ fn rgb_copy(one: &Document) -> Result<Document> {
 /// `one` flattened over white as a JPEG, for a PDF page. A board past the compositor's render
 /// limit is refused before it is flattened (the flatten would be empty).
 fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>> {
-    Ok(jpeg_page_masked(one, quality.into(), false, false, cmd)?.0)
+    Ok(jpeg_page_masked(one, quality.into(), PageColours::Jpeg, false, cmd)?.0)
 }
 
-/// [`jpeg_page`], or with `zip` the page's exact 8-bit RGB samples as a zlib stream (#13651), and,
-/// when `masked`, the page's [`soft_mask`] taken from the composite before it goes over white.
-fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+/// What [`jpeg_page_masked`] writes and in which colours.
+#[derive(Clone, Copy, PartialEq)]
+enum PageColours {
+    /// A JPEG of the composite's samples as they are.
+    Jpeg,
+    /// The page's exact 8-bit RGB samples as a zlib stream (#13651).
+    Zip,
+    /// A JPEG of the composite converted to sRGB from a tagged document's profile; an untagged document's samples are
+    /// written as they are (Layer Comps to Files, #13949).
+    Srgb,
+}
+
+/// [`jpeg_page`], or the page as `colours` asks, and, when `masked`, the page's [`soft_mask`] taken from the composite
+/// before it goes over white.
+fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, colours: PageColours, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     crate::file_cmds::check_flattenable(one, cmd)?;
     let composite = photocraft_compose::flatten(one);
     let mask = if masked { soft_mask(&composite.px)? } else { None };
-    let buf = composite.over_background([1.0, 1.0, 1.0]);
+    let mut buf = composite.over_background([1.0, 1.0, 1.0]);
+    if colours == PageColours::Srgb {
+        page_to_srgb(one, &mut buf.px, cmd)?;
+    }
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
     let mut flat = Document::new(&one.name, one.size, ColorMode::Rgb, SampleType::U8);
     let mut surf = Surface::new(fmt);
     let vals: Vec<f32> = buf.px.iter().flat_map(|px| photocraft_raster::from_rgba(&fmt, *px)).collect();
     surf.write_region(one.bounds(), &vals);
-    if zip {
+    if colours == PageColours::Zip {
         // Lossless (#13651): the exact 8-bit RGB samples, alpha dropped, Flate-compressed.
         let rgb: Vec<u8> = surf.to_interleaved(one.bounds()).as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1491,6 +1533,28 @@ fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, zip: bool,
     }
     flat.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
     Ok((encode(&flat, "page.jpg", save)?.0, mask))
+}
+
+/// Converts the flattened pixels `px` of `one` from its embedded profile to sRGB, in place. An untagged document, or
+/// one whose composite is sRGB already (CMYK and Lab flatten to sRGB), is left as it is.
+fn page_to_srgb(one: &Document, px: &mut [[f32; 4]], cmd: &str) -> Result<()> {
+    if crate::color_cmds::embedded_profile(one).is_none() {
+        return Ok(());
+    }
+    let source = crate::color_cmds::composite_profile(one);
+    let srgb = craft_cms::Builtin::Srgb.profile();
+    if source.same_colors(srgb) {
+        return Ok(());
+    }
+    let transform =
+        craft_cms::cached(&source, srgb, craft_cms::TransformOptions::default()).map_err(|e| bad(cmd, format!("cannot convert the page to sRGB: {e}")))?;
+    transform.apply(px.as_flattened_mut(), 4).map_err(|e| bad(cmd, format!("cannot convert the page to sRGB: {e}")))?;
+    for p in px.iter_mut() {
+        for v in &mut p[..3] {
+            *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        }
+    }
+    Ok(())
 }
 
 /// A minimal PDF with one page per image: (width px, height px, dpi, JPEG bytes or a zlib
@@ -1684,7 +1748,8 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         // shows the board, so its visibility is read from the source.
         let visible = doc.layer(id).is_some_and(|l| l.visible);
         let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, save, zip, masked, cmd)?;
+        let colours = if zip { PageColours::Zip } else { PageColours::Jpeg };
+        let (jpeg, mask) = jpeg_page_masked(&one, save, colours, masked, cmd)?;
         pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
         names.push(one.name);
     }
@@ -1823,7 +1888,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[path = "artboard_cmds/export_options.rs"]
-mod export_options;
+pub mod export_options;
 
 #[cfg(test)]
 #[path = "artboard_cmds/export_options_tests.rs"]
