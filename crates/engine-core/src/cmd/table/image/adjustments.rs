@@ -118,6 +118,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                "channelMixer" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 _ => has_doc,
             },
             run: |s, p| {
@@ -334,6 +343,10 @@ mod brightness_contrast_layer_bitmap_tests;
 #[cfg(test)]
 #[path = "../../curves_layer_bitmap_tests.rs"]
 mod curves_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../channel_mixer_layer_modes_tests.rs"]
+mod channel_mixer_layer_modes_tests;
 
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
