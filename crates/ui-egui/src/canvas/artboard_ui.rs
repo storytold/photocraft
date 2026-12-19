@@ -43,7 +43,8 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
 
 /// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
 /// A bounded pixel layer spanning the canvas opens it unless a canvas-wide fill keeps the
-/// pasteboard. A visible Background opens it when no other canvas-wide layer is visible (#17309).
+/// pasteboard. A visible Background opens the part it covers when no other canvas-wide layer is
+/// visible (#17309).
 /// The framework subtracts these rects and the pages from the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
@@ -70,9 +71,18 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
             regions.push(doc_rect(bounds));
         }
     }
-    let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
-    if !canvas.is_empty() && ((has_canvas_wide_pixels && !has_canvas_wide_fill) || show_background) {
+    if canvas.is_empty() {
+        return regions;
+    }
+    if has_canvas_wide_pixels && !has_canvas_wide_fill {
         regions.push(doc_rect(canvas));
+    } else if let Some(layer) = background.filter(|layer| layer.visible && !has_canvas_wide_layer) {
+        // Only where the Background has pixels: a board past the edge grows the canvas but not
+        // the Background, so a deleted board's area there is pasteboard again (#9549).
+        let extent = photocraft_compose::composite_bounds(layer, canvas).unwrap_or(canvas);
+        if !extent.is_empty() {
+            regions.push(doc_rect(extent));
+        }
     }
     regions
 }
@@ -236,9 +246,9 @@ mod tests {
         let a = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         let b = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         assert_eq!(crate::comps_ui::target(&app), Some(b));
-        app.ui.layer_comp_selected = Some(a);
+        crate::comps_ui::select(&mut app, Some(a));
         assert_eq!(crate::comps_ui::target(&app), Some(a));
-        app.ui.layer_comp_selected = Some(999);
+        crate::comps_ui::select(&mut app, Some(999));
         assert_eq!(crate::comps_ui::target(&app), Some(b));
     }
 }

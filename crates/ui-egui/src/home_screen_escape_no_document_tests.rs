@@ -2,7 +2,7 @@
 
 use egui::Key;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -12,11 +12,14 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn app(auto: Option<bool>) -> H {
     let mut session = photocraft_engine::Session::new();
+    // No update check: a release found on the network opens a prompt, and its dialog takes the Escape these tests send.
+    session.edit_prefs(|prefs| prefs.general.automatically_check_updates = false);
     if let Some(auto) = auto {
         session.edit_prefs(|prefs| prefs.general.auto_show_home_screen = auto);
     }
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default());
         app.background_jobs = false;
         app
@@ -44,10 +47,9 @@ fn assert_empty_workspace(h: &mut H) {
     assert!(h.state().session.documents().is_empty());
     assert!(h.query_all_by_label_contains("Auto-Select").next().is_some(), "the options bar returns");
     assert!(h.query_all_by_label_contains("Move Tool").next().is_some(), "the toolbar returns");
-    // With no document, Layers deliberately shows its empty notice rather than document actions.
-    // Check the rendered panel itself: a hidden dock would not expose this tab panel or notice.
+    // Check the rendered panel itself: a hidden dock would not expose its disabled controls.
     let layers = h.query_by_role_and_label(egui::accesskit::Role::TabPanel, "Layers").expect("the Layers panel returns");
-    assert!(layers.query_by_label("No document").is_some(), "the empty Layers panel is rendered");
+    assert!(layers.get_by_role_and_label(egui::accesskit::Role::Button, "Create a new layer").accesskit_node().is_disabled());
     assert!(h.query_all_by_label_contains("Drop an image or PSD anywhere").next().is_none(), "the Home content is gone");
 }
 

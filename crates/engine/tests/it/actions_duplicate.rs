@@ -135,3 +135,22 @@ fn invalid_copies_do_not_flush_recording_and_valid_step_copies_keep_recording() 
     assert!(played["failed"]["error"].as_str().is_some_and(|e| e.contains("playback")), "{played}");
     assert_eq!(s.actions().list, before);
 }
+
+#[test]
+fn a_misspelled_step_does_not_duplicate_the_action() {
+    let mut s = session();
+    let step = ActionStep::new("select.all", json!({}));
+    s.actions_mut().list = list_of(vec![Action::new("Source", vec![step.clone()])]);
+    let before = s.actions().list.clone();
+    let revision = s.active().unwrap().revision;
+
+    let error = s.execute("actions.duplicate", json!({"action": "Source", "stpe": 0})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `stpe`") && error.contains("step"), "{error}");
+    assert_eq!(s.actions().list, before, "the typo must not create an action copy");
+    assert_eq!(s.active().unwrap().revision, revision);
+
+    let duplicate = s.execute("actions.duplicate", json!({"action": "Source", "step": 0})).unwrap();
+    assert_eq!(duplicate["step"], 1);
+    assert_eq!(s.actions().list.actions().len(), 1);
+    assert_eq!(s.actions().list.actions()[0].steps, vec![step.clone(), step]);
+}

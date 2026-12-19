@@ -5,16 +5,18 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::{EditEvents, Selection};
+use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
+use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
@@ -23,6 +25,7 @@ use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SI
 use super::brush_panel::brushes::{BrushKey, brush_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
+use crate::eraser_ui;
 use crate::history_keys;
 use crate::pressure_curve_ui;
 use crate::state::Tool;
@@ -51,8 +54,13 @@ pub const MASK_MODES: [(MaskMode, &str); 10] = [
     (MaskMode::Height, "Height"),
 ];
 
-const PATTERNS: [(PatternStyle, &str); 4] =
-    [(PatternStyle::Paper, "Paper"), (PatternStyle::Canvas, "Canvas"), (PatternStyle::Noise, "Noise"), (PatternStyle::Dots, "Dots")];
+const PATTERNS: [(PatternStyle, &str); 5] = [
+    (PatternStyle::Paper, "Paper"),
+    (PatternStyle::Canvas, "Canvas"),
+    (PatternStyle::Noise, "Noise"),
+    (PatternStyle::Dots, "Dots"),
+    (PatternStyle::Wash, "Wash"),
+];
 
 /// The largest dual brush tip, in pixels.
 const MAX_DUAL_SIZE: f64 = 2500.0;
@@ -60,6 +68,9 @@ const MAX_DUAL_SIZE: f64 = 2500.0;
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
 const LIBRARY_TILE_SIDE: u32 = 256;
+
+/// Accessible name for the warning icon, without adding hover text.
+const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
 
 /// What a pane reports for its pass.
 #[derive(Debug, Default)]
@@ -122,6 +133,16 @@ impl Shown {
     const fn whole(min: f64, max: f64, unit: Option<UnitKind>) -> Self {
         Self { factor: 1.0, min, max, unit }
     }
+
+    /// The stored `v` as shown.
+    fn show(self, v: f32) -> f64 {
+        (f64::from(v) * self.factor).round().clamp(self.min, self.max)
+    }
+
+    /// The shown value `shown` as stored, within the stored range.
+    fn store(self, shown: f64) -> f32 {
+        ((shown / self.factor) as f32).clamp((self.min / self.factor) as f32, (self.max / self.factor) as f32)
+    }
 }
 
 /// A 0 to 100 % amount.
@@ -135,34 +156,56 @@ pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
     (&b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing)
 }
 
+/// A number row's slider field (caption, field, slider) over `shown`, stepping in whole units.
+fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabled: bool) -> SliderField<'a> {
+    let field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
+    match s.unit {
+        Some(unit) => field.unit_kind(unit),
+        None => field,
+    }
+}
+
 /// One pane's drawing state: the app (tip grids, pattern library, open curves) and the pass's report.
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
     out: SectionOut,
+    pressure_size: bool,
+    pressure_opacity: bool,
 }
 
 impl Pane<'_> {
     /// A number row (caption, field, slider) showing `shown`; whether it was edited. Typed and dragged values
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
-        let mut field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
-        if let Some(unit) = s.unit {
-            field = field.unit_kind(unit);
-        }
-        let edit = field.show(ui);
+        let edit = number_field(label, shown, reset, s, enabled).show(ui);
         self.out.note(&edit)
     }
 
     /// A row over the stored `v`, shown as `s` says. Only an edit writes `v`, so a fractional import stays as it is
     /// until the user changes it.
     fn field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown, enabled: bool) -> bool {
-        let mut shown = (f64::from(*v) * s.factor).round().clamp(s.min, s.max);
-        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
         if !self.number(ui, label, &mut shown, reset, s, enabled) {
             return false;
         }
-        *v = ((shown / s.factor) as f32).clamp((s.min / s.factor) as f32, (s.max / s.factor) as f32);
+        *v = s.store(shown);
         true
+    }
+
+    /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
+    /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
+    /// later.
+    fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, tip: &TipShape) {
+        // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
+        let sampled = match tip {
+            TipShape::Round => false,
+            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+        };
+        let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
+        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        if self.out.note(&edit) {
+            *hardness = AMOUNT.store(shown);
+        }
     }
 
     /// A whole-number row over a count or size.
@@ -205,7 +248,7 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(name),
+            PresetEvent::Select { key, .. } => key.preset_name().map(|(name, _)| name.to_string()),
             _ => None,
         })
     }
@@ -230,11 +273,22 @@ impl Pane<'_> {
         }
     }
 
+    /// Whether a Pencil pressure toggle has taken over the Control row `id`.
+    fn pressure_override(&self, id: &str) -> bool {
+        match id {
+            "brush-size-ctl" => self.pressure_size,
+            "brush-opacity-ctl" => self.pressure_opacity,
+            _ => false,
+        }
+    }
+
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
+        let pressure_override = self.pressure_override(id);
         // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
-        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+        let transfer = matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
+        let n = if transfer {
             5
         } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
             8
@@ -255,27 +309,29 @@ impl Pane<'_> {
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
-        // The chooser restricts new selections, not editing of a loaded Rotation response curve.
-        let legacy_curve = !angle && d.control == Control::Rotation && matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
-        let mut draw_row = |ui: &mut Ui| {
-            let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
-            if self.out.note_events(&row.steps) {
-                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
-            }
-            row.curve_toggled
-        };
+        // The chooser restricts new selections, not editing a loaded Rotation response curve.
+        let preserve_rotation_curve = !angle && transfer;
         let mut curve_toggled = false;
-        if legacy_curve {
+        if pressure_override {
             Row::new().show(ui, |ui, _| {
-                curve_toggled |= draw_row(ui);
-                let toggle = craft::ui::buttons::ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped))
-                    .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("spline")))
-                    .icon_only()
-                    .show(ui);
-                curve_toggled |= !toggle.events.is_empty();
+                Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_OVERRIDE_LABEL).to_owned()).show(ui);
+                Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
+                        Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
+                    });
+                });
             });
         } else {
-            curve_toggled = draw_row(ui);
+            let mut row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped);
+            if preserve_rotation_curve {
+                row = row.curve_for_unoffered(Control::Rotation);
+            }
+            let result = row.show(ui);
+            if self.out.note_events(&result.steps) {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            curve_toggled = result.curve_toggled;
         }
         let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
@@ -285,8 +341,10 @@ impl Pane<'_> {
         } else {
             open
         };
-        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
-        if open && shows_curve {
+        // The chooser can change a loaded Rotation while it draws. Use the resulting control for the editor.
+        let shows_curve = (preserve_rotation_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        // The override uses raw pressure. Keep the saved curve and its open state for the preset.
+        if open && !pressure_override && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {
                 d.curve = paint::ResponseCurve::new(&points);
@@ -301,7 +359,9 @@ impl Pane<'_> {
         self.field(ui, label, &mut d.jitter, reset.jitter, AMOUNT, true);
         self.control_row(ui, id, d, angle);
         if let Some(label) = minimum {
-            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, d.control != Control::Off);
+            // The pressure toggle ignores the saved Minimum, so the field stays disabled while it is on.
+            let enabled = d.control != Control::Off && !self.pressure_override(id);
+            self.field(ui, label, &mut d.minimum, reset.minimum, AMOUNT, enabled);
         }
     }
 
@@ -363,8 +423,7 @@ impl Pane<'_> {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
-        let round = matches!(*b.tip, TipShape::Round);
-        self.field(ui, tl!("Hardness"), &mut b.hardness, d.hardness, AMOUNT, round);
+        self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
     }
 
@@ -372,7 +431,9 @@ impl Pane<'_> {
         let (sd, dd) = (&mut b.shape_dynamics, &d.shape_dynamics);
         self.field(ui, tl!("Size Jitter"), &mut sd.size.jitter, dd.size.jitter, AMOUNT, true);
         self.control_row(ui, "brush-size-ctl", &mut sd.size, false);
-        self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, sd.size.control != Control::Off);
+        // Pressure replaces the base size control, but active size jitter still uses the saved floor.
+        let minimum_enabled = if self.pressure_override("brush-size-ctl") { sd.enabled && sd.size.jitter > 0.0 } else { sd.size.control != Control::Off };
+        self.field(ui, tl!("Minimum Diameter"), &mut sd.size.minimum, dd.size.minimum, AMOUNT, minimum_enabled);
         // Tilt Scale applies with the size control on Pen Tilt (greyed out otherwise, like Photoshop).
         let tilt = sd.size.control == Control::PenTilt;
         self.field(ui, tl!("Tilt Scale"), &mut sd.tilt_scale, dd.tilt_scale, Shown::percent(0.0, 200.0), tilt);
@@ -489,8 +550,12 @@ impl Pane<'_> {
     fn transfer(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings, tool: Tool) {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
-        self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
-        Stack::new().enabled(tool != Tool::Pencil).show(ui, |ui, _| {
+        // The Mixer Brush has no opacity: grey the whole Opacity Jitter row, keep the stored values.
+        Stack::new().enabled(tool != Tool::MixerBrush).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
+        });
+        let flow_enabled = tool != Tool::Pencil && !eraser_ui::pencil_mode(self.app, tool) && !eraser_ui::block_mode(self.app, tool);
+        Stack::new().enabled(flow_enabled).show(ui, |ui, _| {
             self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
         });
         // Wetness and mix only affect the Mixer Brush. Keep their settings visible and saved for other tools, but
@@ -551,7 +616,12 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let mut pane = Pane { app, out: SectionOut::default() };
+    let mut pane = Pane {
+        app,
+        out: SectionOut::default(),
+        pressure_size: tool == Tool::Pencil && b.pressure_size,
+        pressure_opacity: tool == Tool::Pencil && b.pressure_opacity,
+    };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),
         1 => pane.shape_dynamics(ui, b, &defaults),
@@ -571,3 +641,11 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
+
+#[cfg(test)]
+#[path = "brush_control_pressure_lock_tests.rs"]
+mod brush_control_pressure_lock_tests;
+
+#[cfg(test)]
+#[path = "brush_sections_sampled_hardness_tests.rs"]
+mod brush_sections_sampled_hardness_tests;

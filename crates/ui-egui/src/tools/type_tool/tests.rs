@@ -175,6 +175,8 @@ fn closed_path_forward_hit_after_last_caret() {
         app.ui.tool_options.type_align = align.into();
         let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
         app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+        app.ui.selected_path = Some("work".into());
+        app.ui.selected_path = Some("work".into());
         click(&mut app, 20.0, 45.0, Modifiers::NONE);
         insert(&mut app, "ssssssssssss");
         let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -196,6 +198,7 @@ fn open_path_hits_keep_endpoint_clamping() {
     let mut app = app();
     let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&[(20.0, 100.0), (380.0, 100.0)])]);
     app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 200.0, 100.0, Modifiers::NONE);
     insert(&mut app, "ssss");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -209,6 +212,7 @@ fn closed_path_upstream_caret_rectangle_left_edge_roundtrip() {
     let mut app = app();
     let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
     app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 20.0, 45.0, Modifiers::NONE);
     insert(&mut app, "ssssssssssss");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -254,6 +258,7 @@ fn caret_hits_type_on_a_path_along_the_curve() {
             Ok(())
         })
         .unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 300.0, 20.0, Modifiers::NONE);
     insert(&mut app, "ABCDEFGH");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -277,6 +282,199 @@ fn a_name_from_text_after_blank_lines_keeps_following_the_text() {
     // Edited later, outside the session that created it (#483).
     app.run("type.edit", json!({"layer": id, "text": "\nSubtitle"})).unwrap();
     assert_eq!(name(&app), "Subtitle");
+}
+
+/// #12047: a new type layer keeps the document's generic "Layer N" name while its text is still
+/// being edited, and takes a name from the text — of every line of it — only at the first commit.
+#[test]
+fn a_new_type_layer_is_named_layer_n_until_the_first_commit() {
+    let mut app = app();
+    let generic = app.session.active().unwrap().doc.next_layer_name("Layer");
+    assert_eq!(generic, "Layer 1", "the first new layer of a fresh document");
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    let name = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+    insert(&mut app, "Hello\nB CA");
+    assert_eq!(name(&app), generic, "the text is still being edited, so the panel still reads {generic}");
+    commit(&mut app);
+    assert_eq!(name(&app), "HelloB CA", "the first commit names it after every line of its text");
+    // From then on the name follows the text, as any automatic one does.
+    app.run("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
+    assert_eq!(name(&app), "Goodbye");
+}
+
+/// Text that reads the same as the provisional name does not make that name an automatic one:
+/// typing on after "Layer 1" keeps the row at Layer 1 until the commit names it (#12047).
+#[test]
+fn text_reading_the_provisional_name_does_not_rename_the_layer_mid_edit() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    let name = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let provisional = name(&app);
+    insert(&mut app, &provisional);
+    insert(&mut app, "!");
+    assert_eq!(name(&app), provisional, "still being edited, so the provisional name stays");
+    commit(&mut app);
+    assert_eq!(name(&app), format!("{provisional}!"), "the commit names it after its text");
+    app.run("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
+    assert_eq!(name(&app), "Goodbye", "and from then on the name follows the text");
+}
+
+/// The first commit's rename goes through `type.edit` with `name`, and a Lock All that reaches
+/// the layer after typing (a lock command does not commit an open session first) refuses that
+/// rename. This pins that the refusal is not silent: `PhotocraftApp::run`'s shell reports every
+/// failed command in the status bar, so the call site may ignore its error. The lock guard
+/// itself stands - committing the open session before the lock is the design item there, not
+/// renaming across the guard - so the layer keeps its provisional Layer N name.
+#[test]
+fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    commit(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Layer 1", "the lock guard stands: the rename is refused");
+    assert!(app.ui.status_error, "and the refusal reaches the status bar, not just the ignored call result");
+    assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
+}
+
+/// The layer's name in the active document.
+fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
+    app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
+}
+
+/// A character toggle is a history state of its own, so the first commit's rename is one too.
+/// Undoing back to the provisional "Layer N" must not strand the layer there: its text names it
+/// again at the next edit (#12047).
+#[test]
+fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    commit(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the states before the commit still hold the provisional name");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "the name follows the text again");
+}
+
+/// Cancel after a character toggle keeps the typed layer (its latest state is not the session's
+/// own), and that layer is named from its text, not left as the provisional "Layer N" (#12047).
+#[test]
+fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
+}
+
+/// The same after typing on past the toggle: the last state carries the session's key, cancel
+/// undoes only that one, and the layer that remains is named from its text too (#12047).
+#[test]
+fn cancel_after_typing_past_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (2, 2);
+    insert(&mut app, "!");
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye");
+}
+
+/// Save a Copy, an automation save and Duplicate Layer's dialog read the layer too: each commits
+/// the open edit first (#12047).
+#[test]
+fn copies_automation_saves_and_the_duplicate_dialog_see_the_committed_name() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let mut app = app();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.services.automation_write = Some(Box::new(|_, _| Ok(())));
+    let names = || seen.lock().unwrap().clone();
+    let open_edit = |app: &mut PhotocraftApp| {
+        app.ui.text_edit = None;
+        seen.lock().unwrap().clear();
+        click(app, 50.0, 100.0, Modifiers::NONE);
+        insert(app, "Hi");
+        LayerId(app.ui.text_edit.as_ref().unwrap().layer)
+    };
+    open_edit(&mut app);
+    app.save_automation(Some("auto.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "automation save: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    open_edit(&mut app);
+    app.replay_save("file.saveACopy", &json!({"path": "copy.psd"})).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "save a copy: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    let id = open_edit(&mut app);
+    crate::duplicate_layer_ui::open(&mut app).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the dialog ended the edit");
+    assert_eq!(name_of(&app, id), "Hi");
+}
+
+/// Saving while the new text is still being edited commits it first, so the file holds the layer
+/// under its text's name, not the provisional "Layer N" (#12047).
+#[test]
+fn saving_while_editing_a_new_type_layer_writes_its_text_name() {
+    let mut app = app();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    app.save_as(Some("saved.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the save ended the edit");
+    let names = seen.lock().unwrap().clone();
+    assert!(names.iter().any(|n| n == "Hi"), "the file holds the layer named after its text: {names:?}");
+    assert!(!names.iter().any(|n| n == "Layer 1"), "and not under the provisional name: {names:?}");
+}
+
+/// Duplicate Layer on a new layer still being edited commits the edit first, so the copy is named
+/// after the text ("Hi copy") and follows it (#12047).
+#[test]
+fn duplicating_a_new_type_layer_while_editing_names_the_copy_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    app.run("layer.duplicate", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Hi");
+    let copy = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(copy, id, "the copy is the active layer");
+    assert_eq!(name_of(&app, copy), "Hi copy");
+    app.run("type.edit", json!({"layer": copy.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, copy), "Bye", "the copy's name follows its text");
 }
 
 /// Dragging the text frame's corner in a full app frame resizes the paragraph box in one history
@@ -343,13 +541,14 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
     assert_eq!(app.ui.tool, crate::state::Tool::Brush, "switching tools keeps the chosen tool");
     assert_eq!(app.ui.text_edit_return_tool, None);
 
-    // Layers-thumbnail edit stays on Type tool (matches Photoshop)
+    // Editing from a Layers thumbnail returns to the tool used before the edit as well.
     app.ui.tool = crate::state::Tool::Move;
     edit_active(&mut app, &ctx).unwrap();
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
-    assert_eq!(app.ui.text_edit_return_tool, None);
+    assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     commit(&mut app);
-    assert_eq!(app.ui.tool, crate::state::Tool::Type, "Layers-thumbnail edit stays on Type tool");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move, "Layers-thumbnail edit restores the Move tool");
+    assert_eq!(app.ui.text_edit_return_tool, None);
 }
 
 /// On an aligned closed path, text reaches negative text coordinates and every cluster still
@@ -361,6 +560,7 @@ fn closed_path_aligned_selection_highlights_every_visible_cluster() {
         app.ui.tool_options.type_align = align.into();
         let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
         app.run("path.set", json!({"path":photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+        app.ui.selected_path = Some("work".into());
         click(&mut app, 20.0, 45.0, Modifiers::NONE);
         insert(&mut app, "ssssssssssss");
         let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -373,6 +573,59 @@ fn closed_path_aligned_selection_highlights_every_visible_cluster() {
         let quads = LayerHost::new(&mut app, id).selection_quads(0..l.clusters.len()).len();
         assert_eq!(quads, visible, "{align}: the selection highlights every visible cluster");
     }
+}
+
+/// A selected line break, or a selected empty line, shows as a sliver past the line end; warped type draws it too.
+#[test]
+fn warped_selection_highlights_a_line_break_and_an_empty_line() {
+    use craft::text::ui::editor::TextEditorHost as _;
+    for warp in [false, true] {
+        let mut app = app();
+        let id = LayerId(app.run("type.create", json!({"text": "AB\n\nCD", "size": 40, "x": 50, "y": 100})).unwrap()["layer"].as_u64().unwrap());
+        if warp {
+            app.run("type.warpText", json!({"style": "arc", "bend": 50})).unwrap();
+        }
+        let mut host = LayerHost::new(&mut app, id);
+        // "AB" and its break, only the break, and only the empty line's break.
+        let with_glyphs = host.selection_quads(0..3).len();
+        let break_only = host.selection_quads(2..3).len();
+        let empty_line = host.selection_quads(3..4).len();
+        // Unwarped, a line's selection is one quad; warped, each glyph bends alone and the break is one more.
+        assert_eq!(with_glyphs, if warp { 3 } else { 1 }, "warp {warp}: the glyphs and the break are highlighted");
+        assert_eq!(break_only, 1, "warp {warp}: a selected break is highlighted");
+        assert_eq!(empty_line, 1, "warp {warp}: a selected empty line is highlighted");
+    }
+}
+
+/// #19136: with `lowerHalf` the break sliver of a lower line is shown or hidden by the lower run's one lap,
+/// not the first line's. Right-aligned type ends every line at x 0; a closed path just longer than the
+/// first line leaves no room after that line's end, while the short second line has room past its end.
+#[test]
+fn a_lower_half_line_break_is_highlighted_by_its_own_run() {
+    let square = |app: &mut PhotocraftApp, side: f64| {
+        let (a, b) = (20.0, 20.0 + side);
+        let path = json!({"subpaths": [{"closed": true, "knots": [[a, a], [b, a], [b, b], [a, b]]}]});
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+    };
+    let mut app = app();
+    // A path far longer than the text, to measure the right-aligned lines.
+    square(&mut app, 1000.0);
+    let id =
+        LayerId(app.run("type.create", json!({"text": "MMMMMM\nAB\nC", "size": 40, "x": 50, "y": 100, "align": "right"})).unwrap()["layer"].as_u64().unwrap());
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    let (l, _, _) = layout(&mut app, id).unwrap();
+    let first = &l.lines[0];
+    assert!(first.x1.abs() < 1e-3 && l.lines[1].x1.abs() < 1e-3, "right-aligned lines end at x 0: {:?}", l.lines);
+    let (width, height) = (f64::from(first.x1 - first.x0), f64::from(first.ascent + first.descent));
+    // Room for the first line and a quarter of a break sliver past its end.
+    app.run("type.detachFromPath", json!({})).unwrap();
+    square(&mut app, (width + height / 16.0) / 4.0);
+    app.run("type.attachToPath", json!({"start": 0})).unwrap();
+    app.run("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    let mut host = LayerHost::new(&mut app, id);
+    // The first line's own break is past the path's end; the second line's break is well inside its run.
+    assert_eq!(host.selection_quads(6..7).len(), 0, "the first line's break has no room on the upper run");
+    assert_eq!(host.selection_quads(9..10).len(), 1, "the second line's break shows on the lower run");
 }
 
 /// A pasted CRLF is stored as one line break, so the editor's count and the caret stop at the end of what was
