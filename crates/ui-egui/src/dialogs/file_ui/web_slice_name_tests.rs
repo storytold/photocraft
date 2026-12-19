@@ -2,7 +2,7 @@
 //! page. The suggested name keeps the document's, and the export runs with the folder alone, so a recorded action
 //! names each document's slices after that document.
 
-use craft::ui::patterns::form_dialogs::{HostedSaveForWeb, SAVE_PATH_KEY, WebFormat};
+use craft::ui::patterns::form_dialogs::{SAVE_PATH_KEY, WebFormat};
 
 use super::tests::{app, pass, set_option};
 use super::*;
@@ -19,10 +19,10 @@ fn save_slices_as(name: &str) -> (Vec<String>, Value) {
     let id = open_web(&mut app).expect("an open document");
     set_option(&mut app, id, "format", json!(WebFormat::Png24));
     let target = dir.join(name);
-    app.framework.dialogs.get_mut_by_id::<HostedSaveForWeb>(id).expect("Save for Web is open").answer_path(SAVE_PATH_KEY, target.clone());
+    app.framework.dialogs.get_mut_by_id::<super::web::HostedWebDialog>(id).expect("Save for Web is open").answer_path(SAVE_PATH_KEY, target.clone());
     pass(&mut app);
     let ctx = app.ctx().clone();
-    if app.framework.dialogs.get_by_id::<HostedSaveForWeb>(id).is_some() {
+    if app.framework.dialogs.get_by_id::<super::web::HostedWebDialog>(id).is_some() {
         crate::dialogs::confirm(&mut app, &ctx, id).expect("OK needs the path answered");
     }
     take(&mut app, &ctx);
