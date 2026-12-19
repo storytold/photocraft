@@ -606,6 +606,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p
         })
+        // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
+        .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
