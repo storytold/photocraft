@@ -139,6 +139,15 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
     use rayon::prelude::*;
+    if selection.is_none()
+        && s.format() == photocraft_color::PixelFormat::RGBA8
+        && mode == photocraft_color::ColorMode::Rgb
+        && s.default_bytes()[3] == 0
+        && s.tile_count() != 0
+        && let Some(vibrance) = adjust::ByteVibrance::prepare(adj, s.tile_count() > 1)
+    {
+        return s.map_stored_rgba8(|source| vibrance.mapper(source));
+    }
     let r = s.content_bounds();
     if r.is_empty() {
         return Ok(());
