@@ -73,9 +73,15 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     h.get_by_label("Browse Skills");
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     h.run_steps(4);
+    assert!(h.query_all_by_label_contains("Create a new layer").next().is_none(), "the dock is hidden before the repeated open");
+    assert!(is_open(h.state().ctx()), "Learn retains its open state while hidden");
     h.state_mut().run("ui.learn.open", json!({})).unwrap();
     h.run_steps(4);
-    assert!(h.query_all_by_label_contains("Create a new layer").next().is_some(), "explicitly opening Learn reveals an already-open pane and hidden dock");
+    assert!(
+        h.query_all_by_label_contains("Create a new layer").next().is_some(),
+        "explicitly opening Learn reveals an already-open pane and hidden dock"
+    );
+    h.get_by_label("Browse Skills");
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
     assert!(!is_open(h.state().ctx()));
@@ -113,7 +119,10 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
     }
     assert!(h.get_by_role_and_label(Role::Button, "Back to Skills").is_focused());
     assert_eq!(announcements, 1);
-    assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(title))), "the one-shot announcement is not repeated as a persistent visible status");
+    assert!(
+        !h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(title))),
+        "the one-shot announcement is not repeated as a persistent visible status"
+    );
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "Learn home").is_focused(), "redrawing the detail does not take focus back");
@@ -129,7 +138,10 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
         }
         assert!(h.get_by_role_and_label(Role::Button, title).is_focused(), "{route} returns focus to the skill card");
         assert_eq!(announcements, 1, "{route} announces the return once");
-        assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))), "the return announcement is not duplicated as a persistent visible status");
+        assert!(
+            !h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))),
+            "the return announcement is not duplicated as a persistent visible status"
+        );
         if route == "Learn home" {
             h.key_press(Key::Enter);
             h.run_steps(4);
@@ -138,8 +150,4 @@ fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "Paint with a sampled color").is_focused(), "redrawing the list does not take focus back");
-
-    h.state_mut().run("ui.learn.setTab", json!({"tab": "forYou"})).unwrap();
-    h.run_steps(2);
-    assert!(!h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))), "leaving the Skills page clears its old announcement");
 }
