@@ -1,7 +1,7 @@
 use super::composite::texture_ctx;
 use super::ctx::{Ctx, PREPARE_DEPTH};
 use super::extents::{effect_outline, effect_shape_with, effect_source_bounds};
-use super::{BufferAlloc, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, effects};
+use super::{BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, effects};
 
 // ---------------------------------------------------------------------------------------------
 // Layer-effect map cache
@@ -564,18 +564,30 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     Ok(cx.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert((maps, clipped)).0.clone())
 }
 
-/// The frame a gradient stroke of `layer` spans when `layer` is a plain group: the document
-/// canvas, not its children's bounds. The reference application lays it out so (#24131, measured
-/// by the reporter: moving the group or cropping the canvas changes the stroke's colours). An
-/// artboard, or a group inside one, keeps the stroke's own frame (not measured).
-pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+/// A plain group's gradient stroke spans the document canvas, including while its content is
+/// resampled for a transform preview. An artboard or a group inside one keeps its own frame.
+pub fn group_gradient_stroke_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    group_stroke_frame(layer, Some(doc), doc.bounds())
+}
+
+fn group_stroke_frame(layer: &Layer, doc: Option<&Document>, canvas: Rect) -> Option<Rect> {
     let LayerContent::Group(group) = &layer.content else { return None };
     let gradient =
         layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));
-    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.in_artboard(layer.id)) {
+    if !gradient || group.artboard.is_some() || doc.is_some_and(|d| d.in_artboard(layer.id)) {
         return None;
     }
-    Some(cx.canvas)
+    Some(canvas)
+}
+
+/// The canvas frame for this render, including a flattened proxy of a plain group (#24131).
+pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    if let Some((ids, canvas)) = cx.proxy_group_stroke_frame
+        && ids.contains(&layer.id)
+    {
+        return Some(canvas);
+    }
+    group_stroke_frame(layer, cx.doc, cx.canvas)
 }
 
 /// The canvas when `layer` or a group below it has a gradient stroke framed by it ([`group_stroke_canvas`]).

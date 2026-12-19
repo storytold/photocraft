@@ -752,6 +752,8 @@ mod convert_opacity_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
+mod gradient_stroke_frame_tests;
+#[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
