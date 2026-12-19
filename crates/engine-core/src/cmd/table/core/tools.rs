@@ -9,7 +9,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Colors",
             [],
             None,
-            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"foregroundHsb":[h,s,b]? (H 0..360, S and B 0..100 the foreground was picked as: the Color Picker reopens on them while the colour is unchanged, so black keeps its hue),"backgroundHsb":same?,"foregroundLab":[l,a,b]? (L 0..100, a and b -128..127 the foreground was picked as in a Lab document: the Color Picker reopens on them while the colour is unchanged),"backgroundLab":same?}"##,
+            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"foregroundHsb":[h,s,b]? (H 0..360, S and B 0..100 the foreground was picked as: the Color Picker reopens on them while the colour is unchanged, so black keeps its hue),"backgroundHsb":same?,"foregroundLab":[l,a,b]? (L 0..100, a and b -128..127 the foreground was picked as in a Lab document: the Color Picker reopens on them while the colour is unchanged, and Edit › Fill writes exactly these into a Lab document),"backgroundLab":same?}"##,
             always,
             |s, p| {
                 let cmyk = |key: &str| cmyk_param("tools.setColors", p, key);
