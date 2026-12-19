@@ -1295,17 +1295,33 @@ impl PcraftWriter {
         doc: &Document,
         dir: &Path,
         opts: &SaveOptions,
-        recovery: Option<&crate::autosave::RecoveryInfo>,
+        recovery: Option<crate::autosave::RecoveryWrite<'_>>,
     ) -> Result<SaveStats> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
-        if let Some(recovery) = recovery {
-            prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
+        let attempted_manifest = if let Some(crate::autosave::RecoveryWrite { info, write_id, attempted_manifest }) = recovery {
+            #[derive(serde::Serialize)]
+            struct RecoveryMetadata<'a> {
+                #[serde(flatten)]
+                info: &'a crate::autosave::RecoveryInfo,
+                write_id: &'a str,
+            }
+            prepared.model.document.committed_recovery = Some(serde_json::to_value(RecoveryMetadata { info, write_id })?);
             prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
             prepared.stats.manifest_bytes = prepared.manifest.len();
-        }
+            Some(attempted_manifest)
+        } else {
+            None
+        };
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;
+        if let Some(attempted_manifest) = attempted_manifest {
+            if prepared.manifest.len() > LoadOptions::default().max_manifest_bytes {
+                return Err(FormatError::LimitExceeded("recovery manifest size".into()));
+            }
+            // Keep the identity even if publication reports a late durability error.
+            *attempted_manifest = Some(hash_bytes(&prepared.manifest));
+        }
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();
         writer.set_manifest(prepared.manifest.clone()).map_err(bundle_error)?;
         for (name, bytes) in previews {
