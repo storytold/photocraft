@@ -71,7 +71,6 @@ fn a_board_dragged_into_line_with_another_outlines_both() {
 #[test]
 fn a_board_out_of_line_outlines_nothing() {
     let (mut app, ..) = boards();
-    app.ui.extras.snap = false;
     let outlines = outlines_while_dragging(&mut app, [800.0, 350.0], [0.0, 30.0]);
     assert!(outlines.is_empty(), "no edge or centre lines up: {outlines:?}");
 }
@@ -84,6 +83,28 @@ fn smart_guides_off_outlines_nothing_but_the_board_still_snaps() {
     let outlines = outlines_while_dragging(&mut app, [800.0, 350.0], [0.0, 4.0]);
     assert!(outlines.is_empty(), "{outlines:?}");
     assert_eq!(rect(&app, two), r2, "the board still snapped back");
+}
+
+#[test]
+fn view_extras_off_outlines_nothing_but_the_board_still_snaps() {
+    let (mut app, _, two, _) = boards();
+    app.ui.view.extras = false;
+    let r2 = rect(&app, two);
+    let outlines = outlines_while_dragging(&mut app, [800.0, 350.0], [0.0, 4.0]);
+    assert!(outlines.is_empty(), "{outlines:?}");
+    assert_eq!(rect(&app, two), r2, "the board still snapped back");
+}
+
+#[test]
+fn snap_off_outlines_nothing_for_a_board_dragged_exactly_into_line() {
+    let (mut app, one, two, _) = boards();
+    app.ui.extras.snap = false;
+    let (r1, r2) = (rect(&app, one), rect(&app, two));
+    // Board2 starts at Board1's top, so a drag along x keeps the tops exactly in line.
+    let outlines = outlines_while_dragging(&mut app, [800.0, 350.0], [10.0, 0.0]);
+    assert!(outlines.is_empty(), "{outlines:?}");
+    assert_ne!(rect(&app, two), r2, "the board moved");
+    assert_eq!(rect(&app, one), r1);
 }
 
 #[test]

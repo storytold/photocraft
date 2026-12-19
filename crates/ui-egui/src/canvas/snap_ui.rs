@@ -474,9 +474,9 @@ pub(crate) fn tree_rect(doc: &photocraft_doc::Document, id: LayerId) -> Option<[
 
 /// The boards a Move-tool drag outlines in the Smart Guides colour (#25459), in document units: each artboard in the
 /// drag at its place `by` from where it started, and each other board, when an edge or the centre of the two lines up
-/// on either axis. Empty with View › Show › Smart Guides off or when nothing lines up.
+/// on either axis. Empty with Smart Guides off (View › Show › Smart Guides, or View › Extras) or when nothing lines up.
 pub(crate) fn lined_up_boards(app: &PhotocraftApp, by: [f64; 2]) -> Vec<[f64; 4]> {
-    let Some(st) = app.session.active().filter(|_| app.ui.view.show.smart_guides) else { return Vec::new() };
+    let Some(st) = app.session.active().filter(|st| options(app, Some(st.doc.id)).smart_guides) else { return Vec::new() };
     let moving = moving_set(app);
     let (mut dragged, mut still) = (Vec::new(), Vec::new());
     for (id, _, board) in st.doc.artboards() {

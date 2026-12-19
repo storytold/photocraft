@@ -596,7 +596,10 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         // move's marks and keeps them while the drag rests.
         if run.kind == Kind::Layers {
             cx.add_measures(equal_gaps(app, moved, pointer.mods));
-            run.boards = snap_ui::lined_up_boards(app, run.delta);
+            // Outlined only while the other guides are: Snap on, and the suspend key not held.
+            let options = snap_ui::options(app, app.session.active().map(|st| st.doc.id));
+            let suspended = craft::ui::canvas::snap_suspended(pointer.mods, craft::keymap::Platform::current(), options.suspend, false);
+            run.boards = if options.on && !suspended { snap_ui::lined_up_boards(app, run.delta) } else { Vec::new() };
         }
         if run.kind == Kind::LockedDrag {
             run.lines = held_lines(app, moved, b, pointer.mods);
