@@ -1173,7 +1173,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other("an Opened Files batch is already waiting for an answer".into()));
         }
         let mut batch = OpenedBatch::new(s, p, &output, &format, &policy, save)?;
-        batch.ask_save = std::mem::take(&mut s.jobs.batch_save_questions) && questions;
+        batch.busy_paths = s.jobs.batch_save_questions.take().filter(|_| questions);
         let started = OpenedBatchRun {
             batch,
             steps,
@@ -1635,6 +1635,15 @@ impl Session {
         }
     }
 
+    /// File jobs can start or finish while a picker or Continue/Stop prompt is up.
+    pub fn refresh_opened_batch_paths(&mut self, paths: Vec<String>) {
+        if let Some(paused) = &mut self.jobs.opened_batch
+            && let Some(busy) = &mut paused.run.batch.busy_paths
+        {
+            *busy = paths;
+        }
+    }
+
     /// Cancel asks Continue/Stop. A refused write follows the run's normal error policy.
     pub fn answer_opened_batch_save(&mut self, choice: Result<Option<String>>) -> Option<Result<Value>> {
         let paused = self.jobs.opened_batch.as_mut()?;
@@ -1645,11 +1654,7 @@ impl Session {
                 paused.reason = OpenedPause::Cancelled;
                 return Some(Ok(json!({"pending":true})));
             }
-            // Opening another file while the picker is up can add an input absent from the plan.
-            Ok(Some(path)) if self.docs.iter().any(|state| state.path.as_ref().is_some_and(|other| super::paths::same_destination(other, &path))) => {
-                Err(EngineError::Other(format!("Batch save would replace an open document: {path}")))
-            }
-            Ok(Some(path)) => batch.write_chosen(doc, *revision, path),
+            Ok(Some(path)) => batch.check_destination(&self.docs, &path, None).and_then(|()| batch.write_chosen(doc, *revision, path)),
             Err(error) => Err(error),
         };
         if let Err(error) = result {
@@ -1730,7 +1735,7 @@ struct OpenedBatch {
     done: usize,
     /// Document id, written revision and whether the user picked a path for an untitled tab.
     closed: Vec<(u64, u64, bool)>,
-    ask_save: bool,
+    busy_paths: Option<Vec<String>>,
     save_warnings: Vec<String>,
     written: OutputClaims,
     check_duplicates: bool,
@@ -1784,17 +1789,33 @@ impl OpenedBatch {
             errors: Vec::new(),
             done: 0,
             closed: Vec::new(),
-            ask_save: false,
+            busy_paths: None,
             save_warnings: Vec::new(),
             written: OutputClaims::default(),
             check_duplicates: recorded_output_guard(p),
         })
     }
 
+    // The plan predates any dialogs. Only the document being written may own its destination.
+    fn check_destination(&self, docs: &[craft_tracked::Tracked<crate::DocState>], path: &str, owner: Option<u64>) -> Result<()> {
+        let matches = |other: &str| super::paths::same_destination(other, path);
+        if docs.iter().any(|state| Some(state.doc.id.0) != owner && state.path.as_deref().is_some_and(matches)) {
+            return Err(EngineError::Other(format!("Batch would replace an open document: {path}")));
+        }
+        if self.busy_paths.iter().flatten().any(|busy| matches(busy)) {
+            return Err(EngineError::Other(format!("Batch destination is in use by a file job: {path}")));
+        }
+        Ok(())
+    }
+
+    fn output_format(&self, source: &str) -> String {
+        if self.format == "same" { same_format(source) } else { self.format.trim_start_matches('.').to_ascii_lowercase() }
+    }
+
     fn write_chosen(&mut self, doc: &Document, revision: u64, path: String) -> Result<()> {
         let incomplete = || EngineError::Other("batch output plan is incomplete".into());
         let index = self.done.checked_sub(1).ok_or_else(incomplete)?;
-        let paths = self.planned.as_mut().ok_or_else(incomplete)?;
+        let paths = self.planned.as_ref().ok_or_else(incomplete)?;
         let (_, _, source) = self.originals.get(index).ok_or_else(incomplete)?;
         // A picker answer replaces one entry in an already validated plan. Protect the other
         // inputs, earlier writes, future destinations and the log from that change.
@@ -1804,17 +1825,23 @@ impl OpenedBatch {
         }
         validate_error_log(&self.policy, std::iter::empty::<&str>(), [&path])?;
         self.written.check(&path).map_err(EngineError::Other)?;
-        let planned = paths.get_mut(index).ok_or_else(incomplete)?;
-        let warnings = save_doc(doc, &path, self.save)?;
+        // Naming templates can omit or override the suffix. Only a changed suffix selects a different encoder.
+        let configured = self.output_format(source);
+        let planned = self.planned.as_mut().and_then(|paths| paths.get_mut(index)).ok_or_else(incomplete)?;
+        let ext = match extension(&path) {
+            Some(ext) if Some(&ext) != extension(planned).as_ref() => ext,
+            _ => configured,
+        };
+        let warnings = save_doc_as(doc, &path, &ext, self.save)?;
         self.written.record(&path, source);
         planned.clone_from(&path);
         // A flat export is a copy. Only close an untitled tab on evidence that the
         // file can hold the editable document and the encoder reported no losses.
         let layered_tiff = self.save.tiff_layers
-            && matches!(extension(&path).as_deref(), Some("tif" | "tiff"))
+            && matches!(ext.as_str(), "tif" | "tiff")
             && photocraft_io::tiff_layers::keeps_layers(doc)
-            && super::paths::losses_at(doc, &path).is_empty();
-        if warnings.is_empty() && (super::paths::holds_at(doc, &path) || layered_tiff) {
+            && !super::paths::mockup_export_loses_editability(doc, Some(&ext));
+        if warnings.is_empty() && (super::paths::holds(doc, &ext) || layered_tiff) {
             self.closed.push((doc.id.0, revision, true));
         }
         self.save_warnings.extend(warnings);
@@ -1843,7 +1870,7 @@ impl OpenedBatch {
         let mut marked: Option<(u64, u64)> = None;
         // The document the successful write of this turn preserved, with that snapshot revision:
         // only that document at that revision may be considered for closing.
-        let mut wrote: Option<(u64, u64)> = None;
+        let mut wrote = None;
         let mut pending = None;
         let result = (|| -> std::result::Result<(), FileFailure> {
             // A rejected destination cannot edit the next document either.
@@ -1855,7 +1882,7 @@ impl OpenedBatch {
             }
             let position = s.documents().iter().position(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?;
             s.set_active(position);
-            let ask_save = self.ask_save && self.planned.is_some() && s.active().is_some_and(|state| state.path.is_none());
+            let ask_save = self.busy_paths.is_some() && self.planned.is_some() && s.active().is_some_and(|state| state.path.is_none());
             let mut saved: Option<(Arc<Document>, u64)> = None;
             for (step, (command, params)) in steps.iter().enumerate() {
                 // A recorded Save is a step too: Batch writes the output for it.
@@ -1921,11 +1948,10 @@ impl OpenedBatch {
                 pending = Some(OpenedPause::Save { suggested: out.clone(), doc, revision });
                 return Ok(());
             }
-            let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
+            self.check_destination(s.documents(), out, Some(doc.id.0))?;
+            let ext = self.output_format(path);
             save_doc_as(&doc, out, &ext, self.save)?;
-            wrote = Some((doc.id.0, revision));
-            self.written.record(out, path);
-            self.files.push(out.clone());
+            wrote = Some((doc.id.0, revision, out.clone()));
             Ok(())
         })();
         if (result.is_err() || pending.is_some())
@@ -1944,7 +1970,9 @@ impl OpenedBatch {
         if let Some(reason) = pending {
             return Some(Err((name.clone(), reason)));
         }
-        if let Some((doc, revision)) = wrote {
+        if let Some((doc, revision, out)) = wrote {
+            self.written.record(&out, path);
+            self.files.push(out);
             // Identity first: a step that activated another tab makes this turn write that other
             // tab's snapshot under this input's planned name, so this document never reached the
             // folder. Then a file of its own: a document that was never saved keeps its tab - a
@@ -1968,6 +1996,9 @@ impl OpenedBatch {
     /// unsaved changes are not a reason to keep the tab. A failed step or write, a document with no
     /// file or confirmed Save and a document past the written revision all keep their tabs.
     fn finish(self, s: &mut Session, stopped: Option<String>) -> Value {
+        let log_failure = self.policy.error_log.as_deref().and_then(|path| {
+            self.check_destination(s.documents(), path, None).and_then(|()| write_error_log(path, &self.errors)).err().map(|error| error.to_string())
+        });
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision, chosen) in &self.closed {
@@ -1992,7 +2023,6 @@ impl OpenedBatch {
         {
             s.set_active(position);
         }
-        let log_failure = error_log_failure(self.policy.error_log.as_deref(), &self.errors);
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
         let mut result =
             batch_outcome(self.files, self.errors, stopped.map(|at| (at, skipped)), self.policy.error_log.as_deref().filter(|_| log_failure.is_none()));

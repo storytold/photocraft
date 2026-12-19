@@ -749,7 +749,7 @@ pub struct Jobs {
     /// The next spawned Batch worker may pause on a Stop For Errors failure and ask the
     /// desktop ([`Session::set_batch_failure_questions`], #13667).
     pub(crate) batch_failure_questions: bool,
-    pub(crate) batch_save_questions: bool,
+    pub(crate) batch_save_questions: Option<Vec<String>>,
     /// A live-document Batch waits between inputs; it never owns a worker.
     pub(crate) opened_batch: Option<Box<crate::file_cmds::PausedOpenedBatch>>,
     /// No worker threads: [`StepWork`] jobs are stepped by [`Session::poll_jobs`], everything else
@@ -775,7 +775,7 @@ impl Default for Jobs {
             draining: Vec::new(),
             inline: None,
             batch_failure_questions: false,
-            batch_save_questions: false,
+            batch_save_questions: None,
             opened_batch: None,
             cooperative: cfg!(target_arch = "wasm32"),
             step_budget: STEP_BUDGET,
@@ -1240,9 +1240,9 @@ impl Session {
         self.jobs.batch_failure_questions = on;
     }
 
-    /// The next interactive Opened Files run has a desktop save picker.
-    pub fn set_batch_save_questions(&mut self, on: bool) {
-        self.jobs.batch_save_questions = on;
+    /// Enable the desktop save picker for the next interactive run, protecting paths in use by file jobs.
+    pub fn set_batch_save_questions(&mut self, busy_paths: Option<Vec<String>>) {
+        self.jobs.batch_save_questions = busy_paths;
     }
 
     /// Defer sample conversions for a captured document until the caller drops its token.

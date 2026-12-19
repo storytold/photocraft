@@ -246,7 +246,7 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     if id == "file.automate.batch" {
         let interactive = app.background_jobs && !app.programmatic_playback && !app.automation_input && !app.control_invoked;
         app.session.set_batch_failure_questions(interactive);
-        app.session.set_batch_save_questions(interactive && app.services.files.is_some());
+        app.session.set_batch_save_questions((interactive && app.services.files.is_some()).then(|| batch_busy_paths(&app.jobs)));
     }
     // A synchronous script calls Session::execute for its nested queries, bypassing the shell's
     // top-level type.info adapter. Carry only this live worker's query target, never its edit target.
@@ -269,7 +269,7 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     // A Batch the engine refused, or ran without a worker, never consumed the opt-in: drop it
     // here so a later Batch from another route cannot park on a question no one answers.
     app.session.set_batch_failure_questions(false);
-    app.session.set_batch_save_questions(false);
+    app.session.set_batch_save_questions(None);
     match started? {
         Started::Done(v) => Ok(v),
         Started::Job(job) => {
@@ -1305,22 +1305,26 @@ fn ask_batch_interrupt(app: &mut PhotocraftApp, id: JobId) {
     let _ = app.framework.dialogs.open_unless_open(prompt);
 }
 
+fn batch_busy_paths(jobs: &JobsUi) -> Vec<String> {
+    jobs.opens
+        .iter()
+        .flat_map(|tab| tab.path.iter().chain(&tab.error_source))
+        .chain(jobs.pending_opens.iter().map(|open| &open.path))
+        .chain(jobs.saves.iter().map(|save| &save.path))
+        .cloned()
+        .collect()
+}
+
 /// The picker finishes on a later frame. Cancel leaves the document open until the
 /// user decides whether Batch should visit the remaining tabs.
 fn finish_batch_save(app: &mut PhotocraftApp, reply: Result<Value, String>) -> Result<Value, String> {
     let choice = match reply {
-        Ok(Value::String(path)) if app.jobs.saves.iter().any(|save| photocraft_engine::file_cmds::same_destination(&save.path, &path)) => {
-            let name = crate::file_open::display_name(&path);
-            Err(photocraft_engine::EngineError::Other(crate::i18n::fmt(
-                tl!("A save to {name} is still running; try again when it finishes"),
-                &[("name", &name)],
-            )))
-        }
         Ok(Value::String(path)) => Ok(Some(path)),
         Err(error) if error == crate::file_dialog::CANCELLED => Ok(None),
         Err(error) => Err(photocraft_engine::EngineError::Other(error)),
         Ok(_) => Err(photocraft_engine::EngineError::Other("Missing Batch save path".into())),
     };
+    app.session.refresh_opened_batch_paths(batch_busy_paths(&app.jobs));
     let result = app.session.answer_opened_batch_save(choice).ok_or(crate::file_dialog::CANCELLED)?;
     app.sync_views();
     app.ctx().request_repaint();
@@ -1358,6 +1362,7 @@ impl BatchDecision {
                 app.session.decide_batch_interrupt_job(id, continue_next);
             }
             Self::OpenedFiles => {
+                app.session.refresh_opened_batch_paths(batch_busy_paths(&app.jobs));
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
                     app.sync_views();
                     match result {

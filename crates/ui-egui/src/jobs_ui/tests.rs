@@ -1548,7 +1548,7 @@ fn opened_files_save_rejects_a_path_still_owned_by_a_writer() {
     let mut h = app_harness();
     let app = h.state_mut();
     app.session.set_batch_failure_questions(true);
-    app.session.set_batch_save_questions(true);
+    app.session.set_batch_save_questions(Some(Vec::new()));
     app.session.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir.path()})).unwrap();
     assert!(app.session.opened_batch_save_path().is_some());
     // A cancelled job can still be writing until its worker acknowledges cancellation.
@@ -1570,4 +1570,29 @@ fn opened_files_save_rejects_a_path_still_owned_by_a_writer() {
     assert!(!path.exists());
     assert_eq!(app.session.documents().len(), 1);
     assert!(app.ui.status_error && app.ui.status.contains("busy.psd"), "{}", app.ui.status);
+}
+
+#[test]
+fn opened_files_save_protects_in_flight_and_queued_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reading.psd");
+    let before = b"file being read";
+    std::fs::write(&path, before).unwrap();
+    for queued in [false, true] {
+        let mut h = app_harness();
+        let app = h.state_mut();
+        app.session.set_batch_failure_questions(true);
+        app.session.set_batch_save_questions(Some(Vec::new()));
+        app.session.execute("file.automate.batch", json!({"source":"open","steps":[],"output":dir.path()})).unwrap();
+        let source = path.to_string_lossy().into_owned();
+        if queued {
+            app.jobs.pending_opens.push_back(super::PendingOpen { path: source, order: None });
+        } else {
+            app.jobs.opens.push(super::OpenTab { job: JobId(1), name: "reading.psd".into(), path: Some(source), error_source: None, slot: None, order: None });
+        }
+        let result = super::finish_batch_save(app, Ok(json!(path))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(app.session.documents().len(), 1);
+    }
 }
