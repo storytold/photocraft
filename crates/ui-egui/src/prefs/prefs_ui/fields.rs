@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use craft::ui::patterns::preferences::SettingRule;
+use craft::ui::runtime::env::Word;
 use photocraft_engine::prefs::{self, SECTIONS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -443,9 +444,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             if let Some(label) = label_override(key) {
                 tweak(&mut rules, &path, |r| r.label(label));
             }
-            if section == "interface" {
-                tweak(&mut rules, &path, |r| r.group(interface_group(key)));
-            }
+            group_row(&mut rules, section, key, &path);
             if path == "interface.language" {
                 let mut pairs: Vec<(String, String)> = vec![("auto".into(), "Auto".into())];
                 pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), language_label(ctx, l.name(), l.code()))));
@@ -928,6 +927,37 @@ fn interface_group(key: &str) -> &'static str {
     }
 }
 
+/// Puts the row of `key` in its group on the pages that group their rows (Interface, Workspace).
+fn group_row(rules: &mut BTreeMap<String, SettingRule>, section: &str, key: &str, path: &str) {
+    match section {
+        "interface" => tweak(rules, path, |r| r.group(interface_group(key))),
+        "workspace" => tweak(rules, path, |r| workspace_group(key, r)),
+        _ => {}
+    }
+}
+
+/// The Workspace group of `key`: Options for the panel and tab settings, More Options for the narrow options bar, as
+/// in Photoshop. Remember Workspace Changes has no place there, so it stands untitled below both; groups show in the
+/// order of their first row, so `prefs::Workspace` lists its fields in this order.
+fn workspace_group(key: &str, rule: SettingRule) -> SettingRule {
+    match key {
+        "enableNarrowOptionsBar" => rule.group("More Options"),
+        "rememberWorkspaceChanges" => rule.untitled_group("workspace.remember"),
+        _ => rule.group("Options"),
+    }
+}
+
+/// The Workspace labels before #26014, so Search still finds the page by them: the search matches a query as one run
+/// of text, and "Auto collapse icon panels" is not inside "Auto-Collapse Iconic Panels".
+pub(super) const WORKSPACE_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Auto collapse icon panels"),
+    Word::plain("Auto show hidden panels"),
+    Word::plain("Open documents as tabs"),
+    Word::plain("Enable floating document window docking"),
+    Word::plain("Large tabs"),
+    Word::plain("Enable narrow options bar"),
+];
+
 /// Changes the rule of `key`, starting one when it has none.
 fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOnce(SettingRule) -> SettingRule) {
     let rule = rules.remove(key).unwrap_or_else(|| SettingRule::new(key));
@@ -938,6 +968,14 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        // Workspace, as the reference application labels its checkboxes (#26014). The search still finds each one by
+        // its old sentence-case words.
+        "autoCollapseIconPanels" => "Auto-Collapse Iconic Panels",
+        "autoShowHiddenPanels" => "Auto-Show Hidden Panels",
+        "openDocumentsAsTabs" => "Open Documents as Tabs",
+        "enableFloatingDocumentWindowDocking" => "Enable Floating Document Window Docking",
+        "largeTabs" => "Large Tabs",
+        "enableNarrowOptionsBar" => "Enable Narrow Options Bar",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
