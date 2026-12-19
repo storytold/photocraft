@@ -26,8 +26,19 @@ pub(crate) fn refusal(bytes: &[u8], limits: &codecs::Limits, e: IoError) -> IoEr
     if pixels <= limits.max_pixels {
         return e;
     }
-    let power = if limits.max_pixels.is_power_of_two() { format!(" (2^{})", limits.max_pixels.trailing_zeros()) } else { String::new() };
-    IoError::Unsupported(format!("this PNG is {size} ({}); PhotoCraft opens PNGs up to {} px{power}", amount(pixels), grouped(limits.max_pixels)))
+    // The limit is on the pixel count, so both counts are given in pixels: next to the image's
+    // sides alone, "1,073,741,824 px" read as far more than a 32,000 × 39,000 px image
+    // (storytold/artcraft#3123).
+    let square = limits.max_pixels.isqrt();
+    let example =
+        if square.saturating_mul(square) == limits.max_pixels { format!(", for example {} × {} px", grouped(square), grouped(square)) } else { String::new() };
+    IoError::Unsupported(format!(
+        "this PNG is {size}, {} pixels in total ({}); PhotoCraft opens PNGs of up to {} pixels in total ({}{example})",
+        grouped(pixels),
+        amount(pixels),
+        grouped(limits.max_pixels),
+        amount(limits.max_pixels),
+    ))
 }
 
 /// `n` with its thousands separated by commas.
