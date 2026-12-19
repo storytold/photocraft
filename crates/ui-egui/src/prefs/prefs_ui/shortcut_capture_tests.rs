@@ -26,12 +26,15 @@ pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     harness_with(photocraft_engine::Session::new())
 }
 
-/// A key tap: press and release, so the next press isn't a held key's repeat.
+/// A key tap: the press and release share an input time even though the harness runs a frame per event.
 pub(super) fn tap(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key, modifiers: Modifiers) {
+    let tap_time = h.ctx.input(|input| input.time) + 1.0 / 60.0;
+    let previous_time = h.input_mut().time.replace(tap_time);
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
     h.event(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
     h.run_steps(2);
+    h.input_mut().time = previous_time;
 }
 
 /// Opens the dialog, gives `command` the key `text` as the dialog's own edit does (taking it from
@@ -110,7 +113,9 @@ fn closing_keyboard_shortcuts_while_recording_restores_app_hotkeys() {
 fn toolbar_shortcut_overrides_remove_old_keys_and_skip_removed_group_members() {
     use crate::state::Tool;
     let mut h = harness();
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true})).unwrap();
+    h.state_mut()
+        .run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true, "checkMenuKeys": false}))
+        .unwrap();
     h.run_steps(2);
     h.state_mut().ui.tool = Tool::Zoom;
     tap(&mut h, Key::V, Modifiers::NONE);

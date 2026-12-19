@@ -185,13 +185,15 @@ impl PhotocraftApp {
         }
     }
 
-    /// A failed write leaves the old OS image current. Only remember a successful export.
+    /// Record the new signature only after the OS accepts the write.
     fn set_os_clipboard_image(&mut self, image: ClipboardExport) {
         let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
         if set(image.width, image.height, &image.bytes).is_ok() {
             self.os_clip_svg = None;
             self.os_clip_sig = Some(image.signature);
             self.clip_unmirrored = false;
+            // The kinds the menu probed before no longer describe the OS clipboard (#18253).
+            crate::menus::forget_clipboard_kinds(self.ctx());
         }
     }
 

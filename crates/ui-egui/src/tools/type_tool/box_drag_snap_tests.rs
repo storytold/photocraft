@@ -153,13 +153,16 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     let primary_view = ToolHost::shown_space(&h.ctx, primary.canvas_id()).expect("the primary canvas was shown").view;
     assert_eq!(primary_view.zoom, 2.0);
 
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
-    let window = h.state().ui.document_windows.floating.last().unwrap().0.id;
-    let window_view = h.state_mut().ui.window_views.get_mut(&window).expect("New Window keeps its own view");
+    // A second view of the document in a window of its own, as the primary view keeps its camera.
+    let document = h.state().session.documents()[0].doc.id;
+    let key = h.state_mut().ui.extra_views.mint(document);
+    let window = h.state_mut().ui.document_windows.new_window_for(&key, egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(600.0, 500.0)));
+    let mut window_view = h.state().ui.views[0].clone();
     window_view.center = [200.0, 150.0];
     window_view.zoom = 1.0;
     window_view.clear_pending();
-    let host = CanvasHost { idx: 0, window: Some(window) };
+    h.state_mut().ui.extra_views.insert(key, window_view);
+    let host = CanvasHost { idx: 0, window: Some(window), view: key.view };
     assert!(!host.is_primary(h.state()));
 
     h.run_steps(6);
@@ -223,10 +226,10 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     assert_eq!(point.shape, TextShape::Point);
     assert_eq!([point.transform.m[4], point.transform.m[5]], [210.0, 170.0], "a click keeps its press point");
 
-    assert_fractional_box_drags(&mut h, host, window);
+    assert_fractional_box_drags(&mut h, host, key);
 }
 
-fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, host: CanvasHost, window: u64) {
+fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, host: CanvasHost, key: crate::state::ViewKey) {
     for (zoom, snap, anchor, raw, corner) in [
         (8.0, true, Point::new(22.0, 30.0), Point::new(22.75, 31.0), Point::new(22.625, 31.0)),
         // Five screen points on each axis draw a 0.3125 × 0.3125 box at 1600%.
@@ -234,14 +237,16 @@ fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, hos
     ] {
         commit(h.state_mut());
         h.state_mut().ui.extras.snap = snap;
-        let window_view = h.state_mut().ui.window_views.get_mut(&window).unwrap();
+        // Wherever the window's view is kept: working in the window made it the document's front view.
+        let window_view = crate::canvas::document_windows::view_mut(h.state_mut(), key).unwrap();
         window_view.center = [anchor.x as f32, anchor.y as f32];
         window_view.zoom = zoom;
         window_view.clear_pending();
         h.run_steps(6);
         let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
         assert_eq!(view.zoom, f64::from(zoom));
-        assert_eq!(h.state().ui.views[0].zoom, 2.0);
+        let main = crate::canvas::document_windows::view_of(h.state(), crate::state::ViewKey::first(key.doc)).expect("the main view");
+        assert_eq!(main.zoom, 2.0, "the main view keeps its zoom");
 
         let (start, end) = (view.to_screen(anchor), view.to_screen(raw));
         assert!(view.rect.contains(start) && view.rect.contains(end));
@@ -264,24 +269,60 @@ fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, hos
 }
 
 #[test]
-fn ctrl_is_latched_at_press_and_vertical_type_and_snap_off_keep_their_raw_box() {
-    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
-    for (tool, enabled, press, later, expected) in [
-        (Tool::Type, true, ctrl, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-        (Tool::Type, true, Modifiers::NONE, ctrl, [22.0, 30.0, 128.0, 114.0]),
-        (Tool::Type, false, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-        (Tool::VerticalType, true, Modifiers::NONE, Modifiers::NONE, [22.0, 30.0, 123.0, 110.0]),
-    ] {
-        let mut app = app(tool);
+fn ctrl_during_drag_and_vertical_type_and_snap_off_keep_their_raw_box() {
+    use craft::host::target::Os;
+    use craft::ui::testing::windows::set_os;
+
+    // Control suspends snapping live while dragging on every platform (on macOS a Control press is
+    // a secondary click, and on Windows/Linux Ctrl at press is the Move stand-in once no text
+    // session is open).
+    for (os, ctrl) in [(Os::Mac, Modifiers::CTRL), (Os::Linux, Modifiers::COMMAND), (Os::Windows, Modifiers::COMMAND)] {
+        let mut app = app(Tool::Type);
+        set_os(app.ctx(), os);
         guide(&mut app, "vertical", 150.0);
         guide(&mut app, "horizontal", 144.0);
-        app.ui.extras.snap = enabled;
-        down(&mut app, [22.0, 30.0], press);
-        let lines = moved(&mut app, [145.0, 140.0], later);
-        assert_eq!(has_line(&lines, Axis::Y, 150.0), enabled && tool == Tool::Type && press != ctrl, "{tool:?}, {press:?}: {lines:?}");
-        up(&mut app, [145.0, 140.0], later);
-        assert_eq!(box_geometry(&app), expected, "{tool:?}, {press:?}");
+        down(&mut app, [22.0, 30.0], Modifiers::NONE);
+        let lines = moved(&mut app, [145.0, 140.0], ctrl);
+        assert!(lines.is_empty(), "{os:?}: holding Control during the drag suspends snapping: {lines:?}");
+        assert_preview(&mut app, [22.0, 30.0], [145.0, 140.0]);
+        up(&mut app, [145.0, 140.0], ctrl);
+        assert_eq!(box_geometry(&app), [22.0, 30.0, 123.0, 110.0], "{os:?}: raw box while Control is held");
+
+        // Releasing Control before mouse-up resumes snapping live.
+        let mut resume = app_with_guides(Tool::Type, true);
+        set_os(resume.ctx(), os);
+        down(&mut resume, [22.0, 30.0], Modifiers::NONE);
+        assert!(moved(&mut resume, [145.0, 140.0], ctrl).is_empty(), "{os:?}: Control suppresses guides");
+        let lines = moved(&mut resume, [145.0, 140.0], Modifiers::NONE);
+        assert!(has_line(&lines, Axis::Y, 150.0) && has_line(&lines, Axis::X, 144.0), "{os:?}: releasing Control restores guides: {lines:?}");
+        up(&mut resume, [145.0, 140.0], Modifiers::NONE);
+        assert_eq!(box_geometry(&resume), [22.0, 30.0, 128.0, 114.0], "{os:?}: snapped box after releasing Control");
+
+        // Holding Cmd/Ctrl at press with no text edit open hands off to the Move stand-in, not a new text box.
+        let mut stand_in = app_with_guides(Tool::Type, true);
+        set_os(stand_in.ctx(), os);
+        down(&mut stand_in, [22.0, 30.0], Modifiers::COMMAND);
+        let _ = moved(&mut stand_in, [145.0, 140.0], Modifiers::COMMAND);
+        up(&mut stand_in, [145.0, 140.0], Modifiers::COMMAND);
+        assert!(stand_in.ui.text_edit.is_none(), "{os:?}: Cmd/Ctrl press does not open a new text box");
     }
+
+    for (tool, enabled) in [(Tool::Type, false), (Tool::VerticalType, true)] {
+        let mut app = app_with_guides(tool, enabled);
+        down(&mut app, [22.0, 30.0], Modifiers::NONE);
+        let lines = moved(&mut app, [145.0, 140.0], Modifiers::NONE);
+        assert!(lines.is_empty(), "{tool:?}, snap={enabled}: {lines:?}");
+        up(&mut app, [145.0, 140.0], Modifiers::NONE);
+        assert_eq!(box_geometry(&app), [22.0, 30.0, 123.0, 110.0], "{tool:?}, snap={enabled}");
+    }
+}
+
+fn app_with_guides(tool: Tool, enabled: bool) -> Box<PhotocraftApp> {
+    let mut app = app(tool);
+    guide(&mut app, "vertical", 150.0);
+    guide(&mut app, "horizontal", 144.0);
+    app.ui.extras.snap = enabled;
+    app
 }
 
 #[test]

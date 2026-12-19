@@ -7,6 +7,7 @@
 //! - clipping groups (clipped layers composite *atop* their base)
 //! - pass-through vs isolated groups
 //! - adjustment layers (applied to the composite below)
+//! - filter layers (a filter applied to the composite below, see [`filter_layer`])
 //! - fill layers, Dissolve
 //!
 //! This is the reference the GPU backend (milestone M5) must match within 1/255. Compositing
@@ -22,17 +23,22 @@ pub mod bounds;
 pub mod cmyk;
 pub mod effects;
 pub mod fill_layout;
+pub mod filter_layer;
 pub mod filter_mask;
 pub mod gradient_fill;
+pub mod gray_bands;
 pub mod lut_rows;
 pub mod masks;
 pub mod multichannel;
 pub mod native;
 pub mod native_lab;
 pub mod pattern;
+#[cfg(test)]
+mod pattern_rotation_origin_tests;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
+pub mod shape_paint;
 pub mod shape_split;
 pub mod smart_mix;
 mod uniform;
@@ -45,6 +51,7 @@ use photocraft_raster::{Rgba8Image, Surface};
 use psblend as blend;
 
 pub use advanced::advanced_active;
+pub use filter_layer::has_filter_layers;
 
 mod composite;
 mod content;
@@ -65,16 +72,17 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
+    stroke_frame, surface_to_buffer,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
 use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
-    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds, effects_frame,
-    effects_reach, hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame,
-    transparent_outside,
+    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped, effect_outline,
+    effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds,
+    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
@@ -197,6 +205,32 @@ impl Buffer {
 /// shared compositor core.
 pub(crate) trait BufferAlloc {
     type Error: Send;
+    /// A scoped source conversion renders in its destination mode, bypassing native fast paths.
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        None
+    }
+    /// Override only source surface reads; intermediate compositor buffers retain their values.
+    fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
+        Ok(None)
+    }
+    /// A source conversion can ignore samples the layer's combined mask hides completely.
+    /// Ordinary rendering keeps its existing source read and later mask application.
+    fn surface_with_coverage(&self, surface: &Surface, rect: Rect, _coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
+        self.surface(surface, rect)
+    }
+    /// Project fill metadata before validating its cached pixels, matching Mode conversion.
+    fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        None
+    }
+    /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
+    fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
+    /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
+    /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    fn fills_end_at(&self) -> Option<Rect> {
+        None
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;
@@ -251,3 +285,6 @@ mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;
+
+#[cfg(test)]
+mod exposure_dark_toe_tests;
