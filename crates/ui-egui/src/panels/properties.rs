@@ -144,15 +144,19 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let selected = st.selected_layers().len();
     let page = mixed_page(&doc, st.selected_layers());
     if page == MixedPage::Empty {
-        inspector.show(ui, |_, _| {});
+        // Path components selected with Path Selection keep their Transform: the paths they belong to do not depend on the layers (#13296).
+        inspector.show(ui, |ui, _| {
+            crate::layer_props_ui::components_transform(app, ui);
+        });
         return false;
     }
     let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
-    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer);
     let layer = match page {
         MixedPage::Layer(id) => doc.layer(id),
         _ => active.and_then(|id| doc.layer(id)),
     };
+    // The shown layer keys the inspector too: it is not the active one on a live shape's page, and a value typed there must not carry over to another shape.
+    let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, layer.map(|l| l.id));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
