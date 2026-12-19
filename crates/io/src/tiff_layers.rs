@@ -402,6 +402,8 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         merged_matte: !save_transparency,
         merged_compression: Compression::Raw,
         maximize_compatibility: true,
+        // The PSD preference is for PSD and PSB files; a layered TIFF keeps its own layer data.
+        uncompressed_channels: false,
         document_path: opts.document_path.clone(),
         read_linked_files: opts.read_linked_files,
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.

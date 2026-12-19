@@ -89,7 +89,7 @@ pub struct PsdExportOptions {
     pub merged_matte: bool,
     /// Compression of the merged image (32-bit float documents are always written raw). Does not
     /// apply to a merged image written back by `keep_opened_merged`, which keeps its stored
-    /// compression (raw only, for 32-bit float).
+    /// compression (raw only, for 32-bit float; raw too when `uncompressed_channels` is on).
     pub merged_compression: Compression,
     /// Write the real merged image (Preferences › File Handling › Maximize PSD and PSB File
     /// Compatibility). `false` writes Photoshop's white placeholder instead and records
@@ -114,8 +114,14 @@ pub struct PsdExportOptions {
     /// Write back the merged image of the PSD/PSB the document was opened from while the document
     /// still shows what it showed then (#4089). A writer that reads the merged image as raw
     /// planes of its own (the layered TIFF) turns this off. It takes precedence over
-    /// `merged_matte` and `merged_compression`: the stored image is written as it is.
+    /// `merged_matte` and `merged_compression`: the stored image is written as it is, or raw when
+    /// `uncompressed_channels` is on.
     pub keep_opened_merged: bool,
+    /// Write layer and mask channels raw, with no compression (Preferences › File Handling ›
+    /// Disable Compression of PSD and PSB Files). A rendered merged image follows `merged_compression`, except the
+    /// white placeholder of a save with Maximize Compatibility off, which keeps the default; one written back by
+    /// `keep_opened_merged` is decoded and written raw.
+    pub uncompressed_channels: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -131,6 +137,7 @@ impl Default for PsdExportOptions {
             stage_on_scratch_from: None,
             embed_icc: true,
             keep_opened_merged: true,
+            uncompressed_channels: false,
         }
     }
 }
@@ -152,6 +159,8 @@ struct Ex<'c> {
     cc: usize,
     cmyk: bool,
     version: Version,
+    /// Layer and mask channels are written raw ([`PsdExportOptions::uncompressed_channels`]).
+    uncompressed: bool,
     next_id: u32,
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
@@ -253,6 +262,9 @@ fn within_psd_limit(r: photocraft_geom::Rect) -> bool {
 
 impl Ex<'_> {
     fn compression(&self) -> Compression {
+        if self.uncompressed {
+            return Compression::Raw;
+        }
         if self.fmt.sample == SampleType::F32 { Compression::ZipPrediction } else { Compression::Rle }
     }
 

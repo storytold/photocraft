@@ -151,6 +151,9 @@ pub struct ExportSettings {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility; see [`PhotocraftApp::save_settings`]).
     pub psd_maximize_compatibility: bool,
+    /// PSD/PSB: write the channels uncompressed (Preferences › File Handling › Disable Compression
+    /// of PSD and PSB Files; see [`PhotocraftApp::save_settings`]).
+    pub psd_disable_compression: bool,
     /// PDF: include spot channels as overprinting Separation plates.
     pub pdf_spot_plates: bool,
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
@@ -196,6 +199,7 @@ impl Default for ExportSettings {
             dds: photocraft_io::DdsOptions::default(),
             image_previews: true,
             psd_maximize_compatibility: true,
+            psd_disable_compression: false,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
             embed_icc: true,
@@ -238,6 +242,7 @@ impl ExportSettings {
         opts.encode.dds = self.dds;
         opts.image_previews = self.image_previews;
         opts.psd_maximize_compatibility = self.psd_maximize_compatibility;
+        opts.psd_disable_compression = self.psd_disable_compression;
         opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pcraft_full_composite = self.pcraft_full_composite;
         opts.document_path = self.document_path.clone();

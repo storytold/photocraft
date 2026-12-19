@@ -911,6 +911,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     let save = crate::file_cmds::SaveOpts {
         image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
         psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
+        psd_disable_compression: file_handling.disable_psd_compression,
         pcraft_full_composite: file_handling.pcraft_full_composite,
         ..Default::default()
     };
