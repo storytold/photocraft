@@ -48,3 +48,18 @@ fn on_every_channel_is_written_raw_and_reopens_with_the_same_pixels() {
         assert!(bytes.len() > save(&doc, false).len(), "{depth:?}: the raw file is the bigger one");
     }
 }
+
+/// An opened PSD saved again unchanged writes back its stored merged image (#4089): with the
+/// setting on, those same pixels are written raw.
+#[test]
+fn on_an_unchanged_reopened_file_keeps_its_merged_pixels_and_writes_them_raw() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let compressed = save(&document(depth), false);
+        assert_ne!(PsdFile::from_bytes(&compressed).unwrap().image_data.compression, Compression::Raw, "{depth:?}: the source is compressed");
+        let opened = import("uncompressed.psd", &compressed).unwrap().document;
+        let file = PsdFile::from_bytes(&save(&opened, true)).unwrap();
+        assert_eq!(file.image_data.compression, Compression::Raw, "{depth:?}: merged image");
+        let source = PsdFile::from_bytes(&compressed).unwrap();
+        assert_eq!(file.image_data.decode(&file.header).unwrap(), source.image_data.decode(&source.header).unwrap(), "{depth:?}: the stored merged pixels");
+    }
+}

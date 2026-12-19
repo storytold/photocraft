@@ -437,6 +437,18 @@ fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -
         ex.warnings.truncate(warnings);
         return None;
     };
+    // Disable Compression of PSD and PSB Files (#25917): the stored pixels, written raw.
+    let image_data = if ex.uncompressed && image_data.compression != Compression::Raw {
+        match image_data.decode(&header) {
+            Ok(planes) => ImageData::new(Compression::Raw, planes),
+            Err(_) => {
+                ex.warnings.truncate(warnings);
+                return None;
+            }
+        }
+    } else {
+        image_data
+    };
     let image_data = match &ex.stage {
         Some(stage) => stage.image(image_data),
         None => image_data,
