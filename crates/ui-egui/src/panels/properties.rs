@@ -25,6 +25,10 @@ mod smart_interpolation_tests;
 #[path = "properties_transform_union_tests.rs"]
 mod transform_union_tests;
 
+#[cfg(test)]
+#[path = "properties_type_size_in_box_tests.rs"]
+mod type_size_in_box_tests;
+
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
