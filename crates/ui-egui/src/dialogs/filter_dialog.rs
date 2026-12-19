@@ -1300,7 +1300,7 @@ pub(crate) fn color_settings_host(app: &PhotocraftApp, mut dialog: HostedParamDi
     dialog.on_close_values(move |ctx, _, preview| set_saved_value(ctx, &key, Some(preview)))
 }
 
-/// Only Assign Profile opts into keeping live close values. The profile follows the model at
+/// Assign Profile keeps its live close values: the profile follows the model at
 /// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
@@ -2182,7 +2182,7 @@ pub(crate) fn preview_document_for_target(
     // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
     // gamma, the spot dot gain) that a preview must not touch (#14230).
     if command == COLOR_SETTINGS_COMMAND {
-        return Some(color_settings_preview(proxy, params, color));
+        return color_settings_preview(proxy, params, color);
     }
     let mut p = params.clone();
     // Round Corners' preview names the layers OK rounds (`layers`, set by the canvas preview).
@@ -2259,22 +2259,25 @@ pub(crate) fn preview_document_for_target(
 /// carries the pending working RGB as its profile, so the canvas shows it as OK will. A tagged document keeps its own
 /// profile whatever the working space, and 16 and 32-bit, CMYK, Grayscale and the other modes are not measured; they
 /// come back as they are, so the canvas keeps today's display. The pixels never change.
-fn color_settings_preview(mut doc: Document, params: &Value, color: &ColorSettings) -> Document {
+fn color_settings_preview(mut doc: Document, params: &Value, color: &ColorSettings) -> Option<Document> {
     use photocraft_engine::color_cmds::ColorExt as _;
-    let Some(working_rgb) = params.get("workingRgb").and_then(Value::as_str) else { return doc };
+    let working_rgb = params.get("workingRgb").and_then(Value::as_str)?;
     if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
-        return doc;
+        return None;
     }
-    // The pending working RGB alone, on a session of its own: nothing global is set.
+    // The pending working RGB and rendering intent (OK checks them together) on a session of its own: nothing
+    // global is set.
     let mut s = photocraft_engine::Session::new();
-    s.color_mut().settings = ColorSettings { working_rgb: working_rgb.to_owned(), ..color.clone() };
+    let intent = params.get("intent").and_then(Value::as_str).map_or_else(|| color.intent.clone(), str::to_owned);
+    s.color_mut().settings = ColorSettings { working_rgb: working_rgb.to_owned(), intent, ..color.clone() };
     let shown = s.color().document_profile(&doc);
     // Untagged: the document is shown in the working space, so its profile is the untagged one. A document tagged
     // with that same profile shows the same either way.
-    if shown.content_hash() == s.color().untagged_profile(&doc).content_hash() {
-        doc.icc_profile = Some(shown.to_bytes());
+    if shown.content_hash() != s.color().untagged_profile(&doc).content_hash() {
+        return None;
     }
-    doc
+    doc.icc_profile = Some(shown.to_bytes());
+    Some(doc)
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.
