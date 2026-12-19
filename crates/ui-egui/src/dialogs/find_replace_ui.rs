@@ -880,14 +880,22 @@ fn wrap_tab(ctx: &egui::Context, window: &mut Open, stops: &[egui::Id], field_fo
     window.tab_end = now_end;
 }
 
+/// These direct egui modals use the dialog preference and the theme's scrim.
+/// A transparent backdrop still keeps egui's modal layer and input blocking.
+fn prompt_modal(id: egui::Id, dim: bool, tokens: Tokens) -> egui::Modal {
+    let backdrop = if dim { tokens.scrim } else { egui::Color32::TRANSPARENT };
+    egui::Modal::new(id).backdrop_color(backdrop)
+}
+
 fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) -> Option<egui::Rect> {
+    let dim = app.session.prefs().interface.dim_background_behind_dialogs;
     let pending = app.ui.find_replace.open.as_mut()?.pending.as_mut()?;
     let message = warning_message(&pending.warning);
     let id = egui::Id::unique((CONTROL_ID, "layer-warning"));
     let t = Tokens::get(ctx);
     let mut choice = None;
     let frame = egui::Frame::popup(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14));
-    let warning = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+    let warning = prompt_modal(id, dim, t).frame(frame).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 40.0).clamp(260.0, 388.0));
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
@@ -927,12 +935,13 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
 
 /// The end-of-search message (#14665): an info icon and the text, "Don't show again" at the bottom left, OK.
 fn show_end(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) -> Option<egui::Rect> {
+    let dim = app.session.prefs().interface.dim_background_behind_dialogs;
     let end = app.ui.find_replace.open.as_mut()?.end.as_mut()?;
     let id = egui::Id::unique((CONTROL_ID, "end-message"));
     let t = Tokens::get(ctx);
     let mut ok = false;
     let frame = egui::Frame::popup(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14));
-    let shown = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+    let shown = prompt_modal(id, dim, t).frame(frame).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 40.0).clamp(220.0, 255.0));
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());

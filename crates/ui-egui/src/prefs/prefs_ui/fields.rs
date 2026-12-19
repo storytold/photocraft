@@ -619,13 +619,14 @@ fn interface_group(key: &str) -> &'static str {
         | "density"
         | "canvasColor"
         | "canvasCustomColor"
+        | "canvasBorder"
+        | "dimBackgroundBehindDialogs"
         | "fullScreenWithMenusCanvasColor"
         | "fullScreenWithMenusCanvasCustomColor"
         | "fullScreenCanvasColor"
         | "fullScreenCanvasCustomColor"
         | "artboardsCanvasColor"
-        | "artboardsCanvasCustomColor"
-        | "canvasBorder" => "Appearance",
+        | "artboardsCanvasCustomColor" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -641,6 +642,7 @@ fn tweak(rules: &mut BTreeMap<String, SettingRule>, key: &str, change: impl FnOn
 fn label_override(key: &str) -> Option<&'static str> {
     Some(match key {
         "appearanceMode" => "Appearance Mode",
+        "dimBackgroundBehindDialogs" => "Dim Background Behind Dialogs",
         // Interface › Presentation, as the reference application labels the three rows (#25953). The search still
         // finds them by "Language", "font size" and "scale" (the label's words and the key).
         "language" => "UI Language",
