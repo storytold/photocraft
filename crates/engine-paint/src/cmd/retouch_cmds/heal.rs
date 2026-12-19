@@ -1,7 +1,6 @@
 use photocraft_paint::StrokeRenderer;
 
 use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mapping, clone_result, clone_sample};
-use photocraft_doc::ColorIndices;
 use super::pattern_stamp::{heal_pattern_setup, paint_region};
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
@@ -10,6 +9,7 @@ use super::{
     apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
     run_stroke, run_stroke_then, string,
 };
+use photocraft_doc::ColorIndices;
 
 /// Where a Healing Brush pattern source sits: the Pattern Stamp's placement, at its unit scale
 /// and angle (#12104).
