@@ -4,7 +4,7 @@
 //!
 //! - Linux: `/proc/meminfo` `MemAvailable`, capped by the process's memory cgroup (v2
 //!   `memory.max`/`memory.high` and v1 `memory.limit_in_bytes`/`memsw`, with every visible
-//!   ancestor); a cgroup that exists but cannot be read fails closed.
+//!   ancestor); a cgroup that exists but cannot be read leaves the host figure, flagged.
 //! - Windows: `GlobalMemoryStatusEx` available physical memory and commit headroom.
 //! - macOS: the reclaimable pool from the VM counters (free, file-backed, purgeable).
 //! - Elsewhere (including the web): unknown.
@@ -21,15 +21,21 @@ pub struct SystemMemory {
     pub swap_free: Option<u64>,
     /// System or process commit headroom in bytes, if measurable.
     pub commit_headroom: Option<u64>,
-    /// A memory constraint exists but could not be read, so `available_ram` is the fail-closed
-    /// `Some(0)` rather than a measurement. Admission refuses on it; the tile residency budget
-    /// falls back to the host figure instead, because a zero budget would stall every operation.
+    /// A memory constraint may exist but could not be read, so `available_ram` and `swap_free`
+    /// are the host's figures, an upper bound the kernel may still enforce below. Reading that as
+    /// zero refused every file wherever those files could not be read (a confined snap, #20746),
+    /// while Windows, macOS and the web admit without any cgroup figure too.
     pub constraint_unreadable: bool,
+    /// What the process's memory cgroup still allows in bytes, when a readable finite limit
+    /// applies; `None` without one. Kept even when the host's `MemAvailable` is lower and so
+    /// supplies `available_ram`: the cgroup still caps what this process can ever reach, which
+    /// the host's installed memory overstates.
+    pub cgroup_room: Option<u64>,
 }
 
 impl SystemMemory {
     /// Unknown memory measurement.
-    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false };
+    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_room: None };
 }
 
 /// Measures [`SystemMemory`] from the platform provider.
@@ -68,6 +74,9 @@ pub fn available_with_swap() -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
+pub use linux::memory_backed_in;
+
+#[cfg(target_os = "linux")]
 pub(super) mod linux {
     use super::SystemMemory;
     use std::path::{Path, PathBuf};
@@ -94,8 +103,8 @@ pub(super) mod linux {
         NotConstrained,
         /// Headroom under the memory controller; `None` means that dimension is unlimited.
         Limited { ram: Option<u64>, swap: Option<u64> },
-        /// A memory controller exists but its mount, path or limit could not be read. Callers
-        /// must fail closed instead of falling back to unrestricted host memory.
+        /// A memory controller may exist but its mount, path or limit could not be read. The
+        /// snapshot keeps the host figures and sets [`SystemMemory::constraint_unreadable`].
         Unreadable,
     }
 
@@ -136,8 +145,8 @@ pub(super) mod linux {
     }
 
     /// Measures available RAM and free swap from `/proc/meminfo`, capped by the process's memory
-    /// cgroup. Unreadable cgroup constraints fail closed as zero available memory rather than
-    /// falling back to unrestricted host memory.
+    /// cgroup. A cgroup constraint that cannot be read leaves the host figures, with
+    /// [`SystemMemory::constraint_unreadable`] set.
     pub(super) fn snapshot() -> SystemMemory {
         snapshot_at(Path::new("/proc"), Path::new("/sys/fs/cgroup"))
     }
@@ -152,7 +161,9 @@ pub(super) mod linux {
         let (cgroup_ram, cgroup_swap) = match cgroup_limits(proc_root, sys_root) {
             CgroupLimits::NotConstrained => (None, None),
             CgroupLimits::Limited { ram, swap } => (ram, swap),
-            CgroupLimits::Unreadable => return SystemMemory { available_ram: Some(0), swap_free: Some(0), commit_headroom: None, constraint_unreadable: true },
+            CgroupLimits::Unreadable => {
+                return SystemMemory { available_ram: host_ram, swap_free: host_swap, commit_headroom: None, constraint_unreadable: true, cgroup_room: None };
+            }
         };
 
         let available_ram = match (host_ram, cgroup_ram) {
@@ -167,7 +178,7 @@ pub(super) mod linux {
             (None, Some(cgroup)) => Some(cgroup),
             (None, None) => None,
         };
-        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false }
+        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false, cgroup_room: cgroup_ram }
     }
 
     pub(super) fn available() -> Option<u64> {
@@ -314,6 +325,18 @@ pub(super) mod linux {
             });
         }
         mounts
+    }
+
+    /// Whether the mount holding the absolute `path` in `mountinfo` is memory-backed (`tmpfs`,
+    /// `ramfs`): the deepest mount point containing it and, of several at that point, the last
+    /// listed, which covers the others. A table with no mount for the path reads as disk-backed.
+    pub fn memory_backed_in(mountinfo: &str, path: &Path) -> bool {
+        let depth = |mount: &Mount| Path::new(&mount.mount_point).components().count();
+        let holder = parse_mountinfo(mountinfo)
+            .into_iter()
+            .filter(|mount| path.starts_with(&mount.mount_point))
+            .reduce(|deepest, mount| if depth(&mount) >= depth(&deepest) { mount } else { deepest });
+        holder.is_some_and(|mount| matches!(mount.fstype.as_str(), "tmpfs" | "ramfs"))
     }
 
     /// Finds the mount for `fstype`/`controller` and joins the process's cgroup path to it.
@@ -735,6 +758,7 @@ mod windows_mem {
                 swap_free: None,
                 commit_headroom: Some(msx.ullAvailPageFile),
                 constraint_unreadable: false,
+                cgroup_room: None,
             },
             Err(_) => SystemMemory::UNKNOWN,
         }
@@ -797,7 +821,7 @@ mod macos_mem {
             Err(_) => return SystemMemory::UNKNOWN,
         };
         match super::macos_available_ram(system.total_memory(), system.free_memory(), system.available_memory(), system.used_memory()) {
-            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false },
+            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_room: None },
             None => SystemMemory::UNKNOWN,
         }
     }
@@ -1185,14 +1209,17 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_unreadable_constraints_fail_closed() {
+    fn linux_unreadable_constraints_keep_the_host_figure_flagged() {
         let (proc, sys) = fixture("unreadable-missing-dir");
         write(&proc.join("self/cgroup"), "0::/missing\n");
         write(&proc.join("meminfo"), "MemAvailable: 12582912 kB\nSwapFree: 2097152 kB\n");
         assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Unreadable);
         let snap = linux::snapshot_at(&proc, &sys);
-        assert_eq!(snap.available_ram, Some(0), "host memory must not be assumed");
-        assert_eq!(snap.swap_free, Some(0));
+        assert_eq!(snap.available_ram, Some(12 << 30), "an unreadable limit is not zero free memory");
+        assert_eq!(snap.swap_free, Some(2 << 30));
+        assert!(snap.constraint_unreadable, "callers can still tell the limit was not read");
+        assert_eq!(snap.cgroup_room, None, "an unreadable limit is not a measured cgroup");
+        assert_eq!(linux::available_at(&proc, &sys), Some(14 << 30));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
         let (proc, sys) = fixture("unreadable-v1-limit");
@@ -1219,7 +1246,7 @@ mod tests {
         write(&proc.join("self/cgroup"), "0:memory:/app\n");
         write(&proc.join("meminfo"), "MemAvailable: 12582912 kB\nSwapFree: 2097152 kB\n");
         assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Unreadable, "a malformed membership line cannot prove the controller absent");
-        assert_eq!(linux::snapshot_at(&proc, &sys).available_ram, Some(0), "host memory must not be assumed");
+        assert_eq!(linux::snapshot_at(&proc, &sys).available_ram, Some(12 << 30), "an unreadable membership is not zero free memory");
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
         let (proc, sys) = fixture("empty-membership");
@@ -1302,6 +1329,13 @@ mod tests {
         assert_eq!(snap.swap_free, Some(512 << 20));
         assert_eq!(snap.commit_headroom, None);
         assert_eq!(linux::available_at(&proc, &sys), Some((4 << 30) + (512 << 20)), "legacy helper keeps RAM + swap");
+        assert_eq!(snap.cgroup_room, Some(4 << 30), "the cgroup bounds available RAM");
+        // A cgroup roomier than the host's MemAvailable leaves available RAM to the host, but its
+        // room is still reported: it caps what the process can reach.
+        write(&sys.join("app.scope/memory.max"), "34359738368\n");
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert_eq!(snap.available_ram, Some(12 << 30));
+        assert_eq!(snap.cgroup_room, Some(32 << 30));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 

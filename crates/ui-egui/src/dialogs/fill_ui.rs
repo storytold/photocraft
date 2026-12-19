@@ -14,7 +14,9 @@ use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
+use crate::dialogs::blend_options::{
+    BEHIND, CLEAR, blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes,
+};
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -35,21 +37,43 @@ pub const CONTENTS: [(&str, &str); 9] = [
     ("white", "White"),
 ];
 
-/// The Contents Fill opens on and Alt+Reset restores.
-const DEFAULT_CONTENTS: &str = "foreground";
-/// The Contents that stands in for Content-Aware without a selection.
+/// The Contents Fill opens on and Alt+Reset restores: Content-Aware, as in the reference (#14642).
+const DEFAULT_CONTENTS: &str = "contentAware";
+/// The Contents that stands in for Content-Aware where it can't fill.
 const NO_SELECTION_CONTENTS: &str = "foreground";
 
-/// Whether the active document has a selection, which Content-Aware fills from around.
-fn has_selection(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+/// Whether Content-Aware can fill `target`: it fills a selection from around it, and only on layer pixels (the engine
+/// refuses masks, alpha channels and Quick Mask).
+fn surroundings_available(app: &PhotocraftApp, target: &Value) -> bool {
+    let pixels = !matches!(target.as_str(), Some("mask" | "filterMask" | "vectorMask" | "quickMask")) && target.get("channel").is_none();
+    // An 8-bit Multichannel document whose pixels live only in the ink channels writes every ink
+    // channel; `edit.fill` refuses Content-Aware there, so Foreground is the supported default for
+    // open and reset (#17479). A real layer keeps the ordinary layer path.
+    let layerless_inks = pixels && target.as_str() == Some("pixels") && app.session.active().is_some_and(|st| st.doc.is_multichannel_inks_only());
+    pixels && !layerless_inks && app.session.active().is_some_and(|st| st.doc.selection.is_some())
 }
 
-/// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: without a selection
-/// Foreground Color, whatever the default is (#17461). A remembered Content-Aware is dropped there too, as the entry is
-/// greyed; neither is saved, so the next open with a selection shows the remembered or default Contents again.
-fn opening_contents(app: &PhotocraftApp) -> &'static str {
-    if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
+/// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: where Content-Aware
+/// can't fill (no selection, #17461; a mask, alpha channel or Quick Mask) Foreground Color, whatever the default is. A
+/// remembered Content-Aware is dropped there too, as the entry is greyed; neither is saved, so the next open where it
+/// can fill shows the remembered or default Contents again.
+fn opening_contents(surroundings: bool) -> &'static str {
+    if surroundings { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
+}
+
+/// Marks the Fill that Delete / Backspace opens with a selection on the Background (#18438).
+fn delete_key_id() -> egui::Id {
+    egui::Id::unique("photocraft.fill.deleteKeyBackground")
+}
+
+/// Runs `f`, which opens Fill for Delete / Backspace with a selection on the Background (#18438): that Fill starts on
+/// Content-Aware, Color Adaptation on, Normal, 100 % and Preserve Transparency off, whatever an earlier Fill
+/// remembered, and doesn't remember its own values. Edit › Fill and its other keys are unchanged.
+pub(crate) fn opened_by_delete_key<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    ctx.data_mut(|d| d.insert_temp(delete_key_id(), true));
+    let r = f();
+    ctx.data_mut(|d| d.remove::<bool>(delete_key_id()));
+    r
 }
 
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
@@ -66,7 +90,15 @@ const QUICK_MASK_GREYED_MODES: [BlendMode; 6] =
 /// The target Fill edits: a layer mask or channel the panels target, else the paint target.
 fn fill_target(app: &PhotocraftApp) -> Value {
     let target = app.with_mask_target(COMMAND, json!({}));
-    target.get("target").cloned().unwrap_or_else(|| crate::canvas::paint_target(app))
+    if let Some(target) = target.get("target") {
+        return target.clone();
+    }
+    // Every ink of a Multichannel document targeted (#19850): Fill writes every ink through the layer pixels' path, as
+    // `edit.fill` reads that target, not the first ink alone that the canvas paints first.
+    if app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel) {
+        return json!("pixels");
+    }
+    crate::canvas::paint_target(app)
 }
 
 /// Whether Fill opens on the Quick Mask channel.
@@ -79,18 +111,34 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
     QUICK_MASK_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
 }
 
-/// The dialog's rows, with the Preserve Transparency the target forces.
-fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
+/// Whether Fill's `target` (as `edit.fill` takes it) has transparency for Behind and Clear: not the Background
+/// layer, a mask, a channel, or an Indexed Color or Bitmap document.
+fn has_transparency(app: &PhotocraftApp, target: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if photocraft_engine::fill_cmds::normal_is_threshold(st.doc.mode) {
+        return false;
+    }
+    if st.active_layer.is_some_and(|id| st.doc.is_background(id)) && target.as_str() == Some("pixels") {
+        return false;
+    }
+    photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &json!({ "target": target })).is_ok_and(|s| s.format().alpha)
+}
+
+/// The dialog's rows, with the Preserve Transparency the target forces; `surroundings` is [`surroundings_available`].
+fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>, surroundings: bool) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
-    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
-    // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
+    // Three groups, as in the reference: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and
+    // White, each below a separator (#14643). The indexes are positions in `CONTENTS`.
+    let mut contents =
+        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(surroundings).into()))).separated_at(3).separated_at(6);
+    // Content-Aware is listed greyed where it can't fill, as in the reference without a selection (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
     // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
     // also grey the entries `edit.fill` refuses there (#17476).
     let st = app.session.active();
     let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
-    if quick_mask || !has_selection(app) {
+    if !surroundings {
         greyed.push("contentAware");
     }
     if quick_mask || st.is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st)) {
@@ -116,7 +164,14 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
             .beside_previous(),
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
-    rows.extend(blending_rows(app, preserve, true));
+    // A lock forces Preserve Transparency on. An editable checkbox keeps its value
+    // when the user switches back from Behind or Clear (#16707).
+    let transparency = preserve.is_none() && has_transparency(app, &fill_target(app));
+    rows.extend(blending_rows(app, preserve, true).into_iter().map(|row| match row.key.as_str() {
+        "mode" => with_painting_modes(row, transparency),
+        "preserveTransparency" => row.enabled_when_in("mode", BlendMode::LAYER_MODES.map(|m| m.key())),
+        _ => row,
+    }));
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {
@@ -152,6 +207,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
     // Preserve Transparency has no meaning on the Quick Mask channel: greyed off there (#17488).
     let preserve = if target.as_str() == Some("quickMask") { Some(false) } else { forced_preserve_transparency(app, &target) };
+    let surroundings = surroundings_available(app, &target);
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
@@ -162,10 +218,11 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let [r, g, b, _] = app.session.tools.foreground;
     let first = app.session.patterns.items.first().map(|p| p.id.clone());
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
-    let rows = rows(app, first.clone(), preserve);
+    let rows = rows(app, first.clone(), preserve, surroundings);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
-    reset.set("contents", opening_contents(app));
+    reset.set("contents", opening_contents(surroundings));
+    let delete_key = app.ctx().data(|d| d.get_temp::<bool>(delete_key_id())).unwrap_or(false);
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
@@ -174,6 +231,19 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     fields.set(crate::color_picker_ui::ink_field("color"), remembered_inks.unwrap_or(inks));
     remembered_color(app, &mut fields);
     let title = Label::from(tl!("Fill"));
+    if delete_key {
+        fields.set("contents", "contentAware");
+        fields.set("colorAdaptation", true);
+        fields.set("mode", BlendMode::Normal.key().to_string());
+        fields.set("opacity", 100.0);
+        fields.set("preserveTransparency", preserve.unwrap_or(false));
+        return crate::dialogs::params::open_param_unsaved(app, COMMAND, fields, held, move |fields| {
+            ParamDialog::new(COMMAND, title.clone(), rows.clone())
+                .values(Bind::bound(fields))
+                .reset_to(reset.clone())
+                .patterns(crate::panels::preset_browser::pattern_source(patterns.clone()))
+        });
+    }
     open_param(app, COMMAND, fields, held, move |fields| {
         ParamDialog::new(COMMAND, title.clone(), rows.clone())
             .values(Bind::bound(fields))
@@ -206,6 +276,10 @@ fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
 pub fn params(f: &DialogFields, held: &Value) -> Value {
     let contents = f.text("contents").unwrap_or("foreground");
     let mut p = blending_params(f);
+    if matches!(f.text("mode"), Some(BEHIND | CLEAR)) {
+        // The disabled box keeps its value in the dialog only.
+        p.remove("preserveTransparency");
+    }
     p.insert("contents".into(), json!(contents));
     match contents {
         "color" => {
@@ -333,14 +407,23 @@ mod fill_quick_mask_greyed_tests;
 #[cfg(test)]
 mod fill_threshold_mode_tests;
 #[cfg(test)]
+mod list_separators_tests;
+#[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]
 mod opacity_fraction_tests;
 #[cfg(test)]
+mod opacity_separator_tests;
+#[cfg(test)]
 mod preserve_transparency_state_tests;
+#[cfg(test)]
+mod reset_contents_tests;
 #[cfg(test)]
 mod scripted_color_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod eyedropper_tests;

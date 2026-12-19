@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+pub(crate) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -76,6 +76,7 @@ fn a_held_key_is_one_history_step() {
 #[test]
 fn a_pause_starts_a_new_step_and_the_preference_sets_how_long() {
     let mut h = harness();
+    h.state_mut().run("prefs.set", json!({"path": "tools.nudgeBundlePauseMs", "value": 1000})).unwrap();
     let n0 = steps(&h);
     nudge(&mut h, egui::Key::ArrowRight, 1);
     nudge(&mut h, egui::Key::ArrowRight, 1);

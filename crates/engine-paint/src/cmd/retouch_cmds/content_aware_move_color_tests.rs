@@ -15,11 +15,14 @@ fn paint(s: &mut Session, f: impl Fn(i32, i32) -> [u8; 3]) {
         let b = doc.bounds();
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
         let fmt = surf.format();
-        let mut data = Vec::new();
+        let mut data = Vec::with_capacity(b.width() as usize * b.height() as usize * fmt.channels());
+        let mut encoded = [0.0; 8];
         for y in b.y0..b.y1 {
             for x in b.x0..b.x1 {
                 let px = f(x, y);
-                data.extend(photocraft_raster::from_rgba(&fmt, [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0]));
+                let rgba = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0];
+                let channels = photocraft_raster::from_rgba_into(&fmt, rgba, &mut encoded);
+                data.extend_from_slice(&encoded[..channels]);
             }
         }
         surf.write_region(b, &data);
@@ -75,8 +78,11 @@ fn ramp_doc() -> Session {
     s
 }
 
+// Keep the two 400-pixel-wide sampling windows disjoint. Cropping much closer to the
+// 100×100 patch makes the six-pixel edge band eligible for exhaustive onion peeling
+// (inpaint's peel_affordable), which takes longer than processing the extra rows.
 fn flat_doc() -> Session {
-    let mut s = session(800, 600);
+    let mut s = session(800, 336);
     paint(&mut s, |x, _| if x < 400 { [204, 204, 204] } else { [51, 51, 51] });
     s
 }
@@ -114,90 +120,194 @@ fn the_core_fit_shifts_brightness_and_leaves_a_hue_alone() {
     assert_eq!(cam_core_fit(1, &[200.0 / 255.0], &[51.0 / 255.0], 10, None)[0].0, 1.0);
 }
 
+// Each move solves a fill over the whole canvas, so the cases below are one test each: three or
+// four of them in one test ran past the CI profile's time limit on the Linux gate (#19510).
+
+/// The green document's selection 120,120 40×40 dragged (140,140) → (600,420). Row y 420 is the
+/// middle of the landing.
+fn green_moved(color: u64, mode: &str) -> Session {
+    let mut s = green_doc();
+    select_and_move(&mut s, [120, 120, 40, 40], [460, 280], color, mode);
+    s
+}
+
+/// The checker cells the landing's middle shows on row y 420, by x.
+const GREEN_MIDDLE: [(i32, i32); 5] = [(590, 200), (595, 200), (600, 60), (605, 60), (610, 200)];
+
 #[test]
-fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
-    // Selection 120,120 40×40 dragged (140,140) → (600,420). Row y 420 is the middle of the landing.
+fn color_zero_on_green_keeps_the_checker() {
     // Color 0 is only read at the landing, which Extend makes as Move does (`run_move` step 1),
     // without Move's second fill of the old place.
-    let mut kept = green_doc();
-    select_and_move(&mut kept, [120, 120, 40, 40], [460, 280], 0, "extend");
-    let mut fitted = green_doc();
-    select_and_move(&mut fitted, [120, 120, 40, 40], [460, 280], 10, "move");
-
-    // Color 0 keeps today's copy of the checker. Color 10 stays within ±5 of that, not a green tint.
-    for (x, v) in [(590, 200), (595, 200), (600, 60), (605, 60), (610, 200)] {
+    let kept = green_moved(0, "extend");
+    for (x, v) in GREEN_MIDDLE {
         assert_eq!(levels(&kept, x, 420), [v, v, v], "color 0 keeps the checker at x {x}");
-        assert_near(levels(&fitted, x, 420), levels(&kept, x, 420), 5, "color 10 middle");
-    }
-    // Edge band at Color 10. x 585 matches 55,86,60. x 610 is kept core (200), within ±20 of
-    // 188,197,189. x 615's reference is 134,181,142; the existing fill already misses it at
-    // Color 0 (about 178,190,180 against 143,182,149) and Color 10 lands near 101,160,111.
-    // The range covers that blend and the reference, and rejects the old tint 77,197,97.
-    assert_near(levels(&fitted, 585, 420), [55, 86, 60], 20, "x 585");
-    assert_near(levels(&fitted, 610, 420), [188, 197, 189], 20, "x 610");
-    let edge = levels(&fitted, 615, 420);
-    assert!((90..=150).contains(&edge[0]) && (150..=195).contains(&edge[1]) && (100..=155).contains(&edge[2]), "x 615 blends into the green: {edge:?}");
-
-    // Extend uses the same landing, so the middle stays too.
-    let mut extended = green_doc();
-    select_and_move(&mut extended, [120, 120, 40, 40], [460, 280], 10, "extend");
-    for x in [590, 600, 610] {
-        assert_near(levels(&extended, x, 420), levels(&fitted, x, 420), 5, "extend matches move");
     }
 }
 
 #[test]
+fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
+    let fitted = green_moved(10, "move");
+    // Color 10 stays within ±5 of Color 0's copy of the checker (`color_zero_on_green_keeps_the_checker`
+    // holds it to these levels exactly), not a green tint.
+    for (x, v) in GREEN_MIDDLE {
+        assert_near(levels(&fitted, x, 420), [v, v, v], 5, "color 10 middle");
+    }
+    // Edge band at Color 10: x 585, 610 and 615 match the reference's 55,86,60, 188,197,189 and
+    // 134,181,142 (#12592; x 610 is kept core).
+    assert_near(levels(&fitted, 585, 420), [55, 86, 60], 20, "x 585");
+    assert_near(levels(&fitted, 610, 420), [188, 197, 189], 20, "x 610");
+    assert_near(levels(&fitted, 615, 420), [134, 181, 142], 20, "x 615");
+}
+
+#[test]
+fn color_ten_on_green_extend_leaves_the_middle_as_move_does() {
+    // Extend uses the same landing, so the middle stays too: it is held to the same checker
+    // levels, with the same ±5, as Move in `color_ten_on_green_leaves_the_middle_and_blends_the_edge`.
+    // Reading the reference instead of a second Move solve keeps the green Move to one fill (#19837).
+    let extended = green_moved(10, "extend");
+    for (x, v) in GREEN_MIDDLE {
+        assert_near(levels(&extended, x, 420), [v, v, v], 5, "extend middle as move's");
+    }
+}
+
+/// The ramp document's checker moved by `offset` at `color` in `mode`, read at the landing's
+/// light and dark cells on row y 420 (`at` holds their x).
+fn ramp_moved(offset: [i32; 2], color: u64, mode: &str, at: [i32; 2]) -> ([i32; 3], [i32; 3]) {
+    let mut s = ramp_doc();
+    select_and_move(&mut s, [120, 120, 40, 40], offset, color, mode);
+    (levels(&s, at[0], 420), levels(&s, at[1], 420))
+}
+
+// Every check of the brightness cases reads the landing, which Move and Extend make with the same
+// code (`run_move` step 1); Extend skips Move's fill of the old place, which nothing here reads.
+// The drop straight down stays a Move.
+fn ramp_row(color: u64) -> ([i32; 3], [i32; 3]) {
+    ramp_moved([460, 280], color, "extend", [590, 600])
+}
+
+#[test]
+fn a_brightness_change_keeps_the_checker_at_color_zero() {
+    assert_eq!(ramp_row(0), ([200, 200, 200], [60, 60, 60]), "color 0 keeps the checker");
+}
+
+#[test]
+fn a_brightness_change_leaves_the_middle_at_color_five() {
+    assert_eq!(ramp_row(5), ([200, 200, 200], [60, 60, 60]), "color 5 leaves the middle");
+}
+
+#[test]
 fn a_brightness_change_shifts_the_middle_only_past_color_five() {
-    // Every check reads the landing, which Move and Extend make with the same code (`run_move`
-    // step 1); Extend skips Move's fill of the old place, which nothing here reads. The drop
-    // straight down below stays a Move.
-    let row = |color: u64| {
-        let mut s = ramp_doc();
-        select_and_move(&mut s, [120, 120, 40, 40], [460, 280], color, "extend");
-        (levels(&s, 590, 420), levels(&s, 600, 420))
-    };
-    let (light, dark) = row(0);
-    assert_eq!((light, dark), ([200, 200, 200], [60, 60, 60]), "color 0 keeps the checker");
-    assert_eq!(row(5), ([200, 200, 200], [60, 60, 60]), "color 5 leaves the middle");
-    let (light, dark) = row(10);
+    let (light, dark) = ramp_row(10);
     // Measured about +43 (242 / 104); the ring mean predicts about +46. Either is a real shift.
     assert!((230..=252).contains(&light[0]), "color 10 light cell: {light:?}");
     assert!((90..=112).contains(&dark[0]), "color 10 dark cell: {dark:?}");
     assert_eq!(light, [light[0]; 3]);
     assert_eq!(dark, [dark[0]; 3]);
+}
 
+#[test]
+fn a_brightness_change_dropped_straight_down_darkens_the_middle() {
     // Same lighting, dropped straight down: the middle darkens (about −63; dark cells clip).
-    let mut s = ramp_doc();
-    select_and_move(&mut s, [120, 120, 40, 40], [0, 280], 10, "move");
-    let (light, dark) = (levels(&s, 130, 420), levels(&s, 140, 420));
+    let (light, dark) = ramp_moved([0, 280], 10, "move", [130, 140]);
     assert!(light[0] >= 120 && light[0] <= 155, "same lighting light cell: {light:?}");
     assert!(dark[0] <= 12, "same lighting dark cell clips near 0: {dark:?}");
     assert_eq!(light, [light[0]; 3]);
     assert_eq!(dark, [dark[0]; 3]);
 }
 
+// Move and Extend land the content with the same code (`run_move` step 1); Move only adds the
+// fill of the old place, away from the landing. So Colors 0 and 3 run once (Extend, one fill
+// instead of two), and Color 10 runs in both modes, whose landings are compared pixel by pixel.
+fn flat_moved(color: u64, mode: &str) -> Session {
+    let mut s = flat_doc();
+    select_and_move(&mut s, [150, 118, 100, 100], [400, 0], color, mode);
+    s
+}
+
+#[test]
+fn a_flat_patch_keeps_its_level_at_color_zero() {
+    assert_eq!(levels(&flat_moved(0, "extend"), 600, 168), [204, 204, 204], "color 0 keeps 204");
+}
+
+#[test]
+fn a_flat_patch_keeps_its_level_at_color_three() {
+    assert_eq!(levels(&flat_moved(3, "extend"), 600, 168), [204, 204, 204], "color 3 leaves the middle");
+}
+
 #[test]
 fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
-    let moved_with = |color: u64, mode: &str| {
-        let mut s = flat_doc();
-        select_and_move(&mut s, [150, 250, 100, 100], [400, 0], color, mode);
-        s
-    };
-    // Move and Extend land the content with the same code (`run_move` step 1); Move only adds
-    // the fill of the old place, away from the landing. So Colors 0 and 3 run once (Extend, one
-    // fill instead of two), and Color 10 runs in both modes, whose landings are compared pixel
-    // by pixel below.
-    assert_eq!(levels(&moved_with(0, "extend"), 600, 300), [204, 204, 204], "color 0 keeps 204");
-    assert_eq!(levels(&moved_with(3, "extend"), 600, 300), [204, 204, 204], "color 3 leaves the middle");
-    let moved = moved_with(10, "move");
-    let extended = moved_with(10, "extend");
+    let moved = flat_moved(10, "move");
+    let extended = flat_moved(10, "extend");
     for (mode, s) in [("move", &moved), ("extend", &extended)] {
-        assert_eq!(levels(s, 600, 300), [51, 51, 51], "{mode} color 10 becomes 51");
+        assert_eq!(levels(s, 600, 168), [51, 51, 51], "{mode} color 10 becomes 51");
     }
     // The landing itself agrees; the old place is the part Move refills and Extend keeps.
-    for y in [256, 300, 340] {
+    for y in [124, 168, 208] {
         for x in [556, 600, 640] {
             assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
         }
     }
+}
+
+#[test]
+fn color_zero_on_green_blends_the_edge_band_as_measured() {
+    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
+    let kept = green_moved(0, "extend");
+    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
+    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
+}
+
+#[test]
+fn the_band_takes_no_colour_from_transparent_content() {
+    // The hidden RGB of a pixel with alpha 0 does not show through the blend (#20993 review).
+    for depth in 0..=5 {
+        assert_eq!(blend_band(0.9, 0.2, depth, 0.0), 0.2, "transparent content at depth {depth}");
+    }
+    // Opaque content keeps its share, growing with the depth; half-transparent content half of it.
+    assert!(blend_band(0.9, 0.2, 5, 1.0) > blend_band(0.9, 0.2, 2, 1.0));
+    let (half, full) = (blend_band(0.9, 0.2, 5, 0.5) - 0.2, blend_band(0.9, 0.2, 5, 1.0) - 0.2);
+    assert!((half * 2.0 - full).abs() < 1e-6);
+}
+
+#[test]
+fn the_band_colour_of_a_resampled_edge_ignores_the_hidden_rgb_of_transparent_neighbours() {
+    // Two pixels side by side: dark and opaque, bright and fully transparent. Sampled halfway between them.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = |alpha: f32| Region { rect, ch: 4, data: vec![0.2, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0, alpha] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let plain = resample(&src(0.0), &halfway, one);
+    let band = resample_straight(&src(0.0), &halfway, one, Some(3));
+    assert!(plain.data[0] > 0.5, "the plain resample mixes the transparent pixel's bright RGB in: {:?}", plain.data);
+    assert!(band.data[0] < plain.data[0], "the band colour takes less of it: {:?}", band.data);
+    assert!((band.data[0] - 0.2).abs() < 1e-5, "all of the colour comes from the opaque pixel: {:?}", band.data);
+    assert!((band.data[3] - plain.data[3]).abs() < 1e-6, "the alpha is the same mix");
+    // Opaque content is unchanged.
+    let opaque = resample_straight(&src(1.0), &halfway, one, Some(3));
+    let same = resample(&src(1.0), &halfway, one);
+    assert!(opaque.data.iter().zip(&same.data).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", opaque.data, same.data);
+}
+
+#[test]
+fn the_band_colour_keeps_float_values_above_one_like_the_plain_resample() {
+    // A 32-bit float document holds values over 1.0: the band colour must match the core's, not clip to 1.0.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = Region { rect, ch: 4, data: vec![3.0, 2.0, 1.5, 1.0, 3.0, 2.0, 1.5, 1.0] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let band = resample_straight(&src, &halfway, one, Some(3));
+    let plain = resample(&src, &halfway, one);
+    assert!(band.data[..3].iter().zip(&plain.data[..3]).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", band.data, plain.data);
+    assert!(band.data[0] > 1.0, "{:?}", band.data);
+}
+
+#[test]
+fn the_band_colour_keeps_negative_float_values_like_the_plain_resample() {
+    // A 32-bit float document can hold colour below 0.0: the band keeps it signed until the blend, as the core does.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = Region { rect, ch: 4, data: vec![-0.5, -0.25, 0.5, 1.0, -0.5, -0.25, 0.5, 0.5] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let band = resample_straight(&src, &halfway, one, Some(3));
+    assert!((band.data[0] + 0.5).abs() < 1e-5 && (band.data[1] + 0.25).abs() < 1e-5, "{:?}", band.data);
 }

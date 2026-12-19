@@ -43,7 +43,11 @@ fn row_ids(app: &PhotocraftApp) -> Vec<Option<String>> {
 #[test]
 fn with_the_background_active_the_menu_starts_with_layer_from_background_and_a_separator() {
     let mut app = doc_app();
-    let others = row_ids(&app);
+    let mut others = row_ids(&app);
+    // AI Blend into Scene and its separator are not offered for the Background (#19634, measured, later).
+    if let Some(at) = others.iter().position(|id| id.as_deref() == Some(photocraft_engine::layer_menu_cmds::blend_into_scene::ID)) {
+        others.drain(at..(at + 2).min(others.len()));
+    }
     select_background(&mut app);
     let ids = row_ids(&app);
     assert_eq!(ids.first().cloned().flatten().as_deref(), Some(FROM_BACKGROUND), "{ids:?}");
@@ -68,6 +72,10 @@ fn the_entry_converts_the_background_like_the_layer_menu_entry() {
     let ctx = app.ctx().clone();
     crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[crate::blend_keys::test_fired(CommandRef::new(FROM_BACKGROUND))]);
     assert!(!app.ui.status_error, "{}", app.ui.status);
+    // It asks with the New Layer dialog first, as the Layer menu entry does (#14819).
+    assert!(background(&app).is_some(), "nothing converts until OK");
+    let dialog = crate::new_layer_ui::testing::top(&app);
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
     assert_eq!(background(&app), None, "the Background became a normal layer");
     assert!(!row_ids(&app).iter().flatten().any(|id| id == FROM_BACKGROUND), "and the entry leaves the menu");
 }
