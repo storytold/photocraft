@@ -13,7 +13,7 @@ const RENAME_QUEUE: &str = "queue";
 
 /// Queue the shared New Group dialog from a picker panel menu.
 pub(crate) fn request_new_group(ctx: &egui::Context, panel: &str) {
-    let request_id = egui::Id::new((NEW_GROUP, panel));
+    let request_id = egui::Id::unique((NEW_GROUP, panel));
     ctx.data_mut(|data| {
         // Recompute the suggested unique name each time dialog opens. Keeping a temp name
         // across requests can show a stale or already-used group name after library changes.
@@ -26,7 +26,7 @@ pub(crate) fn request_new_group(ctx: &egui::Context, panel: &str) {
 /// Queue the shared New Preset name dialog for a picker that creates its item through the
 /// generic browser action pipeline.
 pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str) {
-    let request_id = egui::Id::new((NEW_PRESET, panel));
+    let request_id = egui::Id::unique((NEW_PRESET, panel));
     ctx.data_mut(|data| {
         data.insert_temp(request_id, true);
         data.insert_temp(
@@ -43,7 +43,7 @@ pub(crate) fn request_new_preset(ctx: &egui::Context, panel: &str) {
 /// which retains its own domain-specific creation parameters and insertion policy.
 pub(crate) fn show_new_preset_dialog(ui: &mut egui::Ui, panel: &str, actions: &mut Vec<BrowserAction>) {
     let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new((NEW_PRESET, panel));
+    let request_id = egui::Id::unique((NEW_PRESET, panel));
     if actions.iter().any(|action| matches!(action, BrowserAction::New)) {
         actions.retain(|action| !matches!(action, BrowserAction::New));
         if !ctx.data(|data| data.get_temp::<bool>(request_id).unwrap_or(false)) {
@@ -74,7 +74,7 @@ pub(crate) fn show_new_preset_dialog(ui: &mut egui::Ui, panel: &str, actions: &m
 
 /// Queue one unified selection rename for the shared card/header workflow.
 pub(crate) fn request_rename_selection(ctx: &egui::Context, panel: &str, action: BrowserAction) {
-    let request_id = egui::Id::new((RENAME_CARD, panel, "request"));
+    let request_id = egui::Id::unique((RENAME_CARD, panel, "request"));
     ctx.data_mut(|data| {
         data.insert_temp(request_id, Some(action));
         data.insert_temp(request_id.with("defer"), true);
@@ -84,7 +84,7 @@ pub(crate) fn request_rename_selection(ctx: &egui::Context, panel: &str, action:
 /// Turn New Group browser actions into a named group creation only after the dialog is accepted.
 pub(crate) fn show_new_group_dialog(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: &mut Vec<BrowserAction>) {
     let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new((NEW_GROUP, panel));
+    let request_id = egui::Id::unique((NEW_GROUP, panel));
     if actions.iter().any(|action| matches!(action, BrowserAction::NewGroup)) {
         actions.retain(|action| !matches!(action, BrowserAction::NewGroup));
         request_new_group(&ctx, panel);
@@ -116,10 +116,10 @@ pub(crate) fn show_new_group_dialog(ui: &mut egui::Ui, panel: &str, groups: &[Gr
 /// Render the Rename Group dialogue and translate accepted names into rename actions.
 fn show_next_group_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: &mut Vec<BrowserAction>) {
     let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new((RENAME_GROUP, panel));
+    let request_id = egui::Id::unique((RENAME_GROUP, panel));
     let defer = ctx.data_mut(|data| data.remove_temp::<bool>(request_id.with("defer")).unwrap_or(false));
     let queued =
-        if defer { None } else { ctx.data_mut(|data| data.remove_temp::<Option<BrowserAction>>(egui::Id::new((RENAME_GROUP, panel, "request")))).flatten() };
+        if defer { None } else { ctx.data_mut(|data| data.remove_temp::<Option<BrowserAction>>(egui::Id::unique((RENAME_GROUP, panel, "request")))).flatten() };
     if let Some(BrowserAction::BeginRenameSelection { targets }) = queued {
         let mut headers = targets.into_iter();
         let (first, remaining) = (headers.next(), headers.collect::<Vec<_>>());
@@ -186,7 +186,7 @@ fn show_next_item_rename(
     tiny_thumbnail_border: bool,
 ) {
     let ctx = ui.ctx().clone();
-    let request_id = egui::Id::new((RENAME_CARD, panel, "request"));
+    let request_id = egui::Id::unique((RENAME_CARD, panel, "request"));
     let defer = ctx.data_mut(|data| data.remove_temp::<bool>(request_id.with("defer")).unwrap_or(false));
     let queued = if defer { None } else { ctx.data_mut(|data| data.remove_temp::<Option<BrowserAction>>(request_id)).flatten() };
     let action = if defer {
@@ -209,7 +209,7 @@ fn show_next_item_rename(
             let name = if copy { next_copy_name(&item.name, groups) } else { item.name.clone() };
             ctx.data_mut(|data| {
                 if !headers.is_empty() {
-                    data.insert_temp(egui::Id::new((RENAME_HEADERS_AFTER_ITEMS, panel)), headers);
+                    data.insert_temp(egui::Id::unique((RENAME_HEADERS_AFTER_ITEMS, panel)), headers);
                 }
                 data.insert_temp(request_id.with("targets"), items.collect::<Vec<_>>());
                 data.insert_temp(request_id.with("group"), group);
@@ -218,10 +218,10 @@ fn show_next_item_rename(
                 data.insert_temp(request_id, true);
             });
         } else if !headers.is_empty() {
-            let group_request = egui::Id::new((RENAME_GROUP, panel, "request"));
+            let group_request = egui::Id::unique((RENAME_GROUP, panel, "request"));
             ctx.data_mut(|data| {
                 data.insert_temp(group_request, Some(BrowserAction::BeginRenameSelection { targets: headers }));
-                data.insert_temp(egui::Id::new((RENAME_GROUP, panel)).with("defer"), true);
+                data.insert_temp(egui::Id::unique((RENAME_GROUP, panel)).with("defer"), true);
             });
         }
     }
@@ -438,13 +438,13 @@ fn advance_card_rename(ctx: &egui::Context, panel: &str, request_id: egui::Id, n
             data.remove::<crate::pickers::browser::asset_browser::ItemView>(request_id.with("item"));
             data.remove::<bool>(request_id);
             data.remove::<bool>(request_id.with("copy"));
-            let pending_headers_id = egui::Id::new((RENAME_HEADERS_AFTER_ITEMS, panel));
+            let pending_headers_id = egui::Id::unique((RENAME_HEADERS_AFTER_ITEMS, panel));
             let pending_headers = data.get_temp::<Vec<super::selection::SelectionTarget>>(pending_headers_id);
             data.remove::<Vec<super::selection::SelectionTarget>>(pending_headers_id);
             if confirmed && let Some(headers) = pending_headers.filter(|headers| !headers.is_empty()) {
-                let group_request = egui::Id::new((RENAME_GROUP, panel, "request"));
+                let group_request = egui::Id::unique((RENAME_GROUP, panel, "request"));
                 data.insert_temp(group_request, Some(BrowserAction::BeginRenameSelection { targets: headers }));
-                data.insert_temp(egui::Id::new((RENAME_GROUP, panel)).with("defer"), true);
+                data.insert_temp(egui::Id::unique((RENAME_GROUP, panel)).with("defer"), true);
             }
         }
     });
@@ -521,7 +521,7 @@ fn suggested_group_name(lang: crate::i18n::Lang, groups: &[GroupView]) -> String
 /// panel menus, and footer controls so none of those entry points can bypass confirmation.
 pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: Vec<BrowserAction>) -> Vec<BrowserAction> {
     let ctx = ui.ctx().clone();
-    let id = egui::Id::new((PENDING, panel));
+    let id = egui::Id::unique((PENDING, panel));
     let has_pending = ctx.data(|data| data.get_temp::<Vec<BrowserAction>>(id).is_some());
     let mut passthrough = Vec::new();
     if !has_pending && actions.iter().any(is_delete) {
@@ -559,7 +559,7 @@ pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupV
 pub(crate) fn show_picker_error_dialog(ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, panel: &str) {
     let Some(message) = state.pending_error_dialogs.get(panel).cloned() else { return };
     let ctx = ui.ctx().clone();
-    let id = egui::Id::new(("picker-operation-error", panel));
+    let id = egui::Id::unique(("picker-operation-error", panel));
     let mut acknowledged = false;
     show_popup_dialog(&ctx, id, "PhotoCraft", egui::vec2(300.0, 76.0), |ui| {
         ui.vertical(|ui| {
@@ -859,7 +859,7 @@ mod tests {
             .with_size(vec2(640.0, 480.0))
             .build_ui_state(|ui, actions: &mut Vec<super::BrowserAction>| show_new_group_dialog(ui, "test-panel", &groups, actions), Vec::new());
         crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
-        let request_id = egui::Id::new((super::NEW_GROUP, "test-panel"));
+        let request_id = egui::Id::unique((super::NEW_GROUP, "test-panel"));
         harness.ctx.data_mut(|data| data.insert_temp(request_id.with("name"), "Group 1".to_owned()));
         request_new_group(&harness.ctx, "test-panel");
         harness.run_steps(3);
@@ -1006,7 +1006,7 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
             super::show_confirmation_dialog(
                 ui.ctx(),
-                egui::Id::new("delete-title-width-test"),
+                egui::Id::unique("delete-title-width-test"),
                 "PhotoCraft",
                 "Delete the selected groups and all of their gradients? This message is intentionally long enough to wrap onto multiple lines.",
                 "OK",
@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     fn title_bar_is_flush_with_the_popup_frame_top_and_left() {
         let mut h = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
-            show_popup_dialog(ui.ctx(), egui::Id::new("popup-title-alignment-test"), "PhotoCraft", vec2(256.0, 96.0), |ui| {
+            show_popup_dialog(ui.ctx(), egui::Id::unique("popup-title-alignment-test"), "PhotoCraft", vec2(256.0, 96.0), |ui| {
                 ui.label("Dialog content");
             });
         });

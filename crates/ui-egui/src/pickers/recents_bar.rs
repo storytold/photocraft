@@ -126,7 +126,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
             // multi-selection model. Keep the strip visually independent of browser selection.
             ItemPaintState::Recent,
         );
-        let response = ui.interact(rect, ui.id().with(("recent-picker-item", panel, index)), Sense::click_and_drag());
+        let response = ui.interact(rect, ui.scope_id().with(("recent-picker-item", panel, index)), Sense::click_and_drag());
         let cursor = if response.is_pointer_button_down_on() {
             Some(egui::CursorIcon::Grabbing)
         } else if panel == "gradients" {
@@ -146,7 +146,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
         }
     }
 
-    let drag_id = ui.id().with(("recent-picker-drag", panel));
+    let drag_id = ui.scope_id().with(("recent-picker-drag", panel));
     if let Some((index, rect)) = dragged {
         let press = ui.input(|input| input.pointer.press_origin());
         let grab_offset = press.filter(|point| rect.contains(*point)).map(|point| point - rect.min).unwrap_or(rect.size() * 0.5);
@@ -175,10 +175,10 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
             // Paint on a foreground layer with the full app content clip. The strip's parent
             // panel may be narrow or scroll-clipped, but the drag preview must remain visible
             // anywhere inside the PhotoCraft window.
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("recent-picker-drag", panel, ui.layer_id())));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("recent-picker-drag", panel, ui.layer_id())));
             let mut ghost_ui = egui::Ui::new(
                 ui.ctx().clone(),
-                egui::Id::new(("recent-picker-drag-ui", panel, ui.layer_id())),
+                egui::Id::unique(("recent-picker-drag-ui", panel, ui.layer_id())),
                 egui::UiBuilder::new().layer_id(layer).max_rect(ghost),
             );
             ghost_ui.set_clip_rect(ui.ctx().content_rect());

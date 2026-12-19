@@ -885,7 +885,7 @@ fn prepare_browser_item_cell<'a>(
     let ItemSegmentCell { item: item_ref, run_index, depth, root_level } = cell;
     let ItemRef { group_index: item_group_index, item_index, group: item_group, item } = item_ref;
     let rect = grid.cell_rect(run_index);
-    let response = ui.interact(rect, ui.id().with((ctx.panel, item_group_index, item_index)), Sense::click_and_drag());
+    let response = ui.interact(rect, ui.scope_id().with((ctx.panel, item_group_index, item_index)), Sense::click_and_drag());
     let browser_drag_active = response.dragged_by(egui::PointerButton::Primary) || egui::DragAndDrop::payload::<AssetDrag>(ui.ctx()).is_some();
     let response = if browser_drag_active {
         // On Windows winit maps Grabbing and Move to the same four-arrow cursor. Use the
@@ -920,7 +920,7 @@ fn refresh_browser_selection_snapshot(
 }
 
 fn load_picker_id_registry(ui: &egui::Ui, panel: &str) -> (egui::Id, PickerIdRegistry) {
-    let picker_registry_id = ui.id().with(("shared-picker-id-registry", panel));
+    let picker_registry_id = ui.scope_id().with(("shared-picker-id-registry", panel));
     #[cfg(all(test, feature = "picker-tests"))]
     let picker_scope = 0;
     #[cfg(not(all(test, feature = "picker-tests")))]
@@ -1010,7 +1010,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
             // menus belong to cards and groups: right-clicking either selects it before opening
             // its menu. Consumers can disable the blank-space menu independently of item/group
             // context menus through their adapter capabilities.
-            let empty_area = ui.interact(browser_bounds, ui.id().with(("browser-empty-area", panel)), Sense::click_and_drag());
+            let empty_area = ui.interact(browser_bounds, ui.scope_id().with(("browser-empty-area", panel)), Sense::click_and_drag());
             let empty_area_was_clicked = asset_browser_selection_clicked(&empty_area);
             if empty_area_was_clicked {
                 sink.state.clear_browser_selection(panel);
@@ -1323,7 +1323,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
             #[cfg(all(test, feature = "picker-tests"))]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::new(("preset-browser-drop-geometry", panel)),
+                    egui::Id::unique(("preset-browser-drop-geometry", panel)),
                     BrowserDropGeometrySnapshot {
                         hits: crate::pickers::browser::dragging::test_drop_geometry(&drag_state),
                         indentation_lanes: drag_state.indent_drop_targets.iter().map(|(name, _, response)| (name.clone(), response.rect)).collect(),
@@ -1353,9 +1353,9 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
         },
         browser_ctx.tokens.accent,
     );
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("preset-browser-rect", panel)), scroll.inner_rect));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("preset-browser-rect", panel)), scroll.inner_rect));
     let recorded: Vec<(String, Rect)> = drag_state.headers.iter().map(|(_, r, n)| (n.clone(), *r)).collect();
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("preset-group-headers", panel)), recorded));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("preset-group-headers", panel)), recorded));
     if let Some((key, pos)) = drag_state.dropped {
         ev.push(BrowserAction::Drop(key, pos));
     }

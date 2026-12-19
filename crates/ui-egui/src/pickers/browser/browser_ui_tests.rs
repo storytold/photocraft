@@ -216,15 +216,15 @@ pub(super) fn test_projection_keys(groups: &[GroupView]) -> PickerProjectionKeys
 
 /// Group header rects drawn last frame (name ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ rect), in display order; for tests and automation.
 pub(crate) fn test_last_group_headers(ctx: &egui::Context, panel: &str) -> Vec<(String, Rect)> {
-    ctx.data(|d| d.get_temp(egui::Id::new(("preset-group-headers", panel)))).unwrap_or_default()
+    ctx.data(|d| d.get_temp(egui::Id::unique(("preset-group-headers", panel)))).unwrap_or_default()
 }
 /// The allocated viewport from the last frame; useful to verify the shared browser's layout.
 pub(crate) fn test_last_browser_rect(ctx: &egui::Context, panel: &str) -> Option<Rect> {
-    ctx.data(|d| d.get_temp(egui::Id::new(("preset-browser-rect", panel))))
+    ctx.data(|d| d.get_temp(egui::Id::unique(("preset-browser-rect", panel))))
 }
 
 fn test_drop_geometry<S>(h: &Harness<'static, S>) -> super::BrowserDropGeometrySnapshot {
-    h.ctx.data(|data| data.get_temp(egui::Id::new(("preset-browser-drop-geometry", PANEL)))).expect("browser drop geometry should be captured after layout")
+    h.ctx.data(|data| data.get_temp(egui::Id::unique(("preset-browser-drop-geometry", PANEL)))).expect("browser drop geometry should be captured after layout")
 }
 
 #[path = "browser_ui_tests/browser_model_tests.rs"]

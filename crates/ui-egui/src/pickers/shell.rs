@@ -1,4 +1,4 @@
-﻿//! Shared layout for preset pickers, independent of the asset-specific browser and commands.
+//! Shared layout for preset pickers, independent of the asset-specific browser and commands.
 
 use crate::pickers::browser::asset_browser::{BrowserAction, BrowserAdapter, browser};
 use crate::pickers::footer::FooterOptions;
@@ -66,7 +66,7 @@ pub(crate) fn picker_shell(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut B
         Vec::new()
     };
 
-    let footer_id = egui::Id::new(("preset-footer", panel.as_str()));
+    let footer_id = egui::Id::unique(("preset-footer", panel.as_str()));
     let custom_footer_h = shell.custom_footer.as_ref().map_or(0.0, |(_, height)| *height + 4.0);
     let standard_footer_h = shell.footer.as_ref().map_or(0.0, |_| ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(FOOTER_GUESS));
     let footer_h = standard_footer_h + custom_footer_h;

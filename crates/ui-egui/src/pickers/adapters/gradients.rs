@@ -25,11 +25,11 @@ const NEW_GRADIENT_PRESET_DIALOG: &str = "picker-new-gradient-preset-dialog";
 /// Queue the Gradient Preset name editor. The request identity and title belong to this adapter;
 /// shared dialog infrastructure supplies only the generic name editor behavior.
 pub(crate) fn request_new_gradient_preset(ctx: &egui::Context) {
-    crate::pickers::browser::popup_dialogs::request_named_dialog(ctx, egui::Id::new(NEW_GRADIENT_PRESET_DIALOG), "Custom");
+    crate::pickers::browser::popup_dialogs::request_named_dialog(ctx, egui::Id::unique(NEW_GRADIENT_PRESET_DIALOG), "Custom");
 }
 
 pub(crate) fn show_new_gradient_preset_dialog(ui: &mut egui::Ui) -> Option<String> {
-    crate::pickers::browser::popup_dialogs::show_named_dialog(ui, egui::Id::new(NEW_GRADIENT_PRESET_DIALOG), tl!("Gradient Name"), "Custom")
+    crate::pickers::browser::popup_dialogs::show_named_dialog(ui, egui::Id::unique(NEW_GRADIENT_PRESET_DIALOG), tl!("Gradient Name"), "Custom")
 }
 
 fn gradient_projection_keys(groups: &[GroupView]) -> PickerProjectionKeys {

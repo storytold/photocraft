@@ -341,7 +341,7 @@ pub(super) fn resolve_canonical_drop(
         AssetDrag::Preset { .. } => ("preset-drag", ctx.panel, ui.layer_id()),
         AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel, ui.layer_id()),
     };
-    paint_candidate(ui, &candidate, accent, commit.viewport.view_clip, egui::LayerId::new(egui::Order::Foreground, egui::Id::new(layer_id)));
+    paint_candidate(ui, &candidate, accent, commit.viewport.view_clip, egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(layer_id)));
     let released = asset_browser_take_release(ui.ctx())?;
     if source_node_for_drag(&released, ctx.panel, identities).as_ref() != Some(&source) {
         return Some(Err("Move rejected: the dragged source changed before release.".to_owned()));
@@ -443,7 +443,7 @@ pub(super) fn register_group_indent_drop_targets(
                         Some(PickerNodeIdentity::Folder { group, path }) => format!("{group}/{}", path.join("/")),
                         _ => continue,
                     };
-                    let response = ui.interact(column, ui.id().with(("group-indent-column", ctx.panel, name.as_str())), egui::Sense::hover());
+                    let response = ui.interact(column, ui.scope_id().with(("group-indent-column", ctx.panel, name.as_str())), egui::Sense::hover());
                     drag_state.indent_drop_targets.push((name, id.clone(), response));
                 }
             }

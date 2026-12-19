@@ -37,7 +37,7 @@ pub(crate) fn cached_texture(
     fingerprint: u64,
     make: impl FnOnce() -> ColorImage,
 ) -> TextureHandle {
-    let id = egui::Id::new(("preset-tex", key));
+    let id = egui::Id::unique(("preset-tex", key));
     if let Some(entry) = ctx.data(|d| d.get_temp::<CachedTexture>(id))
         && entry.fingerprint == fingerprint
     {

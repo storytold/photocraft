@@ -76,7 +76,7 @@ fn canonical_group_drop_outline_left_edge_is_visible_in_rendered_pixels() {
     let accent = crate::theme::Tokens::get(&h.ctx).accent;
     let ppp = h.ctx.pixels_per_point();
     let image = h.render().expect("render active group-drop preview");
-    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::new(("preset-browser-rect", PANEL))));
+    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique(("preset-browser-rect", PANEL))));
     let pixel_is_accent = |x: f32, y: f32| {
         let x = (x * ppp).round() as u32;
         let y = (y * ppp).round() as u32;
@@ -152,7 +152,7 @@ fn item_drag_preview_presses_against_asset_browser_viewport_edge() {
     h.run_steps(3);
 
     let source = h.get_by_label("A card").rect();
-    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::new(("preset-browser-rect", PANEL)))).expect("browser viewport");
+    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique(("preset-browser-rect", PANEL)))).expect("browser viewport");
     let picker_clip = Rect::from_min_size(pos2(32.0, 24.0), vec2(300.0, 220.0));
     let app_clip = h.ctx.content_rect();
     let pointer = pos2(source.center().x, browser_clip.bottom() - 8.0);
@@ -243,7 +243,7 @@ fn item_drag_preview_follows_cursor_with_original_pickup_offset_after_leaving_as
     let source = h.get_by_label("A card").rect();
     let app_clip = h.ctx.content_rect();
     let picker_clip = Rect::from_min_size(pos2(32.0, 24.0), vec2(300.0, 220.0));
-    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::new(("preset-browser-rect", PANEL)))).expect("browser viewport");
+    let browser_clip = h.ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique(("preset-browser-rect", PANEL)))).expect("browser viewport");
     let pointer = pos2(source.center().x, browser_clip.bottom() + 8.0);
     assert!(!browser_clip.contains(pointer), "test pointer must be outside the ScrollArea: {browser_clip:?}, pointer={pointer:?}");
     assert!(picker_clip.contains(pointer), "test pointer must remain inside the picker shell, in its footer region: pointer={pointer:?}");
