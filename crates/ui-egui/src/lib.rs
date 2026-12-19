@@ -1375,6 +1375,8 @@ mod drag_settle_trials;
 #[cfg(test)]
 mod layer_thumb_bounds_tests;
 #[cfg(test)]
+mod layers_settle_trials;
+#[cfg(test)]
 mod mask_thumb_refresh_tests;
 #[cfg(test)]
 mod menu_floor_trials;
