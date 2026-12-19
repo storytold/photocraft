@@ -97,6 +97,7 @@ impl PhotocraftApp {
     fn drop_os_clipboard_export(&mut self) {
         self.os_clip_export = None;
         self.os_clip_export_again = false;
+        self.os_clip_export_superseded = false;
     }
 
     /// The SVG bytes on the OS clipboard right now, read on an explicit paste without importing
@@ -104,6 +105,37 @@ impl PhotocraftApp {
     fn os_svg_now(&mut self) -> Option<Option<std::sync::Arc<Vec<u8>>>> {
         let get = self.services.clipboard_get_svg.as_mut()?;
         get().ok().map(|source| source.map(std::sync::Arc::new))
+    }
+
+    /// Note a copy made in PhotoCraft: the session clipboard holds our copy, newer than the OS
+    /// clipboard's image, and `Services::clipboard_copied` hears of it.
+    fn note_clipboard_copy(&mut self) {
+        if let Some(copied) = self.services.clipboard_copied.as_mut() {
+            copied();
+        }
+        self.clip_external = false;
+        self.clip_unmirrored = true;
+    }
+
+    /// Edit › Copy, Cut or Copy Merged succeeded from the menu, a shortcut or a background job
+    /// (an empty selection fails before this): note the copy, then mirror it when Export
+    /// Clipboard is on.
+    pub(crate) fn copied_to_clipboard(&mut self) {
+        self.note_clipboard_copy();
+        self.export_os_clipboard();
+    }
+
+    /// A recorded action's copy step is newer than the OS clipboard's image too, but action
+    /// playback keeps the copy in the app, as it did before, instead of writing it to the OS
+    /// clipboard. A conversion already running still lands for the earlier copy that requested
+    /// it, but must not mark this action copy as mirrored. A queued conversion would pick up this
+    /// action copy, so it is dropped.
+    pub(crate) fn copied_by_action(&mut self) {
+        self.note_clipboard_copy();
+        if self.os_clip_export.is_some() {
+            self.os_clip_export_again = false;
+            self.os_clip_export_superseded = true;
+        }
     }
 
     /// Mirror the session clipboard onto the OS clipboard (RGBA8).
@@ -114,6 +146,7 @@ impl PhotocraftApp {
     /// [`Self::poll_os_clipboard_export`] hands the pixels to the OS clipboard when they are ready.
     pub(crate) fn export_os_clipboard(&mut self) {
         self.clip_unmirrored = true;
+        self.os_clip_export_superseded = false;
         // Every copy goes to the OS clipboard while Export Clipboard is on, however large.
         // One conversion at a time: a newer copy waits for the running one, which is then
         // dropped (see `poll_os_clipboard_export`), so superseded copies can't pile up workers.
@@ -156,11 +189,16 @@ impl PhotocraftApp {
                     self.export_os_clipboard();
                 } else {
                     self.set_os_clipboard_image(w, h, &bytes);
+                    if std::mem::take(&mut self.os_clip_export_superseded) {
+                        // The export belonged to an older copy; the current one stays unexported.
+                        self.clip_unmirrored = true;
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.os_clip_export = None;
+                self.os_clip_export_superseded = false;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 }
@@ -197,6 +235,13 @@ impl PhotocraftApp {
         let image = match get() {
             Ok(image) => image,
             Err(error) => {
+                // A browser read that is still running is a live external paste, not an
+                // unavailable clipboard: don't hide it behind an older internal copy.
+                if self.services.clipboard_image_pending.as_ref().is_some_and(|pending| pending()) {
+                    self.ui.status = error.clone();
+                    self.ui.status_error = true;
+                    return Err(error);
+                }
                 // An unexported copy remains usable without an OS clipboard (for example, in
                 // a Wayland sandbox). Mirrored/imported copies still require a successful read
                 // before pasting, because their system contents may have changed.
