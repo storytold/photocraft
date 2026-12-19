@@ -135,12 +135,18 @@ pub fn custom_shape_name(typed: &str) -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
-/// Resolve exactly the path Define Custom Shape will store, including an explicitly
-/// targeted path combined with the active layer's shape or vector mask.
+/// Resolve exactly the path Define Custom Shape will store. Without an explicit path target, the
+/// active layer's shape or vector mask takes precedence over an untargeted Work Path. An explicit
+/// path is still combined with the layer's path.
 pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
-    let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
+    let layer = layer_path(doc, active);
+    let path = match (spec, layer) {
+        (None, Some(layer)) => Some(layer.clone()),
+        _ => current_path(doc, active, spec),
+    }
+    .ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
     // A targeted path is stored together with the active shape layer's path or vector mask.
-    Ok(plain_outlines(match spec.and(layer_path(doc, active)) {
+    Ok(plain_outlines(match spec.and(layer) {
         Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
             bad(
                 "edit.defineCustomShape",
