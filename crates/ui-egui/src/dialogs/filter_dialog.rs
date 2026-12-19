@@ -1683,7 +1683,7 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
-    let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
+    let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name, st.active_layer.map(|l| l.0))).collect::<Vec<_>>());
     if fields.get("__sourceState") == Some(&state) {
         return;
     }
@@ -1721,6 +1721,10 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
     fields.insert("__docs".into(), json!(names));
     fields.insert("__sourceDocuments".into(), json!(ids));
     fields.insert("__sourceLayers".into(), json!(layers));
+    // Each document's active layer, by index: choosing it as Source selects that layer (#25773).
+    let mut active: Vec<Value> = documents.iter().map(|st| json!(st.active_layer.map(|l| l.0))).collect();
+    active.resize(ids.len(), Value::Null);
+    fields.insert("__sourceActive".into(), json!(active));
     fields.insert("__sourceState".into(), state);
 }
 

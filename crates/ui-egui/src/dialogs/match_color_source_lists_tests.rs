@@ -1,0 +1,131 @@
+//! #25773: Match Color's Source list offers only RGB documents (8, 16 and 32-bit) in tab order, the target included;
+//! its Layer list is Merged, a separator, then the source's layers top to bottom, hidden ones included; and choosing a
+//! source shows that document's active layer.
+//!
+//! The documents, opened in this order: "rgb8" (RGB 8 bit), "cmyk" (CMYK), "rgb16" (RGB 16 bit), "lab" (Lab),
+//! "gray" (Grayscale), "indexed" (Indexed), "rgb32" (RGB 32 bit) and "target" (RGB 8 bit, active). "rgb16" holds a
+//! hidden layer "warm" above its Background, and its Background is its active layer.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamKind};
+use photocraft_doc::{Color, ColorMode, Document, Layer, LayerId, SampleType, Size};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+const MATCH_COLOR: &str = "image.adjustments.matchColor";
+
+/// The app with the documents above; returns the "rgb16" Background and "warm" layer ids.
+fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
+    let doc = |name: &str, mode, depth| Document::with_background(name, Size::new(8, 8), mode, depth, Color::WHITE);
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(doc("rgb8", ColorMode::Rgb, SampleType::U8), None);
+    session.add_document(doc("cmyk", ColorMode::Cmyk, SampleType::U8), None);
+    let mut rgb16 = doc("rgb16", ColorMode::Rgb, SampleType::U16);
+    let background = rgb16.layers[0].id;
+    let mut warm = Layer::raster("warm", rgb16.pixel_format());
+    warm.visible = false;
+    let warm_id = warm.id;
+    rgb16.layers.push(warm);
+    session.add_document(rgb16, None);
+    session.select_layer(background).unwrap();
+    session.add_document(doc("lab", ColorMode::Lab, SampleType::U8), None);
+    session.add_document(doc("gray", ColorMode::Grayscale, SampleType::U8), None);
+    session.add_document(doc("indexed", ColorMode::Indexed, SampleType::U8), None);
+    session.add_document(doc("rgb32", ColorMode::Rgb, SampleType::F32), None);
+    session.add_document(doc("target", ColorMode::Rgb, SampleType::U8), None);
+    (PhotocraftApp::new(session, Default::default()), background, warm_id)
+}
+
+/// The Source row's `(id, label)` options, as the dialog builds them.
+fn source_options(app: &mut PhotocraftApp) -> Vec<(String, String)> {
+    let mut params: Vec<Param> = Vec::new();
+    crate::filter_dialog::rows::custom_rows(app, MATCH_COLOR, &mut params);
+    let row = params.into_iter().find(|p| p.key == "source").expect("Match Color has a Source row");
+    match row.kind {
+        ParamKind::Choice { options, .. } => options.into_iter().map(|(id, label)| (id, label.as_str().to_owned())).collect(),
+        other => panic!("Source is a choice, not {other:?}"),
+    }
+}
+
+fn index_of(app: &PhotocraftApp, name: &str) -> usize {
+    app.session.documents().iter().position(|st| st.doc.name == name).unwrap()
+}
+
+fn field(app: &PhotocraftApp, id: DialogId, key: &str) -> Value {
+    let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone();
+    serde_json::to_value(&fields).unwrap().get(key).cloned().unwrap_or(Value::Null)
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+}
+
+#[test]
+fn source_lists_only_rgb_documents_in_tab_order_with_the_target() {
+    let (mut app, _, _) = app();
+    let labels: Vec<String> = source_options(&mut app).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(labels, ["None", "rgb8", "rgb16", "rgb32", "target"]);
+}
+
+#[test]
+fn each_listed_source_still_names_its_own_document() {
+    let (mut app, _, _) = app();
+    for (id, label) in source_options(&mut app).into_iter().skip(1) {
+        let index: usize = id.parse().unwrap();
+        assert_eq!(app.session.documents()[index].doc.name, label, "option {id} names the document at that index");
+    }
+}
+
+#[test]
+fn layer_list_is_merged_a_separator_then_the_layers_top_to_bottom() {
+    let layers = [(7, "warm".to_owned()), (3, "Background".to_owned())];
+    let entries = crate::filter_dialog::rows::source_layer_entries(&layers);
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].value(), Some(&-1));
+    assert_eq!(entries[0].label().as_str(), "Merged");
+    assert!(entries[1].is_separator(), "a separator follows Merged");
+    assert_eq!(entries[2].value(), Some(&7));
+    assert_eq!(entries[2].label().as_str(), "warm");
+    assert_eq!(entries[3].value(), Some(&3));
+    let empty = crate::filter_dialog::rows::source_layer_entries(&[]);
+    assert_eq!(empty.len(), 2, "Merged and the separator with no source layers");
+}
+
+#[test]
+fn hidden_layers_are_listed_for_the_source() {
+    let (mut app, background, warm) = app();
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    let rgb16 = index_of(&app, "rgb16");
+    let listed = field(&app, id, "__sourceLayers")[rgb16].clone();
+    let ids: Vec<u64> = listed.as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [warm.0, background.0], "the hidden layer is listed, top to bottom");
+}
+
+#[test]
+fn choosing_a_source_shows_its_active_layer() {
+    let (mut app, background, _) = app();
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    assert!(field(&app, id, "sourceLayer").is_null(), "None starts on Merged");
+    let rgb16 = index_of(&app, "rgb16").to_string();
+    set(&mut app, id, "source", json!(rgb16));
+    assert_eq!(field(&app, id, "sourceLayer"), json!(background.0), "Background, below the hidden layer, is active");
+    set(&mut app, id, "source", json!("-1"));
+    assert!(field(&app, id, "sourceLayer").is_null(), "None goes back to Merged");
+    // The target's active layer is its Background.
+    let target = index_of(&app, "target");
+    let active = app.session.documents()[target].active_layer.unwrap();
+    set(&mut app, id, "source", json!(target.to_string()));
+    assert_eq!(field(&app, id, "sourceLayer"), json!(active.0));
+}
+
+#[test]
+fn a_layer_set_after_the_source_is_kept() {
+    let (mut app, _, warm) = app();
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    let rgb16 = index_of(&app, "rgb16").to_string();
+    set(&mut app, id, "source", json!(rgb16));
+    set(&mut app, id, "sourceLayer", json!(warm.0));
+    assert_eq!(field(&app, id, "sourceLayer"), json!(warm.0));
+}

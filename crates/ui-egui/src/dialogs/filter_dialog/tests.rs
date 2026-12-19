@@ -810,7 +810,10 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     assert_eq!(field_json(&app, id, "sourceLayer"), json!(bottom), "the bottom layer is identified by ID");
     set(&mut app, id, "source", json!("1"));
     passes(&mut app, 2);
-    assert!(field_json(&app, id, "sourceLayer").is_null(), "a new source returns to Merged even with copied IDs");
+    // #25773: a new source shows its own active layer (the top one here), even with copied IDs.
+    let active = app.session.documents()[1].active_layer.unwrap();
+    assert_eq!(field_json(&app, id, "sourceLayer"), json!(active.0), "a new source shows its active layer");
+    assert_ne!(active, bottom, "the bottom layer chosen in the other source is not carried over");
     set(&mut app, id, "sourceLayer", json!(top));
     assert_eq!(field_json(&app, id, "sourceLayer"), json!(top));
     set(&mut app, id, "source", json!("-1"));
@@ -2209,7 +2212,10 @@ fn match_color_control_source_changes_reset_layer_even_with_copied_ids() {
             if frame {
                 passes(&mut app, 1);
             }
-            assert!(field_json(&app, id, "sourceLayer").is_null(), "a different Source returns to Merged");
+            // #25773: a different Source shows its own active layer, never the old document's choice.
+            let active = app.session.documents()[1].active_layer.unwrap();
+            assert_eq!(field_json(&app, id, "sourceLayer"), json!(active.0), "a different Source shows its active layer");
+            assert_ne!(field_json(&app, id, "sourceLayer"), json!(bottom), "the old layer is not carried over");
             if explicit_layer {
                 set(&mut app, id, "sourceLayer", json!(bottom));
             }
