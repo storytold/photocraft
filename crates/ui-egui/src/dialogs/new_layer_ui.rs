@@ -2,6 +2,10 @@
 //! create clipping mask, Mode and Opacity, and Fill with neutral color with a swatch of that colour,
 //! OK and Cancel in a column on the right (#17371); OK runs `layer.new.layer` with them. The Layers
 //! panel's New Layer button makes a layer without asking, and ⌥-click opens the dialog, as in Photoshop.
+//!
+//! Layer › New Adjustment Layer's entries ask with the same dialog first, without the neutral fill row; OK runs the
+//! entry's `layer.newAdjustmentLayer.*` command with the values. The Layers panel's adjustment button still makes
+//! the layer at once (#25572).
 
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -21,9 +25,12 @@ use crate::dialogs::params;
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
 
-/// Whether the hosted dialog with `key` is this one.
+/// The commands of Layer › New Adjustment Layer's entries; each is also the key of its New Layer step.
+pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
+
+/// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
-    key == COMMAND
+    key == COMMAND || key.starts_with(ADJUSTMENT_PREFIX)
 }
 
 /// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
@@ -155,8 +162,47 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     }))
 }
 
+/// Whether `id` is a Layer › New Adjustment Layer entry run without params, which asks with the New Layer dialog first.
+pub(crate) fn asks_adjustment_first(id: &str, params: &serde_json::Value) -> bool {
+    id.starts_with(ADJUSTMENT_PREFIX) && params.as_object().is_none_or(|o| o.is_empty())
+}
+
+/// Opens the New Layer step of the adjustment layer `command` makes (`layer.newAdjustmentLayer.<kind>`): Name (the
+/// layer's numbered default name), Color, the clipping check box, Mode and Opacity, each at its default every time.
+pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    let kind = command.strip_prefix(ADJUSTMENT_PREFIX).ok_or("not a new adjustment layer command")?;
+    let doc = &app.session.active().ok_or("no document open")?.doc;
+    let base = match photocraft_engine::adjust_params::default_for(kind, doc.mode) {
+        Ok(adjustment) => adjustment.layer_label().to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let name = doc.next_layer_name(&base);
+    let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
+    let key = command.to_string();
+    Ok(params::open_param_unsaved(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        let rows = vec![
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
+            color_param().access_key('C'),
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+            mode_row.clone().access_key('M'),
+            opacity_row.clone().access_key('O'),
+        ];
+        ParamDialog::command(&key, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+    }))
+}
+
 /// OK: makes the layer the values describe.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    if result.key.starts_with(ADJUSTMENT_PREFIX) {
+        let mut p = params(&result.fields);
+        if let Some(fields) = p.as_object_mut() {
+            fields.remove("fillNeutral");
+        }
+        let outcome = app.run(&result.key, p);
+        super::alerts::report(app, outcome);
+        return;
+    }
     let mut p = params(&result.fields);
     if let Value::Object(origin) = params::captured(app, COMMAND) {
         for (k, v) in origin {
@@ -389,3 +435,7 @@ mod new_layer_opacity_invalid_text_tests;
 #[cfg(test)]
 #[path = "new_layer_opacity_tooltip_tests.rs"]
 mod new_layer_opacity_tooltip_tests;
+
+#[cfg(test)]
+#[path = "new_adjustment_layer_step_tests.rs"]
+mod new_adjustment_layer_step_tests;
