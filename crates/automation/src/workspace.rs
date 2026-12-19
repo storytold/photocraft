@@ -729,11 +729,18 @@ struct DirHandle {
 impl photocraft_format::ByteSource for DirHandle {
     fn get(&self, path: &str, max: usize) -> photocraft_format::Result<Vec<u8>> {
         let missing = || photocraft_format::FormatError::Corrupt(format!("missing `{path}`"));
+        let not_regular = || photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file"));
+        // A FIFO or device would block the open itself (a FIFO until a writer appears, and the
+        // UI thread and control channel with it), so the entry's kind is checked before it is
+        // opened (#25472), as `write_stream` does. Links inside the bundle are followed.
+        if !self.dir.metadata(path).map_err(|_| missing())?.is_file() {
+            return Err(not_regular());
+        }
         let mut file = self.dir.open(path).map_err(|_| missing())?;
         let metadata = file.metadata().map_err(|_| missing())?;
         if !metadata.is_file() {
-            // A FIFO or device would block the open and stream without end.
-            return Err(photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file")));
+            // Replaced between the check and the open: still never streamed.
+            return Err(not_regular());
         }
         photocraft_format::read_entry(&mut file, metadata.len(), max, path)
     }
@@ -821,7 +828,11 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
+    // Only a person agrees to a model's terms.
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id))
+        || id == "measurementLog.export"
+        || id == photocraft_engine::subject_model_cmds::INSTALL_CMD
+    {
         return Err(command_error(id));
     }
     Ok(())
@@ -938,7 +949,6 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
         | "shape.presets.importCsh"
-        | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
@@ -959,7 +969,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         }
         // Toolbar presets: a .tbr read or written by path.
         "edit.toolbar" => params.get("path").is_some() || ["loadPreset", "savePreset"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some()),
-        "plugin.reload" => true,
+        // Installing and removing write or delete files in the user plug-in folder, with `data` too.
+        "plugin.install" | "plugin.remove" | "plugin.reload" => true,
         _ => false,
     }
 }

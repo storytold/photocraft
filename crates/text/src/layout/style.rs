@@ -146,7 +146,7 @@ pub(super) fn style_props(
     small_caps: SmallCapsMode,
     vertical: bool,
 ) -> Vec<StyleProperty<'static, RunBrush>> {
-    let px = (st.size_pt * k).max(0.01);
+    let px = (st.size_pt * k).max(0.001);
     let mut fam: Vec<String> = Vec::new();
     if !st.font_family.is_empty() {
         fam.push(quote(&st.font_family));

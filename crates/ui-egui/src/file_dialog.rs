@@ -11,7 +11,8 @@
 //! another event arrives (#673).
 //!
 //! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
-//! pending request into PhotoCraft if the system dialog is out of sight.
+//! pending request into PhotoCraft if the system dialog is out of sight. A later request made while
+//! that system dialog is still up goes straight to PhotoCraft's picker instead of waiting behind it.
 
 use std::path::{Path, PathBuf};
 
@@ -133,6 +134,13 @@ enum SaveKind {
     Export,
 }
 
+/// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
+/// title shown wherever the platform shows one (Contact Sheet II's Save…, #14182).
+enum PickerTitle {
+    Command(String),
+    Everywhere(String),
+}
+
 impl PhotocraftApp {
     /// Whether a file dialog is open (or about to be shown).
     pub fn file_dialog_open(&self) -> bool {
@@ -180,8 +188,13 @@ impl PhotocraftApp {
 
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
-        // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
+    fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
+        // An abandoned Open or Folder releases its native slot. A Save can keep it until the provider answers.
+        let native_save_pending =
+            self.framework.files().pending_pick().is_some_and(|pending| pending.request.kind == PickKind::Save && !pending.request.fallback);
+        if native_save_pending && self.services.file_panels.is_some() {
+            request.fallback = true;
+        }
         let id = self.framework.files().pick(request.clone());
         Ok(Pending { id, request, recovery: None, then })
     }
@@ -276,6 +289,17 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
     }
 
+    /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
+    /// Save…, #14182), instead of the system's default title.
+    pub(crate) fn pick_save_titled(
+        &mut self,
+        suggested: &str,
+        title: String,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, Some(PickerTitle::Everywhere(title)), then)
+    }
+
     /// Use the download name for the file type and web downloads, but ask for a name on desktop.
     pub(crate) fn pick_save_unnamed(
         &mut self,
@@ -289,7 +313,7 @@ impl PhotocraftApp {
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
     /// a name passes false and keeps every type (not measured). With a customised list, a layered
     /// document is not offered the types that can't keep its layers (measured on #18241). `title`
-    /// is the command label shown on macOS, where the panel has no title bar.
+    /// is the command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
         suggested: &str,
@@ -297,7 +321,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -314,7 +338,7 @@ impl PhotocraftApp {
             SaveKind::Document,
             SaveCopyFormats::for_document(mode, depth),
             Listed::Enabled,
-            Some(tl!("Save a Copy").to_string()),
+            Some(PickerTitle::Command(tl!("Save a Copy").to_string())),
             then,
         )
     }
@@ -360,7 +384,7 @@ impl PhotocraftApp {
         kind: SaveKind,
         copy: Option<SaveCopyFormats>,
         listed: Listed,
-        title: Option<String>,
+        title: Option<PickerTitle>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let export = matches!(kind, SaveKind::Export);
@@ -385,10 +409,15 @@ impl PhotocraftApp {
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
-        if let Some(title) = title
-            && cfg!(not(target_arch = "wasm32"))
-            && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
-        {
+        // A command label (Save As, Save a Copy) titles the dialog on every desktop OS (#26070): only
+        // the labels inside the dialog stay the system's. A web download has no dialog to title. A
+        // picker's own title (Contact Sheet II's Save…) is shown on every platform.
+        let title = match title {
+            Some(PickerTitle::Everywhere(title)) => Some(title),
+            Some(PickerTitle::Command(title)) if cfg!(not(target_arch = "wasm32")) => Some(title),
+            _ => None,
+        };
+        if let Some(title) = title {
             request = request.title(title);
         }
         self.ask_file(request, move |app, picked| {
@@ -898,6 +927,10 @@ impl PhotocraftApp {
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/save_dialog_title_tests.rs"]
+mod save_dialog_title_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]

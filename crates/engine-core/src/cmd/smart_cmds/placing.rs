@@ -1,5 +1,5 @@
 use super::rendering::{refresh_link_or_fail, refresh_or_fail, unapplied_filters};
-use super::source::{SourceImage, buffer_to_surface, cache_put, source_bytes, source_cache_key};
+use super::source::{SourceImage, buffer_to_surface, cache_put, in_profile, raster_profile, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
     SmartObject, SmartSource, Surface, Value, encode_source, json, layer_param, other, source_box, translate_surface,
@@ -326,7 +326,9 @@ fn render_smart_contents(doc: &Document, name: &str, layers: Vec<Layer>) -> (Doc
     }
     let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
     let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
     sub.layers = layers.into();
+    sub.mark_from_artboard(doc, ids);
 
     let buf = photocraft_compose::render(&sub, region);
     (sub, region, buf)
@@ -363,10 +365,20 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers.iter_mut().for_each(|l| shift_layer(l, -b.x0, -b.y0));
     sub.size = Size::new(b.width(), b.height());
     let bytes = encode_source(&sub)?;
+    let mut contents = translate_surface(&cache, -b.x0, -b.y0);
+    // A CMYK or Lab document composites its contents natively when the source renders again (a cold cache),
+    // so the seed does the same: through the RGBA buffer the inks would change on the first translation (#23742).
+    if matches!(doc.mode, photocraft_doc::ColorMode::Cmyk | photocraft_doc::ColorMode::Lab)
+        && let Ok(native) = super::source::flattened_source(&sub, fmt, None)
+        && native.format() == fmt
+    {
+        cache = translate_surface(&native, b.x0, b.y0);
+        contents = native;
+    }
     // The encoded native document is non-SVG; match the classified render/bounds path.
     cache_put(
-        source_cache_key(&sub.name, &bytes, fmt, Some(false)),
-        SourceImage { surface: Arc::new(translate_surface(&cache, -b.x0, -b.y0)), bounds: sub.bounds() },
+        in_profile(source_cache_key(&sub.name, &bytes, fmt, Some(false)), &raster_profile(doc)),
+        SourceImage { surface: Arc::new(contents), bounds: sub.bounds() },
     );
 
     let source = SmartSource::Embedded { file_name: sub.name.clone(), bytes: Arc::new(bytes) };

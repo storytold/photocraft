@@ -369,10 +369,6 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             def.has_alt_variant = true;
         }
     }
-    // Edit in Quick Mask Mode has a generic command icon. The tool rail shows the active document's mask state.
-    if let Some(&at) = index.get(crate::panels::QUICK_MASK) {
-        rows[at].icon = Some("square-dashed".into());
-    }
     // Window › Arrange's layout entries show their layout (#16889); the menu rows draw their command's icon.
     for &(id, icon) in crate::menu_catalog::ARRANGE_ICONS {
         if let Some(&at) = index.get(id) {
@@ -1046,7 +1042,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
-    if before != picked {
+    // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
+    if picked != before {
+        app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;

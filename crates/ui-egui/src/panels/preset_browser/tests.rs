@@ -188,7 +188,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
-        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g", "presetPath": ["g"]}))),
         (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
@@ -207,7 +207,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let point = crate::canvas::document_display::doc_point_at(&app, gradient_drop).expect("the drop is on the canvas");
     assert_eq!(
         panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
-        run("gradient.presets.apply", json!({"preset": "g", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+        run("gradient.presets.apply", json!({"preset": "g", "presetPath": ["g"], "at": [point.x.floor() as i32, point.y.floor() as i32]}))
     );
     let canvas = canvas_drop_rect(&app).shrink(2.0);
     let bounds = app.session.active().unwrap().doc.bounds();

@@ -1,5 +1,5 @@
 //! The dialog family: the canvas tool that runs while a hosted dialog arms a pick on the canvas (an eyedropper,
-//! a Curves point, a shadow or gradient drag, the filter locator, the Pattern Fill phase drag).
+//! a Curves point, a shadow, gradient or Pattern Overlay drag, the filter locator, the Pattern Fill phase drag).
 //!
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
@@ -126,6 +126,7 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::ShadowDrag => (canvas_input::drag_shadow(app, at, [0.0, 0.0]), false),
                 DialogPick::GradientDrag => (canvas_input::drag_gradient(app, at, [0.0, 0.0]), false),
                 DialogPick::SatinDrag => (canvas_input::drag_satin(app, true, [0.0, 0.0]), false),
+                DialogPick::PatternOverlayDrag => (canvas_input::drag_pattern(app, true, [0.0, 0.0]), false),
                 DialogPick::PatternPhase => {
                     state.phase = pattern_fill_ui::press(app, at);
                     (state.phase.is_some(), false)
@@ -174,6 +175,9 @@ impl CanvasTool for DialogTool<'_> {
                 canvas_input::drag_satin(app, false, total);
             }
             DialogPick::MatchFontBox => match_font_ui::drag(app, at),
+            DialogPick::PatternOverlayDrag => {
+                canvas_input::drag_pattern(app, false, total);
+            }
             DialogPick::PatternPhase => {
                 // `false`: a pick change, an unlink or an outside phase change ended the gesture.
                 if let Some(mut drag) = state.phase.take()
@@ -199,6 +203,11 @@ impl CanvasTool for DialogTool<'_> {
             {
                 canvas_input::drag_satin(app, false, [at[0] - start[0], at[1] - start[1]]);
             }
+            if pick == DialogPick::PatternOverlayDrag
+                && let Some(start) = press
+            {
+                canvas_input::drag_pattern(app, false, [at[0] - start[0], at[1] - start[1]]);
+            }
             if let Some(drag) = state.phase.take() {
                 pattern_fill_ui::release(app, drag, at);
             }
@@ -222,13 +231,19 @@ impl CanvasTool for DialogTool<'_> {
         false
     }
 
-    /// The drags that move content (the pattern's phase, a shadow's or Satin's offset, a gradient's offset) follow every move from
-    /// the press, so a move of a pixel or two moves it, as production's dialog drags; none of them reads a click.
+    /// The drags that move content (a Pattern Fill's or Pattern Overlay's phase, a shadow's or Satin's offset, a
+    /// gradient's offset) follow every move from the press, so a move of a pixel or two moves it, as production's dialog
+    /// drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
         self.state.press.is_some()
             && matches!(
                 self.pick,
-                DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::MatchFontBox
+                DialogPick::PatternPhase
+                    | DialogPick::ShadowDrag
+                    | DialogPick::SatinDrag
+                    | DialogPick::GradientDrag
+                    | DialogPick::MatchFontBox
+                    | DialogPick::PatternOverlayDrag
             )
     }
 

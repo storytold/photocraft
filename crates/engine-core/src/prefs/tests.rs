@@ -1673,6 +1673,30 @@ fn the_workspace_menu_commands_refuse_a_bare_key() {
     }
 }
 
+/// A workspace's tool takes a letter key only, as a toolbar tool does, by `set` and by `alternates`; a workspace property
+/// command keeps any key.
+#[test]
+fn a_workspace_tool_refuses_a_key_that_is_not_a_letter() {
+    let mut s = session();
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Cmd+K"}})).unwrap_err().to_string();
+    assert!(e.contains("Cmd+K"), "{e}");
+    assert!(s.execute("edit.keyboardShortcuts", json!({"alternates": {"selectMask.hand": ["F6"]}})).is_err());
+    s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "Cmd+K"}})).expect("a property command takes it");
+    s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Shift+H"}})).expect("a letter with Shift");
+}
+
+/// Two commands of one workspace given the same key in one call are a conflict in the reply, and the same key in two
+/// workspaces is not.
+#[test]
+fn a_clash_inside_one_workspace_is_reported() {
+    let mut s = session();
+    let none = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F6", "fill.smaller": "F6"}})).unwrap();
+    assert!(none["conflicts"].as_array().is_some_and(|c| c.is_empty()), "other workspaces do not clash: {none}");
+    let both = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F7", "maskView.on_white": "F7"}})).unwrap();
+    let found = both["conflicts"].as_array().expect("conflicts");
+    assert!(found.iter().any(|c| c["shortcut"] == "F7" && c["commands"].as_array().is_some_and(|ids| ids.len() == 2)), "{both}");
+}
+
 /// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and
 /// changes nothing. Ctrl and F-keys, a command's own default further key, tools and `checkMenuKeys: false` keep today's
 /// handling.
