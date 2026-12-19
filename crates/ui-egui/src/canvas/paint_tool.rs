@@ -815,6 +815,10 @@ impl CanvasTool for PaintTool<'_> {
             let tool = app.ui.tool;
             match button {
                 PointerButton::Primary => {
+                    // Remove keeps Alt to subtract from the brushed area even with Command held.
+                    if tool == Tool::Remove && mods.alt {
+                        return true;
+                    }
                     if crate::brush_resize::PaintResize::chord(tool, button, mods) || (alt_loads_mixer(tool, mods) && !mods.cmd) {
                         return true;
                     }
