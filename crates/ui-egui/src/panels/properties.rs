@@ -22,8 +22,16 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "properties_combine_shapes_visibility_tests.rs"]
+mod combine_shapes_visibility_tests;
+
+#[cfg(test)]
 #[path = "properties_transform_union_tests.rs"]
 mod transform_union_tests;
+
+#[cfg(test)]
+#[path = "properties_type_size_in_box_tests.rs"]
+mod type_size_in_box_tests;
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,15 +47,15 @@ enum Body {
 }
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> &'static str {
+fn kind_icon(content: &LayerContent) -> IconId {
     match content {
-        LayerContent::Adjustment(_) | LayerContent::Filter(_) => "adjustments",
-        LayerContent::Group(_) => "folder",
-        LayerContent::Fill(_) => "paint-bucket",
-        LayerContent::Text(_) => "type",
-        LayerContent::Shape(_) => "vector-shape",
-        LayerContent::Smart(_) => "app-window",
-        LayerContent::Raster(_) => "image",
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
+        LayerContent::Group(_) => IconId::new("folder"),
+        LayerContent::Fill(_) => IconId::new("paint_bucket"),
+        LayerContent::Text(_) => IconId::new("type"),
+        LayerContent::Shape(_) => IconId::new("vector-shape"),
+        LayerContent::Smart(_) => IconId::new("app_window"),
+        LayerContent::Raster(_) => IconId::new("image"),
     }
 }
 
@@ -76,6 +84,11 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Pixel, type and smart object layers: a selection of only these has nothing for Combine Shapes to act on.
+fn is_plain_kind(content: &LayerContent) -> bool {
+    matches!(content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_))
+}
+
 /// The panel's inspector; whether it shows an adjustment layer's controls.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
@@ -86,6 +99,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let doc = st.doc.clone();
     let active = st.active_layer;
     let selected = st.selected_layers().len();
+    let combine = selected > 1 && st.selected_layers().iter().any(|id| doc.layer(*id).is_none_or(|l| !is_plain_kind(&l.content)));
     let target = (doc.id, active, app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer);
     let layer = active.and_then(|id| doc.layer(id));
     // Photoshop shows the Document properties when nothing or the Background layer is selected,
@@ -100,13 +114,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if shown != Body::Document => {
-            inspector.header(l.name.clone()).icon(IconSpec::svg(IconId::new(kind_icon(&l.content)))).kind(tl!(&kind_label(l)).to_string())
-        }
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
-        if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
+        if combine && matches!(shown, Body::Document | Body::Layer) {
             crate::layer_props_ui::combine_shapes(app, ui);
         }
         // Path components selected with Path Selection: their Transform comes first, whatever the body below is, as

@@ -140,6 +140,22 @@ fn open_settings(h: &mut AppHarness) {
     h.run_steps(3);
 }
 
+#[test]
+fn translated_command_buttons_in_cutout_task_bar() {
+    let Some(lang) = crate::i18n::Lang::from_code("tr") else { return };
+    let (mut h, _) = harness();
+    h.state_mut().run("prefs.set", json!({"path": "interface.language", "value": "tr"})).unwrap();
+    h.run_steps(4);
+    h.get_by_label(crate::i18n::tr(lang, "Settings")).click();
+    h.run_steps(4);
+    let translated = crate::i18n::tr(lang, "Select and Mask…");
+    assert_ne!(translated, "Select and Mask…");
+    assert!(h.query_by_role_and_label(Role::Button, "Select and Mask…").is_none());
+    h.get_by_role_and_label(Role::Button, translated).click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some("select.selectAndMask")));
+}
+
 /// Types `text` into the Settings popover's field named `name` and commits it with Enter.
 fn type_property(h: &mut AppHarness, name: &str, text: &str) {
     h.query_all_by_label(name)

@@ -28,7 +28,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // horizontal target keeps the suite's caret.
         .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
-    bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
+    let mut source = font_state.source();
+    // Escape in the family field gives the keys back to the canvas, so the next Q toggles Quick Mask (#19861).
+    source.escape_leaves = true;
+    bar = bar.font_picker(source).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
     // A mixed selection leaves the anti-aliasing menu without a shown method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
@@ -40,7 +43,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_bar_events(app, &out.edits);
-    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
+    values::follow_family(app, crate::type_font_preview::PreviewOwner::OptionsBar, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         // The "?" well still opens the Color Picker (Text Color); its OK changes nothing (`open_color_picker`, #12081).
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
@@ -48,6 +51,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(entry) = out.size_invalid_entry.take() {
         // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
         crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
+    }
+    // A size typed outside the field's range was kept as the nearest limit; the reference says so in a modal
+    // alert, once, closed by OK (#12053). The measured case is the bar showing points; the same field with its
+    // Type unit in pixels or millimetres keeps today's silent clamp (*not measured*).
+    if let Some(alert) = out.size_out_of_range.take()
+        && values::doc_unit(app).kind == craft::ui::runtime::env::UnitKind::Points
+    {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
     }
     let ctx = ui.ctx().clone();
     for (pressed, command) in [(out.warp, "type.warpText"), (out.panels, "window.panel.character")] {
@@ -262,3 +273,7 @@ mod vertical_mask_align_buttons_tests;
 #[cfg(test)]
 #[path = "auto_font_size_tests.rs"]
 mod auto_font_size_tests;
+
+#[cfg(test)]
+#[path = "size_range_tests.rs"]
+mod size_range_tests;
