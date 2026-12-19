@@ -1823,6 +1823,46 @@ fn saving_identical_pcraft_bytes_at_different_scales_survives_parent_undo() {
 }
 
 #[test]
+fn embed_all_linked_clears_prior_lineage_scale_for_reopened_child() {
+    let mut s = sized_session(100, 100);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(40, 40, 60, 60), &[0.8, 0.2, 0.1, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    let before = smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds();
+
+    // Lineage 1: resample 2x then Canvas Size back to 20x20, save (recording hash at scale 2), close.
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    s.execute("image.imageSize", json!({"percent": 200})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 20, "height": 20})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    s.execute("file.close", json!({})).unwrap();
+
+    // Convert to Linked -> Embed All Linked (re-embedding identical bytes) must start a fresh lineage,
+    // so reopening Edit Contents, undoing parent back to original 20x20, and saving preserves the 20x20 frame.
+    let dir = tempfile::tempdir().unwrap();
+    let link_path = dir.path().join("embed-all.pcraft");
+    s.execute("layer.smartObjects.convertToLinked", json!({"layer": id, "path": link_path.to_str().unwrap()})).unwrap();
+    s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": id})).unwrap();
+    let child = s.active_index().unwrap();
+    s.set_active(0);
+    assert!(s.undo()); // Undo Embed All Linked
+    assert!(s.undo()); // Undo Convert to Linked
+    assert!(s.undo()); // Undo Update Smart Objects -> original 20x20 placement
+    assert_eq!(smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(), before);
+    s.set_active(child);
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(
+        smart(&s.documents()[0].doc, LayerId(id)).unwrap().cache.as_ref().unwrap().content_bounds(),
+        before,
+        "embedAllLinked must clear stale hash provenance so saving an unchanged reopened child keeps the 20x20 frame"
+    );
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);

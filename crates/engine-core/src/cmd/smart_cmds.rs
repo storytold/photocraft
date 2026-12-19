@@ -385,6 +385,10 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
         Ok(warnings)
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
+    s.smart_link_lineages.retain(|child, _| s.smart_links.iter().any(|l| l.child == *child));
+    for id in &ids {
+        contents::clear_layer_source_scale(s, *id);
+    }
     let warnings: Vec<_> = warnings.into_iter().collect();
     Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }

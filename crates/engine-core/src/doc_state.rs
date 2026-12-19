@@ -350,19 +350,23 @@ impl DocState {
 
     /// Per-axis scale of child pixel coordinates in initial source units: the column norms of the
     /// inverse 2×2 linear canvas transform `M^{-1}` (`[hypot(m1, m3), hypot(m0, m2)] / |det M|`).
-    /// Uses a scale-invariant Hadamard determinant check (`|det M| <= ||c0|| * ||c1|| * 1e-12`) so
-    /// valid cumulative downsamples keep their finite inverse scales while singular or non-finite
-    /// matrices return `None`.
+    /// Normalizes columns before evaluating `sin_theta` and the inverse column norms so extreme
+    /// cumulative scales (e.g. `1e±160`) never underflow or overflow intermediate products, while
+    /// singular, nearly collinear, or non-finite matrices return `None`.
     pub(crate) fn inverse_axis_scale(m: [f64; 4]) -> Option<[f64; 2]> {
         let col0 = m[0].hypot(m[1]);
         let col1 = m[2].hypot(m[3]);
-        let area_bound = col0 * col1;
-        let det = m[0] * m[3] - m[1] * m[2];
-        if !det.is_finite() || !area_bound.is_finite() || area_bound <= 0.0 || det.abs() <= area_bound * 1e-12 {
+        if !col0.is_finite() || !col1.is_finite() || col0 <= 0.0 || col1 <= 0.0 {
             return None;
         }
-        let sx = m[1].hypot(m[3]) / det.abs();
-        let sy = m[0].hypot(m[2]) / det.abs();
+        let (u0, u1) = (m[0] / col0, m[1] / col0);
+        let (v0, v1) = (m[2] / col1, m[3] / col1);
+        let sin_theta = (u0 * v1 - u1 * v0).abs();
+        if !sin_theta.is_finite() || sin_theta <= 1e-12 {
+            return None;
+        }
+        let sx = (u1 / col1).hypot(v1 / col0) / sin_theta;
+        let sy = (u0 / col1).hypot(v0 / col0) / sin_theta;
         (sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0).then_some([sx, sy])
     }
 
@@ -1231,6 +1235,11 @@ mod damage_log_tests {
         }
         let [sx, sy] = DocState::inverse_axis_scale(st.resample_scale).expect("diag(1e-9, 1e-9) has finite inverse scales");
         assert!((sx - 1e9).abs() / 1e9 < 1e-9 && (sy - 1e9).abs() / 1e9 < 1e-9, "got [{sx}, {sy}]");
+
+        let [small_x, small_y] = DocState::inverse_axis_scale([1e-165, 0.0, 0.0, 1e-165]).expect("diag(1e-165, 1e-165) must not underflow col0*col1");
+        assert!((small_x - 1e165).abs() / 1e165 < 1e-9 && (small_y - 1e165).abs() / 1e165 < 1e-9, "got [{small_x}, {small_y}]");
+        let [large_x, large_y] = DocState::inverse_axis_scale([1e160, 0.0, 0.0, 1e160]).expect("diag(1e160, 1e160) must not overflow col0*col1");
+        assert!((large_x - 1e-160).abs() / 1e-160 < 1e-9 && (large_y - 1e-160).abs() / 1e-160 < 1e-9, "got [{large_x}, {large_y}]");
 
         assert_eq!(DocState::inverse_axis_scale([1.0, 2.0, 2.0, 4.0]), None, "singular matrix must be rejected");
         assert_eq!(DocState::inverse_axis_scale([1.0, 0.0, 1.0, 1e-13]), None, "nearly collinear matrix must be rejected");
