@@ -9,6 +9,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, Cursors};
+use photocraft_paint::{GrayTile, brush::TipShape};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -30,6 +31,20 @@ fn tool_cursor(h: &mut H, mods: Modifiers) -> Cursor {
     hover(h, 90.0, 150.0, mods);
     hover(h, 100.0, 150.0, mods);
     h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()).expect("the tool cursor over the canvas")
+}
+
+/// Pencil's computed round tip uses its whole-pixel cell, but a sampled preset keeps the preset's
+/// real silhouette instead of falling back to the same round/square cursor (#10058).
+#[test]
+fn sampled_pencil_tip_uses_the_shaped_brush_cursor() {
+    let mut h = harness(Tool::Pencil);
+    h.state_mut().session.tools.brush.size = 40.0;
+    assert!(super::aliased(h.state(), Tool::Pencil).is_some(), "the computed round Pencil tip uses the pixel-grid cursor");
+
+    h.state_mut().session.tools.brush.tip = TipShape::Sampled(GrayTile::from_fn(12, 8, |x, y| if x < 3 || y < 2 { 1.0 } else { 0.0 })).into();
+    assert!(super::aliased(h.state(), Tool::Pencil).is_none(), "a sampled Pencil preset keeps its silhouette");
+    super::sync_tip(h.state_mut());
+    assert!(h.state().brush_tip.is_some(), "the sampled Pencil tip is traced like the Brush tip");
 }
 
 /// The weight of a circle or an outline; `None` for any other pointer.
