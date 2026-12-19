@@ -134,10 +134,10 @@ enum SaveKind {
     Export,
 }
 
-/// A save picker's title: a command label shown only on macOS (Save As, Save a Copy), or a picker's own
+/// A save picker's title: a command label shown on every desktop OS (Save As, Save a Copy), or a picker's own
 /// title shown wherever the platform shows one (Contact Sheet II's Save…, #14182).
 enum PickerTitle {
-    MacOnly(String),
+    Command(String),
     Everywhere(String),
 }
 
@@ -313,7 +313,7 @@ impl PhotocraftApp {
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
     /// a name passes false and keeps every type (not measured). With a customised list, a layered
     /// document is not offered the types that can't keep its layers (measured on #18241). `title`
-    /// is the command label shown on macOS, where the panel has no title bar.
+    /// is the command label the dialog is titled with on every desktop OS (#26070).
     pub(crate) fn pick_save_as(
         &mut self,
         suggested: &str,
@@ -326,7 +326,7 @@ impl PhotocraftApp {
             SaveKind::Document,
             None,
             if listed { Listed::KeepingLayers } else { Listed::Compatible },
-            title.map(PickerTitle::MacOnly),
+            title.map(PickerTitle::Command),
             then,
         )
     }
@@ -345,7 +345,7 @@ impl PhotocraftApp {
             SaveKind::Document,
             SaveCopyFormats::for_document(mode, depth),
             Listed::Enabled,
-            Some(PickerTitle::MacOnly(tl!("Save a Copy").to_string())),
+            Some(PickerTitle::Command(tl!("Save a Copy").to_string())),
             then,
         )
     }
@@ -420,15 +420,12 @@ impl PhotocraftApp {
         if matches!(kind, SaveKind::Unnamed) && !cfg!(target_arch = "wasm32") {
             request.file_name = None;
         }
-        // A command label is shown only on macOS, where the panel has no title bar; a picker's own
-        // title (Contact Sheet II's Save…) on every platform.
+        // A command label (Save As, Save a Copy) titles the dialog on every desktop OS (#26070): only
+        // the labels inside the dialog stay the system's. A web download has no dialog to title. A
+        // picker's own title (Contact Sheet II's Save…) is shown on every platform.
         let title = match title {
             Some(PickerTitle::Everywhere(title)) => Some(title),
-            Some(PickerTitle::MacOnly(title))
-                if cfg!(not(target_arch = "wasm32")) && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac =>
-            {
-                Some(title)
-            }
+            Some(PickerTitle::Command(title)) if cfg!(not(target_arch = "wasm32")) => Some(title),
             _ => None,
         };
         if let Some(title) = title {
@@ -945,6 +942,10 @@ impl PhotocraftApp {
 #[cfg(test)]
 #[path = "file_dialog/save_formats_custom_list_tests.rs"]
 mod save_formats_custom_list_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/save_dialog_title_tests.rs"]
+mod save_dialog_title_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]

@@ -480,6 +480,14 @@ pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<Brus
 /// Runs one preset event's command, as [`apply_events`] does, and says whether it failed (the error is on the status
 /// line too), for a caller whose next step needs the pick to have landed.
 pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Result<(), String> {
+    if let PresetEvent::Delete(BrushKey::Folder { group, folder }) = &event
+        && folder.is_empty()
+        && let Some(preset) = app.session.tools.presets.iter().find(|p| p.group == *group)
+    {
+        let label = group_display(&app.session.tools.presets, group_label(preset)).to_owned();
+        crate::dialogs::delete_brush_group_alert::ask(app, group, &label);
+        return Ok(());
+    }
     let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
     if id == "tools.setBrush"
         && let Some(name) = params.get("preset").and_then(Value::as_str)
@@ -731,6 +739,9 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
     }
 }
 
+#[cfg(test)]
+#[path = "brushes_delete_group_confirm_tests.rs"]
+mod brushes_delete_group_confirm_tests;
 #[cfg(test)]
 #[path = "brushes_settings_tab_tests.rs"]
 mod brushes_settings_tab_tests;

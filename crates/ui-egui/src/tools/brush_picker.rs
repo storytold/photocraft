@@ -524,11 +524,13 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     let out = with_rows(picker, compact.as_mut()).show(ui);
     // The closed chip's tooltip, for every tool that shows the chip (#25080).
     if !out.open {
-        let face = &out.response;
-        let at = face.hover_pos().or_else(|| face.has_focus().then(|| face.rect.center()));
-        // The picker already owns a tooltip stage for its response id.
-        let tip_id = face.id.with("chip-tip");
-        tooltip::at_pointer(ui, tip_id, Some(&TooltipSpec::new(tl!("Click to open the Brush Preset picker")).into()), at, face.is_pointer_button_down_on());
+        let mut face = out.response.clone();
+        // The picker already owns a tooltip stage for its response id. Use a separate stage, but
+        // keep the actual chip rect so the standard control tooltip stays next to the chip.
+        face.id = face.id.with("chip-tip");
+        let hovered = face.hover_pos().is_some_and(|at| face.interact_rect.contains(at));
+        let tip = if hovered { tl!("Click to open the Brush Preset picker") } else { "" };
+        tooltip::attach(&face, &TooltipSpec::new(tip).into());
     }
     let keys = if out.picks.is_empty() { Vec::new() } else { input.keys(ui) };
     props.out.send(FieldEvent(out, keys, compact));
