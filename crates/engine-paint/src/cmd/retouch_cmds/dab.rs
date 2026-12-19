@@ -8,8 +8,8 @@ use super::{
 #[cfg(test)]
 use super::parse_brush;
 use photocraft_algo::retouch::{
-    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
-    sponge_single_channel, tone_curve,
+    SPONGE_SINGLE_CHANNEL_FLOW, alt_swap_tone_curve, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma,
+    sponge_rgb, sponge_single_channel, tone_curve,
 };
 use photocraft_color::{ColorMode, SampleType};
 
@@ -394,7 +394,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 /// turned into its per-dab effect, for the commit and the live preview alike.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
-    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
+    Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool, alt_swap: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
@@ -473,6 +473,8 @@ impl DabTool {
                     // reference's single-channel curve. An alpha channel, the Quick Mask and a
                     // filter mask weren't measured.
                     single: matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask),
+                    // A stroke the other tool swapped to with ⌥ held (#12676).
+                    alt_swap: flag(p, "altSwap", false),
                 };
                 (tool, if burn { "Burn Tool" } else { "Dodge Tool" })
             }
@@ -542,7 +544,7 @@ impl DabTool {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
             // single-channel targets weren't measured and keep the RGB curve.
-            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
+            Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true, .. }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
                 tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| single_channel_midtones(v, burn)))
@@ -563,6 +565,14 @@ impl DabTool {
             {
                 let held = limit.is_some().then(|| Box::new(move |c| dodge_burn_float(c, exposure, ToneRange::Midtones, burn, true)) as ToneLimit);
                 tone_stroke(fmt, airbrush, limit, held, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+            }
+            // A ⌥-swapped stroke with Protect Tones off tones much more strongly in the reference
+            // (#12676). Measured in 8-bit RGB only, at the ranges and exposures
+            // `alt_swap_tone_curve` knows; the rest keep the tool's own curve.
+            Self::Tone { burn, range, exposure, protect: false, alt_swap: true, .. }
+                if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::U8 && alt_swap_tone_curve(0.5, exposure, range, burn).is_some() =>
+            {
+                tone_stroke(fmt, airbrush, limit, None, move |c| c.map(|v| alt_swap_tone_curve(v, exposure, range, burn).unwrap_or(v)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
                 tone_stroke(fmt, airbrush, limit, None, move |c| dodge_burn_float(c, exposure, range, burn, protect))
@@ -1440,6 +1450,10 @@ mod dodge_32bit_linear_tests;
 #[cfg(test)]
 #[path = "burn_32bit_linear_tests.rs"]
 mod burn_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "burn_alt_dodge_tests.rs"]
+mod burn_alt_dodge_tests;
 
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
