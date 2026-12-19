@@ -768,31 +768,46 @@ fn surface_direct(src: &Image, out: Rect, ctx: &Ctx, r: i32, t: f32) -> Vec<f32>
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    let fits_i32 = out.x0.checked_sub(r).is_some() && out.y0.checked_sub(r).is_some() && out.x1.checked_add(r).is_some() && out.y1.checked_add(r).is_some();
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             let p = src.px(x, y);
             for (c, &v0) in p.iter().enumerate().take(cc) {
                 let (mut acc, mut wsum) = (0.0, 0.0);
-                let r64 = i64::from(r);
-                for yy in i64::from(y) - r64..=i64::from(y) + r64 {
-                    for xx in i64::from(x) - r64..=i64::from(x) + r64 {
-                        let v = match (i32::try_from(xx), i32::try_from(yy)) {
-                            (Ok(ix), Ok(iy)) => {
-                                if ctx.alpha && src.get(ix, iy, n - 1) <= 0.0 {
-                                    continue;
-                                }
-                                src.get(ix, iy, c)
+                if fits_i32 {
+                    for yy in y - r..=y + r {
+                        for xx in x - r..=x + r {
+                            if ctx.alpha && src.get(xx, yy, n - 1) <= 0.0 {
+                                continue;
                             }
-                            _ => {
-                                if ctx.alpha {
-                                    continue;
+                            let v = src.get(xx, yy, c);
+                            let w = (1.0 - (v - v0).abs() / t).max(0.0);
+                            acc += v * w;
+                            wsum += w;
+                        }
+                    }
+                } else {
+                    let r64 = i64::from(r);
+                    for yy in i64::from(y) - r64..=i64::from(y) + r64 {
+                        for xx in i64::from(x) - r64..=i64::from(x) + r64 {
+                            let v = match (i32::try_from(xx), i32::try_from(yy)) {
+                                (Ok(ix), Ok(iy)) => {
+                                    if ctx.alpha && src.get(ix, iy, n - 1) <= 0.0 {
+                                        continue;
+                                    }
+                                    src.get(ix, iy, c)
                                 }
-                                0.0
-                            }
-                        };
-                        let w = (1.0 - (v - v0).abs() / t).max(0.0);
-                        acc += v * w;
-                        wsum += w;
+                                _ => {
+                                    if ctx.alpha {
+                                        continue;
+                                    }
+                                    0.0
+                                }
+                            };
+                            let w = (1.0 - (v - v0).abs() / t).max(0.0);
+                            acc += v * w;
+                            wsum += w;
+                        }
                     }
                 }
                 res.push(if wsum > 0.0 { acc / wsum } else { v0 });

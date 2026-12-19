@@ -667,7 +667,14 @@ fn surface_blur_handles_i32_edge_windows_and_clipped_scratch_budget() {
         assert_eq!(actual.len(), expected.len());
         assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
     }
-    let p = crate::FilterParams::SurfaceBlur { radius: 5.0, threshold: 15.0 };
+    // Exercise a histogram-enabled parameter pair (radius 8, threshold 25: side^2 = 289 > 195)
+    // so the new histogram scratch term is strictly positive and scales with the clipped tile size.
+    let hist = surface_histogram::Plan::new(8.0, 25.0);
+    let tiny_scratch = hist.scratch_bytes(1, 1, 4, 1);
+    let full_scratch = hist.scratch_bytes(256, 256, 4, 1);
+    assert!(tiny_scratch > 0, "expected positive histogram scratch for radius 8, threshold 25");
+    assert!(tiny_scratch < full_scratch, "1x1 histogram scratch ({tiny_scratch}) should stay below full tile ({full_scratch})");
+    let p = crate::FilterParams::SurfaceBlur { radius: 8.0, threshold: 25.0 };
     let tiny = crate::working_bytes(&p, Rect::new(0, 0, 1, 1), Rect::new(0, 0, 1024, 1024), 4);
     let full = crate::working_bytes(&p, Rect::new(0, 0, 256, 256), Rect::new(0, 0, 1024, 1024), 4);
     assert!(tiny < full, "1x1 selection budget ({tiny}) should stay below full tile ({full})");
