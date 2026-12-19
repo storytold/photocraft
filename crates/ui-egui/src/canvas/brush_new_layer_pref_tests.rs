@@ -137,3 +137,44 @@ fn the_setting_is_stored_under_general_and_off_by_default() {
     app.run("prefs.set", json!({"values": {"general.createNewLayerWhenBrushing": true}})).unwrap();
     assert!(app.session.prefs().general.create_new_layer_when_brushing);
 }
+
+/// A pen stroke cancelled with Escape paints nothing, so the step that opened with the new layer stays the layer's own:
+/// the next stroke is a step of its own, and one Undo of it keeps the layer (CodeRabbit on #26313).
+#[test]
+fn a_pen_stroke_cancelled_with_escape_leaves_the_next_stroke_a_step_of_its_own() {
+    use craft::behavior::PointerSample;
+    use craft::ui::runtime::windows::{InjectedPointer, WindowHost};
+    let mut app = app(true);
+    crate::canvas::testing::shown(&mut app);
+    let host = WindowHost::of(&crate::canvas::testing::ctx(&app));
+    let at = |app: &PhotocraftApp, x: f64| crate::canvas::testing::to_screen(app, [x, 26.0]);
+    let pen = Some(PointerSample::new(0.8));
+    let mods = craft::keymap::Mods::NONE;
+    let settle = |app: &mut PhotocraftApp, host: &WindowHost| {
+        for _ in 0..64 {
+            crate::canvas::testing::frame(app);
+            if host.injected_idle() {
+                return;
+            }
+        }
+        panic!("the injected input was not taken");
+    };
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::down(craft::behavior::PointerButton::Primary, at(&app, 14.0), mods, pen));
+    settle(&mut app, &host);
+    for x in [50.0, 90.0, 140.0] {
+        host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::move_to(at(&app, x), mods, pen));
+        settle(&mut app, &host);
+    }
+    assert!(app.stylus.feed.get().is_none(), "no tablet feed: the pen comes only through the pointer");
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, NONE);
+    host.inject_pointer(egui::ViewportId::ROOT, InjectedPointer::up(at(&app, 140.0), mods));
+    settle(&mut app, &host);
+    assert_eq!(stack(&app).0.last(), Some(&"Pixel"), "the press added its layer, which the cancel leaves as a step of its own");
+    assert_eq!(last_step(&app), "New Layer");
+    let (layers, steps) = (stack(&app).0.len(), past(&app));
+    press(&mut app, [60.0, 120.0], NONE);
+    release(&mut app, [60.0, 120.0], NONE);
+    assert_eq!(past(&app), steps + 1, "the next stroke is a step of its own");
+    assert!(app.session.undo());
+    assert_eq!((stack(&app).0.len(), last_step(&app)), (layers, "New Layer".to_owned()), "Undo takes the stroke away and keeps the layer");
+}

@@ -208,6 +208,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.session.clear_live_stroke();
     app.trail = None;
     crate::selection_brush_preview::clear(app);
+    crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or

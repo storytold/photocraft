@@ -196,6 +196,16 @@ pub(crate) fn brush_new_layer_step(app: &PhotocraftApp, tool: Tool) -> Option<(S
     (tool == Tool::Brush && st.history.undo_label() != Some(BRUSH_STEP)).then(|| (key.to_owned(), st.revision))
 }
 
+/// Forgets the open new-layer step's key when its stroke ends without a commit (a pen stroke cancelled with Escape),
+/// so a later stroke does not join the layer's creation step and one Undo of it takes the layer away too (#25924).
+pub(crate) fn forget_brush_new_layer_step(app: &mut PhotocraftApp) {
+    if let Some(st) = app.session.active_mut()
+        && st.coalesce.as_deref().is_some_and(|key| key.starts_with(NEW_LAYER_KEY))
+    {
+        st.coalesce = None;
+    }
+}
+
 /// Names the step "Brush Tool" once the stroke joined it (#25924): the step is still open under the key and the commit
 /// changed the document. A stroke that did not commit leaves the step as the new layer's.
 pub(crate) fn name_brush_new_layer_step(app: &mut PhotocraftApp, step: Option<(String, u64)>) {
