@@ -93,14 +93,14 @@ impl<'a> PickerInput<'a> {
             .close_on_enter(true)
             .import()
             .gear_rows(gear_rows)
-            .resizable(SaveKey::new("photocraft.brush_picker"))
+            .resizable(SaveKey::new("photocraft.brush_picker.layout_v2"))
             .tip(tip_paint(self.tip, (self.face.hardness, self.face.angle, self.face.roundness)))
             .recent_source(&self.recent)
     }
 }
 
 /// The size the picker opened from the options bar's chip has before the user resizes it, in points.
-const CHIP_POPUP_SIZE: egui::Vec2 = egui::vec2(280.0, 360.0);
+const CHIP_POPUP_SIZE: egui::Vec2 = egui::vec2(360.0, 420.0);
 
 /// The card parts of the recent row's tiles: the tip alone, whatever the presets below show.
 fn tip_only() -> BrushCardParts {
@@ -518,7 +518,7 @@ fn field_view(props: &mut FieldProps<'_>, ui: &mut egui::Ui) {
     }
     let picker = input.picker(bind_tracked!(props.state)).enabled(props.enabled);
     let picker = if props.size_and_hardness { picker.compact(true) } else { picker };
-    // The full picker opens about 280 x 360, centred under the chip, until the user resizes it (#25074); the compact forms keep
+    // The full picker opens about 360 x 420, centred under the chip, until the user resizes it (#25074); the compact forms keep
     // their own size.
     let picker = if props.size_and_hardness || props.compact.is_some() { picker } else { picker.centered_size(CHIP_POPUP_SIZE) };
     let out = with_rows(picker, compact.as_mut()).show(ui);
