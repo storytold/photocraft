@@ -56,8 +56,9 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
         }
 }
 
-/// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, while a document source waits for
-/// the open Free Transform or no file type is ticked.
+/// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, when a document source has no
+/// open document, a folder source has no folder (an empty or whitespace-only path counts as none), a document source
+/// waits for the open Free Transform, Run Action is ticked with no action chosen, or no file type is ticked.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let missing_document = match result.fields.text("source") {
         Some("open") => app.session.documents().is_empty(),
@@ -67,7 +68,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if missing_document {
         return Err(Label::from(tl!("Open a document or choose a source folder.")));
     }
-    if result.fields.text("source") == Some("folder") && result.fields.text("input").is_none_or(str::is_empty) {
+    if result.fields.text("source") == Some("folder") && result.fields.text("input").is_none_or(|input| input.trim().is_empty()) {
         return Err(Label::from(tl!("Choose a source folder.")));
     }
     if waits_for_transform(app, result.fields.text("source")) {
