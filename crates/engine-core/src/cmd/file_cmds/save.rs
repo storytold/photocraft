@@ -1,3 +1,5 @@
+use photocraft_raster::Interrupt;
+
 use super::paths::{same_file, write_file};
 use super::{Document, EngineError, Layer, LayerContent, Result, Session, Value, f64_param, flattened_checked, json, str_param};
 
@@ -17,6 +19,9 @@ pub struct SaveOpts {
     pub quality: Option<f64>,
     /// JPEG Options › Format Options (`"jpegFormat"`); unset, Baseline ("Standard").
     pub jpeg_format: Option<photocraft_codecs::JpegFormat>,
+    /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
+    /// unset, the codec's default (2x2).
+    pub jpeg_chroma_subsampling: Option<bool>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
@@ -68,6 +73,7 @@ impl Default for SaveOpts {
         SaveOpts {
             quality: None,
             jpeg_format: None,
+            jpeg_chroma_subsampling: None,
             tiff_layers: false,
             tga_bits: None,
             bmp_bits: None,
@@ -101,6 +107,7 @@ impl SaveOpts {
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
+            jpeg_chroma_subsampling: None,
             tiff_layers: p.get("tiffLayers").and_then(Value::as_bool).unwrap_or(false),
             tga_bits: tga_bits_param(p, cmd)?,
             bmp_bits: None,
@@ -248,7 +255,7 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_str()
-                .and_then(photocraft_io::DdsCompression::from_name)
+                .and_then(photocraft_io::dds_compression)
                 .ok_or_else(|| bad(format!("`ddsCompression` must be \"none\", \"bc1\", \"bc2\" or \"bc3\", got {v}")))?,
         ),
     };
@@ -312,6 +319,11 @@ pub fn exr_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::ExrOption
 
 /// Encodes `doc` for `path`'s extension.
 pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<(Vec<u8>, Vec<String>)> {
+    encode_with_interrupt(doc, path, save, &Interrupt::NONE)
+}
+
+/// The same save options with cooperative cancellation while the encoder prepares the output.
+pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<SaveOpts>, ctl: &Interrupt<'_>) -> Result<(Vec<u8>, Vec<String>)> {
     crate::allocation::checkpoint("saving document")?;
     let save = save.into();
     let mut opts = photocraft_io::ExportOptions {
@@ -356,7 +368,13 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
     }
-    photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    if let Some(on) = save.jpeg_chroma_subsampling {
+        opts.encode.jpeg_chroma_subsampling = on;
+    }
+    photocraft_io::export_with(doc, path, &opts, ctl).map(|r| (r.bytes, r.warnings)).map_err(|e| match e {
+        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
+        error => EngineError::Other(format!("{path}: {error}")),
+    })
 }
 
 pub fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {
@@ -396,6 +414,11 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "OpenEXR needs a 32-bit document: convert it with Image > Mode > 32 Bits/Channel, or choose another format".into(),
         });
     }
+    // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = s.active_index() {
+        s.own_mask_overlay(index);
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = (*d.doc).clone();
     let layers = p.get("layers").and_then(Value::as_bool) != Some(false);
     if !layers {
@@ -410,6 +433,17 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     // composite. An explicit `exrLayers` wins.
     let rgb32 = doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32;
     save.exr.layers = p.get("exrLayers").and_then(Value::as_bool).unwrap_or(layers && rgb32);
+    // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
+    // them (#19865). Only the copy changes; the open document stays as it is.
+    let alpha_channels = match p.get("alphaChannels") {
+        None | Some(Value::Null) => true,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
+    };
+    if !alpha_channels {
+        photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, save.tiff_layers);
+    }
     let warnings = save_doc(&doc, &path, save)?;
     Ok(json!({"path": path, "warnings": warnings}))
 }
