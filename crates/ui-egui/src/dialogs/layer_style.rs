@@ -498,6 +498,18 @@ pub fn channel_names(mode: photocraft_color::ColorMode) -> Vec<&'static str> {
     }
 }
 
+/// The colour both Blend If bars ramp to from black, per entry of a `mode` document's Blend If list in order (#14860):
+/// an RGB document's Gray, Red, Green and Blue ramp to white and pure red, green and blue. Other modes give none, so
+/// every entry keeps the black to white ramp (their ramp colours are not measured).
+fn blend_if_ramp_ends(mode: photocraft_color::ColorMode) -> Vec<Srgba> {
+    match mode {
+        photocraft_color::ColorMode::Rgb => {
+            vec![Srgba::WHITE, Srgba::rgb(1.0, 0.0, 0.0), Srgba::rgb(0.0, 1.0, 0.0), Srgba::rgb(0.0, 0.0, 1.0)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The number of colour channels the Blending Options of a `mode` document cover: one per Channels flag, and the
 /// Blend If entries after Gray.
 fn blending_channels(mode: photocraft_color::ColorMode) -> usize {
@@ -642,6 +654,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
         .blending_options_modes(blending_options_modes(&layer))
+        .blend_if_ramp_ends(blend_if_ramp_ends(mode))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
         .pattern_picker(pattern_field::settings(&ctx))
         .group_titles(pattern_field::group_titles())
@@ -1828,6 +1841,8 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
     (w > 0.0 && h > 0.0).then_some([w, h])
 }
 
+#[cfg(test)]
+mod blend_if_color_tests;
 #[cfg(test)]
 mod drop_shadow_hint_tests;
 #[cfg(test)]
