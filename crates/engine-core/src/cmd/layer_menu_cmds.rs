@@ -853,9 +853,11 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     let payload = match index {
         Some(i) => {
             let e = src.effects.items.get(i).cloned().ok_or_else(|| bad(CMD, format!("the layer has no effect {i}")))?;
-            Effects { enabled: true, items: vec![e], psd_raw: None, reference: None }
+            Effects { enabled: true, items: vec![e], psd_raw: None, reference: None, move_phase: None }
         }
-        None => Effects { psd_raw: None, ..src.effects.clone() },
+        // #14960: `psd_raw` and the move phase belong to the layer, not to the style, and never
+        // travel with a dragged fx row: the target keeps the phase its own Move commands recorded.
+        None => Effects { psd_raw: None, move_phase: None, ..src.effects.clone() },
     };
     if payload.items.is_empty() {
         return Err(bad(CMD, "the layer has no layer effects"));
@@ -885,7 +887,9 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         } else {
+            let own_phase = dst.effects.move_phase;
             dst.effects = payload;
+            dst.effects.move_phase = own_phase;
         }
         // The received effects sit in Photoshop's canonical kind order, whatever order the source
         // list or the drag held (drop shadow last); same-kind instances keep their relative order.
@@ -900,7 +904,12 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(_) => {}
                 None => {
+                    // #14960: the move phase is this layer's own move history, not part of its
+                    // style: giving the effects away does not move the layer, so the phase stays
+                    // and moving the row back leaves the overlay grid where it was.
+                    let own_phase = src.effects.move_phase;
                     src.effects = Effects::default();
+                    src.effects.move_phase = own_phase;
                     // The legacy block kept beside the modern style would bring the moved style back on export.
                     src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }

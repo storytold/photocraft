@@ -1,5 +1,7 @@
 use super::*;
-use photocraft_doc::Document;
+use photocraft_color::PixelFormat;
+use photocraft_doc::{Document, Effect, FxCommon, Pattern};
+use photocraft_geom::Rect;
 
 fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
@@ -211,4 +213,112 @@ fn rasterize_layer_style_on_a_layer_without_effects_changes_nothing() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     assert_eq!(s.journal.len(), journal);
     assert!(!s.active().unwrap().is_dirty());
+}
+
+// #14960 pattern-overlay origin test, moved here: Rasterize > Layer Style is a vector command
+// (engine-vector registers `layer.rasterize.layerStyle`), and engine-core's test process
+// installs only core commands, so the bake could not run there. Assertions unchanged.
+
+/// The measured 20 x 20 pattern of #14960: quadrants red / green / blue / black, and one white
+/// marker pixel at tile (0, 0).
+fn quad_pattern() -> Pattern {
+    let mut tile = Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 0.0, 0.0, 1.0]);
+    tile.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 1.0, 0.0, 1.0]);
+    tile.fill_rect(Rect::new(0, 10, 10, 20), &[0.0, 0.0, 1.0, 1.0]);
+    tile.fill_rect(Rect::new(10, 10, 20, 20), &[0.0, 0.0, 0.0, 1.0]);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 1.0, 1.0, 1.0]);
+    Pattern::new("quadrants", tile, 20, 20)
+}
+
+/// A linked Pattern Overlay with the measured defaults: Normal, 100 %, scale 100, angle 0,
+/// Link with Layer on, phase 0 / 0.
+fn linked_overlay() -> Effect {
+    Effect::PatternOverlay {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        name: "quadrants".into(),
+        id: String::new(),
+        scale: 1.0,
+        angle: 0.0,
+        link: true,
+        phase: (0.0, 0.0),
+    }
+}
+
+/// A raster layer holding a filled rectangle at `rect`, as the measured "Shape" layer.
+fn shape(rect: Rect) -> LayerContent {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(rect, &[1.0, 0.5, 0.0, 1.0]);
+    LayerContent::Raster(s)
+}
+
+/// The move phase `id` carries in `doc` (`Effects::move_phase`).
+fn phase(doc: &Document, id: LayerId) -> Option<(f64, f64)> {
+    doc.layer(id).expect("the layer is there").effects.move_phase
+}
+
+/// The open document.
+fn open_doc(s: &Session) -> &Document {
+    &s.active().expect("a document is open").doc
+}
+
+/// The flattened `rect` as one letter per pixel, row-major (W white, R red, G green, B blue,
+/// K black, `?` for anything else).
+fn letters(doc: &Document, rect: Rect) -> Vec<char> {
+    let q = |v: f32| v > 0.5;
+    photocraft_compose::render(doc, rect)
+        .px
+        .iter()
+        .map(|p| match (q(p[0]), q(p[1]), q(p[2])) {
+            (true, false, false) => 'R',
+            (false, true, false) => 'G',
+            (false, false, true) => 'B',
+            (false, false, false) => 'K',
+            (true, true, true) => 'W',
+            _ => '?',
+        })
+        .collect()
+}
+
+/// A session on an 80 x 80 RGB8 document with the #14960 pattern registered and `layer` above
+/// the Background, and that layer's id.
+fn pattern_session(layer: Layer) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "depth": 8, "mode": "rgb", "background": "transparent"})).expect("a document opens");
+    let id = layer.id;
+    s.edit("setup", |doc, _| {
+        doc.patterns.push(quad_pattern());
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .expect("the layer is set up");
+    (s, id)
+}
+
+/// Not measured by #14960, pinned as it now is: Rasterize > Layer Style bakes the style and
+/// clears the recorded phase together with the reference point, so an overlay added after that
+/// bake tiles from the document origin even though the layer physically moved +5,+3. The
+/// issue's "an overlay added after a move tiles from that move" rule does not reach the state a
+/// bake leaves behind, and this test pins that limit instead of guessing a rule for it.
+#[test]
+fn a_new_overlay_after_a_style_bake_starts_at_the_document_origin() {
+    let mut l = Layer::new("Shape", shape(Rect::new(20, 16, 40, 36)));
+    l.effects.items = vec![linked_overlay()];
+    let (mut s, id) = pattern_session(l);
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 5, "dy": 3})).expect("the layer moves");
+    assert_eq!(phase(open_doc(&s), id), Some((5.0, 3.0)), "the move records the phase the overlay reads");
+    // 5 px inside the moved shape: on the grid that starts at (5, 3) the tile is (25, 26) -> red.
+    assert_eq!(letters(open_doc(&s), Rect::new(30, 29, 31, 30)), vec!['R'], "the overlay the bake bakes in follows the phase");
+    s.execute(ID, json!({"layer": id.0})).expect("the style bakes");
+    assert_eq!(phase(open_doc(&s), id), None, "the bake clears the phase with the style");
+    s.edit("a new overlay", |doc, _| {
+        doc.layer_mut(id).expect("the layer").effects.items = vec![linked_overlay()];
+        Ok(())
+    })
+    .expect("the new overlay lands");
+    assert_eq!(
+        letters(open_doc(&s), Rect::new(30, 29, 31, 30)),
+        vec!['G'],
+        "the new overlay starts on the document grid, not on the phase the moved layer carried"
+    );
 }

@@ -1690,7 +1690,13 @@ fn effects_saved_in_add_order_open_in_canonical_order() {
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 fill_opacity: 1.0,
-                effects: photocraft_doc::Effects { enabled: true, items: vec![Effect::default_drop_shadow(), overlay(4)], psd_raw: None, reference: None },
+                effects: photocraft_doc::Effects {
+                    enabled: true,
+                    items: vec![Effect::default_drop_shadow(), overlay(4)],
+                    psd_raw: None,
+                    reference: None,
+                    move_phase: None,
+                },
             }),
         }],
     }];

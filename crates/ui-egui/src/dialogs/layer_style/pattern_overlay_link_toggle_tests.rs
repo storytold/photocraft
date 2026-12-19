@@ -162,7 +162,10 @@ fn unticking_link_after_reset_to_default_keeps_pattern_in_place() {
 
     let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
     assert!(!link);
-    assert_eq!(phase, (105.0, 78.0));
+    // The unlinked conversion runs against the renderer's overlay origin (#14960): on this pixel
+    // layer with no reference point and no recorded move that is the document origin, so the
+    // saved default's phase (5, 3) is already in place and the toggle leaves it.
+    assert_eq!(phase, (5.0, 3.0));
     assert!(shown(&app) == after_reset);
 }
 
@@ -178,5 +181,8 @@ fn reset_to_default_with_only_one_saved_phase_axis_converts_the_other() {
 
     let Some(Effect::PatternOverlay { link, phase, .. }) = layer_effects(&app.session).first().cloned() else { panic!("a Pattern Overlay") };
     assert!(link);
-    assert_eq!(phase, (5.0, -65.0), "explicit phaseX is preserved while unsupplied phaseY converts by the anchor");
+    // The unsupplied axis converts by the renderer's overlay origin (#14960): the document origin
+    // on this pixel layer, so the snapshot's phase y (10) stays as it was and the pattern keeps
+    // its place, as the old effects-frame anchor (y 75) produced (5, -65).
+    assert_eq!(phase, (5.0, 10.0), "explicit phaseX is preserved while unsupplied phaseY converts by the anchor");
 }
