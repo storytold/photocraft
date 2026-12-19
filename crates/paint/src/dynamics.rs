@@ -629,6 +629,9 @@ pub struct PathWalker {
     /// Whether any due step was dropped because a step or airbrush budget ran out (not speed
     /// spacing's [`MIN_SPEED_STEP`] sub-pixel spatial density clamp).
     dropped: bool,
+    /// Primary brush settings when driven by [`DabGenerator`], used to recognise terminal zero
+    /// Size Fade steps so normal stroke fade-out is not reported as budget truncation.
+    size_fade_brush: Option<std::sync::Arc<BrushSettings>>,
 }
 
 impl PathWalker {
@@ -651,7 +654,12 @@ impl PathWalker {
             stepped: None,
             max_steps: MAX_STEPS_PER_STROKE,
             dropped: false,
+            size_fade_brush: None,
         }
+    }
+
+    fn would_emit(&self, point: StrokePoint, emitted_step: u64) -> bool {
+        self.size_fade_brush.as_deref().is_none_or(|b| !is_zero_size_fade(b, point, emitted_step))
     }
 
     /// Override the total step budget ([`MAX_STEPS_PER_STROKE`]) for this stroke.
@@ -770,7 +778,9 @@ impl PathWalker {
 
     fn emit_step(&mut self, point: StrokePoint, timed: bool, out: &mut impl FnMut(StepInput)) {
         if self.step >= self.max_steps {
-            self.dropped = true;
+            if self.would_emit(point, self.step) {
+                self.dropped = true;
+            }
             return;
         }
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, timed };
@@ -820,7 +830,10 @@ impl PathWalker {
                         // Only when a cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
                         let cut_short = self.next_at <= len + 1e-9;
                         if cut_short {
-                            self.dropped = true;
+                            let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
+                            if self.would_emit(q, self.step) {
+                                self.dropped = true;
+                            }
                         }
                         self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
@@ -840,7 +853,10 @@ impl PathWalker {
                     // Only flag budget exhaustion; reaching `max_n` is `MIN_SPEED_STEP` spatial
                     // density clamping on slow strokes, not a truncated stroke.
                     if self.speed_acc >= iv && n < max_n {
-                        self.dropped = true;
+                        let f = ((dt - (self.speed_acc - iv)) / dt).clamp(0.0, 1.0);
+                        if self.would_emit(lerp_pt(&a, &p, f), self.step) {
+                            self.dropped = true;
+                        }
                     }
                     if n == max_n {
                         self.speed_acc = self.speed_acc.rem_euclid(iv);
@@ -853,9 +869,11 @@ impl PathWalker {
             if dt > 0.0 && dt.is_finite() {
                 if dt > iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64 {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
-                    self.dropped = true;
                     self.time_acc = 0.0;
                     self.emit_timed(p, out);
+                    if self.would_emit(p, self.step) {
+                        self.dropped = true;
+                    }
                     self.last = Some(p);
                     return;
                 }
@@ -863,7 +881,6 @@ impl PathWalker {
                 let mut n = 0;
                 while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
                     if self.step >= self.max_steps {
-                        self.dropped = true;
                         break;
                     }
                     self.time_acc -= iv;
@@ -878,7 +895,10 @@ impl PathWalker {
                     n += 1;
                 }
                 if self.time_acc >= iv {
-                    self.dropped = true;
+                    let f = ((dt - (self.time_acc - iv)) / dt).clamp(0.0, 1.0);
+                    if self.would_emit(lerp_pt(&a, &p, f), self.step) {
+                        self.dropped = true;
+                    }
                 }
             }
         }
@@ -1071,6 +1091,19 @@ pub(crate) fn unfloored_base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     nominal_step_len(brush, p, step).max(0.5)
+}
+
+/// Whether Size Fade has reached zero diameter at `emitted_step`, matching
+/// [`DabBuilder::build_step`]'s stroke termination check.
+fn is_zero_size_fade(b: &BrushSettings, point: StrokePoint, emitted_step: u64) -> bool {
+    let sd = &b.shape_dynamics;
+    if !(sd.enabled && sd.size.control == Control::Fade && sd.size.minimum <= 0.0) {
+        return false;
+    }
+    // Both initial Airbrush dabs share Fade step zero, as in `DabBuilder::build_step`.
+    let step = if b.build_up { emitted_step.saturating_sub(1) } else { emitted_step };
+    let s = StepInput { point, direction: 0.0, initial_direction: 0.0, step, timed: false };
+    base_diameter(b, &s) <= 0.0
 }
 
 fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
@@ -1605,7 +1638,7 @@ impl BackgroundEraserSpacing {
             walker.note_direction(dx, dy);
         }
         self.finish(walker, builder, dabs);
-        if !len.is_finite() || len <= 1e-9 {
+        if !len.is_finite() || len <= 1e-9 || (walker.dropped && walker.step >= walker.max_steps) {
             return;
         }
         // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
@@ -1622,12 +1655,16 @@ impl BackgroundEraserSpacing {
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
             let reaches = self.last.as_ref().is_none_or(|last| last.reaches_half_tip(Point::new(candidate.x, candidate.y)));
             let accepted = if reaches {
-                if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
+                if !walker.would_emit(candidate, self.nominal_step) {
+                    // Terminal zero Size Fade emits no dab and advances one nominal slot.
+                    true
+                } else if walker.step >= walker.max_steps || walker.step - before >= MAX_DISTANCE_STEPS_PER_SEGMENT as u64 {
                     walker.dropped = true;
                     walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
                     return;
+                } else {
+                    self.stamp(walker, builder, candidate, dabs)
                 }
-                self.stamp(walker, builder, candidate, dabs)
             } else {
                 false
             };
@@ -1648,7 +1685,11 @@ impl BackgroundEraserSpacing {
         // A guarded segment drops its remaining work and restarts from its endpoint, like the ordinary walker.
         if walker.next_at <= end {
             let next_candidate = lerp_pt(&from, &point, (walker.next_at / len).min(1.0));
-            if self.last.as_ref().is_none_or(|last| last.segment_reaches_half_tip(Point::new(next_candidate.x, next_candidate.y), Point::new(point.x, point.y)))
+            if walker.would_emit(next_candidate, self.nominal_step)
+                && self
+                    .last
+                    .as_ref()
+                    .is_none_or(|last| last.segment_reaches_half_tip(Point::new(next_candidate.x, next_candidate.y), Point::new(point.x, point.y)))
             {
                 walker.dropped = true;
             }
@@ -1661,7 +1702,9 @@ impl BackgroundEraserSpacing {
     fn finish(&mut self, walker: &mut PathWalker, builder: &mut DabBuilder, dabs: &mut Vec<Dab>) {
         if let Some(first) = walker.pending_first.take() {
             if walker.step >= walker.max_steps {
-                walker.dropped = true;
+                if walker.would_emit(first, 0) {
+                    walker.dropped = true;
+                }
                 return;
             }
             self.stamp(walker, builder, first, dabs);
@@ -1746,19 +1789,23 @@ impl DabGenerator {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
         let smoother = Smoother::new(&brush.smoothing, zoom);
+        let builder = DabBuilder::new(&brush);
+        let dual = dual_on.then(|| DualBuilder::new(&brush));
+        let step_brush = std::sync::Arc::new(brush);
+        walker.size_fade_brush = Some(std::sync::Arc::clone(&step_brush));
         Self {
             // Not in Pulled String Mode, whose rounding wasn't measured: its strokes stay as they were.
-            curve: (brush.smoothing.enabled && !(smoother.active() && brush.smoothing.pulled_string))
+            curve: (step_brush.smoothing.enabled && !(smoother.active() && step_brush.smoothing.pulled_string))
                 .then(|| CornerCurve::new(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64), smoother.active())),
             curve_buf: Vec::new(),
             last_input: None,
             smoother,
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
-            builder: DabBuilder::new(&brush),
-            dual: dual_on.then(|| DualBuilder::new(&brush)),
+            builder,
+            dual,
             scratch: Vec::new(),
-            step_brush: std::sync::Arc::new(brush),
+            step_brush,
             stationary_airbrush: None,
             background_spacing: None,
         }
@@ -2149,6 +2196,55 @@ mod walker_budget_tests {
         assert!(!flat.reaches_half_tip(Point::new(0.001, -0.999)));
         assert!(flat.segment_reaches_half_tip(Point::new(2.0, -4.0), Point::new(0.001, -0.999)));
         assert!(!flat.segment_reaches_half_tip(Point::new(-2.0, 0.2), Point::new(2.0, 0.2)));
+    }
+
+    #[test]
+    fn terminal_size_fade_is_not_reported_as_dropped() {
+        let pts = [StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(2.0, 0.0, 1.0)];
+        let make_brush = |fade_steps: u32| {
+            let mut brush = BrushSettings {
+                size: 2.0,
+                spacing: 1.0,
+                spacing_enabled: true,
+                smoothing: Smoothing { enabled: false, ..Default::default() },
+                ..Default::default()
+            };
+            brush.shape_dynamics.enabled = true;
+            brush.shape_dynamics.size.control = Control::Fade;
+            brush.shape_dynamics.size.fade_steps = fade_steps;
+            brush.shape_dynamics.size.minimum = 0.0;
+            brush
+        };
+        let run = |brush: &BrushSettings, background_eraser: bool, max_steps: Option<u64>| {
+            let mut generator = DabGenerator::new(brush, 1.0);
+            if background_eraser {
+                generator = generator.for_background_eraser();
+            }
+            if let Some(limit) = max_steps {
+                generator = generator.with_max_steps(limit);
+            }
+            let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+            generator.push(&pts, &mut dabs, &mut dual);
+            generator.finish(&mut dabs, &mut dual);
+            (dabs.len(), generator.dabs_dropped())
+        };
+        for background_eraser in [false, true] {
+            let fade_one = make_brush(1);
+            assert_eq!(run(&fade_one, background_eraser, None), (1, false));
+            assert_eq!(
+                run(&fade_one, background_eraser, Some(1)),
+                (1, false),
+                "terminal zero Size Fade at step 1 must stay quiet (background_eraser={background_eraser})"
+            );
+
+            let fade_two = make_brush(2);
+            assert_eq!(run(&fade_two, background_eraser, None), (2, false));
+            assert_eq!(
+                run(&fade_two, background_eraser, Some(1)),
+                (1, true),
+                "non-terminal Size Fade blocked by step budget must report dropped (background_eraser={background_eraser})"
+            );
+        }
     }
 }
 
