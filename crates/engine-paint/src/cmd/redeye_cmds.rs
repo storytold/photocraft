@@ -249,6 +249,65 @@ fn apply_click(surf: &mut Surface, sel: Option<&Surface>, lock: bool, click: (i3
     Ok((area, changed))
 }
 
+/// A box click (#12569). The region is measured like a single click's - the window is the search
+/// square around the seed inside the canvas, not clipped to the box - so a region the box cuts is
+/// measured whole and passes the kernel's pupil-shape check, which refuses regions that touch the
+/// measurement window's edge (#25049). The kernel searches its full reach from the seed. The box
+/// decides what changes: pixels outside it go back to the original, and only the pixels that
+/// changed inside it are counted; the damage is their bounding box.
+fn apply_box_click(
+    surf: &mut Surface,
+    sel: Option<&Surface>,
+    lock: bool,
+    click: (i32, i32),
+    pupil: f32,
+    darken: f32,
+    canvas: Rect,
+    box_: Rect,
+) -> Result<(Rect, u32)> {
+    let area = read_rect(click.0, click.1, redeye::SEARCH_RADIUS)?.intersect(&canvas);
+    if area.is_empty() {
+        return Ok((Rect::EMPTY, 0));
+    }
+    let w = area.width() as usize;
+    let h = area.height() as usize;
+    let mut px = rgba_region(surf, area);
+    let orig = px.clone();
+    let n = redeye::apply_in_window(&mut px, (w, h), click, (area.x0, area.y0), redeye::SEARCH_RADIUS, pupil, darken);
+    if n == 0 {
+        return Ok((Rect::EMPTY, 0));
+    }
+    if let Some(sel) = sel {
+        mix_selection(&orig, &mut px, area, sel);
+    }
+    if lock {
+        restore_locked(&orig, &mut px);
+    }
+    let mut changed = 0u32;
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (Some(o), Some(p)) = (orig.get(i), px.get_mut(i)) else { continue };
+            let dx = area.x0.saturating_add(x as i32);
+            let dy = area.y0.saturating_add(y as i32);
+            if !box_.contains(dx, dy) {
+                *p = *o;
+                continue;
+            }
+            if rgb_changed(o, p) {
+                changed = changed.saturating_add(1);
+                (x0, y0, x1, y1) = (x0.min(dx), y0.min(dy), x1.max(dx), y1.max(dy));
+            }
+        }
+    }
+    if changed == 0 {
+        return Ok((Rect::EMPTY, 0));
+    }
+    write_rgba(surf, area, &orig, &px);
+    Ok((Rect::new(x0, y0, x1.saturating_add(1), y1.saturating_add(1)), changed))
+}
+
 /// Whether a click that changed no pixel still ran the tool, leaving one unchanged history state
 /// as in Photoshop. Photoshop refuses non-RGB/Lab images, hidden layers and a click that starts
 /// outside the selection; alpha-channel, Quick Mask and layer/filter-mask targets, off-canvas
@@ -389,7 +448,13 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
         let mut total = 0u32;
         let mut damage = Rect::EMPTY;
         for click in &pts {
-            let (area, n) = apply_click(surf, sel.as_ref(), lock, *click, pupil, darken, clip)?;
+            // A box click measures the region on a canvas window and clips the change to the box;
+            // a click measures and changes within its clip itself.
+            let (area, n) = if box_.is_some() {
+                apply_box_click(surf, sel.as_ref(), lock, *click, pupil, darken, canvas, clip)?
+            } else {
+                apply_click(surf, sel.as_ref(), lock, *click, pupil, darken, clip)?
+            };
             total = total.saturating_add(n);
             damage = if damage.is_empty() { area } else { damage.union(&area) };
         }
