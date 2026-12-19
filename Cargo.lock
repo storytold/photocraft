@@ -10248,6 +10248,7 @@ dependencies = [
  "craft-file-formats",
  "craft-font-manager",
  "craft-image-codecs",
+ "craft-metadata",
  "craft-pcraft-format",
  "craft-print",
  "craft-psd",
