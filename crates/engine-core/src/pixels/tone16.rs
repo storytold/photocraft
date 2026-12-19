@@ -112,12 +112,33 @@ mod tests {
 
     #[test]
     fn single_tile_edits_stay_on_the_bounded_path() {
-        let mut s = Surface::new(PixelFormat::RGBA16);
-        s.write_pixel(3, 5, &[0.3, 0.5, 0.7, 1.0]);
-        let adj = crate::adjust_params::from_params("levels", &json!({"gamma": 1.4}), None, ColorMode::Rgb).unwrap();
-        assert_eq!(apply(&mut s, &adj, None, ColorMode::Rgb), Ok(false));
-        super::super::adjust_surface(&mut s, &adj, None, ColorMode::Rgb).unwrap();
-        let px = s.pixel(3, 5);
-        assert!(px[0] > 0.3 && px[3] == 1.0, "{px:?}");
+        let mut one_tile = Surface::new(PixelFormat::RGBA16);
+        let c0 = TileCoord::new(0, 0);
+        let c1 = TileCoord::new(1, 0);
+        let samples = [0u16, 1, 2, 3, 17, 255, 256, 4095, 32768, 65534, 65535];
+        let alphas = [0u16, 1, 128, 32768, 65535];
+        for (y, &a) in alphas.iter().enumerate() {
+            for (x, &v) in samples.iter().enumerate() {
+                let g = samples[(x + y) % samples.len()];
+                let b = samples[(x * 3 + y) % samples.len()];
+                one_tile.write_pixel(x as i32, y as i32, &[f32::from(v) / 65535.0, f32::from(g) / 65535.0, f32::from(b) / 65535.0, f32::from(a) / 65535.0]);
+            }
+        }
+        for (name, params) in [
+            ("levels", json!({"inBlack": 5, "gamma": 1.4, "inWhite": 240, "red": {"inBlack": 12, "gamma": 0.85}, "blue": {"outBlack": 8}})),
+            ("curves", json!({"points": [[0, 6], [64, 90], [192, 220], [255, 250]], "green": [[0, 0], [128, 100], [255, 255]]})),
+        ] {
+            let adj = crate::adjust_params::from_params(name, &params, None, ColorMode::Rgb).unwrap();
+            let mut single = one_tile.clone();
+            assert_eq!(apply(&mut single, &adj, None, ColorMode::Rgb), Ok(false), "{name}: single tile must route to bounded path");
+            super::super::adjust_surface(&mut single, &adj, None, ColorMode::Rgb).unwrap();
+
+            let mut two = one_tile.clone();
+            two.put_tiles([(c1, two.solid_tile(&[0.2, 0.4, 0.6, 1.0]))]);
+            assert_eq!(two.tile_count(), MIN_TABLE_TILES);
+            assert_eq!(apply(&mut two, &adj, None, ColorMode::Rgb), Ok(true), "{name}: two tiles must route to tone16");
+
+            assert_eq!(&*single.tile(c0).unwrap().bytes(), &*two.tile(c0).unwrap().bytes(), "{name}: adding a second tile must leave tile 0 bytes identical");
+        }
     }
 }
