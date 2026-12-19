@@ -52,6 +52,8 @@ fn the_color_swatch_opens_the_picker_and_ok_stores_the_colour() {
         assert_eq!(h.state().ui.tool_options.path_options.color, None, "{tool:?}: the theme's colour at first");
         click_swatch(&mut h);
         let id = picker(&h).unwrap_or_else(|| panic!("{tool:?}: the swatch opens the Color Picker"));
+        // Main's title for this picker (#25246).
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Color Picker (Path Color)");
         color_picker_ui::testing::set_color(h.state_mut(), id, "#3366cc");
         crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
         h.run_steps(4);

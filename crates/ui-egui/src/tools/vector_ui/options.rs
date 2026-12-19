@@ -258,8 +258,8 @@ fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool
     if let Some(request) = &out.pick_color {
         // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
         let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
-        let title = crate::color_picker_ui::title_for(tl!("Color"));
-        crate::color_picker_ui::open_for(app, &title, shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
+        // Main's title for this picker (#25246).
+        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
     }
     out
 }
