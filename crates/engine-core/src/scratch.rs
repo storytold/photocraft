@@ -255,8 +255,12 @@ mod native {
                 return;
             }
 
-            let primary_dir = tempfile::tempdir().unwrap();
-            let temporary_dir = tempfile::tempdir().unwrap();
+            // On a disk-backed folder (a folder in memory is skipped as a scratch disk), which may
+            // not have been made yet (`$XDG_CACHE_HOME/photocraft/scratch` on first use).
+            let root = super::super::system_temp_dir();
+            std::fs::create_dir_all(&root).unwrap();
+            let primary_dir = tempfile::tempdir_in(&root).unwrap();
+            let temporary_dir = tempfile::tempdir_in(&root).unwrap();
             let set = |session: &mut crate::Session, mb, dir: &std::path::Path| {
                 session.edit_prefs(|p| {
                     p.performance.memory_usage_mb = mb;
@@ -305,9 +309,9 @@ const AUTO_PERCENT: u8 = 95;
 pub(crate) struct Settings {
     percent: Option<u8>,
     absolute_mb: u32,
-    /// The first enabled scratch disk.
+    /// The folders that can hold the scratch file, in the order to try them ([`disk_choice`]).
     #[cfg(not(target_arch = "wasm32"))]
-    dir: Option<std::path::PathBuf>,
+    dirs: Vec<std::path::PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
     size_limit_mb: u32,
     /// The tile budget's override (`PHOTOCRAFT_TILE_BUDGET_MB`), when set.
@@ -330,12 +334,7 @@ impl Settings {
             // The web build's cap applies here too (effective_memory_usage_mb).
             absolute_mb: prefs.performance.effective_memory_usage_mb(),
             #[cfg(not(target_arch = "wasm32"))]
-            dir: prefs
-                .scratch_disks
-                .disks
-                .iter()
-                .find(|d| d.enabled && !d.path.trim().is_empty())
-                .map(|d| if d.path.trim() == "(system temp)" { system_temp_dir() } else { std::path::PathBuf::from(d.path.trim()) }),
+            dirs: disk_choice::candidates(&prefs.scratch_disks.disks),
             #[cfg(not(target_arch = "wasm32"))]
             size_limit_mb: prefs.scratch_disks.size_limit_mb,
             #[cfg(not(target_arch = "wasm32"))]
@@ -363,7 +362,7 @@ pub(crate) fn configure(settings: &Settings) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(directory) = &config.cli_directory {
         let mut effective = settings.clone();
-        effective.dir = Some(directory.clone());
+        effective.dirs = vec![directory.clone()];
         let _ = apply(&mut config.applied, &effective);
         return;
     }
@@ -388,7 +387,14 @@ fn apply(applied: &mut Option<Settings>, settings: &Settings) -> Result<(), Stri
         let tiles = settings.tile_override.unwrap_or_else(|| usize::try_from(budget.tile_bytes).unwrap_or(usize::MAX));
         let limit = settings.size_limit_mb;
         photocraft_raster::spill::set_size_cap((limit > 0).then(|| u64::from(limit).saturating_mul(1 << 20)));
-        photocraft_raster::spill::configure(settings.dir.as_deref(), tiles)
+        // The first usable folder that takes the scratch file wins. When none does, the first
+        // listed keeps the paused state and its reason, so the scratch worker's retry goes back to
+        // the preferred drive once it is there (with nothing enabled, spilling stays off).
+        if settings.dirs.iter().any(|dir| disk_choice::usable(dir) && photocraft_raster::spill::configure(Some(dir), tiles).is_ok()) {
+            Ok(())
+        } else {
+            photocraft_raster::spill::configure(settings.dirs.first().map(std::path::PathBuf::as_path), tiles)
+        }
     };
     #[cfg(target_arch = "wasm32")]
     let result = {
@@ -421,7 +427,7 @@ impl CliScratch {
         }
         let previous = config.applied.clone();
         let mut settings = previous.clone().unwrap_or_else(|| Settings::of(&Preferences::default()));
-        settings.dir = Some(directory.to_path_buf());
+        settings.dirs = vec![directory.to_path_buf()];
         let result = apply(&mut config.applied, &settings).and_then(|()| {
             if photocraft_raster::spill::paused() {
                 Err(photocraft_raster::spill::last_error().unwrap_or_else(|| "scratch storage is paused".into()))
@@ -440,7 +446,7 @@ impl CliScratch {
             restore(&mut config.applied, previous);
             return Err(error);
         }
-        config.cli_directory = settings.dir;
+        config.cli_directory = settings.dirs.into_iter().next();
         Ok(Self { previous, _runtime: Runtime::default() })
     }
 }
@@ -463,6 +469,156 @@ fn restore(applied: &mut Option<Settings>, previous: Option<Settings>) {
         photocraft_raster::spill::set_size_cap(None);
         photocraft_raster::memory::configure(photocraft_raster::memory::Policy::default());
         *applied = None;
+    }
+}
+
+/// Which folders can hold the scratch file, in the order to try them.
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_choice {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use crate::prefs::ScratchDisk;
+
+    /// How long [`usable`] waits for a folder's checks (a network mount that doesn't answer).
+    const PROBE_WAIT: Duration = Duration::from_secs(2);
+
+    /// The enabled scratch disks in the order listed, then the system's temporary folder
+    /// ([`super::system_temp_dir`], disk-backed where it can be) as the last resort, unless the
+    /// list has a `(system temp)` row of its own: then it is used where that row is, and not at
+    /// all when that row is turned off. With no disk enabled, none: the scratch disk is off, as
+    /// the user chose. Nothing is looked at on disk here;
+    /// [`usable`] checks each folder when it is tried, in order.
+    pub(super) fn candidates(disks: &[ScratchDisk]) -> Vec<PathBuf> {
+        candidates_with(disks, super::system_temp_dir)
+    }
+
+    /// [`candidates`] with `temp` giving the system's temporary folder.
+    pub(super) fn candidates_with(disks: &[ScratchDisk], temp: impl Fn() -> PathBuf) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for disk in disks.iter().filter(|d| d.enabled && !d.path.trim().is_empty()) {
+            let dir = match disk.path.trim() {
+                "(system temp)" => temp(),
+                path => PathBuf::from(path),
+            };
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+        let temp_listed = disks.iter().any(|d| d.path.trim() == "(system temp)");
+        if !out.is_empty() && !temp_listed {
+            let temp = temp();
+            if !out.contains(&temp) {
+                out.push(temp);
+            }
+        }
+        out
+    }
+
+    /// Whether the scratch file can usefully go in `dir`: it exists or its parent does (a drive
+    /// that isn't mounted, or that a Flatpak can't see, is skipped rather than created on the
+    /// system disk), and it isn't kept in memory (on Linux, a `tmpfs` or `ramfs` mount, where a
+    /// scratch file frees nothing). The checks run on a thread of their own and count as failed
+    /// after [`PROBE_WAIT`], so a mount that doesn't answer can't hold up preferences.
+    pub(super) fn usable(dir: &Path) -> bool {
+        let dir = dir.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("scratch-disk-probe".into()).spawn(move || {
+            #[cfg(target_os = "linux")]
+            let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+            #[cfg(not(target_os = "linux"))]
+            let mountinfo = String::new();
+            let _ = tx.send(usable_with(&dir, &mountinfo));
+        });
+        spawned.is_ok() && rx.recv_timeout(PROBE_WAIT).unwrap_or(false)
+    }
+
+    /// [`usable`] with the mount table `mountinfo` (`/proc/self/mountinfo`; empty elsewhere).
+    pub(super) fn usable_with(dir: &Path, mountinfo: &str) -> bool {
+        // A bare relative name's parent is the current folder.
+        let parent = dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        (dir.is_dir() || parent.is_dir()) && !in_memory(mountinfo, dir, parent)
+    }
+
+    /// Whether `dir` (or, not made yet, `parent`) is on a memory-backed mount in `mountinfo`.
+    fn in_memory(mountinfo: &str, dir: &Path, parent: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let real = std::fs::canonicalize(dir).or_else(|_| std::fs::canonicalize(parent)).unwrap_or_else(|_| dir.to_path_buf());
+            photocraft_raster::memory::system::memory_backed_in(mountinfo, &real)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (mountinfo, dir, parent);
+            false
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn disk(path: &str, enabled: bool) -> ScratchDisk {
+            ScratchDisk { path: path.into(), enabled }
+        }
+
+        /// The enabled disks in order, `(system temp)` as the temporary folder where it is listed,
+        /// each once, the temporary folder last as the fallback when it isn't listed; a disabled
+        /// disk is left out.
+        #[test]
+        fn the_enabled_disks_come_in_order_then_the_temp_folder() {
+            let temp = || PathBuf::from("/var/tmp");
+            let disks = [disk("/mnt/a", true), disk("/mnt/b", false), disk("(system temp)", true), disk("/mnt/c", true), disk("/mnt/a", true)];
+            assert_eq!(candidates_with(&disks, temp), [PathBuf::from("/mnt/a"), PathBuf::from("/var/tmp"), PathBuf::from("/mnt/c")]);
+            assert_eq!(candidates_with(&[disk("/mnt/a", true)], temp), [PathBuf::from("/mnt/a"), PathBuf::from("/var/tmp")]);
+        }
+
+        /// A `(system temp)` row the user turned off stays off: the temporary folder isn't added
+        /// after the other disks behind their back.
+        #[test]
+        fn a_temp_row_turned_off_is_not_used() {
+            let temp = || PathBuf::from("/var/tmp");
+            assert_eq!(candidates_with(&[disk("/mnt/a", true), disk("(system temp)", false)], temp), [PathBuf::from("/mnt/a")]);
+        }
+
+        /// With every disk off (or none listed), no folder at all: the scratch disk stays off,
+        /// and the temporary folder isn't used behind the user's back.
+        #[test]
+        fn with_every_disk_off_there_is_no_scratch_folder() {
+            let temp = || PathBuf::from("/var/tmp");
+            assert!(candidates_with(&[disk("/mnt/a", false), disk("(system temp)", false)], temp).is_empty());
+            assert!(candidates_with(&[], temp).is_empty());
+        }
+
+        /// A drive that isn't there is skipped; a folder still to be made counts when its parent
+        /// exists, a bare relative name's parent being the current folder.
+        #[test]
+        fn a_missing_drive_is_skipped_and_a_folder_to_make_is_kept() {
+            let base = tempfile::tempdir().unwrap();
+            assert!(usable_with(base.path(), ""));
+            assert!(usable_with(&base.path().join("scratch"), ""), "made when the scratch file opens");
+            assert!(!usable_with(Path::new("/nonexistent-drive/_SCRATCH"), ""));
+            assert!(usable_with(Path::new("pc-scratch-not-made-yet"), ""), "a bare relative name, made in the current folder");
+        }
+
+        /// On Linux a folder on a memory-backed mount is skipped (its mount point escaped as the
+        /// kernel writes it); elsewhere there is no mount table and it is kept.
+        #[test]
+        fn a_folder_in_memory_is_skipped_on_linux() {
+            let base = tempfile::tempdir().unwrap();
+            let ram = base.path().join("ram dir");
+            std::fs::create_dir_all(&ram).unwrap();
+            let point = std::fs::canonicalize(&ram)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "\\134")
+                .replace(' ', "\\040")
+                .replace('\t', "\\011")
+                .replace('\n', "\\012");
+            let table = format!("22 1 0:21 / / rw - btrfs /dev/nvme0n1p3 rw\n35 22 0:32 / {point} rw - tmpfs tmpfs rw\n");
+            assert_eq!(usable_with(&ram, &table), !cfg!(target_os = "linux"));
+            assert!(usable_with(base.path(), &table), "its parent is on the disk");
+        }
     }
 }
 
