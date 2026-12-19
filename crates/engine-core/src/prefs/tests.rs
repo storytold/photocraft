@@ -571,7 +571,7 @@ fn whole_section_set_merges_keys() {
     let t = &s.prefs().transparency_and_gamut;
     assert_eq!(t.square(), Some(16.0));
     assert_eq!(t.colors()[1], [0x33, 0x66, 0x99]);
-    assert_eq!(t.gamut_warning_color, "#808080", "untouched keys keep their values");
+    assert_eq!(t.gamut_warning_color, TransparencyAndGamut::default().gamut_warning_color, "untouched keys keep their values");
 }
 
 #[test]
