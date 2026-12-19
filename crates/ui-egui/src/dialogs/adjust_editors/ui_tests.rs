@@ -172,7 +172,8 @@ fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
 /// Engine-level check (#15940): every adjustment kind, across 8/16/32 bits and RGB, Grayscale,
 /// CMYK and Lab, creates its adjustment layer, except Posterize, which a 32-bit document refuses
 /// (#25886). Each kind with editable fields (all but Invert) then takes a non-default
-/// `layer.setAdjustment`: the layer changes, with one history step that Undo takes back. An unregistered kind's command and an edit of a missing layer are refused.
+/// `layer.setAdjustment`: the layer changes, with one history step that Undo takes back. An
+/// unregistered kind's command and an edit of a missing layer are refused.
 #[test]
 fn every_adjustment_layer_edits_through_engine_commands() {
     use photocraft_engine::adjust_params;
