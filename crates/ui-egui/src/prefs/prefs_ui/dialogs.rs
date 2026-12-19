@@ -20,7 +20,7 @@ use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
     StandardPage,
 };
-use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
+use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
@@ -355,6 +355,7 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
         .map(|page| match page {
             StandardPage::Integrations => {
                 PageInfo::new("integrations", crate::i18n::tr_id(app_lang, "edit.preferences.integrations", "AI Integrations…").trim_end_matches('…'))
+                    .search_words([Word::plain("AI Integrations")])
             }
             // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
             StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
@@ -561,6 +562,8 @@ mod quiet_mode_tests;
 #[cfg(test)]
 mod language_preview_tests {
     use super::*;
+    use craft::i18n::{Folder, matcher::Matcher};
+    use craft::ui::patterns::preferences::list_pages;
 
     #[test]
     fn changing_language_preserves_the_draft_rebase_and_custom_pages() {
@@ -592,6 +595,9 @@ mod language_preview_tests {
         let menu = crate::i18n::tr_id(lang, "edit.preferences.integrations", "AI Integrations…");
         assert_eq!(crate::i18n::framework_i18n().code(dialog.labels), "zh-hans");
         assert_eq!(pages[1].title, menu.trim_end_matches('…'));
+        assert!(pages[1].keywords.lines().any(|word| word == "AI Integrations"));
+        let matcher = Matcher::new(&Folder::new("zh-hans"), "AI Integrations");
+        assert!(list_pages(&pages, &matcher).iter().any(|entry| pages[entry.index].id == "integrations"));
         assert_eq!(draft_language(doc).as_deref(), Some("zh-hans"));
         assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
         assert_eq!(doc.draft().get::<bool>("interface.showTooltips"), Some(false));
