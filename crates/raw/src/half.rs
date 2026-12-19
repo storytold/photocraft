@@ -3,7 +3,7 @@
 //! [`develop_half`] skips the demosaic: every 2×2 block of a Bayer mosaic becomes one output pixel
 //! (the red sample, the mean of the two greens, the blue sample), every 3×3 block of an X-Trans
 //! mosaic likewise, and LinearRaw data is box-filtered the same way. Linearization, black and
-//! white levels, white balance (with the clip), lens-shading gain maps, the colour matrix and the
+//! white levels, white balance, lens-shading gain maps, the colour matrix and the
 //! gamma 1.8 encode are fused into one pass, so the cost is a few reads of the sensor and no
 //! intermediate frame. The result has the type, colour space and orientation of
 //! [`develop_sensor`](crate::develop_sensor)'s, at half (X-Trans: one third) of the size, so a
@@ -23,7 +23,8 @@ use crate::tone::Tone;
 /// Develops a reduced-size preview of `s`: half the crop's width and height (floored), or a third
 /// for X-Trans. Fails like [`develop_sensor`](crate::develop_sensor) on a malformed sensor, and
 /// with [`RawError::Unsupported`] for CFAs other than Bayer and 6×6 X-Trans or when the crop is
-/// smaller than one block. `opts.demosaic`, `opts.tone` and the sensor's black point are ignored.
+/// smaller than one block. The demosaic setting selects the same white-balance clipping policy
+/// as the full development. The preview skips highlight reconstruction, tone and the black point.
 pub fn develop_half(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
     validate_sensor(s)?;
     let c = s.crop;
@@ -56,7 +57,10 @@ pub fn develop_half(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
         colour.warnings.push("half-size preview: tone sliders and the black point are not applied".into());
     }
 
-    let rows = RowScaler::new(s, sc, mult);
+    // Keep the shared demosaics' headroom through lens shading and colour conversion.
+    // LinearRaw and MHC still clip each balanced sample at white.
+    let top = if s.cfa.is_some() && opts.demosaic.uses_shared_sensor() { f32::INFINITY } else { 1.0 };
+    let rows = RowScaler::new(s, sc, mult, top);
     // Per block phase (the CFA repeat measured in blocks): the colour of each sample of the block
     // and 1 / the number of samples of each colour.
     let pattern = s.cfa.as_ref().map(|cfa| Pattern::of(cfa, c.x, c.y));
@@ -257,30 +261,31 @@ impl<'a> BayerRows<'a> {
         let [pr, pb, g0, g1] = self.roles;
         for (i, (a, b)) in r0.as_chunks::<2>().0.iter().zip(r1.as_chunks::<2>().0).enumerate().take(hw) {
             let raw = [a[0], a[1], b[0], b[1]];
-            let v: [f32; 4] = std::array::from_fn(|n| ((conv(raw[n]) - k[n].0) * k[n].1).clamp(0.0, 1.0));
+            let v: [f32; 4] = std::array::from_fn(|n| ((conv(raw[n]) - k[n].0) * k[n].1).clamp(0.0, self.rows.top));
             put(i, [v[pr], (v[g0] + v[g1]) * 0.5, v[pb]]);
         }
     }
 }
 
 /// Black level, range and white balance applied to rows of raw samples: `(raw - black) * gain`,
-/// clamped to 0..1 (the same per-sample clip as the full development).
+/// limited to the range used for this sensor and demosaic.
 struct RowScaler<'a> {
     s: &'a Sensor,
     sc: Scale<'a>,
     mult: [f32; 3],
+    top: f32,
     /// Black varies at most per 2×2 position, so black and gain repeat every `period` columns.
     periodic: bool,
     period: usize,
 }
 
 impl<'a> RowScaler<'a> {
-    fn new(s: &'a Sensor, sc: Scale<'a>, mult: [f32; 3]) -> Self {
+    fn new(s: &'a Sensor, sc: Scale<'a>, mult: [f32; 3], top: f32) -> Self {
         let bl = &s.black;
         let width = s.cfa.as_ref().map_or(1, |c| c.width);
         let periodic = bl.delta_h.is_empty() && bl.delta_v.is_empty() && matches!(bl.rows, 1 | 2) && matches!(bl.cols, 1 | 2) && width <= 16;
         let period = if width.is_multiple_of(2) { width.max(2) } else { width * 2 };
-        RowScaler { s, sc, mult, periodic, period }
+        RowScaler { s, sc, mult, top, periodic, period }
     }
 
     /// Fills `out` with the scaled `sample` of data row `y`, columns `x0..x0 + out.len()`;
@@ -309,19 +314,19 @@ impl<'a> RowScaler<'a> {
                         Some(l) => f32::from(l.get(usize::from(raw)).or_else(|| l.last()).copied().unwrap_or(raw)),
                         None => f32::from(raw),
                     };
-                    *o = ((v - black) * gain).clamp(0.0, 1.0);
+                    *o = ((v - black) * gain).clamp(0.0, self.top);
                 }
             }
         } else {
             for (i, o) in out.iter_mut().enumerate() {
                 let x = x0 + i;
-                *o = (self.sc.value(x, y, sample) * self.mult[channel(x, y).min(2)]).clamp(0.0, 1.0);
+                *o = (self.sc.value(x, y, sample) * self.mult[channel(x, y).min(2)]).clamp(0.0, self.top);
             }
         }
-        // Lens-shading gain maps, after the white-balance clip.
+        // Lens-shading gain maps use the same headroom as the balanced row.
         if let Some(g) = gain_row(s, y, x0, out.len(), sample) {
             for (v, g) in out.iter_mut().zip(g) {
-                *v = (*v * g).clamp(0.0, 1.0);
+                *v = (*v * g).clamp(0.0, self.top);
             }
         }
     }
@@ -473,6 +478,21 @@ mod tests {
         assert!(err < 800, "max error {err} codes");
         assert_eq!(half.info.cfa.as_deref(), Some("RGGB"));
         assert_eq!(half.info.wb_multipliers, full.info.wb_multipliers);
+    }
+
+    #[test]
+    fn preview_matches_each_demosaic_when_white_balance_lifts_red_above_white() {
+        // The red measurement is below saturation but its balanced value is 1.6.
+        let s = sensor(24, 24, Cfa::bayer("RGGB"), 1, |_, _| [0.8, 0.1, 0.1]);
+        for demosaic in [Demosaic::Bilinear, Demosaic::Ahd, Demosaic::Mhc] {
+            let options = DevelopOptions { demosaic, ..opts() };
+            let half = develop_half(&s, &options).unwrap();
+            let full = develop_sensor(&s, &options).unwrap();
+            let center = (12 * 24 + 12) * 3;
+            for k in 0..3 {
+                assert!(half.rgb[k].abs_diff(full.rgb[center + k]) <= 2, "{demosaic:?} channel {k}");
+            }
+        }
     }
 
     #[test]

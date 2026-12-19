@@ -407,7 +407,7 @@ fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows
     // condition under which `Haze::new` and `ToneMap::new` return `None`).
     // The shared non-Bayer demosaic currently returns a complete RGB frame even
     // with neutral tone settings. Do not admit it under the legacy fused budget.
-    let shared = matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd);
+    let shared = opts.demosaic.uses_shared_sensor();
     let fused = allow_fused && opts.tone.is_neutral() && s.black_point <= 0.0 && (bayer || !shared);
     let orient_copy = opts.orient && (2..=8).contains(&s.orientation);
     let mut warnings = s.warnings.clone();
@@ -1038,7 +1038,7 @@ fn plan_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &
         // The fused Bayer path has no whole plane: each worker's window is counted with its band.
         let plane = if fused && bayer { 0 } else { plane };
         let mut mosaic = pixels.saturating_mul(frame).saturating_add(plane).saturating_add(table);
-        if bayer && fused && matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd) {
+        if bayer && fused && opts.demosaic.uses_shared_sensor() {
             let ahd = opts.demosaic == Demosaic::Ahd;
             // Tile-high strips when one fits next to the output, else the narrower bands.
             let tall_fits = mosaic.saturating_add(shared_bayer_peak(w, h, SHARED_STRIP_ROWS.min(h), ahd, 1, workers.max(1))) <= limits.max_alloc;
