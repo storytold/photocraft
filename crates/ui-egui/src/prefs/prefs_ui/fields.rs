@@ -37,13 +37,71 @@ pub(super) struct PrefPages {
 }
 
 /// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
-#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[derive(Deserialize, Default, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct GeneralPage {
     #[serde(flatten)]
     settings: prefs::General,
     reset_warning_dialogs: bool,
 }
+
+/// The window takes the rows' order from the keys' order: the dropdowns, the Options box's left column and then its
+/// right one as the reference application orders them (#25918), the rest after, and the button last.
+impl Serialize for GeneralPage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error as _, SerializeMap as _};
+        let Value::Object(fields) = serde_json::to_value(&self.settings).map_err(S::Error::custom)? else {
+            return Err(S::Error::custom("the General settings are not a table"));
+        };
+        let mut map = serializer.serialize_map(None)?;
+        for key in GENERAL_KEY_ORDER {
+            if let Some(value) = fields.get(*key) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in fields.iter().filter(|(key, _)| !GENERAL_KEY_ORDER.contains(&key.as_str())) {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry("resetWarningDialogs", &self.reset_warning_dialogs)?;
+        map.end()
+    }
+}
+
+/// The General keys in the page's row order (serde_json's map sorts them).
+const GENERAL_KEY_ORDER: &[&str] = &[
+    "colorPicker",
+    "imageInterpolation",
+    "autoShowHomeScreen",
+    "skipTransformWhenPlacing",
+    "useLegacyFreeTransform",
+    "beepWhenDone",
+    "exportClipboard",
+    "resizeImageDuringPlace",
+    "alwaysCreateSmartObjectsWhenPlacing",
+];
+
+/// The Options box of General (#25918): its left column, then its right one, with the reference application's labels.
+/// Settings PhotoCraft lacks leave their slot out.
+const GENERAL_OPTIONS_LEFT: [(&str, &str); 3] = [
+    ("autoShowHomeScreen", "Auto show the Home Screen"),
+    ("skipTransformWhenPlacing", "Skip Transform when Placing"),
+    ("useLegacyFreeTransform", "Use Legacy Free Transform"),
+];
+const GENERAL_OPTIONS_RIGHT: [(&str, &str); 4] = [
+    ("beepWhenDone", "Beep When Done"),
+    ("exportClipboard", "Export Clipboard"),
+    ("resizeImageDuringPlace", "Resize Image During Place"),
+    ("alwaysCreateSmartObjectsWhenPlacing", "Always Create Smart Objects when Placing"),
+];
+const GENERAL_OPTIONS_GROUP: &str = "Options";
+
+/// The three zoom settings General stores and the Tools page shows (#25918): the stand-in key on Tools, the stored
+/// key and the label.
+const TOOLS_ZOOM_ROWS: [(&str, &str, &str); 3] = [
+    ("tools.zoomWithScrollWheel", "general.zoomWithScrollWheel", "Zoom with Scroll Wheel"),
+    ("tools.animatedZoom", "general.animatedZoom", "Animated Zoom"),
+    ("tools.zoomResizesWindows", "general.zoomResizesWindows", "Zoom Resizes Windows"),
+];
 
 /// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order, with Use
 /// WinTab after Use Paintbrush Tip to Erase. Enable Gestures shows `enhancedControls.touchGestures`, the one value: its
@@ -54,19 +112,29 @@ struct GeneralPage {
 struct ToolsPage {
     enable_gestures: bool,
     use_win_tab: bool,
+    zoom_with_scroll_wheel: bool,
+    animated_zoom: bool,
+    zoom_resizes_windows: bool,
     #[serde(flatten)]
     settings: prefs::Tools,
 }
 
 impl Default for ToolsPage {
     fn default() -> Self {
-        Self::of(&prefs::EnhancedControls::default(), &prefs::Tools::default())
+        Self::of(&prefs::EnhancedControls::default(), &prefs::General::default(), &prefs::Tools::default())
     }
 }
 
 impl ToolsPage {
-    fn of(enhanced: &prefs::EnhancedControls, tools: &prefs::Tools) -> Self {
-        Self { enable_gestures: enhanced.touch_gestures, use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab, settings: tools.clone() }
+    fn of(enhanced: &prefs::EnhancedControls, general: &prefs::General, tools: &prefs::Tools) -> Self {
+        Self {
+            enable_gestures: enhanced.touch_gestures,
+            use_win_tab: tools.tablet_input == prefs::TabletInput::WinTab,
+            zoom_with_scroll_wheel: general.zoom_with_scroll_wheel,
+            animated_zoom: general.animated_zoom,
+            zoom_resizes_windows: general.zoom_resizes_windows,
+            settings: tools.clone(),
+        }
     }
 }
 
@@ -86,6 +154,12 @@ impl Serialize for ToolsPage {
             }
             if *key == "eraseWithBrushTipOnStylusEraser" {
                 map.serialize_entry("useWinTab", &self.use_win_tab)?;
+            }
+            // The right column starts with General's three zoom settings, then Zoom Clicked Point to Center (#25918).
+            if *key == "springLoadedTimingMs" {
+                map.serialize_entry("zoomWithScrollWheel", &self.zoom_with_scroll_wheel)?;
+                map.serialize_entry("animatedZoom", &self.animated_zoom)?;
+                map.serialize_entry("zoomResizesWindows", &self.zoom_resizes_windows)?;
             }
         }
         for (key, value) in fields.iter().filter(|(key, _)| !TOOLS_KEY_ORDER.contains(&key.as_str())) {
@@ -268,7 +342,7 @@ impl PrefPages {
                 rich_tooltips: prefs.notifications.rich_tooltips,
                 ..Default::default()
             },
-            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.tools),
+            tools: ToolsPage::of(&prefs.enhanced_controls, &prefs.general, &prefs.tools),
             history_log: prefs.history_log.clone(),
             file_handling: FileHandlingPage::of(&prefs.file_handling),
             export: prefs.export.clone(),
@@ -300,6 +374,8 @@ impl PrefPages {
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
             // (#18997).
             let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
+            // Tools › the zoom rows edit the General settings they show (#25918).
+            let key = TOOLS_ZOOM_ROWS.iter().find(|(shown, _, _)| *shown == key).map_or(key, |(_, stored, _)| stored.to_string());
             // File Handling › File Extension edits the check box it stands in for (#25903).
             if key == FILE_EXTENSION {
                 match value.and_then(|value| serde_json::to_value(&value).ok()) {
@@ -576,6 +652,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control.
@@ -595,10 +672,32 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 }
 
 /// Preferences › Tools' rows (#18997, #18999): labels, groups, columns and the Use WinTab stand-in.
+fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
+    // Preferences › General (#25918): the dropdowns, then the reference application's Options box in two columns,
+    // then the Reset All Warning Dialogs button and Automatically Check for Updates below it. The three zoom settings
+    // show on Tools instead.
+    tweak(rules, "general.imageInterpolation", |r| r.label("Image Interpolation"));
+    for (key, label) in GENERAL_OPTIONS_LEFT {
+        tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP));
+    }
+    for (key, label) in GENERAL_OPTIONS_RIGHT {
+        tweak(rules, &format!("general.{key}"), |r| r.label(label).group(GENERAL_OPTIONS_GROUP).second_column());
+    }
+    tweak(rules, RESET_WARNING_DIALOGS_ROW, |r| r.untitled_group("below options"));
+    tweak(rules, "general.automaticallyCheckUpdates", |r| r.untitled_group("below options"));
+    for (shown, stored, label) in TOOLS_ZOOM_ROWS {
+        // The stored keys are hidden here, so Reset Section on General must not carry them back to their defaults
+        // unseen (and leave the Tools stand-ins showing the old values until Apply); Reset Section on Tools resets
+        // them through the stand-in rows.
+        tweak(rules, stored, |r| r.hidden().keep_on_reset());
+        tweak(rules, shown, |r| r.label(label).group(TOOLS_OPTIONS_GROUP).second_column());
+    }
+}
+
 fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
     // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
-    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
-    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
+    // order of `prefs::Tools` down the left column, and General's Zoom with Scroll Wheel, Animated Zoom and Zoom Resizes
+    // Windows (#25918) above Zoom Clicked Point to Center in the right one. Show Transformation Values stands below
     // the box, and PhotoCraft's own rows follow in a group of their own.
     for (key, label) in TOOLS_OPTIONS {
         tweak(rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
@@ -703,7 +802,7 @@ const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
     [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
 
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 18] = [
+const TOOLS_HELP: [(&str, &str); 21] = [
     ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     (
         "useWinTab",
@@ -712,6 +811,9 @@ const TOOLS_HELP: [(&str, &str); 18] = [
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
+    ("zoomWithScrollWheel", "Turning the scroll wheel zooms the document instead of scrolling it."),
+    ("animatedZoom", "Zooming with the wheel eases to the new magnification instead of jumping to it."),
+    ("zoomResizesWindows", "Zooming in or out with the keyboard shortcuts also resizes the document's window to fit."),
     ("enableFlickPanning", "A quick throw with the Hand tool keeps the document gliding after you let go."),
     ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
     ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
@@ -948,6 +1050,10 @@ mod language_label_tests {
         assert!(!rules(&ctx).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "general_page_tests.rs"]
+mod general_page_tests;
 
 #[cfg(test)]
 #[path = "../color_picker_choice_tests.rs"]

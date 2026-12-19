@@ -107,7 +107,8 @@ fn arrange_requests_each_documents_window_size_on_scaled_displays() {
     use craft::ui::canvas::ToolHost;
     use craft::ui::style::StyleCx;
 
-    let window = app_window();
+    // Leave room for the documents at actual size and the docked panels.
+    let window = Rect::from_min_size(app_window().min, vec2(1800.0, 1200.0));
     let sources = [(500, 360), (600, 440)];
     for scale in [1.0, 1.25, 2.0] {
         for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
@@ -120,11 +121,17 @@ fn arrange_requests_each_documents_window_size_on_scaled_displays() {
             assert_eq!(ctx.pixels_per_point(), scale);
             let area = app.document_arrange_area.expect("the document area is laid out").size();
             let docked = super::super::tabs::main_canvas_document(&app).expect("a test document is docked");
-            let canvas = super::super::document_display::CanvasHost::main(docked);
-            let drawn = ToolHost::shown_space(&ctx, canvas.canvas_id()).expect("the docked document was drawn");
             let (title, status, scrollbars) = StyleCx::with_root(&ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
-            let chrome = app.last_canvas_rect.size() - drawn.view.rect.size() + vec2(0.0, title + status);
-            let chrome = chrome + egui::Vec2::splat(scrollbars + 2.0 * super::super::document_display::fit_margin_px(&app, docked) / scale);
+            let docked_chrome = if command == "floatInWindow" {
+                let canvas = super::super::document_display::CanvasHost::main(docked);
+                let drawn = ToolHost::shown_space(&ctx, canvas.canvas_id()).expect("the docked document was drawn");
+                app.last_canvas_rect.size() - drawn.view.rect.size()
+            } else {
+                // Float All has already moved the tabs when it sizes the new windows. None has drawn yet.
+                egui::Vec2::ZERO
+            };
+            let margin = 2.0 * super::super::document_display::fit_margin_px(&app, docked) / scale;
+            let chrome = docked_chrome + vec2(scrollbars + margin, title + status + scrollbars + margin);
 
             // Keep 100 % and choose sizes that need neither capping to the area nor enlarging to the window minimum.
             for view in &mut app.ui.views {
@@ -145,7 +152,10 @@ fn arrange_requests_each_documents_window_size_on_scaled_displays() {
                 let picture = vec2(width as f32, height as f32) / scale;
                 assert!(picture.x >= 240.0 && picture.y >= 160.0, "fixture stays above the document window minimum");
                 let expected = picture + chrome;
-                assert!(expected.x < area.x && expected.y < area.y, "fixture does not hit the document area cap");
+                assert!(
+                    expected.x < area.x && expected.y < area.y,
+                    "{command} at {scale}: document {index} and its chrome need {expected:?} points inside the {area:?} document area"
+                );
                 assert!((expected - area * 0.5).length() > 1.0, "fixture distinguishes image sizing from half the document area");
                 let (_, request) = opened.iter().find(|(_, rect)| (rect.min - placement.min).length() < 0.5).expect("the matching viewport was opened");
                 // The builder carries points. Model the host's single conversion to device pixels.

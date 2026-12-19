@@ -18,6 +18,8 @@ use crate::PhotocraftApp;
 
 #[path = "black_white_layer_history_merge_tests.rs"]
 mod black_white_layer_history_merge_tests;
+#[path = "../color_balance_layer_reset_tests.rs"]
+mod color_balance_layer_reset_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 #[path = "levels_auto_history_tests.rs"]
@@ -459,10 +461,8 @@ fn shown_tone(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<&'static str> {
     ["Shadows", "Midtones", "Highlights"].into_iter().find(|name| h.query_all_by_label(name).any(|n| n.accesskit_node().toggled() == Some(Toggled::True)))
 }
 
-/// Photoshop 25.4, Color Balance in the Properties panel: edits that follow each other make one
-/// history step; Reset first returns to the settings the layer had when the panel started showing
-/// it (Tone choice kept), then to the defaults (every tone 0, Midtones, Preserve Luminosity kept),
-/// within that step.
+/// Color Balance in Properties: consecutive edits and Reset share one History step.
+/// Reset clears every tone, shows Midtones and keeps Preserve Luminosity (#25609).
 #[test]
 fn color_balance_properties_history_and_reset_like_photoshop() {
     let mut h = app_harness("colorBalance", "rgb", 8);
@@ -493,7 +493,7 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert!(h.state_mut().session.undo());
     h.run_steps(3);
     assert_eq!(cb(&h), start, "one Undo returns to the settings before them");
-    // Edit with Highlights shown; Reset returns to the settings the panel started with.
+    // Edit with Highlights shown; one Reset clears all the tones.
     let hl = label_rect(&h, "Highlights").expect("Highlights radio");
     click(&mut h, hl.center());
     assert_eq!(shown_tone(&h), Some("Highlights"));
@@ -502,14 +502,11 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     let reset = h.get_by_label("Reset to defaults").rect();
     let before = history_len(&h);
     click(&mut h, reset.center());
-    assert_eq!(cb(&h), start, "first Reset: the settings the panel started with");
-    assert_eq!(shown_tone(&h), Some("Highlights"), "Tone choice kept");
-    click(&mut h, reset.center());
-    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "second Reset: defaults, Preserve Luminosity kept");
+    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "one Reset: defaults, Preserve Luminosity kept");
     assert_eq!(shown_tone(&h), Some("Midtones"), "defaults show Midtones");
     click(&mut h, reset.center());
-    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "third Reset: still the defaults");
-    assert_eq!(history_len(&h), before, "the edit and the Resets share one history step");
+    assert_eq!(cb(&h), ([0.0; 3], [0.0; 3], [0.0; 3], false), "another click: still the defaults");
+    assert_eq!(history_len(&h), before, "the edit and Reset share one history step");
 }
 
 /// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
