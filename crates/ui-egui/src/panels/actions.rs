@@ -454,7 +454,13 @@ fn delete_row(app: &mut PhotocraftApp, action: usize, step: Option<usize>) -> bo
     if let Some(step) = step {
         params["step"] = json!(step);
     }
-    app.run("actions.delete", params).is_ok()
+    // Expansion is keyed by name and count among namesakes, so a delete moves later namesakes' keys.
+    let before = step.is_none().then(|| app.session.actions().list.clone());
+    let deleted = app.run("actions.delete", params).is_ok();
+    if let Some(before) = before.filter(|before| app.session.actions().list.actions().len() < before.actions().len()) {
+        app.ui.actions.panel.remove_expanded(&before, action);
+    }
+    deleted
 }
 
 fn rename_action(app: &mut PhotocraftApp, index: usize, name: String) {
