@@ -345,6 +345,16 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
+/// The labelled entries of a choice setting, in the order the dropdown lists them. Color Picker lists the system's
+/// picker first and our own second, as the reference application does (#25920); the stored ids and the default stay.
+fn labelled_choices<'a>(path: &str, options: &[&'a str]) -> Vec<(&'a str, String)> {
+    let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+    if path == "general.colorPicker" {
+        labelled.sort_by_key(|(id, _)| *id != "system");
+    }
+    labelled
+}
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -366,7 +376,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let labelled = labelled_choices(&path, options);
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -832,6 +842,10 @@ fn label_override(key: &str) -> Option<&'static str> {
 pub(super) fn choice_label(v: &str) -> String {
     match v {
         "windowsInk" => "Windows Ink (default)".into(),
+        // General › Color Picker (#25920): the system's picker under the system's name on Windows (elsewhere not
+        // measured, so it keeps "System"), and our own picker under ours.
+        "system" if cfg!(target_os = "windows") => "Windows".into(),
+        "adobe" => "PhotoCraft".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
@@ -914,6 +928,9 @@ mod language_label_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "../color_picker_choice_tests.rs"]
+mod color_picker_choice_tests;
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
