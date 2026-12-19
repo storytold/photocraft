@@ -103,35 +103,57 @@ fn first_floating_document_and_its_cascade_start_in_the_document_area() {
 }
 
 #[test]
-fn arrange_opens_floating_windows_at_half_the_document_area_on_scaled_displays() {
+fn arrange_requests_each_documents_window_size_on_scaled_displays() {
+    use craft::ui::canvas::ToolHost;
+    use craft::ui::style::StyleCx;
+
     let window = app_window();
+    let sources = [(500, 360), (600, 440)];
     for scale in [1.0, 1.25, 2.0] {
         for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
-            // A window opens at its image's size, one image pixel per device pixel. Make each image half the
-            // document area in device pixels, as measured on an app with the same number of documents.
-            let measured = desktop(count, Some(window), scale).0.document_arrange_area.expect("the document area is laid out");
-            let image = (measured.size() * scale * 0.5).floor();
             let (mut app, ctx) = desktop(0, Some(window), scale);
-            for number in 1..=count {
-                let params = json!({ "width": image.x as u32, "height": image.y as u32, "name": format!("doc {number}") });
-                app.run("file.new", params).expect("open test document");
+            for (number, &(width, height)) in sources[..count].iter().enumerate() {
+                app.run("file.new", json!({ "width": width, "height": height, "name": format!("doc {number}") })).expect("open test document");
             }
             app.sync_views();
             pass(&mut app, &ctx, Some(window), scale);
-            let area = app.document_arrange_area.expect("the document area is laid out");
+            assert_eq!(ctx.pixels_per_point(), scale);
+            let area = app.document_arrange_area.expect("the document area is laid out").size();
+            let docked = super::super::tabs::main_canvas_document(&app).expect("a test document is docked");
+            let canvas = super::super::document_display::CanvasHost::main(docked);
+            let drawn = ToolHost::shown_space(&ctx, canvas.canvas_id()).expect("the docked document was drawn");
+            let (title, status, scrollbars) = StyleCx::with_root(&ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
+            let chrome = app.last_canvas_rect.size() - drawn.view.rect.size() + vec2(0.0, title + status);
+            let chrome = chrome + egui::Vec2::splat(scrollbars + 2.0 * super::super::document_display::fit_margin_px(&app, docked) / scale);
+
+            // Keep 100 % and choose sizes that need neither capping to the area nor enlarging to the window minimum.
+            for view in &mut app.ui.views {
+                view.zoom = 1.0;
+                view.clear_pending();
+            }
             let opened = native_windows();
             arranged(&mut app, &ctx, command, json!({})).expect("Arrange opens the floating windows");
             pass(&mut app, &ctx, Some(window), scale);
 
             let opened = opened.borrow();
             assert_eq!(opened.len(), count, "{command} at {scale}: each document opens its own viewport");
-            // The builder carries points. Model the host's single conversion to device pixels.
-            let area_pixels = area.size() * scale;
-            for (_, request) in opened.iter() {
+            assert_eq!(app.ui.document_windows.floating.len(), count, "{command} at {scale}: each viewport has its own window");
+            for (group, placement) in &app.ui.document_windows.floating {
+                assert_eq!(group.documents.len(), 1);
+                let index = app.session.documents().iter().position(|st| st.doc.id == group.documents[0].doc).expect("the floating document is open");
+                let (width, height) = sources[index];
+                let picture = vec2(width as f32, height as f32) / scale;
+                assert!(picture.x >= 240.0 && picture.y >= 160.0, "fixture stays above the document window minimum");
+                let expected = picture + chrome;
+                assert!(expected.x < area.x && expected.y < area.y, "fixture does not hit the document area cap");
+                assert!((expected - area * 0.5).length() > 1.0, "fixture distinguishes image sizing from half the document area");
+                let (_, request) = opened.iter().find(|(_, rect)| (rect.min - placement.min).length() < 0.5).expect("the matching viewport was opened");
+                // The builder carries points. Model the host's single conversion to device pixels.
                 let requested_pixels = request.size() * scale;
+                let expected_pixels = expected * scale;
                 assert!(
-                    (requested_pixels - area_pixels * 0.5).length() < 1.0,
-                    "{command} at {scale}: requested {requested_pixels:?} pixels for a document area of {area_pixels:?} pixels"
+                    (requested_pixels - expected_pixels).length() < 0.25,
+                    "{command} at {scale}: document {index} requested {requested_pixels:?} pixels, expected {expected_pixels:?}"
                 );
             }
         }
