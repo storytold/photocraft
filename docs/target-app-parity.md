@@ -1,6 +1,6 @@
 # PhotoCraft vs Adobe Photoshop: target-app parity
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). JPEG Options shows the size the file will have, FILE-215-19 partial) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-12 · **Change:** minor (Remove Background and Select Subject can use a local model on the desktop; Toolbox tools row measured at 68 / 68, all 68 present with the Art History Brush partial; feature breadth recomputed from the table: 30 + 15 + 10×30/35 + 10 + 12 + 1.5 + 2 = 79.07, published ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). JPEG Options shows the size the file will have, FILE-215-19 partial) · **Target:** Adobe Photoshop 2026
 
 The authoritative answer to "how close is PhotoCraft to Photoshop, and how much work is left". The
 one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work list is [`gaps.md`](gaps.md);
@@ -14,6 +14,7 @@ the measured checklists are [`scorecard.md`](scorecard.md) (`cargo xtask scoreca
 
 | Number | Value | Kind |
 |---|---|---|
+| 2026-11-06 | minor | Select Subject and Remove Background can use a local model on the desktop; the numbers are not re-measured |
 | 2026-10-29 | minor | Stability row: web build memory handling (#10024), memory checks before big operations, a low-memory warning and a stopped page for a trap; no percentage or estimate changed |
 | **Feature breadth** (does each Photoshop feature exist?) | **~79%** | partly measured (menus, tools, panels, formats), weights below |
 | **Ready for real work** (could a professional replace Photoshop with it?) | **~45%** (range 40–50%) | estimated, weights and evidence below |
@@ -66,7 +67,7 @@ architecture and the PSD writer are the serial parts.
 | Panels | 10% | 30 / 35 Window-menu panels | 86% | measured (`view_cmds.rs`, panel modules) |
 | Filters and adjustments | 10% | every Filter and Image › Adjustments item live; Filter Gallery 47 looks | 100% | measured (menu catalog) |
 | File formats (usage-weighted) | 15% | 13 of 31 Photoshop formats supported in Photoshop's directions, 4 partial; the common ones (PSD/PSB, TIFF, JPEG, PNG, WebP) all present | ~80% (48% by count) | measured list, estimated weights ([file-format-parity.md](file-format-parity.md)) |
-| AI / generative | 10% | classical Select Subject/Sky, Remove tool, Content-Aware; no Generative Fill/Expand, Neural Filters, Sky Replacement, Super Zoom | ~15% | estimated |
+| AI / generative | 10% | Select Subject and Remove Background on a local model (desktop, optional download) or classical; classical Sky, Remove tool, Content-Aware; no Generative Fill/Expand, Neural Filters, Sky Replacement, Super Zoom | ~15% | estimated |
 | Ecosystem (plug-ins, scripting, libraries) | 10% | WebAssembly plug-ins, CLI, MCP, actions, `.atn` load/save (112 events); no .8BF, UXP/ExtendScript, Libraries | ~20% | estimated |
 | **Weighted** | 100% | | **~79%** | |
 
@@ -296,7 +297,7 @@ just presence.
 | Area | Parity | Notes |
 |---|---:|---|
 | Layers, masks, groups, blend modes, smart objects, layer styles | ~92% | Broad + GPU-accelerated; bevel/satin shapes and a few blend edge cases remain |
-| Selections, paths, vector shapes, pen | ~90% | Select menu 100% of items; Select Subject/Sky are heuristic, not ML |
+| Selections, paths, vector shapes, pen | ~90% | Select menu 100% of items; Select Subject uses a local model when it is downloaded, Sky is heuristic, not ML |
 | Paint / brush engine, retouch (clone, healing) | ~85% | Solid; no Mixer Brush depth, no Content-Aware healing |
 | Adjustments + adjustment layers | ~90% | All kinds present; Camera Raw depth and a few toe-curve models approximate |
 | Filters (incl. Filter Gallery ×47, Liquify, blurs, render) | ~88% | Gallery looks are approximations; no Neural Filters |
