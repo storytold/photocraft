@@ -1448,11 +1448,11 @@ pub fn specs() -> Vec<CommandSpec> {
 #[path = "droplet_destination_tests.rs"]
 mod droplet_destination_tests;
 #[cfg(test)]
-#[path = "droplet_file_naming_tests.rs"]
-mod droplet_file_naming_tests;
-#[cfg(test)]
 #[path = "droplet_errors_tests.rs"]
 mod droplet_errors_tests;
+#[cfg(test)]
+#[path = "droplet_file_naming_tests.rs"]
+mod droplet_file_naming_tests;
 #[cfg(test)]
 #[path = "droplet_linux_launcher_tests.rs"]
 mod droplet_linux_launcher_tests;
