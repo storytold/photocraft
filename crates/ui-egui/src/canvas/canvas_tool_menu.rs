@@ -1620,11 +1620,15 @@ pub fn editing_text(app: &PhotocraftApp, tool: Tool) -> bool {
     tool.is_type() && app.ui.text_edit.is_some()
 }
 
+fn can_pick_type_layer(app: &PhotocraftApp, tool: Tool) -> bool {
+    tool.is_type() && !tool.is_type_mask() && app.ui.text_edit.is_none()
+}
+
 /// The committed type layer under document point `doc` when a right-click there with a Type tool
 /// opens the type layer menu (#7324). The Type Mask tools are left out: to them existing type is
 /// just pixels.
 pub(crate) fn type_layer_at(app: &mut PhotocraftApp, tool: Tool, doc: [f64; 2], pick: Option<&CanvasPick>) -> Option<photocraft_doc::LayerId> {
-    if !tool.is_type() || tool.is_type_mask() || app.ui.text_edit.is_some() || !doc.iter().all(|v| v.is_finite()) {
+    if !can_pick_type_layer(app, tool) || !doc.iter().all(|v| v.is_finite()) {
         return None;
     }
     match pick {
@@ -2059,8 +2063,10 @@ fn open_at_from(
 ) -> bool {
     use crate::paint_mouse::ContextPopup;
     let (source, host, zoom) = input;
+    // Only committed type needs the painted picture. The edit menu looks up spelling at
+    // the supplied document point, which can differ from the popup anchor.
     let pick = host
-        .filter(|_| source == ContextSource::Pointer && tool.is_type())
+        .filter(|_| source == ContextSource::Pointer && can_pick_type_layer(app, tool) && !crate::layer_pick_ui::is_gesture(tool, mods))
         .map(|host| host.pick(app, at, craft::behavior::kurbo::Point::new(doc[0], doc[1]), zoom));
     let doc = pick.as_ref().map_or(doc, |pick| [pick.at.x, pick.at.y]);
     // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
