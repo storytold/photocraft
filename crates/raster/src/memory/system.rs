@@ -26,11 +26,16 @@ pub struct SystemMemory {
     /// zero refused every file wherever those files could not be read (a confined snap, #20746),
     /// while Windows, macOS and the web admit without any cgroup figure too.
     pub constraint_unreadable: bool,
+    /// What the process's memory cgroup still allows in bytes, when a readable finite limit
+    /// applies; `None` without one. Kept even when the host's `MemAvailable` is lower and so
+    /// supplies `available_ram`: the cgroup still caps what this process can ever reach, which
+    /// the host's installed memory overstates.
+    pub cgroup_room: Option<u64>,
 }
 
 impl SystemMemory {
     /// Unknown memory measurement.
-    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false };
+    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_room: None };
 }
 
 /// Measures [`SystemMemory`] from the platform provider.
@@ -157,7 +162,7 @@ pub(super) mod linux {
             CgroupLimits::NotConstrained => (None, None),
             CgroupLimits::Limited { ram, swap } => (ram, swap),
             CgroupLimits::Unreadable => {
-                return SystemMemory { available_ram: host_ram, swap_free: host_swap, commit_headroom: None, constraint_unreadable: true };
+                return SystemMemory { available_ram: host_ram, swap_free: host_swap, commit_headroom: None, constraint_unreadable: true, cgroup_room: None };
             }
         };
 
@@ -173,7 +178,7 @@ pub(super) mod linux {
             (None, Some(cgroup)) => Some(cgroup),
             (None, None) => None,
         };
-        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false }
+        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false, cgroup_room: cgroup_ram }
     }
 
     pub(super) fn available() -> Option<u64> {
@@ -753,6 +758,7 @@ mod windows_mem {
                 swap_free: None,
                 commit_headroom: Some(msx.ullAvailPageFile),
                 constraint_unreadable: false,
+                cgroup_room: None,
             },
             Err(_) => SystemMemory::UNKNOWN,
         }
@@ -815,7 +821,7 @@ mod macos_mem {
             Err(_) => return SystemMemory::UNKNOWN,
         };
         match super::macos_available_ram(system.total_memory(), system.free_memory(), system.available_memory(), system.used_memory()) {
-            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false },
+            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_room: None },
             None => SystemMemory::UNKNOWN,
         }
     }
@@ -1212,6 +1218,7 @@ mod tests {
         assert_eq!(snap.available_ram, Some(12 << 30), "an unreadable limit is not zero free memory");
         assert_eq!(snap.swap_free, Some(2 << 30));
         assert!(snap.constraint_unreadable, "callers can still tell the limit was not read");
+        assert_eq!(snap.cgroup_room, None, "an unreadable limit is not a measured cgroup");
         assert_eq!(linux::available_at(&proc, &sys), Some(14 << 30));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
@@ -1322,6 +1329,13 @@ mod tests {
         assert_eq!(snap.swap_free, Some(512 << 20));
         assert_eq!(snap.commit_headroom, None);
         assert_eq!(linux::available_at(&proc, &sys), Some((4 << 30) + (512 << 20)), "legacy helper keeps RAM + swap");
+        assert_eq!(snap.cgroup_room, Some(4 << 30), "the cgroup bounds available RAM");
+        // A cgroup roomier than the host's MemAvailable leaves available RAM to the host, but its
+        // room is still reported: it caps what the process can reach.
+        write(&sys.join("app.scope/memory.max"), "34359738368\n");
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert_eq!(snap.available_ram, Some(12 << 30));
+        assert_eq!(snap.cgroup_room, Some(32 << 30));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 

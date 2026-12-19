@@ -18,6 +18,12 @@ pub(super) mod masks_flyout;
 
 #[cfg(test)]
 mod combine_shapes_tests;
+#[cfg(test)]
+mod smart_interpolation_tests;
+
+#[cfg(test)]
+#[path = "properties_transform_union_tests.rs"]
+mod transform_union_tests;
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +41,7 @@ enum Body {
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
 fn kind_icon(content: &LayerContent) -> &'static str {
     match content {
-        LayerContent::Adjustment(_) => "adjustments",
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => "adjustments",
         LayerContent::Group(_) => "folder",
         LayerContent::Fill(_) => "paint-bucket",
         LayerContent::Text(_) => "type",
@@ -117,7 +123,10 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
             Body::Mask => crate::mask_props_ui::properties(app, ui, layer),
             Body::VectorMask => crate::mask_props_ui::vector_properties(app, ui, layer),
             Body::Document => document_body(app, ui, selected),
-            Body::Layer => layer_body(app, ui, layer, components),
+            Body::Layer => {
+                let several = several_layers_box(app);
+                layer_body(app, ui, layer, components, several);
+            }
         }
     });
     adjustment
@@ -131,9 +140,52 @@ fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     crate::doc_props_ui::properties(app, ui);
 }
 
+/// The box the Transform section shows while several layers are selected (#17862), [x0, y0, x1, y1]: with a transform
+/// box open over them, the bounds of the box as it is now, so the values follow a drag; otherwise the frames of the
+/// layers one box would move joined, the box Free Transform opens on them. `None` with one layer selected, which shows
+/// its own frame as before, and when the layers have nothing to frame.
+fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
+    use photocraft_engine::transform_cmds as tc;
+    let st = app.session.active()?;
+    if st.selected_layers().len() < 2 {
+        return None;
+    }
+    if let Some(t) = app.ui.transform.as_ref()
+        && !t.layers.is_empty()
+        && !t.selection
+        && t.target.is_none()
+        && t.path.is_none()
+    {
+        let q = t.session.quad();
+        let (xs, ys) = (q.map(|p| p.x), q.map(|p| p.y));
+        let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
+        let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let bb = [lo(xs), lo(ys), hi(xs), hi(ys)];
+        return bb.iter().all(|v| v.is_finite()).then_some(bb);
+    }
+    let doc = st.doc.clone();
+    let ids = tc::box_targets(&doc, &tc::selection_targets(st));
+    let mut joined: Option<[f64; 4]> = None;
+    for id in ids {
+        let Some(layer) = doc.layer(id) else { continue };
+        // A layer with pixels: the frame its own Transform section shows (a shape's path, a soft shape's frame);
+        // a group: what it holds.
+        let bb = match layer.surface() {
+            Some(_) => crate::layer_props_ui::current_frame(app, id),
+            None => {
+                let r = tc::whole_layer_bounds(&doc, layer);
+                (!r.is_empty()).then(|| [r.x0, r.y0, r.x1, r.y1].map(f64::from))
+            }
+        };
+        let Some(bb) = bb.filter(|b| b[2] > b[0] && b[3] > b[1]) else { continue };
+        joined = Some(joined.map_or(bb, |j| [j[0].min(bb[0]), j[1].min(bb[1]), j[2].max(bb[2]), j[3].max(bb[3])]));
+    }
+    joined
+}
+
 /// The controls of the active layer by kind. A frame comes before the kind sections. `components`: the Transform
-/// of selected path components is already shown, in place of the layer's.
-fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
+/// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
+fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if let LayerContent::Adjustment(adj) = &layer.content {
         adjustment_controls(app, ui, layer.id, adj);
     } else if layer.artboard().is_some() {
@@ -142,7 +194,7 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
         crate::frame_tool::properties(app, ui, layer);
     } else {
         // Transform, Align, the kind's sections and Quick Actions.
-        crate::layer_props_ui::properties(app, ui, layer, components);
+        crate::layer_props_ui::properties(app, ui, layer, components, several);
     }
 }
 

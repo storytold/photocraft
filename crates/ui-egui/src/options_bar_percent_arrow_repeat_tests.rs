@@ -43,8 +43,8 @@ fn shown(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f64 {
     (value * 1e9).round() / 1e9
 }
 
-/// Clicks into the field named `label`, types `text` over it and presses Enter; the focus stays in it.
-fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+/// Clicks into the field named `label`.
+fn click_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
     let at = field(h, label).rect().center();
     h.hover_at(at);
     h.run_steps(1);
@@ -52,11 +52,19 @@ fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &s
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(1);
+}
+
+/// Clicks into the field named `label`, types `text` over it and presses Enter, then clicks into it
+/// again: Enter leaves an options-bar field (#16808), and the arrow keys step a focused field.
+fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str, text: &str) {
+    click_into(h, label);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(3);
+    click_into(h, label);
+    h.run_steps(2);
 }
 
 /// Presses `key` with `mods` `times` times, letting the bar redraw from the stored value in between.

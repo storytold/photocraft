@@ -103,7 +103,8 @@ impl<'a> UniformAreas<'a> {
     }
 }
 
-/// Whether adjustment `a` maps each pixel on its own (dithered ones vary with the position).
+/// Whether adjustment `a` maps each pixel on its own (dithered ones vary with the position, and so
+/// do RAW Develop's Vignette and Grain).
 fn per_pixel(a: &Adjustment) -> bool {
-    !matches!(a, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. })
+    !matches!(a, Adjustment::GradientMap { dither: true, .. } | Adjustment::ColorLookup { dither: true, .. } | Adjustment::RawDevelop { .. })
 }
