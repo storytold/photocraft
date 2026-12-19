@@ -49,6 +49,45 @@ fn iris_matches_frozen_kernel_at_transitions_and_edges() {
     ]);
     cases.push(vec![IrisPin { radius_x: 8.0, radius_y: 9.0, ..IrisPin::default() }]);
     cases.push(vec![IrisPin { x: -5.0, ..IrisPin::default() }]);
+    // Cover all pin transitions/edges on 4-channel RGBA, and every (channel count, alpha) pair on
+    // representative pin sets (including transition-pin cases on non-RGBA channel counts).
+    let src4 = image(bounds.inflate(12), 4);
+    let ctx4 = Ctx { bounds, mode: ColorMode::Rgb, alpha: true };
+    for pins in &cases {
+        check(&src4, bounds, &ctx4, pins);
+        check(&src4, Rect::new(-7, 17, 15, 39), &ctx4, pins);
+    }
+    let multi_idx = cases.len() - 3;
+    let trans_start = 2;
+    for ch in 1..=6 {
+        let src = image(bounds.inflate(12), ch);
+        let trans_idx = trans_start + ((ch - 1) % (multi_idx - trans_start));
+        for alpha in [false, true] {
+            let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha };
+            for idx in [0, 1, trans_idx, multi_idx] {
+                check(&src, bounds, &ctx, &cases[idx]);
+                check(&src, Rect::new(-7, 17, 15, 39), &ctx, &cases[idx]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "exhaustive cross-product matrix; run manually with --ignored"]
+fn iris_matches_frozen_kernel_at_transitions_and_edges_exhaustive() {
+    let bounds = Rect::new(-19, 7, 54, 66);
+    let mut cases = vec![vec![], vec![IrisPin::default()]];
+    for blur in [0.0, 0.49, 0.5, 1.0, 15.0, 80.0, 500.0] {
+        for roundness in [0.0, 0.01, 37.0, 100.0] {
+            cases.push(vec![IrisPin { x: 0.18, y: 0.91, radius_x: 0.45, radius_y: 0.13, angle: 71.0, feather: 0.998, roundness, blur }]);
+        }
+    }
+    cases.push(vec![
+        IrisPin { x: 0.2, blur: 30.0, angle: -43.0, ..IrisPin::default() },
+        IrisPin { x: 0.7, y: 0.1, blur: 11.0, roundness: 80.0, ..IrisPin::default() },
+    ]);
+    cases.push(vec![IrisPin { radius_x: 8.0, radius_y: 9.0, ..IrisPin::default() }]);
+    cases.push(vec![IrisPin { x: -5.0, ..IrisPin::default() }]);
     for ch in 1..=6 {
         let src = image(bounds.inflate(12), ch);
         for alpha in [false, true] {

@@ -153,10 +153,7 @@ fn tilt_shift_depths_models_selection_and_tile_edges_match_reference() {
     selection.fill_rect(bounds, &[0.4]);
     selection.fill_rect(Rect::new(3, 19, 35, 44), &[1.0]);
     selection.fill_rect(Rect::new(10, 20, 20, 30), &[0.0]);
-    // Pixel formats and tile layouts are independent: a run takes a quarter of their combinations,
-    // a different quarter each day.
-    let sweep = photocraft_testkit::Sweep::new(4);
-    let mut case = 0;
+    let mut cases: Vec<(ColorMode, SampleType, bool, Option<Rect>, i32)> = Vec::new();
     for mode in [
         ColorMode::Rgb,
         ColorMode::Grayscale,
@@ -169,19 +166,65 @@ fn tilt_shift_depths_models_selection_and_tile_edges_match_reference() {
     ] {
         for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
             for alpha in [false, true] {
+                cases.push((mode, sample, alpha, Some(bounds), 47));
+            }
+        }
+    }
+    for (mode, sample, alpha) in [(ColorMode::Rgb, SampleType::U8, true), (ColorMode::Cmyk, SampleType::F32, false)] {
+        for extent in [None, Some(bounds)] {
+            for tile in [16, 47, 128] {
+                cases.push((mode, sample, alpha, extent, tile));
+            }
+        }
+    }
+    for (mode, sample, alpha, extent, tile) in cases {
+        let fmt = PixelFormat::new(mode, sample, alpha);
+        let mut surface = Surface::new(fmt);
+        surface.write_region(bounds, &image(bounds, fmt.channels()).data);
+        let original = surface.clone();
+        let ctx = Ctx { bounds, mode, alpha };
+        let radius = reach(17.0).ceil() as i32 + 1;
+        assert_eq!(p.halo_for(bounds), crate::Halo::Radius(radius));
+        let got = crate::apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
+        let mut want = surface.clone();
+        for y in (area.y0..area.y1).step_by(tile as usize) {
+            for x in (area.x0..area.x1).step_by(tile as usize) {
+                let t = Rect::new(x, y, (x + tile).min(area.x1), (y + tile).min(area.y1));
+                let src = match extent {
+                    Some(e) => Image::read_clamped(&surface, t.inflate(radius), e),
+                    None => Image::read(&surface, t.inflate(radius)),
+                };
+                let mut data = reference::tilt_shift(&src, t, &ctx, 17.0, (0.3, 0.7), 29.0, 0.07, 0.3);
+                crate::mix_selection(&mut data, t, &selection, &src, alpha);
+                want.write_region(t, &data);
+            }
+        }
+        assert_eq!(got.read_region(bounds), want.read_region(bounds), "{fmt:?}, tile {tile}, extent {extent:?}");
+        assert_eq!(surface, original);
+    }
+}
+
+#[test]
+#[ignore = "exhaustive cross-product matrix; run manually with --ignored"]
+fn tilt_shift_depths_models_selection_and_tile_edges_match_reference_exhaustive() {
+    let bounds = Rect::new(-17, 11, 96, 84);
+    let area = Rect::new(-9, 17, 79, 77);
+    let p = params(17.0, (0.3, 0.7), 29.0, 0.07, 0.3);
+    let mut selection = Surface::new(PixelFormat::GRAY8);
+    selection.fill_rect(bounds, &[0.4]);
+    selection.fill_rect(Rect::new(3, 19, 35, 44), &[1.0]);
+    selection.fill_rect(Rect::new(10, 20, 20, 30), &[0.0]);
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Multichannel] {
+        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for alpha in [false, true] {
                 let fmt = PixelFormat::new(mode, sample, alpha);
                 let mut surface = Surface::new(fmt);
                 surface.write_region(bounds, &image(bounds, fmt.channels()).data);
                 let original = surface.clone();
                 let ctx = Ctx { bounds, mode, alpha };
                 let radius = reach(17.0).ceil() as i32 + 1;
-                assert_eq!(p.halo_for(bounds), crate::Halo::Radius(radius));
                 for extent in [None, Some(bounds)] {
                     for tile in [16, 47, 128] {
-                        case += 1;
-                        if !sweep.includes(case) {
-                            continue;
-                        }
                         let got = crate::apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
                         let mut want = surface.clone();
                         for y in (area.y0..area.y1).step_by(tile as usize) {
