@@ -11,7 +11,7 @@ use craft::draw::ui::transform::{
     ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
-use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
+use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledFrame, StyledPreview, StyledSource, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpGuides, WarpGuidesShow, WarpMesh};
 use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
@@ -307,6 +307,164 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
+/// The open Free Transform's moving pixels, then the layers over them, as shapes in the Navigator's picture `rect`
+/// (the document's whole area), for the panel to paint over its image of the document under the box (#17186).
+/// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
+/// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
+/// recomposite, except for a layer in a clipping group (#6700), whose group is composited at that scale as the
+/// canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
+/// frame is not part of the picture).
+pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
+    let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
+    let active = app.session.active().is_some_and(|st| st.doc.id == pv.doc.id);
+    let [width, height] = [pv.doc.size.width, pv.doc.size.height];
+    if !active
+        || width == 0
+        || height == 0
+        || !rect.is_positive()
+        || t.selection
+        || t.target.is_some()
+        || t.path.is_some()
+        || crate::frame_tool::frame_transform(t)
+    {
+        return Vec::new();
+    }
+    let scale = rect.width() / width as f32;
+    let at = |p: Point| rect.min + egui::vec2(p.x as f32, p.y as f32) * scale;
+    let mut shapes = Vec::new();
+    let mut push = |texture: egui::TextureId, points: &[Point], uv: &[[f32; 2]], indices: Vec<u32>, tint: egui::Color32| {
+        let mut mesh = egui::Mesh::with_texture(texture);
+        mesh.vertices = points.iter().zip(uv).map(|(p, uv)| egui::epaint::Vertex { pos: at(*p), uv: egui::pos2(uv[0], uv[1]), color: tint }).collect();
+        mesh.indices = indices;
+        shapes.push(egui::Shape::mesh(mesh));
+    };
+    let display = preview_display(app, ctx);
+    // A layer in a clipping group, where the canvas draws the group's composite: bare, a clipped layer would cover
+    // its whole box and the layers clipped to a moving base would be missing.
+    let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
+    let clip = ClipSource::new(app).filter(|_| boxed);
+    let (map, textures) = match t.session.warp() {
+        Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
+        None => {
+            let live = pv.content_aware.as_ref().filter(|_| clip.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
+            (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
+        }
+    };
+    let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+    let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
+    let composite = clip.as_ref().filter(|_| pv.styled.is_some()).and_then(|source| {
+        // Its own cache: the canvas's composite is at the canvas's zoom.
+        let cache = pv.navigator_styled.get_or_init(|| StyledPreview::new(format!("transform-{}-navigator", pv.session)));
+        let mut frame = StyledFrame::new(textures, texture_quad(t, pv), [width, height], scale * ctx.pixels_per_point());
+        frame.quad_scale = map.source_scale(textures.size());
+        frame.nearest = nearest;
+        frame.dragging = t.session.dragging();
+        cache.composite(ctx, &frame, source, display.as_ref())
+    });
+    if let Some((texture, area)) = composite {
+        // The layer's opacity and fill are in the composite already.
+        let (points, uv) = whole_texture(area);
+        push(texture, &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
+    } else if let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref()) {
+        let mesh = map.build(f64::from(scale), uv);
+        let tint = egui::Color32::from_white_alpha((pv.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+        push(texture, &mesh.points, &mesh.uv, mesh.indices, tint);
+    }
+    if let Some(above) = &pv.above
+        && let Some((image, area)) = &above.shown
+    {
+        // One texture for the layers over the box, kept until they change or the monitor profile does. The covering
+        // pixels are document values like the moving ones, so they take the same monitor conversion.
+        let key = navigator_above_key(pv.doc.id);
+        let revision = (pv.session, above.composites(), display.as_ref().map_or(0, |d| d.key));
+        let kept: Option<NavigatorAbove> = ctx.data(|d| d.get_temp(key));
+        let handle = match kept {
+            Some((r, handle)) if r == revision => handle,
+            _ => {
+                // The Navigator draws it small: shrink it before the colour conversion and the upload, so a large
+                // composite costs neither a full-size copy nor a full-size texture on the UI thread.
+                let small = navigator_size(image.size, [area.width() as usize, area.height() as usize], [width as usize, height as usize])
+                    .map(|size| shrink(image, size));
+                let image = small.as_ref().unwrap_or(image);
+                let shown = display.as_ref().map_or_else(|| image.clone(), |d| (d.convert)(image));
+                let handle = ctx.load_texture("navigator-above", shown, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|d| d.insert_temp(key, (revision, handle.clone())));
+                handle
+            }
+        };
+        let (points, uv) = whole_texture(Rect::new(f64::from(area.x0), f64::from(area.y0), f64::from(area.x1), f64::from(area.y1)));
+        push(handle.id(), &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
+    }
+    shapes
+}
+
+/// The corners of `area`, clockwise from the top left, and the uv that lays a whole texture over them.
+fn whole_texture(area: Rect) -> ([Point; 4], [[f32; 2]; 4]) {
+    let points = [Point::new(area.x0, area.y0), Point::new(area.x1, area.y0), Point::new(area.x1, area.y1), Point::new(area.x0, area.y1)];
+    (points, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+}
+
+/// How many texels the Navigator's picture of the whole document keeps along its longer side. It draws the
+/// document at about 512 pixels, so this leaves room for a high-density screen.
+const NAVIGATOR_TEXELS: f32 = 1024.0;
+
+/// The size to shrink the covering composite (`image`, spanning `area` canvas pixels of a `document`) to for the
+/// Navigator: the area at the scale the Navigator keeps. `None` when the composite is no larger than that.
+pub(super) fn navigator_size(image: [usize; 2], area: [usize; 2], document: [usize; 2]) -> Option<[usize; 2]> {
+    let longer = document[0].max(document[1]);
+    if longer == 0 {
+        return None;
+    }
+    let keep = (NAVIGATOR_TEXELS / longer as f32).min(1.0);
+    let target = area.map(|side| ((side as f32 * keep).ceil() as usize).max(1));
+    (image[0] > target[0] || image[1] > target[1]).then(|| [target[0].min(image[0]), target[1].min(image[1])])
+}
+
+/// `image` (premultiplied texels) averaged down to `size`: each new texel takes at most 4 × 4 evenly spaced texels
+/// of the block it covers, so the work follows the new size and not the old one.
+pub(super) fn shrink(image: &egui::ColorImage, size: [usize; 2]) -> egui::ColorImage {
+    let [width, height] = image.size;
+    let [out_width, out_height] = size;
+    let mut pixels = Vec::with_capacity(out_width * out_height);
+    let block = |index: usize, out: usize, whole: usize| {
+        let (from, to) = (index * whole / out, ((index + 1) * whole / out).max(index * whole / out + 1).min(whole));
+        (from, to, (to - from).div_ceil(4).max(1))
+    };
+    for oy in 0..out_height {
+        let (y0, y1, ystep) = block(oy, out_height, height);
+        for ox in 0..out_width {
+            let (x0, x1, xstep) = block(ox, out_width, width);
+            let (mut sum, mut count) = ([0u32; 4], 0u32);
+            for y in (y0..y1).step_by(ystep) {
+                for x in (x0..x1).step_by(xstep) {
+                    if let Some(p) = image.pixels.get(y * width + x) {
+                        for (s, c) in sum.iter_mut().zip(p.to_array()) {
+                            *s += u32::from(c);
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            let count = count.max(1);
+            let [r, g, b, a] = sum.map(|s| ((s + count / 2) / count) as u8);
+            pixels.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage { size, pixels, source_size: egui::vec2(out_width as f32, out_height as f32) }
+}
+
+/// The Navigator's texture for the layers over the box: the state it was built for, and the handle.
+pub(crate) type NavigatorAbove = ((u64, u64, u64), egui::TextureHandle);
+
+pub(crate) fn navigator_above_key(doc: photocraft_doc::DocId) -> egui::Id {
+    egui::Id::unique(("navigator-above", doc.0))
+}
+
+/// Drops the Navigator's texture for the layers over `doc`'s box, when the document closes (#17186).
+pub(crate) fn forget_navigator_above(ctx: &egui::Context, doc: photocraft_doc::DocId) {
+    ctx.data_mut(|d| d.remove::<NavigatorAbove>(navigator_above_key(doc)));
+}
+
 /// What composites the moving layer in place of its bare pixels: its clipping group (#6700),
 /// which takes its style along, else its style.
 /// A box over several layers composites only their stack, with a shown layer between them (#17842).
@@ -326,7 +484,7 @@ fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
 #[cfg(test)]
 pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)> {
     use craft::behavior::geometry::Homography;
-    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, resample};
+    use craft::imaging::ui::transform_preview::resample;
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if crate::frame_tool::frame_transform(t) || t.session.phase() != TransformPhase::Box || t.session.warp().is_some() {
         return None;
