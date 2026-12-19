@@ -1026,7 +1026,7 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
-fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
+fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
     tmp.mask = None;
     tmp.vector_mask = None;
@@ -1037,17 +1037,20 @@ fn content_pixels(doc: &Document, l: &Layer) -> photocraft_raster::Surface {
     tmp.clipped = false;
     tmp.visible = true;
     let canvas = doc.bounds();
-    let buf = photocraft_compose::render_layer(&tmp, canvas);
     let fmt = doc.pixel_format();
     let n = fmt.channels();
+    crate::allocation::check_dense(canvas, 16 + 4 * n as u64, "Rasterize Layer")?;
+    let buf = photocraft_compose::render_layer(&tmp, canvas);
     let mut data = vec![0.0f32; buf.px.len() * n];
     for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
         from_rgba_into(&fmt, *p, out);
     }
     let mut s = photocraft_raster::Surface::new(fmt);
-    s.write_region(canvas, &data);
+    if !buf.rect.is_empty() {
+        s.write_region(buf.rect, &data);
+    }
     s.prune();
-    s
+    Ok(s)
 }
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
@@ -1116,7 +1119,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
                 let surface = match &mut snap.content {
                     LayerContent::Smart(sm) => match sm.cache.take() {
                         Some(c) => c,
-                        None => content_pixels(&snapshot, &snap),
+                        None => content_pixels(&snapshot, &snap)?,
                     },
                     _ => return Err(EngineError::Other(format!("layer {} is not a smart object", id.0))),
                 };
@@ -1133,7 +1136,7 @@ fn rasterize_content(s: &mut Session, id: LayerId, only: Option<&str>, key: &str
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Fill Content", |doc, _| {
                 let snap = doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?;
-                let px = content_pixels(doc, &snap);
+                let px = content_pixels(doc, &snap)?;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 l.content = LayerContent::Raster(px);
                 l.frame = None;
