@@ -347,16 +347,25 @@ pub fn apply_params(app: &mut PhotocraftApp, id: DialogId, params: &Value) -> bo
     set_params(app, id, params, Change::Edit)
 }
 
+/// Edits the open dialog to a loaded preset's parameters as [`apply_params`] does, replacing its values outright: the
+/// preset's own Master and Colorize sets are taken as they are, never swapped as a Colorize toggle swaps them, even
+/// when its active values happen to match the shown ones.
+fn replace_params(app: &mut PhotocraftApp, id: DialogId, params: &Value) -> bool {
+    set_params(app, id, params, Change::Replace)
+}
+
 /// Seeds the open dialog from engine parameters as [`apply_params`] sets them, without counting as an edit: the
 /// settings an opening restores.
 fn seed_params(app: &mut PhotocraftApp, id: DialogId, params: &Value) -> bool {
     set_params(app, id, params, Change::Seed)
 }
 
-/// Whether a change of the dialog's value is the user's edit or the value the dialog opens at.
+/// Whether a change of the dialog's value is the user's edit, an edit that replaces every value (a loaded preset), or
+/// the value the dialog opens at.
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
     Edit,
+    Replace,
     Seed,
 }
 
@@ -406,7 +415,7 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
         values::switch_hue_saturation_set(&shown.value, value, &mut shown.cx.base);
     }
     match read {
-        Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
+        Some(value) if change != Change::Seed => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
         // The address is the dialog's context, not a setting: a refused value keeps the retarget.
         None if retargeted => dialog.seed(shown),
@@ -417,7 +426,7 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
 
 /// Whether `params` change nothing of the shown Hue/Saturation's sets: an automation set of `colorize` sends the
 /// dialog's parameters back with only that flag switched, which swaps the sets as the checkbox does. A loaded preset
-/// brings its own sets and replaces them instead.
+/// brings its own sets and replaces them instead ([`replace_params`] never asks this).
 fn switches_colorize_only(shown: &DialogValue, params: &Value) -> bool {
     let AdjustValue::HueSaturation { value } = &shown.value else { return false };
     let same = |key: &str, now: f64| params.get(key).and_then(Value::as_f64) == Some(now);
@@ -836,6 +845,14 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
     move |_opening, current| {
         let (mode, isolated) = (current.cx.mode, current.cx.isolated.clone());
         let mut reset_context = current.cx.clone();
+        // Reset forgets Hue/Saturation's hidden set, as the Properties panel's Reset does (#14747): the
+        // Colorize box then carries the reset values over, and a saved preset holds no stale set.
+        if kind == "hueSaturation"
+            && let Some(base) = reset_context.base.as_object_mut()
+        {
+            base.remove("masterValues");
+            base.insert("colorizeValues".into(), Value::Null);
+        }
         let params = if let Some(setup) = &gradient_map {
             let Ok(setup) = setup.lock() else { return current.clone() };
             let source = gradient_map_default_source(setup.swatches);
@@ -1256,17 +1273,23 @@ fn save_hue_saturation_preset(app: &mut PhotocraftApp) -> Result<Value, String> 
 /// Load Preset…: ask for a `.ahu` file, run `hueSaturation.presets.load` for it, and apply its
 /// values to the dialog. A file the command refuses leaves the dialog as it was.
 fn load_hue_saturation_preset(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
-    app.pick_file_bytes_filtered(&[photocraft_engine::presets::hue_saturation::EXT], move |app, name, bytes| {
+    // A preset is never larger than its fixed size, so a larger file is refused before it is read in full.
+    let max = photocraft_io::ahu_preset::LEN as u64;
+    app.pick_file_bytes_limited(&[photocraft_engine::presets::hue_saturation::EXT], max, move |app, file| {
+        // A file it couldn't read is reported as a refused one is, by its name.
+        let (name, bytes) = file?;
         if !app.adjust_open.iter().any(|open| open.id == id && open.kind == "hueSaturation") {
             return Err("the Hue/Saturation dialog closed".into());
         }
-        // The picker has read the file, so a refusal means its bytes are not a preset; the
-        // command's English reason stays with automation.
+        // The command gets the bytes the picker read, not the file's path, so the values applied
+        // are the chosen file's even if it changes on disk meanwhile. A refusal means those bytes
+        // are not a preset; the command's English reason stays with automation.
+        let data = json!({ "data": photocraft_engine::paint::tile::b64_encode(&bytes) });
         let loaded = app
-            .run("hueSaturation.presets.load", crate::swatches_ui::source(&name, &bytes))
+            .run("hueSaturation.presets.load", data)
             .map_err(|_| crate::i18n::fmt(tl!("{file} is not a Hue/Saturation preset file."), &[("file", &crate::file_open::display_name(&name))]))?;
         let values = loaded.get("hueSaturation").ok_or("the preset command returned no values")?;
-        if !apply_params(app, id, values) {
+        if !replace_params(app, id, values) {
             return Err("the preset's values do not fit the open dialog".into());
         }
         app.ui.status_error = false;

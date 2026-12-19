@@ -52,6 +52,11 @@ fn parsed(values: &Value) -> photocraft_doc::Adjustment {
 /// A harness running the dialogs of an app with an RGB document, the scripted file service and a
 /// writer that really writes, with the Hue/Saturation dialog open.
 fn hue_saturation_dialog(files: Arc<ScriptedFiles>) -> (H, craft::ui::dialog::DialogId) {
+    hue_saturation_dialog_over(files, None)
+}
+
+/// [`hue_saturation_dialog`], opened over `recorded` parameters (a layer's or a step's) when given.
+fn hue_saturation_dialog_over(files: Arc<ScriptedFiles>, recorded: Option<&Value>) -> (H, craft::ui::dialog::DialogId) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48})).expect("a document");
     s.execute("edit.fill", json!({"color": "#b04020"})).expect("a fill");
@@ -67,7 +72,11 @@ fn hue_saturation_dialog(files: Arc<ScriptedFiles>) -> (H, craft::ui::dialog::Di
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    let id = adjust_dialog::open(h.state_mut(), "image.adjustments.hueSaturation").expect("the Hue/Saturation dialog opens");
+    let id = match recorded {
+        Some(params) => adjust_dialog::open_with_params(h.state_mut(), "image.adjustments.hueSaturation", params),
+        None => adjust_dialog::open(h.state_mut(), "image.adjustments.hueSaturation").ok(),
+    }
+    .expect("the Hue/Saturation dialog opens");
     h.run_steps(4);
     (h, id)
 }
@@ -291,4 +300,101 @@ fn a_script_turning_colorize_on_carries_a_negative_hue_over_as_the_box_does() {
         turned_on.push(shown(&h));
     }
     assert_eq!(turned_on[1], turned_on[0], "a script's Colorize on shows what the box shows, the hue wrapped rather than clamped");
+}
+
+/// Loads `preset` through the gear's Load Preset… as the file `name`.
+fn load_preset(h: &mut H, files: &ScriptedFiles, name: &str, preset: &Value) {
+    let bytes = hue_saturation::to_bytes("test", preset).expect("a preset writes");
+    open_gear(h);
+    pick(h, LOAD);
+    last_request(files);
+    answer(h, files, Picked::Contents(vec![(name.into(), bytes)]));
+    assert!(!h.state().ui.status_error, "{name} loads: {}", h.state().ui.status);
+}
+
+#[test]
+fn a_loaded_preset_whose_active_values_match_the_shown_ones_keeps_its_own_master_set() {
+    let sets = |colorize: bool| {
+        json!({
+            "colorize": colorize,
+            "masterValues": {"hue": 10, "saturation": 40, "lightness": 0},
+            "colorizeValues": {"hue": 20, "saturation": 40, "lightness": 0},
+        })
+    };
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut h, id) = hue_saturation_dialog(files.clone());
+    load_preset(&mut h, &files, "Off.ahu", &sets(false));
+    // The shown master values now equal the preset's Colorize set, so the Colorize-on preset
+    // below differs from the dialog only in its `colorize` flag.
+    adjust_dialog::apply_params(h.state_mut(), id, &json!({"hue": 20, "saturation": 40, "lightness": 0}));
+    h.run_steps(2);
+    load_preset(&mut h, &files, "On.ahu", &sets(true));
+    assert_eq!(shown(&h), parsed(&sets(true)), "the Colorize-on preset is loaded as it is");
+    click_colorize(&mut h);
+    assert_eq!(shown(&h), parsed(&sets(false)), "Colorize off shows the preset's master set, not the values shown before the load");
+}
+
+#[test]
+fn a_colorize_set_a_script_forgets_carries_the_master_values_over_as_none_given() {
+    let without = {
+        let mut v = values();
+        v.as_object_mut().expect("an object").remove("colorizeValues");
+        v
+    };
+    let mut turned_on = Vec::new();
+    for forgotten in [false, true] {
+        let (mut h, id) = hue_saturation_dialog(Arc::new(ScriptedFiles::held()));
+        let given = if forgotten { values() } else { without.clone() };
+        adjust_dialog::apply_params(h.state_mut(), id, &given);
+        h.run_steps(2);
+        if forgotten {
+            dialog_set(&mut h, id, "colorizeValues", Value::Null);
+        }
+        click_colorize(&mut h);
+        turned_on.push(shown(&h));
+    }
+    assert_eq!(turned_on[1], turned_on[0], "a Colorize set set to null is one never given: Colorize on carries the master values over");
+}
+
+#[test]
+fn a_scripted_colorize_set_out_of_range_comes_back_inside_the_engine_bounds() {
+    let (mut h, id) = hue_saturation_dialog(Arc::new(ScriptedFiles::held()));
+    adjust_dialog::apply_params(h.state_mut(), id, &values());
+    h.run_steps(2);
+    dialog_set(&mut h, id, "colorizeValues", json!({"hue": 1000, "saturation": 150, "lightness": 200}));
+    click_colorize(&mut h);
+    let params = open_params(h.state()).expect("the Hue/Saturation dialog is open");
+    let value = |key: &str| params[key].as_f64().unwrap_or(f64::NAN);
+    assert!((0.0..=360.0).contains(&value("hue")), "Hue inside 0..360: {params}");
+    assert!((0.0..=100.0).contains(&value("saturation")), "Saturation inside 0..100: {params}");
+    assert!((-100.0..=100.0).contains(&value("lightness")), "Lightness inside -100..100: {params}");
+}
+
+/// Alt+clicks the dialog's Cancel, which Alt turns into Reset.
+fn alt_reset(h: &mut H) {
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(3);
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+#[test]
+fn reset_forgets_the_hidden_colorize_set_the_dialog_opened_with() {
+    let mut turned_on = Vec::new();
+    for recorded in [None, Some(values())] {
+        let (mut h, id) = hue_saturation_dialog_over(Arc::new(ScriptedFiles::held()), recorded.as_ref());
+        // An edit first: Reset acts on a dialog the user has changed.
+        adjust_dialog::apply_params(h.state_mut(), id, &json!({"hue": 5}));
+        h.run_steps(2);
+        alt_reset(&mut h);
+        click_colorize(&mut h);
+        turned_on.push(shown(&h));
+    }
+    assert_eq!(turned_on[1], turned_on[0], "after Reset, Colorize on carries the reset values over, not the opened layer's Colorize set");
 }

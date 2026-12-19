@@ -412,14 +412,17 @@ pub fn switch_hue_saturation_set(before: &AdjustValue, value: &mut AdjustValue, 
         *base = Value::Object(Map::new());
     }
     let Some(base) = base.as_object_mut() else { return };
-    let back = base.get(key(now.colorize)).cloned();
+    // A `null` set is one never given, as the engine reads it (a Reset's `colorizeValues`).
+    let back = base.get(key(now.colorize)).filter(|set| !set.is_null()).cloned();
     base.insert(key(was.colorize).into(), json!({"hue": was.hue, "saturation": was.saturation, "lightness": was.lightness}));
     let [hue, saturation, lightness] = (if now.colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS }).map(f64::from);
     match back {
+        // A set a script gave comes back inside the engine's bounds for it, as the engine reads it.
         Some(set) => {
-            now.hue = number(&set, "hue", hue);
-            now.saturation = number(&set, "saturation", saturation);
-            now.lightness = number(&set, "lightness", lightness);
+            let (hue_min, hue_max) = if now.colorize { (0.0, 360.0) } else { (-180.0, 180.0) };
+            now.hue = number(&set, "hue", hue).clamp(hue_min, hue_max);
+            now.saturation = number(&set, "saturation", saturation).clamp(if now.colorize { 0.0 } else { -100.0 }, 100.0);
+            now.lightness = number(&set, "lightness", lightness).clamp(-100.0, 100.0);
         }
         None if !now.colorize => (now.hue, now.saturation, now.lightness) = (hue, saturation, lightness),
         None => {
