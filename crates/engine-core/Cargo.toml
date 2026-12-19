@@ -40,6 +40,7 @@ craft-font-manager = { workspace = true }
 photocraft-vector = { workspace = true }
 photocraft-io = { workspace = true }
 craft-xml = { workspace = true }
+roxmltree = "0.21"
 craft-psd = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-plugins = { workspace = true }
