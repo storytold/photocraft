@@ -120,6 +120,8 @@ fn the_crosshair_stays_during_a_stroke() {
 #[test]
 fn the_crosshair_returns_after_the_resize_hud() {
     let mut h = harness(Tool::Brush);
+    // Ctrl+Alt is two keys only where Ctrl is not the command key: off macOS the host reads Ctrl as ⌘.
+    crate::canvas::testing::on_a_mac(h.state());
     big_brush(&mut h, 2001.0);
     let held = Modifiers { alt: true, ctrl: true, ..Default::default() };
     hover(&mut h, 90.0, 150.0, held);
