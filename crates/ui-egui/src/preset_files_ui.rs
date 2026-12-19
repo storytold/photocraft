@@ -332,14 +332,17 @@ mod tests {
         let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![missing_with_clash.clone()])]));
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files), ..Default::default() });
         let brush = LegacyBrush {
-            name: "Existing".into(),
+            name: String::new(),
             spacing: 25,
             anti_alias: true,
             tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
         };
         let bytes = write_v12(2, &[brush], true).unwrap();
         open(&mut app, "Kit.abr", &bytes).unwrap().unwrap();
-        assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit"));
+        let kit_presets =
+            |app: &PhotocraftApp| app.session.tools.presets.iter().filter(|preset| !preset.builtin && preset.group == "Kit").cloned().collect::<Vec<_>>();
+        let original_kit = kit_presets(&app);
+        assert_eq!(original_kit.len(), 1);
         app.background_jobs = true;
 
         let error = app.open_path(&missing.to_string_lossy()).expect_err("File Open reports the missing file immediately");
@@ -352,7 +355,7 @@ mod tests {
         assert!(app.ui.status_error && app.ui.status.starts_with(&format!("{}: ", missing_with_clash.display())), "{}", app.ui.status);
         assert!(prompt(&app).is_none(), "the missing source cannot ask to replace the existing group");
         assert!(app.session.active_job().is_none(), "the picker does not schedule an import");
-        assert!(app.session.tools.presets.iter().any(|preset| !preset.builtin && preset.group == "Kit" && preset.name == "Existing"));
+        assert_eq!(kit_presets(&app), original_kit, "the selected failure does not change the existing brush group");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
