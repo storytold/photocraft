@@ -3,7 +3,10 @@
 //! Stop buttons. Continue (the focused answer) goes on; Stop asks the second question, whose
 //! focused Stop answer ends the run.
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use craft::host::{Picked, ScriptedFiles};
 
 use craft::ui::dialog::StandardPrompt;
 use egui::vec2;
@@ -15,11 +18,15 @@ use serde_json::json;
 use crate::PhotocraftApp;
 
 fn app_harness() -> Harness<'static, Box<PhotocraftApp>> {
+    batch_harness(crate::Services::default())
+}
+
+fn batch_harness(services: crate::Services) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(8).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut s = photocraft_engine::Session::new();
         s.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, services);
         app.background_jobs = true;
         app
     });
@@ -455,4 +462,40 @@ fn opened_files_without_a_failure_never_waits_for_a_prompt() {
     assert_eq!(visited_opened_files(&h).len(), 4);
     h.run_steps(3);
     assert!(!h.state().framework.dialogs.is_open::<StandardPrompt>());
+}
+
+#[test]
+fn opened_files_asks_before_saving_and_closes_only_the_chosen_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = batch_harness(crate::Services { files: Some(files.clone()), ..Default::default() });
+    let app = h.state_mut();
+    app.session.close_and_release(0);
+    for name in ["First", "Second", "Third", "Last"] {
+        app.session.execute("file.new", json!({"name":name,"width":8,"height":6})).unwrap();
+    }
+    app.sync_views();
+    let params = json!({"source":"open","output":dir.path(),"steps":[["layer.new.layer",{"name":"Batch result"}]]});
+    assert_eq!(app.run("file.automate.batch", params).unwrap()["pending"], true);
+    frames_until(&mut h, 1, |_| !files.requests().is_empty());
+    let first = files.requests().pop().unwrap();
+    assert_eq!(first.directory.as_deref(), Some(dir.path()));
+    assert_eq!(first.file_name.as_deref(), Some("First.psd"));
+    assert!(!dir.path().join("First.psd").exists());
+    files.answer(Picked::Cancelled).unwrap();
+    frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+    h.get_by_label("Continue").click();
+    frames_until(&mut h, 1, |_| files.requests().len() == 2);
+    assert_eq!(files.requests().last().unwrap().file_name.as_deref(), Some("Second.psd"));
+    let chosen = dir.path().join("Renamed.psd");
+    files.answer(Picked::Paths(vec![chosen.clone()])).unwrap();
+    frames_until(&mut h, 1, |_| files.requests().len() == 3);
+    assert!(chosen.is_file());
+    files.answer(Picked::Cancelled).unwrap();
+    frames_until(&mut h, 1, |h| h.query_by_label(STOP_CONFIRM).is_some());
+    h.get_by_label("Stop").click();
+    frames_until(&mut h, 1, |h| h.state().session.opened_batch_question().is_none());
+    assert_eq!(visited_opened_files(&h), ["First", "Third"], "cancel keeps both edits and Stop skips the last tab");
+    assert_eq!(h.state().session.documents().len(), 3);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

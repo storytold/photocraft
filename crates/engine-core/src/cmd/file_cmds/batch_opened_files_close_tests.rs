@@ -420,3 +420,27 @@ fn a_document_whose_turn_wrote_another_documents_snapshot_stays_open() {
     assert_eq!(std::fs::read(&second).unwrap(), before_second, "and their bytes exactly");
     assert_eq!(open_paths(&s), vec![first, second], "neither document is the one its own turn wrote, so both keep their tabs");
 }
+
+#[test]
+fn opened_files_picker_protects_other_inputs_and_the_log() {
+    let (dir, _workspace) = tmp("save-conflicts");
+    let input = png(&dir, "source.png", 8, 6, "#ff0000");
+    let output = join(&dir, "results");
+    let log = join(&dir, "errors.txt");
+    for choice in [&input, &log, &join(&output, "source.png")] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"name":"New","width":8,"height":6})).unwrap();
+        s.execute("file.openAs", json!({"path":input})).unwrap();
+        s.set_batch_failure_questions(true);
+        s.set_batch_save_questions(true);
+        let params = json!({"source":"open","steps":[],"output":output,"errorLog":log,"stopOnError":true});
+        assert_eq!(s.execute("file.automate.batch", params).unwrap()["pending"], true);
+        assert!(s.opened_batch_save_path().is_some());
+        s.answer_opened_batch_save(Ok(Some(choice.to_owned()))).unwrap().unwrap();
+        let result = s.answer_opened_batch(false).unwrap().unwrap();
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(result["files"], json!([]));
+        assert_eq!(s.documents().len(), 2);
+        assert_eq!(top_left(&input), [1.0, 0.0, 0.0, 1.0]);
+    }
+}

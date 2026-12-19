@@ -1165,7 +1165,6 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if source == "open" {
         let save = SaveOpts::from_params(s, p, cmd)?;
         let questions = std::mem::take(&mut s.jobs.batch_failure_questions)
-            && policy.stop_on_error
             && !nested
             && s.recording.script_depth == 0
             && s.authorize.is_none()
@@ -1173,7 +1172,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         if questions && s.jobs.opened_batch.is_some() {
             return Err(EngineError::Other("an Opened Files batch is already waiting for an answer".into()));
         }
-        let batch = OpenedBatch::new(s, p, &output, &format, &policy, save)?;
+        let mut batch = OpenedBatch::new(s, p, &output, &format, &policy, save)?;
+        batch.ask_save = std::mem::take(&mut s.jobs.batch_save_questions) && questions;
         let started = OpenedBatchRun {
             batch,
             steps,
@@ -1522,7 +1522,7 @@ fn with_kept_gate<T>(s: &mut Session, kept: Option<fn(&str, &Value) -> Result<()
 }
 
 /// Live-document playback stays on the caller's thread. Only the desktop can retain
-/// this state after a failed document and resume it from a prompt answer.
+/// this state for a Save dialog or a failed document and resume it from the answer.
 struct OpenedBatchRun {
     batch: OpenedBatch,
     steps: Vec<(String, Value)>,
@@ -1539,7 +1539,13 @@ struct OpenedBatchRun {
 pub(crate) struct PausedOpenedBatch {
     run: OpenedBatchRun,
     input: String,
-    message: String,
+    reason: OpenedPause,
+}
+
+enum OpenedPause {
+    Failure(String),
+    Save { suggested: String, doc: Arc<Document>, revision: u64 },
+    Cancelled,
 }
 
 enum OpenedBatchProgress {
@@ -1575,18 +1581,11 @@ impl OpenedBatchRun {
         std::mem::swap(&mut s.actions_mut().called, &mut called);
 
         // The steps run in this session: install the kept gate around them, as playback does.
-        let failure = with_kept_gate(s, kept, |s| {
-            if batch.policy.stop_on_error {
-                batch.advance_until_failure(s, &steps)
-            } else {
-                while batch.advance(s, &steps).is_some() {}
-                None
-            }
-        });
-        let progress = match failure {
-            Some((input, message)) if questions => {
+        let pause = with_kept_gate(s, kept, |s| batch.advance_until_pause(s, &steps));
+        let progress = match pause {
+            Some((input, reason)) if questions => {
                 let history = if owns_history { crate::action_history::suspend_document_history(s) } else { None };
-                Err((batch, input, message, history))
+                Err((batch, input, reason, history))
             }
             failure => {
                 let result = batch.finish(s, failure.map(|(input, _)| input));
@@ -1609,9 +1608,9 @@ impl OpenedBatchRun {
         }
         match progress {
             Ok(result) => OpenedBatchProgress::Done(result),
-            Err((batch, input, message, history)) => {
+            Err((batch, input, reason, history)) => {
                 let run = Self { batch, steps, action_name, playback, called, named, history, document_path, kept };
-                OpenedBatchProgress::Paused(Box::new(PausedOpenedBatch { run, input, message }))
+                OpenedBatchProgress::Paused(Box::new(PausedOpenedBatch { run, input, reason }))
             }
         }
     }
@@ -1628,10 +1627,45 @@ impl Session {
         }
     }
 
-    /// The failure in an Opened Files run launched by the interactive Batch dialog.
+    /// The desktop supplies a path before this snapshot is written. No action step runs twice.
+    pub fn opened_batch_save_path(&self) -> Option<&str> {
+        match &self.jobs.opened_batch.as_ref()?.reason {
+            OpenedPause::Save { suggested, .. } => Some(suggested),
+            _ => None,
+        }
+    }
+
+    /// Cancel asks Continue/Stop. A refused write follows the run's normal error policy.
+    pub fn answer_opened_batch_save(&mut self, choice: Result<Option<String>>) -> Option<Result<Value>> {
+        let paused = self.jobs.opened_batch.as_mut()?;
+        let OpenedPause::Save { doc, revision, .. } = &paused.reason else { return None };
+        let batch = &mut paused.run.batch;
+        let result = match choice {
+            Ok(None) => {
+                paused.reason = OpenedPause::Cancelled;
+                return Some(Ok(json!({"pending":true})));
+            }
+            Ok(Some(path)) => batch.write_chosen(doc, *revision, path),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            paused.reason = OpenedPause::Failure(error.to_string());
+            batch.errors.push(FileFailure::from(error).value("document", &paused.input));
+            if batch.policy.stop_on_error {
+                return Some(Ok(json!({"pending":true})));
+            }
+        }
+        self.answer_opened_batch(true)
+    }
+
+    /// A failure or a cancelled Save in the interactive Batch dialog.
     pub fn opened_batch_question(&self) -> Option<crate::jobs::BatchQuestion> {
         let paused = self.jobs.opened_batch.as_ref()?;
-        Some(crate::jobs::BatchQuestion::Failure { input: paused.input.clone(), message: paused.message.clone() })
+        match &paused.reason {
+            OpenedPause::Save { .. } => None,
+            OpenedPause::Cancelled => Some(crate::jobs::BatchQuestion::Esc),
+            OpenedPause::Failure(message) => Some(crate::jobs::BatchQuestion::Failure { input: paused.input.clone(), message: message.clone() }),
+        }
     }
 
     /// Resolve the paused failure. Continue runs only the remaining original tabs.
@@ -1668,7 +1702,7 @@ impl Session {
             }
             Err(error) => {
                 // The completed prefix can still be finalized by Stop after a refused resume.
-                paused.message = error.to_string();
+                paused.reason = OpenedPause::Failure(error.to_string());
                 self.jobs.opened_batch = Some(paused);
                 Err(error)
             }
@@ -1690,8 +1724,9 @@ struct OpenedBatch {
     files: Vec<String>,
     errors: Vec<Value>,
     done: usize,
-    /// Each document whose own copy this run wrote, with the revision that copy holds.
-    closed: Vec<(u64, u64)>,
+    /// Document id, written revision and whether the user picked a path for an untitled tab.
+    closed: Vec<(u64, u64, bool)>,
+    ask_save: bool,
     written: OutputClaims,
     check_duplicates: bool,
 }
@@ -1744,14 +1779,39 @@ impl OpenedBatch {
             errors: Vec::new(),
             done: 0,
             closed: Vec::new(),
+            ask_save: false,
             written: OutputClaims::default(),
             check_duplicates: recorded_output_guard(p),
         })
     }
 
-    fn advance_until_failure(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<(String, String)> {
+    fn write_chosen(&mut self, doc: &Document, revision: u64, path: String) -> Result<()> {
+        let incomplete = || EngineError::Other("batch output plan is incomplete".into());
+        let index = self.done.checked_sub(1).ok_or_else(incomplete)?;
+        let paths = self.planned.as_mut().ok_or_else(incomplete)?;
+        let (_, _, source) = self.originals.get(index).ok_or_else(incomplete)?;
+        // A picker answer replaces one entry in an already validated plan. Protect the other
+        // inputs, earlier writes, future destinations and the log from that change.
+        let conflicts = |other: &str| super::paths::same_destination(other, &path);
+        if self.originals.iter().zip(paths.iter()).enumerate().any(|(i, ((_, _, input), out))| i != index && (conflicts(input) || conflicts(out))) {
+            return Err(EngineError::Other(format!("Batch save would replace another input or output: {path}")));
+        }
+        validate_error_log(&self.policy, std::iter::empty::<&str>(), [&path])?;
+        self.written.check(&path).map_err(EngineError::Other)?;
+        let planned = paths.get_mut(index).ok_or_else(incomplete)?;
+        save_doc(doc, &path, self.save)?;
+        self.written.record(&path, source);
+        planned.clone_from(&path);
+        self.files.push(path);
+        self.closed.push((doc.id.0, revision, true));
+        Ok(())
+    }
+
+    fn advance_until_pause(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<(String, OpenedPause)> {
         while let Some(turn) = self.advance(s, steps) {
-            if let Err(failure) = turn {
+            if let Err(failure) = turn
+                && (self.policy.stop_on_error || matches!(failure.1, OpenedPause::Save { .. }))
+            {
                 return Some(failure);
             }
         }
@@ -1759,7 +1819,7 @@ impl OpenedBatch {
     }
 
     /// Executes one original document. A later call starts at the next identity.
-    fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
+    fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, OpenedPause)>> {
         let index = self.done;
         let (id, name, path) = self.originals.get(index)?;
         self.done += 1;
@@ -1769,6 +1829,7 @@ impl OpenedBatch {
         // The document the successful write of this turn preserved, with that snapshot revision:
         // only that document at that revision may be considered for closing.
         let mut wrote: Option<(u64, u64)> = None;
+        let mut pending = None;
         let result = (|| -> std::result::Result<(), FileFailure> {
             // A rejected destination cannot edit the next document either.
             if self.check_duplicates
@@ -1821,6 +1882,10 @@ impl OpenedBatch {
                     (state.doc.clone(), state.revision)
                 }
             };
+            if self.ask_save && doc.id.0 == *id && s.documents().iter().any(|state| state.doc.id == doc.id && state.path.is_none()) {
+                pending = Some(OpenedPause::Save { suggested: out.clone(), doc, revision });
+                return Ok(());
+            }
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
             save_doc_as(&doc, out, &ext, self.save)?;
             wrote = Some((doc.id.0, revision));
@@ -1828,7 +1893,7 @@ impl OpenedBatch {
             self.files.push(out.clone());
             Ok(())
         })();
-        if result.is_err()
+        if (result.is_err() || pending.is_some())
             && let Some((doc, revision)) = marked
             && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == doc)
         {
@@ -1839,15 +1904,17 @@ impl OpenedBatch {
         }
         if let Err(error) = result {
             self.errors.push(error.value("document", name));
-            return Some(Err((name.clone(), error.error.to_string())));
+            return Some(Err((name.clone(), OpenedPause::Failure(error.error.to_string()))));
+        }
+        if let Some(reason) = pending {
+            return Some(Err((name.clone(), reason)));
         }
         if let Some((doc, revision)) = wrote {
             // Identity first: a step that activated another tab makes this turn write that other
             // tab's snapshot under this input's planned name, so this document never reached the
             // folder. Then a file of its own: a document that was never saved keeps its tab - a
             // recorded Save step marks it saved without ever giving it a file, so `path` is its own
-            // condition; the reference application instead raises its save dialog there, which is a
-            // separate item. Then the revision: unsaved changes are no reason to keep the tab, the
+            // condition for unattended writes. Unsaved changes alone don't keep the tab: the
             // measured reference closes a document whose copy it wrote even when the action changed
             // it, but a document past the revision that copy holds is not the document on disk,
             // whether the newer revision came from a later turn's edit or from a recorded Save in
@@ -1855,7 +1922,7 @@ impl OpenedBatch {
             let found = s.documents().iter().find(|state| state.doc.id.0 == *id);
             let written_and_current = doc == *id && found.is_some_and(|state| state.path.is_some() && state.revision == revision);
             if written_and_current {
-                self.closed.push((*id, revision));
+                self.closed.push((*id, revision, false));
             }
         }
         Some(Ok(()))
@@ -1864,18 +1931,18 @@ impl OpenedBatch {
     /// With a destination folder every document whose own copy this run wrote closes when the run
     /// ends, as the reference application does (#13673), whether or not the run left it changed:
     /// unsaved changes are not a reason to keep the tab. A failed step or write, a document with no
-    /// file of its own and a document no longer at the revision that copy holds all keep their tabs.
+    /// file or confirmed Save and a document past the written revision all keep their tabs.
     fn finish(self, s: &mut Session, stopped: Option<String>) -> Value {
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
-        for (id, revision) in &self.closed {
+        for (id, revision, chosen) in &self.closed {
             // Both rules are asked again here, not only at the document's own turn: a later input can
             // reach this document through `document.activate` and edit it, or mark it clean with a
             // recorded Save whose own write went to another tab. Either way the tab now holds a
             // revision this run never wrote, and closing it then would throw that edit away. Skipping
             // the close is not an error entry: the copy the run promised was written.
             let found = s.documents().iter().find(|state| state.doc.id.0 == *id);
-            let still_written = found.is_some_and(|state| state.path.is_some() && state.revision == *revision);
+            let still_written = found.is_some_and(|state| (*chosen || state.path.is_some()) && state.revision == *revision);
             if !still_written {
                 continue;
             }
