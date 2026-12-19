@@ -1222,7 +1222,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         if questions && s.jobs.opened_batch.is_some() {
             return Err(EngineError::Other("an Opened Files batch is already waiting for an answer".into()));
         }
-        let mut batch = if open_each_source && source == "folder" {
+        let batch = if open_each_source && source == "folder" {
             let mut batch = OpenedBatch::new_over(s, p, &output, &format, &policy, save, opened)?;
             // Seeded with the inputs that failed before playback reached them (#13659:
             // Destination None opens each file itself), so the error log and the answer carry

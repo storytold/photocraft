@@ -574,6 +574,7 @@ mod open_as_error_name_tests;
 #[cfg(test)]
 #[path = "file_cmds/batch_destination_none_tests.rs"]
 mod batch_destination_none_tests;
+#[cfg(test)]
 #[path = "file_cmds/batch_opened_files_close_tests.rs"]
 mod batch_opened_files_close_tests;
 
