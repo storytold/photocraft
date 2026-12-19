@@ -1,4 +1,4 @@
-//! #25074: the Brush Preset picker opened from the options bar's chip is about 280 x 360 and centred under the chip.
+//! #25074: the Brush Preset picker opened from the options bar's chip is about 360 x 420 and centred under the chip.
 
 use crate::app::framework::BuildApp as _;
 use egui::accesskit::Role;
