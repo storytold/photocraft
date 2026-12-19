@@ -44,12 +44,15 @@ impl PhotocraftApp {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
+        session.set_subject_model(services.subject_model.clone());
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
         let mut app = Self {
             session,
             ui: UiState::default(),
+            shown_scratch_error: None,
+            blocked_scratch_status: None,
             services,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
@@ -288,6 +291,7 @@ impl PhotocraftApp {
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
         histogram_panel::restore_options(&mut app);
+        crate::brush_panel::brushes::restore_view(&mut app);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
         app.framework.move_memories(&mut app.session);
@@ -368,6 +372,9 @@ impl eframe::App for PhotocraftApp {
         if let Some(read) = self.services.pen_barrel.as_mut() {
             let input = read();
             let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            // The runtime turns a pen press made with the button down into the tools' secondary press; the rewrite
+            // below leaves it only the Alt presses (pen_barrel.rs, #25086).
+            stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
@@ -391,16 +398,52 @@ impl eframe::App for PhotocraftApp {
             return;
         }
         photocraft_compose::discard_unreadable_pixel_caches();
-        if let Err(error) = photocraft_raster::spill::check_integrity() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        } else if let Some(error) = photocraft_raster::spill::last_error() {
-            self.ui.status = error;
-            self.ui.status_error = true;
-        }
+        let integrity = photocraft_raster::spill::check_integrity();
+        let last_error = photocraft_raster::spill::last_error();
+        show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
         self.ui_frame(ui, frame);
         crate::menus::forget_clipboard_kinds_after_copy(ui.ctx());
     }
+}
+
+/// Shows the scratch disk's state in the status bar. An unreadable tile (`integrity`) blocks
+/// editing and saving, so it is shown on every frame. The last scratch error stays recorded after
+/// the tile reads again or its document closes: it is shown once, when it changes (`shown` is the
+/// one shown last), so later status messages aren't overwritten by it. `blocked` is the
+/// unreadable-tile message shown last: the first healthy frame clears it from the status bar if it
+/// still holds it, as nothing is blocked any more.
+pub(crate) fn show_scratch_status(
+    ui: &mut UiState,
+    shown: &mut Option<String>,
+    blocked: &mut Option<String>,
+    integrity: Result<(), String>,
+    last_error: Option<String>,
+) {
+    if let Err(error) = integrity {
+        // Recorded as shown only when it is the message shown: a newer one shows on the next
+        // healthy frame.
+        if last_error.as_ref() == Some(&error) {
+            *shown = last_error;
+        }
+        *blocked = Some(error.clone());
+        ui.status = error;
+        ui.status_error = true;
+        return;
+    }
+    if let Some(message) = blocked.take()
+        && ui.status == message
+    {
+        ui.status.clear();
+        ui.status_error = false;
+    }
+    if last_error == *shown {
+        return;
+    }
+    if let Some(error) = &last_error {
+        ui.status = error.clone();
+        ui.status_error = true;
+    }
+    *shown = last_error;
 }
 
 /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in

@@ -329,7 +329,8 @@ fn taken_letters(app: &PhotocraftApp) -> HashMap<char, String> {
             let chord = Chord::parse(&letter.to_string()).ok()?;
             let holder = keymap.holders(&chord).into_iter().find_map(|command| {
                 let def = keymap.bindable(&command)?;
-                (!matches!(def.kind, CommandKind::Tool { .. })).then(|| def.label.to_string())
+                // A key used inside a workspace (Select and Mask's V) works only there and leaves the letter free.
+                (!matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()).then(|| def.label.to_string())
             })?;
             Some((letter, holder))
         })
@@ -567,12 +568,20 @@ impl Entries {
         }
     }
 
-    /// Where a drop on the line before row `insert` lands: between two rows of one group it joins that group there; on
-    /// any other line (a group's top or foot, either end of the list) it is a group of its own.
-    fn place(&self, insert: usize) -> Place {
+    /// Where a drop on the line before row `insert` lands: between two rows of one group, or under its last row, it joins
+    /// that group there; on any other line (a group's top, the rule after its foot, either end of the list) it is a group
+    /// of its own. The list's last group keeps the line under it for a group of its own (the list has no room after it
+    /// to drop on), unless it is a single tool, which has no line between rows to join by. `grab` is what the drag carries and `own`
+    /// where it comes from in this list, if it does: a tool dropped under its own group's last row leaves the group, and a group never joins one.
+    fn place(&self, insert: usize, grab: Option<&Grab>, own: Option<(usize, usize)>) -> Place {
         let above = insert.checked_sub(1).and_then(|at| self.entries.get(at));
         match (above, self.entries.get(insert)) {
             (Some(Entry::Tool { group: of, .. }), Some(&Entry::Tool { group, index, .. })) if *of == group => Place::Into { group, index },
+            (Some(&Entry::Tool { group: of, index: last, .. }), Some(&Entry::Foot { group, last: end }))
+                if of == group && matches!(grab, Some(Grab::Tool(_))) && own.is_none_or(|(from, _)| from != group) && (!end || last == 0) =>
+            {
+                Place::Into { group, index: last + 1 }
+            }
             (_, Some(&Entry::Tool { group, .. })) => Place::Between(group),
             (_, Some(&Entry::Foot { group, .. })) => Place::Between(group + 1),
             (_, Some(Entry::Empty)) => Place::Between(0),
@@ -747,7 +756,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
     let payloads = grabs.clone();
     // A tool lands on any line, a group only between groups.
     let lands = |grab: Option<&Grab>, insert: usize| match grab {
-        Some(Grab::Group(_)) => matches!(shown.place(insert), Place::Between(_)),
+        Some(grab @ Grab::Group(_)) => matches!(shown.place(insert, Some(grab), None), Place::Between(_)),
         Some(Grab::Tool(_)) => true,
         None => false,
     };
@@ -818,12 +827,17 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
                 Some(held) => (held.grab.clone(), held.at.0, held.at.1),
                 None => grab_at(after.key)?.clone(),
             };
-            Some(Move { grab, to: side, place: shown.place(insert), from: source(group, index) })
+            Some(Move { place: shown.place(insert, Some(&grab), Some((group, index))), grab, to: side, from: source(group, index) })
         }
         CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
             let carried = payload.get::<Carried>()?;
             let (group, index) = carried.at;
-            Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert), from: Some(Source { side: carried.from, group, index }) })
+            Some(Move {
+                grab: carried.grab.clone(),
+                to: side,
+                place: shown.place(insert, Some(&carried.grab), (carried.from == side).then_some((group, index))),
+                from: Some(Source { side: carried.from, group, index }),
+            })
         }
         _ => None,
     });
@@ -836,7 +850,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
         let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
         let held = held.as_ref().filter(|held| held.row == grabbed)?;
         let (grab, (group, index)) = (held.grab.clone(), held.at);
-        let place = shown.place(insert);
+        let place = shown.place(insert, Some(&grab), Some((group, index)));
         matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then(|| Move { grab, to: side, place, from: source(group, index) })
     });
     // A drag that has made its move is done with.

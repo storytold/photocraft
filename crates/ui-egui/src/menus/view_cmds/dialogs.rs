@@ -107,9 +107,11 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles" | "file.export.layersToFiles") {
-            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files, #13971 for
-            // Layers to Files).
+        } else if key == "file.export.layersToFiles" {
+            // Run (default) and Cancel at the top right, beside Destination and File Name Prefix (#13971, #15884).
+            dialog.ok_label(Label::from(tl!("Run"))).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles") {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else if key == "file.automate.fitImage" {
             // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
@@ -483,11 +485,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // File Type dropdown and its options sit inside a framed File Type group box (#15884).
+                Param::framed(tl!("File Type")),
+                // The frame title names the dropdown, so the row's caption is hidden; the label stays its accessible name.
+                choice("format", tl!("File Type"), export_formats(), "png").hide_caption(),
                 export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
+                Param::section_end("__fileTypeEnd"),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
@@ -1537,10 +1543,8 @@ fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels
     fields
 }
 
-/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
-/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
-/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
-/// unticked box pass through.
+/// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
+/// id from recorded actions so playback resolves the selection again.
 pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
     if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
         return Ok(());
@@ -1548,7 +1552,7 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
     let Some(id) = crate::panels::comps_ui::target(app) else {
         return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
     };
-    params["comps"] = json!([id]);
+    params["_panelComp"] = json!(id);
     Ok(())
 }
 

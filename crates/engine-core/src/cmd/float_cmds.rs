@@ -464,6 +464,9 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
