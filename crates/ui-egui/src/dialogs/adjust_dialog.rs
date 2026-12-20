@@ -746,7 +746,8 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
                     None => HistSource::Layer(layer),
                 },
             };
-            let counted = tone::histograms(app, source, space);
+            let scope = if kind == "threshold" && matches!(source, HistSource::Layer(_)) { tone::HistScope::Selection } else { tone::HistScope::WholeInput };
+            let counted = tone::histograms_with_scope(app, source, space, scope);
             values::panel_histograms(&counted, space, gray, target.channel.as_ref())
         }
         _ => Vec::new(),
@@ -1367,3 +1368,7 @@ mod tests;
 #[cfg(test)]
 #[path = "photo_filter_reset_tests.rs"]
 mod photo_filter_reset_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/threshold_histogram_selection_tests.rs"]
+mod threshold_histogram_selection_tests;
