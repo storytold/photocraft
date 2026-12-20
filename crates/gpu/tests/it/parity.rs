@@ -4488,6 +4488,9 @@ fn affine_stack(depth: SampleType, n: u32) -> Document {
     d
 }
 
+#[path = "foreground_cache_tests.rs"]
+mod foreground_cache_tests;
+
 /// #5973 (P60/P61): the layers above a layer edited twice in a row are cached as three renders
 /// of them and drawn in one pass from then on. Every render stays within the CPU tolerance, the
 /// cache survives hiding and showing the edited layer, and an edit above it drops it.
