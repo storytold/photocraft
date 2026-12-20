@@ -69,7 +69,7 @@ impl Pipelines {
     /// pipeline the device can't build is an [`Unsupported`] for every draw that needs it, so
     /// that refresh uses the CPU compositor.
     pub(crate) fn get(&self, device: &wgpu::Device, kernel: Kernel, format: wgpu::TextureFormat) -> Result<&wgpu::RenderPipeline, Unsupported> {
-        let missing = || Unsupported(format!("the compositor has no {kernel:?} pipeline for {format:?}"));
+        let missing = || Unsupported::new(format!("the compositor has no {kernel:?} pipeline for {format:?}"));
         let k = self.kernels.iter().find(|k| k.kernel == kernel).ok_or_else(missing)?;
         let i = k.formats.iter().position(|&f| f == format).ok_or_else(missing)?;
         let built = match k.built.get() {
@@ -80,7 +80,7 @@ impl Pipelines {
             }
         };
         built[i].as_ref().map_err(|e| {
-            Unsupported(if kernel.is_map() {
+            Unsupported::new(if kernel.is_map() {
                 format!("{NO_EFFECT_MAPS} ({e})")
             } else {
                 format!("couldn't build the compositor's `{}` pipeline: {e}", k.entry)

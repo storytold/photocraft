@@ -257,8 +257,60 @@ impl<'a> Pass<'a> {
 }
 
 /// Why a document can't be composited on the GPU (the caller falls back to the CPU compositor).
+/// `.0` is the English reason, as shown on screen and logged. A reason that quotes a name the user
+/// gave (a layer's or a pattern's) is built with [`Unsupported::named`], which also keeps the name
+/// apart from the feature text, so a report meant for sharing can leave it out
+/// ([`Unsupported::without_name`]) without searching the text for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unsupported(pub String);
+pub struct Unsupported(pub String, Option<Named>);
+
+/// The parts of a reason that names a layer or pattern: `{before}`{name}`{after}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Named {
+    before: String,
+    name: String,
+    after: String,
+}
+
+impl Unsupported {
+    /// A reason that names nothing the user wrote.
+    pub fn new(reason: String) -> Self {
+        Self(reason, None)
+    }
+
+    /// A reason that quotes the user's `name` in backticks between `before` and `after`, such
+    /// as `Unsupported::named("Stroke Emboss on ", &layer.name, " (composited on the CPU)")`.
+    pub fn named(before: impl Into<String>, name: &str, after: impl Into<String>) -> Self {
+        let (before, after) = (before.into(), after.into());
+        Self(format!("{before}`{name}`{after}"), Some(Named { before, name: name.to_owned(), after }))
+    }
+
+    /// The layer or pattern name the reason quotes, if any.
+    pub fn name(&self) -> Option<&str> {
+        self.1.as_ref().map(|n| n.name.as_str())
+    }
+
+    /// The reason with the name it quotes as `` `…` ``, built from the parts rather than by
+    /// searching `.0`, so any name (backticks included) stays out.
+    pub fn without_name(&self) -> String {
+        match &self.1 {
+            Some(n) => format!("{}`…`{}", n.before, n.after),
+            None => self.0.clone(),
+        }
+    }
+}
+
+impl From<&str> for Unsupported {
+    fn from(reason: &str) -> Self {
+        Self::new(reason.to_owned())
+    }
+}
+
+impl From<String> for Unsupported {
+    fn from(reason: String) -> Self {
+        Self::new(reason)
+    }
+}
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

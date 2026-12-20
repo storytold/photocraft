@@ -31,20 +31,22 @@ pub(crate) fn grid_rect_count(r: Rect, step: u32) -> Result<usize, Unsupported> 
     }
     let s = i64::from(step.max(1));
     let axis = |lo: i32, hi: i32| usize::try_from((i64::from(hi) - 1).div_euclid(s) - i64::from(lo).div_euclid(s) + 1).ok();
-    axis(r.x0, r.x1).and_then(|x| axis(r.y0, r.y1).and_then(|y| x.checked_mul(y))).ok_or_else(|| Unsupported("GPU compositor chunk count is too large".into()))
+    axis(r.x0, r.x1)
+        .and_then(|x| axis(r.y0, r.y1).and_then(|y| x.checked_mul(y)))
+        .ok_or_else(|| Unsupported::new("GPU compositor chunk count is too large".into()))
 }
 
 /// Host length and GPU capacity for the chunk/pass uniform records, including their u32
 /// dynamic binding offsets. Decline unsupported stacks before an invalid buffer faults the device.
 pub(crate) fn uniform_buffer_len(chunks: usize, passes: usize, limit: u64) -> Result<usize, Unsupported> {
-    let too_large = || Unsupported("GPU compositor uniform buffer is too large".into());
+    let too_large = || Unsupported::new("GPU compositor uniform buffer is too large".into());
     let records = chunks.checked_add(passes).and_then(|n| u64::try_from(n).ok()).ok_or_else(too_large)?;
     let bytes = records.checked_mul(STRIDE).ok_or_else(too_large)?;
     if bytes > limit {
-        return Err(Unsupported(format!("GPU compositor uniform buffer requires {bytes} bytes; device limit is {limit}")));
+        return Err(Unsupported::new(format!("GPU compositor uniform buffer requires {bytes} bytes; device limit is {limit}")));
     }
     if bytes.saturating_sub(STRIDE) > u64::from(u32::MAX) {
-        return Err(Unsupported("GPU compositor uniform offsets exceed u32".into()));
+        return Err(Unsupported::new("GPU compositor uniform offsets exceed u32".into()));
     }
     usize::try_from(bytes).map_err(|_| too_large())
 }
@@ -119,7 +121,7 @@ pub(crate) fn scoped_work<T>(device: &wgpu::Device, health: Option<DeviceHealth>
             if let Some(health) = health.as_ref() {
                 health.caught(device, &error);
             }
-            Err(Unsupported(format!("GPU work failed: {error}")))
+            Err(Unsupported::new(format!("GPU work failed: {error}")))
         }
         None => result,
     }
