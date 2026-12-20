@@ -129,3 +129,19 @@ fn a_layer_set_after_the_source_is_kept() {
     set(&mut app, id, "sourceLayer", json!(warm.0));
     assert_eq!(field(&app, id, "sourceLayer"), json!(warm.0));
 }
+
+/// CodeRabbit: the dialog OK runs, not only the row built alone, lists the RGB documents: a CMYK or Lab document is no
+/// choice for Source.
+#[test]
+fn the_open_dialog_refuses_a_document_that_is_not_rgb_as_the_source() {
+    let (mut app, _, _) = app();
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    let ctx = app.ctx().clone();
+    for name in ["cmyk", "lab", "gray", "indexed"] {
+        let index = index_of(&app, name).to_string();
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "source", json!(index)).is_err(), "{name} is no Source");
+    }
+    let rgb16 = index_of(&app, "rgb16").to_string();
+    set(&mut app, id, "source", json!(rgb16));
+    assert_eq!(field(&app, id, "source"), json!(rgb16));
+}

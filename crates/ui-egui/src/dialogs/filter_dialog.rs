@@ -498,7 +498,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if documents.contains(&p.key) {
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
-                options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
+                // Match Color's Source offers only RGB documents (#25773); each keeps its engine index as its id.
+                let rgb_only = command == MATCH_COLOR && p.key == "source";
+                let listed = |i: usize| !rgb_only || app.session.documents().get(i).is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb);
+                options.extend(names.iter().enumerate().filter(|(i, _)| listed(*i)).map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
             if uses_angle_dial(command, &p.key)
