@@ -277,7 +277,7 @@ fn redoing_an_enter_from_the_composite_saves_the_ink_picked_after_undo() {
 fn redoing_an_exit_from_the_composite_targets_the_ink_picked_after_undo() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(view(&s).all_inks, "Multichannel composite is all inks");
     quick_mask_round_trip(&mut s);
     assert!(s.undo());
     assert!(s.undo());
