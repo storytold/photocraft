@@ -38,10 +38,10 @@ mod warp;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
-pub(crate) use begin::show_held_notice;
+pub(crate) use begin::{HeldNotice, show_held_notice};
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
-    warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp,
+    leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
@@ -49,7 +49,10 @@ pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_sa
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
+#[cfg(test)]
+pub(crate) use draw::{NavigatorAbove, navigator_above_key};
 pub use draw::{SessionShown, show_in_canvas};
+pub(crate) use draw::{forget_navigator_above, navigator_shapes};
 pub(crate) use draw::{moves_selection, selection_map, warp_grid_menu};
 pub(crate) use options_bar::{bar_key, bar_layout_key, owns_custom_grid, run_custom_grid};
 pub use options_bar::{options_bar, reset_warp};
@@ -70,6 +73,8 @@ pub(crate) struct Preparing {
     job: JobId,
     out: Arc<std::sync::Mutex<Option<preview::Prepared>>>,
     finish: FinishPrepared,
+    /// The id the box gets when it opens.
+    session: u64,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
     /// The layer was made for this box (⌥⌘T's copy, a placed file): the opened session gets the
@@ -138,6 +143,8 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
     /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
     /// (#4560) is `styled` with texels that still hold the adjustments over it.
@@ -209,6 +216,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            navigator_styled: Default::default(),
             bare: false,
             split: None,
             warp_grid: warp::GridSelection::default(),
@@ -560,6 +568,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 mod tests;
 
 #[cfg(test)]
+mod locked_alert_text_tests;
+
+#[cfg(test)]
 mod sharp_type_tests;
 
 #[cfg(test)]
@@ -567,6 +578,9 @@ mod reference_point_pref_tests;
 
 #[cfg(test)]
 mod smart_object_bar_tests;
+
+#[cfg(test)]
+mod smart_object_mode_bar_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;

@@ -373,6 +373,24 @@ pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64])
     commit_ending(app, !switches);
 }
 
+/// End a matching nonempty ordinary Type creation before Lock All makes its target uneditable.
+/// Empty and conversion commits leave their layer in place until the panel lock has applied.
+pub(crate) fn commit_before_locking(app: &mut PhotocraftApp, targets: &[u64]) {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.created && !ed.mask) else { return };
+    let layer = LayerId(ed.layer);
+    if edit_home(app, ed) != app.session.active_index() || !targets.contains(&ed.layer) || current_text(app, layer).is_none_or(|text| text.trim().is_empty()) {
+        return;
+    }
+    // These commits delete the working layer or turn it into a selection/ink fill. Keep the
+    // panel's lock target alive by applying Lock All without ending those sessions first.
+    let Some(state) = app.session.active() else { return };
+    let Some(text) = text_layer(&state.doc, layer) else { return };
+    if photocraft_engine::type_cmds::commits_as_selection(state.doc.mode, text) || photocraft_engine::type_cmds::commits_as_ink_fill(state, layer) {
+        return;
+    }
+    commit_ending(app, true);
+}
+
 /// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
 /// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
 /// "Find Replace" state (#14667).

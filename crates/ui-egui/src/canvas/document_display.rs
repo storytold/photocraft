@@ -247,9 +247,10 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
 
 /// The transparency checkerboard of Preferences › Transparency & Gamut, `None` when it is off.
 pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
-    let prefs = app.session.prefs();
-    prefs.transparency_and_gamut.square().map(|square| {
-        let [light, dark] = prefs.transparency_and_gamut.colors();
+    let preview = crate::prefs_ui::transparency_grid_preview(app);
+    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
+    grid.square().map(|square| {
+        let [light, dark] = grid.colors();
         let color = |c: [u8; 3]| DataColor::new(Color32::from_rgb(c[0], c[1], c[2]));
         Checker::new().size(square).colors(color(light), color(dark))
     })
@@ -463,7 +464,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
-    let mut ruler_zero = Point::ZERO;
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -474,7 +474,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .pasteboard(pasteboard)
         .navigation(navigation)
         // The canvas shows the rulers along its top and left edges, and its view lies inside the strips.
-        .with_rulers(super::rulers::strips(app, host, &mut ruler_zero))
+        .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
         .tool_regions(regions);

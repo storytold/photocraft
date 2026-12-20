@@ -759,6 +759,20 @@ impl Placement {
         Self::anchored(anchor, link, phase, scale, angle)
     }
 
+    /// Pattern Fill placement (#25836). At 100%, unlinked and with no phase, a quarter turn
+    /// rotates the pixel grid around the centre of its first pixel. The sampler still reads pixel
+    /// centres, so move the origin by the difference between that centre and its rotated point.
+    /// Other placements keep the existing transform, including all shape and effect patterns.
+    pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
+        let mut place = Self::new(frame, link, phase, scale, angle);
+        if !link && phase == (0.0, 0.0) && scale == 1.0 && angle.abs() == 90.0 {
+            let sin = f64::from(angle.signum());
+            place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);
+            place.cs = (0.0, sin);
+        }
+        place
+    }
+
     /// Like [`Placement::new`], with the linked origin given as a point. Layer effects anchor
     /// linked patterns at the layer's effects reference point (PSD `fxrp`): Photoshop's
     /// pattern overlays and pattern strokes match pixel-for-pixel tiled from there.
@@ -773,17 +787,18 @@ impl Placement {
         Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
     }
 
-    /// A Pattern Overlay's placement (#14961). Unlinked and unrotated, it samples the way the
-    /// reference application does: the phase rounds half away from zero to a whole pixel, and a
+    /// A Pattern Overlay's placement (#14961). Unlinked and unrotated at 100 % and above, it
+    /// rounds the phase half away from zero to a whole pixel, and a
     /// magnified tile is read at each pixel's integer index rather than its centre (texel `i`
     /// lands on document offset `i × scale`), so every edge inside the tile gets one mixed pixel
-    /// instead of two. At 100 % and below with a whole-pixel phase this is
-    /// [`Placement::anchored`]. Linked and rotated overlays are not measured and keep it.
+    /// instead of two. At 100 % with a whole-pixel phase this is [`Placement::anchored`].
+    /// Linked, rotated and minified overlays keep that placement and its fractional phase.
     pub fn overlay(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
-        if link || angle.rem_euclid(360.0) != 0.0 {
-            return Self::anchored(anchor, link, phase, scale, angle);
+        let mut place = Self::anchored(anchor, link, phase, scale, angle);
+        if link || angle.rem_euclid(360.0) != 0.0 || place.inv_scale > 1.0 {
+            return place;
         }
-        let mut place = Self::anchored(anchor, false, (phase.0.round(), phase.1.round()), scale, angle);
+        place.origin = (place.origin.0.round(), place.origin.1.round());
         if place.inv_scale < 1.0 {
             // The sampler reads the pixel centre `x + 0.5` and puts texel centres at `i + 0.5`;
             // reading index `x` at texel `i` instead moves the origin back by

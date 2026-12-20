@@ -84,7 +84,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
-pub(crate) use transform_controls::PlacedBoxMemo;
+pub(crate) use transform_controls::{CONTROLS_LOCKED, PlacedBoxMemo};
 pub(crate) mod viewport_pages;
 mod window_drop;
 pub(crate) mod zoom_all_windows;
@@ -272,6 +272,9 @@ mod canvas_settle_trials;
 mod doc_window_dialog_tests;
 
 #[cfg(test)]
+mod lasso_floating_window_tests;
+
+#[cfg(test)]
 mod document_window_title_tests;
 
 #[cfg(test)]
@@ -320,6 +323,9 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod live_stroke_control_edit_tests;
 
 #[cfg(test)]
 mod warp_context_menu_tests;

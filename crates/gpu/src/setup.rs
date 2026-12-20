@@ -172,6 +172,7 @@ impl Compositor {
             fx: HashMap::new(),
             prefix: prefix::Prefix::default(),
             suffix: suffix::Suffix::default(),
+            foreground_composite_caching: true,
             temps: Vec::new(),
             patterns: HashMap::new(),
             pattern_space: photocraft_compose::pattern::PatternSpace::Mode(photocraft_color::ColorMode::Rgb),
@@ -304,6 +305,15 @@ impl Compositor {
     /// Bytes held by reusable lower-stack chunks, within the overall cache allowance.
     pub fn composite_cache_bytes(&self) -> u64 {
         self.prefix.bytes().saturating_add(self.suffix.bytes())
+    }
+
+    /// Enable or disable reuse of the stack above an edit, independently of lower-stack reuse.
+    /// Disabling releases the cached renders and their working texture immediately.
+    pub fn set_foreground_composite_caching(&mut self, enabled: bool) {
+        if self.foreground_composite_caching && !enabled {
+            self.suffix = suffix::Suffix::default();
+        }
+        self.foreground_composite_caching = enabled;
     }
 
     /// Cap lower-stack reuse (default at most 512 MiB); zero disables it. The released allowance
