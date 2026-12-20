@@ -158,6 +158,11 @@ pub fn resolve_face(engine: &mut TextEngine, name: &str) -> Option<Face> {
                     // name can belong to another face of the family too (a static Regular), which
                     // would draw every instance at that face's weight.
                     let mut props = json!({"font": face.family, "fontStyle": instance.name, "variations": axes});
+                    // An italic face's instances are italic even when their names do not say so
+                    // ("Light" of a variable Italic face).
+                    if face.italic {
+                        props["italic"] = json!(true);
+                    }
                     if let Some(Some(ps)) = face.instance_postscript_names.get(i) {
                         props["postscriptName"] = json!(ps);
                     }

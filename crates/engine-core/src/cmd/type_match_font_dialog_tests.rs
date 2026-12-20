@@ -244,3 +244,46 @@ fn a_chosen_instance_of_a_variable_face_gives_its_own_face() {
     let regular = style(&s);
     assert_eq!((regular.postscript_name.as_deref(), regular.weight), (Some("MatchProbe-Regular"), 400), "{regular:?}");
 }
+
+/// `font` marked italic in its OS/2 and head tables, as an italic face of a family is.
+fn slanted(mut font: Vec<u8>) -> Vec<u8> {
+    let count = u16::from_be_bytes([font[4], font[5]]) as usize;
+    for i in 0..count {
+        let r = 12 + i * 16;
+        let at = u32::from_be_bytes(font[r + 8..r + 12].try_into().unwrap()) as usize;
+        match &font[r..r + 4] {
+            // fsSelection: ITALIC on, REGULAR off.
+            b"OS/2" => {
+                let v = (u16::from_be_bytes([font[at + 62], font[at + 63]]) | 1) & !(1 << 6);
+                font[at + 62..at + 64].copy_from_slice(&v.to_be_bytes());
+            }
+            // macStyle: italic.
+            b"head" => font[at + 45] |= 2,
+            _ => {}
+        }
+    }
+    font
+}
+
+/// #26496 review: a named instance of an italic variable face whose name does not say "Italic"
+/// ("Light") still gives the layer an italic style, and keeps the instance's style label.
+#[test]
+fn an_unmarked_instance_of_an_italic_variable_face_stays_italic() {
+    const PROBE: &str = "Slant Probe";
+    {
+        let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if !engine.has_family(PROBE) {
+            let inter = &photocraft_text::fonts::INTER_REGULAR;
+            engine.register_font_data(slanted(probe_face(inter, PROBE, "SlantProbe-Italic", &[("Light", 300.0), ("Bold", 700.0)])));
+        }
+    }
+    let (mut s, id) = session_with(MONO);
+    s.execute(COMMAND, json!({"font": "Slant Probe Light"})).unwrap();
+    let light = match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(t) => t.char_runs()[0].style.clone(),
+        _ => panic!("not a type layer"),
+    };
+    assert_eq!(light.font_family, PROBE, "{light:?}");
+    assert!(light.italic, "{light:?}");
+    assert_eq!(light.font_style, "Light", "{light:?}");
+}

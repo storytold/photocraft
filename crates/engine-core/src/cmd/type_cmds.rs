@@ -326,7 +326,11 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = p.get("italic").and_then(Value::as_bool) {
         if s.italic != v {
             s.postscript_name = None;
-            s.font_style.clear();
+            // A style named in the same call keeps its label: the caller gave both the style and
+            // its slant (a variable italic face's "Light" instance).
+            if font_style.is_none() {
+                s.font_style.clear();
+            }
         }
         s.italic = v;
         hit(true);
