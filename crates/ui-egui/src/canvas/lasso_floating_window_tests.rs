@@ -162,3 +162,60 @@ fn hiding_the_owning_canvas_ends_the_open_outline() {
     assert!(!h.state().canvas_tools.selection.outline_open(), "the outline's canvas is no longer shown");
     assert!(h.query_all_by_label("Selection outline").next().is_none());
 }
+
+/// Clicks an open outline with `tool` in the drawing window, then moves the pointer over another window.
+fn click_outline(h: &mut AppHarness, tool: Tool) -> Rect {
+    h.state_mut().ui.tool = tool;
+    h.run_steps(2);
+    let host = CanvasHost::primary(h.state(), 2);
+    let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the drawing window is shown").view;
+    let point = |x, y| view.to_screen(craft::behavior::kurbo::Point::new(x, y));
+    let button = |pos: Pos2, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for at in [point(60.0, 60.0), point(300.0, 80.0), point(260.0, 300.0)] {
+        h.event(Event::PointerMoved(at));
+        h.run_steps(1);
+        h.event(button(at, true));
+        h.run_steps(1);
+        h.event(button(at, false));
+        h.run_steps(2);
+    }
+    h.event(Event::PointerMoved(point(120.0, 320.0)));
+    h.run_steps(2);
+    assert!(h.state().canvas_tools.selection.outline_open(), "{tool:?}: the clicks leave the outline open");
+    assert_only_one_outline(h, view.rect);
+
+    let other = CanvasHost::primary(h.state(), 0);
+    let other = ToolHost::shown_space(&h.ctx, other.canvas_id()).expect("the first window is shown").view.rect;
+    h.event(Event::PointerMoved(other.center()));
+    h.run_steps(2);
+    assert_only_one_outline(h, view.rect);
+    view.rect
+}
+
+#[test]
+fn click_outlines_stay_in_the_floating_window_that_received_the_clicks() {
+    for tool in [Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut h = floating_documents();
+        click_outline(&mut h, tool);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(!h.state().canvas_tools.selection.outline_open(), "{tool:?}: Enter closes the outline");
+        let documents = h.state().session.documents();
+        assert!(documents[2].doc.selection.is_some(), "{tool:?}: Enter selects in the document the outline began in");
+        assert!(documents[..2].iter().all(|state| state.doc.selection.is_none()), "{tool:?}: the other documents are unchanged");
+    }
+}
+
+#[test]
+fn closing_the_owner_of_a_click_outline_ends_it() {
+    for tool in [Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut h = floating_documents();
+        click_outline(&mut h, tool);
+        let owner = h.state().session.documents()[2].doc.id;
+        let ctx = h.ctx.clone();
+        super::tabs::close_document(h.state_mut(), &ctx, owner);
+        h.run_steps(2);
+        assert!(!h.state().canvas_tools.selection.outline_open(), "{tool:?}: the closed document's outline ends");
+        assert!(h.query_all_by_label("Selection outline").next().is_none());
+    }
+}
