@@ -865,7 +865,7 @@ fn default_host(backend: Backend) -> String {
 }
 
 /// Whether a Generative Fill server has been set up: a host in Preferences › Integrations or in
-/// the environment. Menus offer the fill only then (it stays listed, greyed, with a note); a
+/// the environment. The selection menus list the fill only then; a
 /// command given an explicit `host` still runs without it.
 pub fn is_configured(s: &Session) -> bool {
     let set = |v: &str| !v.trim().is_empty();

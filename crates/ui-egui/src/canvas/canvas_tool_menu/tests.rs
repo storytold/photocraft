@@ -490,8 +490,10 @@ fn every_canvas_menu_row_runs_a_known_command() {
     let app = app();
     let items = crate::menus::menu_rows(&app);
     type Table<'a> = (&'a str, &'a [Option<(&'a str, &'a str)>]);
-    let tables: [Table<'_>; 16] = [
+    let tables: [Table<'_>; 18] = [
         ("SELECTION_MENU", SELECTION_MENU),
+        ("GENERATIVE_SELECTION_MENU", GENERATIVE_SELECTION_MENU),
+        ("GENERATIVE_MEASURED_SELECTION_MENU", GENERATIVE_MEASURED_SELECTION_MENU),
         ("NO_SELECTION_MENU", NO_SELECTION_MENU),
         ("MEASURED_SELECTION_MENU", MEASURED_SELECTION_MENU),
         ("COUNT_MENU", COUNT_MENU),
@@ -603,26 +605,37 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
 }
 
-/// Generative Fill and Remove are listed but greyed until a server is set up, and live once a
-/// host is saved.
+/// Generative Fill and Remove are left out of the selection menus until a server is set up, so the
+/// menus stay as measured; once a host is saved the next menu lists them, live, in the marquee and
+/// lasso tools' measured menu as well as the general one.
 #[test]
-fn generative_rows_are_greyed_until_a_server_is_configured() {
+fn generative_rows_appear_once_a_server_is_set_up() {
     let mut app = app();
-    app.ui.tool = Tool::RectMarquee;
     app.run("select.rect", json!({"x": 1, "y": 1, "width": 8, "height": 8})).unwrap();
-    assert!(open_here(&mut app, Tool::RectMarquee, [10.0, 10.0]));
-    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    let ids = |menu: &CanvasToolMenu| rows(menu).iter().flatten().map(|(_, c)| *c).collect::<Vec<_>>();
     let env_set = std::env::var(photocraft_engine::generative_fill_cmds::HOST_ENV).is_ok_and(|v| !v.trim().is_empty());
-    if !env_set {
-        for id in ["edit.generativeFill", "edit.generativeRemove"] {
-            assert!(rows(&menu).iter().flatten().any(|(_, c)| *c == id), "{id} stays listed");
-            assert!(!entry_enabled(&app, &menu, id), "{id} is greyed without a server");
+    for tool in [Tool::RectMarquee, Tool::Lasso, Tool::ContentAwareMove] {
+        app.ui.tool = tool;
+        assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
+        let menu = app.ui.canvas_tool_menu.clone().unwrap();
+        if !env_set {
+            for id in ["edit.generativeFill", "edit.generativeRemove"] {
+                assert!(!ids(&menu).contains(&id), "{tool:?}: {id} is left out without a server");
+            }
         }
-        assert!(entry_enabled(&app, &menu, "edit.fill"), "other rows are untouched");
     }
     app.run("prefs.set", json!({"values": {"integrations.generativeFillHost": "192.168.1.20:8188"}})).unwrap();
-    for id in ["edit.generativeFill", "edit.generativeRemove"] {
-        assert!(entry_enabled(&app, &menu, id), "{id} is live once a host is saved");
+    for tool in [Tool::RectMarquee, Tool::Lasso, Tool::ContentAwareMove] {
+        app.ui.tool = tool;
+        assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
+        let menu = app.ui.canvas_tool_menu.clone().unwrap();
+        let listed = ids(&menu);
+        for id in ["edit.generativeFill", "edit.generativeRemove"] {
+            assert!(listed.contains(&id), "{tool:?}: {id} is listed once a host is saved");
+            assert!(entry_enabled(&app, &menu, id), "{tool:?}: {id} is live");
+        }
+        let fill = listed.iter().position(|c| *c == "edit.fill");
+        assert!(listed.iter().position(|c| *c == "edit.generativeFill") < fill, "{tool:?}: before the fills");
     }
 }
 

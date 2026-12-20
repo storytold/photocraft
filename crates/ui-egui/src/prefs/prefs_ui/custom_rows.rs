@@ -328,7 +328,7 @@ fn gpu_memory_lines(app: &PhotocraftApp) -> Vec<String> {
 }
 
 /// Preferences › Integrations › Generative Fill on the desktop's Agents page: the model server's kind, where it
-/// listens, and the model. Until a host is saved, Generative Fill and Remove stay greyed in the selection menu.
+/// listens, and the model. Until a host is saved, the selection menus leave out Generative Fill and Remove.
 #[cfg(not(target_arch = "wasm32"))]
 fn generative_fill_section(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     use super::generative_fill::{PREF_BACKEND, PREF_HOST, model_pref_row};
@@ -352,7 +352,7 @@ fn generative_fill_section(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if typed != host {
         draft.set(PREF_HOST, &typed);
     }
-    help(ui, tl!("For example 192.168.1.20:8188. Empty: Generative Fill stays greyed in the selection menu."));
+    help(ui, tl!("For example 192.168.1.20:8188. Until it is set, the selection menu does not list Generative Fill."));
     model_pref_row(ui, draft);
 }
 

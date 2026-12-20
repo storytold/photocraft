@@ -37,7 +37,7 @@ Labs' non-commercial license.
 
 ## Set it up first (opt-in)
 
-Both commands stay greyed in the selection menu, marked "(not configured)", until a server is set
+The selection menus leave both commands out until a server is set
 up: Edit › Preferences › Integrations, **Generative Fill host** (or `PHOTOCRAFT_GENFILL_URL`). A
 server on the same computer needs its address too, e.g. `127.0.0.1:8188`. A command given an
 explicit `host` parameter (an agent, the CLI) runs without it.

@@ -1860,7 +1860,7 @@ pub struct Integrations {
     /// Generative Fill: the kind of model server (ComfyUI, or AUTOMATIC1111/Forge/SD.Next).
     pub generative_fill_backend: GenerativeBackend,
     /// Generative Fill: where that server listens, e.g. `192.168.1.20:8188` (this machine or a
-    /// private network only). Empty = not set up: the selection menu lists the fill greyed; a command
+    /// private network only). Empty = not set up: the selection menus leave the fill out; a command
     /// without a `host` then uses this machine on the backend's usual port. The connection is plain
     /// HTTP (unencrypted): use another machine only on a network you trust.
     pub generative_fill_host: String,
