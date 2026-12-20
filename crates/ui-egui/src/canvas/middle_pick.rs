@@ -5,8 +5,9 @@
 //! press. While the chord is held, [`owns_middle`] has the document canvas hand the middle button to the tool instead
 //! ([`MiddlePress::Tool`]); the tool preflight then takes the press ([`takes`]), picks ([`press`]) and answers it
 //! `ToolAction::Done`, so the active tool never sees it and its drag neither paints nor pans. A pick latches the
-//! middle button to the tool until it comes up, so letting Alt go mid-drag does not start a pan; a plain middle pan
-//! that is already running keeps panning when Alt goes down.
+//! middle button to the tool for that press only (keyed by its start time), so letting Alt go mid-drag does not start
+//! a pan, and a release no canvas saw cannot carry the latch over to the next press; a plain middle pan that is
+//! already running keeps panning when Alt goes down.
 //!
 //! ⌘/Ctrl with Alt is not the gesture. A failed pick is shown as a status-bar error and never panics.
 //!
@@ -32,9 +33,15 @@ pub fn is_gesture(mods: egui::Modifiers) -> bool {
     mods.alt && !mods.command && !mods.ctrl && !mods.mac_cmd
 }
 
-/// The latch of a middle press that picked: the button stays the tool's until it comes up.
+/// The latch of a middle press that picked: the start time of that press, so the button stays the tool's until it
+/// comes up. A later press has another start time, so a latch whose release no canvas saw never outlives its press.
 fn latch_id() -> Id {
     Id::unique("photocraft.alt-middle-pick")
+}
+
+/// The start time of the press now held, if any.
+fn press_started(ctx: &Context) -> Option<f64> {
+    ctx.input(|i| i.pointer.press_start_time())
 }
 
 /// Whether the document canvas gives the middle button to its tool this pass, instead of panning with it: the chord
@@ -42,11 +49,8 @@ fn latch_id() -> Id {
 /// under way keeps panning when Alt goes down.
 pub(crate) fn owns_middle(app: &PhotocraftApp, ctx: &Context) -> bool {
     let (mods, down, pressed) = ctx.input(|i| (i.modifiers, i.pointer.middle_down(), i.pointer.button_pressed(egui::PointerButton::Middle)));
-    let latched = ctx.data(|d| d.get_temp::<bool>(latch_id())).unwrap_or(false);
-    if latched && !down {
-        ctx.data_mut(|d| d.remove::<bool>(latch_id()));
-    }
-    if latched && down {
+    let latched = down && !pressed && press_started(ctx).is_some_and(|t| ctx.data(|d| d.get_temp::<f64>(latch_id())) == Some(t));
+    if latched {
         return true;
     }
     app.session.active().is_some() && is_gesture(mods) && (!down || pressed)
@@ -64,7 +68,9 @@ pub fn press(app: &mut PhotocraftApp, ctx: &Context, pointer: &ToolPointer, doc:
     if pointer.button != PointerButton::Middle || !takes(app, pointer.mods) {
         return false;
     }
-    ctx.data_mut(|d| d.insert_temp(latch_id(), true));
+    if let Some(t) = press_started(ctx) {
+        ctx.data_mut(|d| d.insert_temp(latch_id(), t));
+    }
     pick_at(app, doc.x, doc.y);
     true
 }
@@ -184,7 +190,7 @@ mod tests {
         testing::middle_release(&mut app, [30.0, 24.0], Modifiers::NONE);
         assert_eq!(active(&app), a);
         assert_eq!(center(&app), before, "the latched press stays the pick's");
-        // The latch ends with the release: a plain middle drag pans again.
+        // The latch belongs to that press: a plain middle drag pans again.
         middle_drag(&mut app, [12.0, 12.0], [30.0, 24.0], Modifiers::NONE);
         assert_ne!(center(&app), before);
     }
