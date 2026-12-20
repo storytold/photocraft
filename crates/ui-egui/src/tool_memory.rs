@@ -59,12 +59,17 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
+    set_tool_and_sync_stroke(app, tool);
+    ended_by_tool(app);
+    crate::dialogs::canvas_input::tool_chosen(app);
+}
+
+/// Change the active tool and its stroke as one operation, without making a temporary switch permanent.
+pub(crate) fn set_tool_and_sync_stroke(app: &mut PhotocraftApp, tool: Tool) {
     app.ui.tool = tool;
     if app.ui.tool_options.needs_shape_stroke_sync(tool) {
         app.ui.tool_options.sync_shape_stroke(tool);
     }
-    ended_by_tool(app);
-    crate::dialogs::canvas_input::tool_chosen(app);
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
