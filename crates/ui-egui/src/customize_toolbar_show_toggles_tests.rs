@@ -6,6 +6,7 @@
 //! and follows on top of #14616.
 
 use craft::ui::shell::ScreenMode;
+use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -177,7 +178,7 @@ fn the_show_flags_leave_the_layout_and_the_hidden_list_as_they_were() {
     assert_eq!(layout_sections(&hidden_off.session.prefs().toolbar), layout_sections(&placed.session.prefs().toolbar), "hiding the items moves no tool");
     let layout = hidden_off.session.prefs().toolbar.layout();
     assert!(layout.extras.iter().any(|group| group == &vec!["Sponge".to_string()]), "the hidden tool is still an extra");
-    // A layout write through `edit.toolbar`, which is how the drawer saves an arrangement, keeps the
+    // A layout write through `edit.toolbar`, which is how Customize Toolbar saves an arrangement, keeps the
     // Show flags the user set.
     let mut app = app();
     app.run("edit.toolbar", all_flags(false)).unwrap();
@@ -213,11 +214,16 @@ fn control_ok(app: &mut PhotocraftApp, params: Value) -> bool {
     }
 }
 
-/// Open the Edit Toolbar drawer the way the Edit menu does, which is the route left when the rail
-/// draws no "..." slot.
-fn open_drawer_through_the_menu(app: &mut PhotocraftApp) {
+/// Opens Customize Toolbar the way the Edit menu does, which is the route left when the rail draws no
+/// "..." slot.
+fn open_dialog(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
-    crate::menus::invoke(app, &ctx, "edit.toolbar", json!({})).unwrap();
+    crate::menus::invoke(app, &ctx, "edit.toolbar", json!({})).expect("Edit > Toolbar opens Customize Toolbar");
+}
+
+/// Whether the Customize Toolbar dialog is open.
+fn dialog_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>()
 }
 
 /// The rail's kept height, measured `width` wide on every pass after the first.
@@ -285,32 +291,44 @@ fn the_toolbar_column_stays_settable_when_no_extra_item_is_drawn() {
 }
 
 #[test]
-fn the_drawer_opens_and_closes_with_the_slot_hidden() {
+fn the_dialog_opens_and_closes_with_the_slot_hidden() {
     let mut app = doc_app();
     app.run("edit.toolbar", all_flags(false)).unwrap();
-    open_drawer_through_the_menu(&mut app);
+    open_dialog(&mut app);
     let mut harness = app_harness(app);
-    assert!(harness.state().ui.toolbar_drawer, "Edit > Toolbar opens the drawer with no \"...\" slot to open it");
-    for probe in ["Edit Toolbar", "All Tools", "Restore Defaults"] {
-        assert!(shows(&harness, probe), "{probe}: the drawer is drawn beside the rail");
+    assert!(dialog_open(harness.state()), "Customize Toolbar opens with no \"...\" slot drawn");
+    for probe in ["Customize Toolbar", "Extra Tools", "Restore Defaults"] {
+        assert!(shows(&harness, probe), "{probe}: the dialog is drawn");
     }
     tap(&mut harness, Key::Escape, Modifiers::NONE);
     harness.run_steps(2);
-    assert!(!harness.state().ui.toolbar_drawer, "Escape closes it again");
-    assert!(shows(&harness, "Move Tool") && !shows_item(&harness, "showMore"), "the rail is drawn as the flags say, drawer gone");
+    assert!(!dialog_open(harness.state()), "Escape closes it again");
+    assert!(shows(&harness, "Move Tool") && !shows_item(&harness, "showMore"), "the rail is drawn as the flags say, dialog gone");
 }
 
 #[test]
-fn the_drawer_defaults_button_turns_the_hidden_items_back_on() {
+fn the_dialogs_restore_defaults_turns_the_hidden_items_back_on() {
     let mut app = doc_app();
     app.run("edit.toolbar", flag_params("showColors", false)).unwrap();
-    open_drawer_through_the_menu(&mut app);
+    open_dialog(&mut app);
     let mut harness = app_harness(app);
     assert!(!shows(&harness, "Switch Foreground and Background Colors"), "the chips are hidden first");
-    assert!(shows(&harness, "All Tools") && shows(&harness, "Restore Defaults"), "the drawer is open and offers its defaults button");
-    harness.get_by_label("Restore Defaults").click();
+    // Restore Defaults, then Cancel: the flags stay as they were.
+    harness.get_by_role_and_label(Role::Button, "Restore Defaults").click();
     harness.run_steps(4);
-    assert_eq!(stored(harness.state(), "showColors"), Some(Value::Bool(true)), "the drawer's Restore Defaults runs edit.toolbar reset");
+    harness.get_by_role_and_label(Role::Button, "Cancel").click();
+    harness.run_steps(4);
+    assert!(!dialog_open(harness.state()), "Cancel closed it");
+    assert_eq!(stored(harness.state(), "showColors"), Some(Value::Bool(false)), "Cancel drops the Restore Defaults");
+    // Restore Defaults, then Done: every flag on.
+    open_dialog(harness.state_mut());
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Button, "Restore Defaults").click();
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Button, "Done").click();
+    harness.run_steps(4);
+    assert!(!dialog_open(harness.state()), "Done closed it");
+    assert_eq!(stored(harness.state(), "showColors"), Some(Value::Bool(true)), "Restore Defaults and Done turn the flag back on");
     assert!(shows(&harness, "Switch Foreground and Background Colors"), "and the chips are drawn again");
 }
 

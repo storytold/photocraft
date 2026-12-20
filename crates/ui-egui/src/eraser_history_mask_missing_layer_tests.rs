@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui::{Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::retouch_cmds::LiveRetouch;
+use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_LAYER, LiveRetouch};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -146,17 +146,25 @@ fn a_matching_history_mask_still_restores_the_mask_in_one_history_step() {
 }
 
 #[test]
-fn a_source_with_no_mask_and_an_ordinary_history_brush_keep_the_generic_refusal() {
-    for (source, tool) in [(Source::MissingMask, Tool::Eraser), (Source::MissingLayer, Tool::HistoryBrush)] {
+fn the_history_eraser_and_history_brush_report_their_own_mask_source_refusals() {
+    for (source, tool, alert) in [(Source::MissingMask, Tool::Eraser, None), (Source::MissingLayer, Tool::HistoryBrush, Some(HISTORY_BRUSH_MISSING_LAYER))] {
         let mut h = window(source);
         h.state_mut().ui.tool = tool;
         let before_mask = mask(h.state());
         let before_pixels = pixels(h.state());
         let history = h.state().session.active().unwrap().history.past_len();
         stroke(&mut h);
-        assert!(inspect(&mut h)["dialogs"].as_array().unwrap().is_empty());
-        assert!(h.state().ui.status_error);
-        assert_eq!(h.state().ui.status, GENERIC);
+        let inspected = inspect(&mut h);
+        let dialogs = inspected["dialogs"].as_array().unwrap();
+        if let Some(message) = alert {
+            assert_eq!(dialogs.len(), 1, "one History Brush alert: {inspected}");
+            assert_eq!(dialogs[0]["fields"]["message"], message);
+            assert!(!h.state().ui.status_error);
+        } else {
+            assert!(dialogs.is_empty(), "the History Eraser refusal remains in the status bar: {inspected}");
+            assert!(h.state().ui.status_error);
+            assert_eq!(h.state().ui.status, GENERIC);
+        }
         assert_eq!(mask(h.state()), before_mask);
         assert_eq!(pixels(h.state()), before_pixels);
         assert_eq!(h.state().session.active().unwrap().history.past_len(), history);

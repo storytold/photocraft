@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::editing::{cancel, commit_with, edit_home, end_if_left};
 use super::host::LayerHost;
-use super::layout::{doc_point, layout, path_warp};
+use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -75,8 +75,9 @@ impl MaskSource for GlyphMask<'_> {
     }
 }
 
-/// The controls of the open text edit, over the canvas `canvas`. Does nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
+/// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
+/// nothing without an edit in this document.
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -94,6 +95,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() {
         app.ui.text_edit = None;
         app.ui.text_edit_return_tool = None;
+        app.ui.type_mask_layer_changes = None;
         return;
     }
     let ctx = ui.ctx().clone();
@@ -101,17 +103,19 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     let Some(view) = crate::type_transform::view_of(ui) else { return };
     let transform_shown = crate::type_transform::visible(app, craft::ui::runtime::pointer::mods(&ctx));
     if ed.mask {
-        mask_tint(app, ui, canvas, id);
+        type_mask_tint(app, ui, canvas, id, output);
     }
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, false);
+    crate::paint_mouse::note_type_background_release(app, ui);
     editor(app, ui, &view, id);
     // The editor may have ended the session.
     if app.ui.text_edit.is_none() {
         return;
     }
+    super::spell_underline::show(app, ui, canvas, &view, id);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
@@ -119,15 +123,50 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
-/// the selection-to-be. The glyphs are the hidden working layer's pixels.
-fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+/// the selection-to-be, on the canvas showing the active document on display `output`. With the default Quick Mask
+/// Options the tint is blended in linear light over the document's picture, as the reference application shows it
+/// (#12083: 255, 187, 187 over white); with options changed (not measured) it is blended as Quick Mask's is. The
+/// glyphs are the hidden working layer's pixels.
+fn type_mask_tint(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId, output: Option<u32>) {
+    let linear = app.session.quick_mask_options == photocraft_engine::channel_cmds::QuickMaskOptions::default();
+    let prep = app.session.active_index().filter(|_| linear).and_then(|idx| crate::canvas::CompositePrep::new(app, &ui.ctx().clone(), idx, output, None));
+    let app: &PhotocraftApp = app;
     let Some(st) = app.session.active() else { return };
-    let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
-    let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
+    let backdrop = prep.map(|prep| prep.source(app));
+    // A picture laid out in other pixels than the document's (a size-changing preview) is no backdrop.
+    let backdrop = backdrop.as_ref().filter(|b| b.bounds() == st.doc.bounds());
+    tint(app, ui, canvas, &st.doc, st.revision, id, backdrop.map(|b| b as &dyn craft::ui::canvas::RasterSource));
+}
+
+/// [`type_mask_tint`] with Quick Mask's blend over the glyphs of `doc`, a display document under the display key `key`:
+/// ordinary Type in the modes that show it the mask way (Indexed, Bitmap and Multichannel), whose transform, font and
+/// box previews build a document of their own.
+pub(crate) fn mask_tint_of(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, key: u64, id: LayerId) {
+    let Some(st) = app.session.active() else { return };
+    tint(app, ui, canvas, doc, egui::Id::unique((st.revision, key)).value(), id, None);
+}
+
+/// Quick Mask's colour over `doc` with layer `id`'s glyphs clear, over `backdrop` in linear light when given.
+fn tint(
+    app: &PhotocraftApp,
+    ui: &mut egui::Ui,
+    canvas: egui::Rect,
+    doc: &photocraft_doc::Document,
+    revision: u64,
+    id: LayerId,
+    backdrop: Option<&dyn craft::ui::canvas::RasterSource>,
+) {
+    let surface = text_layer(doc, id).and_then(|t| t.cache.as_ref());
+    let mask = GlyphMask { surface, revision, size: [doc.size.width, doc.size.height] };
     let options = app.session.quick_mask_options;
     let rgb = options.color.to_rgb();
     let look = QuickMaskLook { color: Srgba::rgb(rgb[0], rgb[1], rgb[2]), opacity: options.opacity, indicates: ColorIndicates::MaskedAreas };
-    SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look).show_at(ui, canvas);
+    let overlay = SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look);
+    match backdrop {
+        Some(backdrop) => overlay.backdrop(backdrop),
+        None => overlay,
+    }
+    .show_at(ui, canvas);
 }
 
 fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {
@@ -135,7 +174,7 @@ fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {
 }
 
 /// The outline of what a text edit is laid out in, when it has no frame box: the shape an area wraps inside, or a
-/// line under each line of point or path text (the line bends with the path).
+/// line under each line of point or path text (the line bends with the path or the Warp Text style).
 fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(shape) = app.session.active().and_then(|st| text_layer(&st.doc, id).map(|t| t.shape.clone())) else { return };
     let Some((l, aff, _)) = layout(app, id) else { return };
@@ -157,16 +196,17 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
             }
         }
         _ => {
-            let warp = path_warp(app, id, &l);
+            let warp = deform(app, id, &l);
             for ln in &l.lines {
                 // Horizontal: just under the baseline; vertical: the column's centre line.
-                let y = if l.vertical { ln.baseline } else { ln.baseline + ln.descent * 0.25 };
+                let baseline = ln.baseline - l.range_shift(ln.range.clone());
+                let y = if l.vertical { baseline } else { baseline + ln.descent * 0.25 };
                 let (x0, x1) = (ln.x0.min(0.0), ln.x1.max(ln.x0 + 1.0));
-                // Sampled, so it bends with path type.
+                // Sampled, so it bends with path and warped type.
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {
-                    let p = doc_pt(doc_point(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y));
+                    let p = doc_pt(doc_point_on_line(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y, ln.baseline));
                     if i == 0 { line.move_to(p) } else { line.line_to(p) }
                 }
                 paths.push(line);
@@ -179,9 +219,10 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
 }
 
 /// The screen rect the editor takes presses in: a paragraph box's own rect, so a press inside it off the glyphs
-/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`.
+/// places the caret (#7606); for other text its laid-out bounds, grown by `EDITOR_SLOP_PT`. Warped type adds the area
+/// its glyphs are drawn in, so a press on a bent glyph is the editor's and not the move reach's (#9701).
 fn editor_rect(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, id: LayerId) -> Option<egui::Rect> {
-    let (rect, aff) = crate::type_transform::source_rect(app, id)?;
+    let (rect, aff) = drawn_frame(app, id)?;
     let quad = crate::type_transform::quad_of(rect, &aff)?;
     let mut bounds = egui::Rect::NOTHING;
     for corner in quad {
@@ -220,12 +261,16 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        editor.show_at(ui, rect)
+        let output = editor.show_at(ui, rect);
+        host.finish_copy(ui.ctx());
+        output
     };
+    app.canvas_tools.type_tool.editor = Some(out.response.id);
     super::editing::take_editor_focus(ui.ctx());
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).
     if out.selection_changed && !out.changed {

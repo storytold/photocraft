@@ -72,7 +72,8 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 /// (hidden handles take no press).
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && !crate::blur_pins::gallery_open(app)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
@@ -224,6 +225,8 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         .rotate_zone(RotateZone::Band)
         .reference_point(false)
         .inside_moves(false)
+        // The arrows stay the tool's: Path Selection nudges the selected components with them (#10920).
+        .session_arrows(false)
         .centre_mark(app.ui.tool == Tool::EllipseShape)
         .id_salt((BOX_LABEL, salt));
     if let Some(line) = line {
@@ -300,6 +303,8 @@ fn bez_path(path: &Path) -> BezPath {
 /// Do the widgets show with the current tool?
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
+        && !crate::blur_pins::gallery_open(app)
         && match app.ui.tool {
             Tool::PathSelection | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star => true,
             Tool::Move => app.ui.tool_options.move_show_transform,
@@ -329,12 +334,12 @@ fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
             let corners = (0..4).map(|i| CornerPoint::new(at(v[i]), at(v[(i + 3) % 4]), at(v[(i + 1) % 4]), radii[i], CornerKind::Round)).collect();
             Some(CornerTarget::new(layer, corners, true))
         }
-        LiveShape::Polygon { rect, sides, star_ratio, corner_radius } => {
+        LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box } => {
             let [x, y, w, h] = normal_rect(rect)?;
             if !(star_ratio.is_finite() && corner_radius.is_finite()) {
                 return None;
             }
-            let sharp = shapes::polygon(x, y, w, h, sides, star_ratio);
+            let sharp = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
             let vertices: Vec<[f64; 2]> = sharp.subpaths.first()?.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
             let n = vertices.len();
             // A star's inner points stay sharp, so they have no widget.
@@ -391,9 +396,9 @@ fn rounded_path(live: &LiveShape, radii: &[f64]) -> Option<Path> {
             let at = |i: usize| radii.get(i).copied().unwrap_or(0.0);
             Some(shapes::rounded_rect(x, y, w, h, [at(0), at(1), at(2), at(3)]))
         }
-        LiveShape::Polygon { rect, sides, star_ratio, .. } => {
+        LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } => {
             let corner_radius = radii.first().copied().unwrap_or(0.0);
-            Some(shapes::live_path(&LiveShape::Polygon { rect, sides, star_ratio, corner_radius }))
+            Some(shapes::live_path(&LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box }))
         }
         LiveShape::Triangle { rect, .. } => Some(shapes::live_path(&LiveShape::Triangle { rect, corner_radius: radii.first().copied().unwrap_or(0.0) })),
         LiveShape::Ellipse { .. } | LiveShape::Line { .. } | LiveShape::ArrowLine { .. } => None,
@@ -445,11 +450,19 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
     for edit in &change.targets {
         let Some(target) = targets.iter().find(|t| t.key == edit.key) else { continue };
         let radii = &edit.radii;
-        let params = if target.individual {
+        let mut params = if target.individual {
             json!({"layer": edit.key, "radii": radii, "coalesce": key})
         } else {
             json!({"layer": edit.key, "cornerRadius": radii.first().copied().unwrap_or(0.0), "coalesce": key})
         };
+        // #13300 measures Properties, not this widget: declare the unchanged canvas label explicitly.
+        let polygon = app.session.active().and_then(|st| st.doc.layer(LayerId(edit.key))).is_some_and(|layer| match &layer.content {
+            LayerContent::Shape(sh) => matches!(sh.live.as_ref(), Some(LiveShape::Polygon { star_ratio, .. }) if *star_ratio >= 1.0),
+            _ => false,
+        });
+        if polygon {
+            params["historyName"] = json!("Edit Shape");
+        }
         if !run_or_report(app, "shape.edit", params) {
             break;
         }
