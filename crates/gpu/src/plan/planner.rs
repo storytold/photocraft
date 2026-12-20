@@ -1,6 +1,6 @@
 use super::lower::{
-    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, gradient_rows, overlay_placement, placement,
-    shapeless_blend, single_content_pass, stroke_widths, style_index,
+    Paint, adjustment_on_gpu, adjustment_program, check_gradient_stops, clipped_on_cpu, dividing_shapeless_on_cpu, fill_placement, gradient_rows,
+    overlay_placement, placement, shapeless_blend, single_content_pass, stroke_widths, style_index,
 };
 use super::types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
 use crate::textures::TexKind;
@@ -1101,8 +1101,7 @@ impl<'a> Planner<'a> {
                 let Some(pat) = photocraft_doc::pattern::find(self.cx.patterns, id, name).filter(|p| p.is_paintable()) else { return Ok(empty) };
                 check_minified_pattern(*scale)?;
                 let frame = self.fill_frame(layer);
-                let anchor = if frame.is_empty() { (0.0, 0.0) } else { (f64::from(frame.x0), f64::from(frame.y0)) };
-                let paint = Paint::Pattern(pat, placement(anchor, *link, *phase, *scale, *angle));
+                let paint = Paint::Pattern(pat, fill_placement(frame, *link, *phase, *scale, *angle));
                 let canvas = self.cx.canvas;
                 let s = self.paint(empty, empty, Cov::One, &paint, BlendMode::Normal, 1.0, 0, canvas, canvas);
                 if self.has_masks(layer) {

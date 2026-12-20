@@ -183,11 +183,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let mut blank = false;
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
-                // The codec displays existing fractional values; the field rounds typed commits.
+                // Keep the typed number available to the range report before rounding it.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
-                    .range(1.0..=100.0)
-                    .commit_decimals(0)
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0);
+                let field = if classic { field.whole_only(true) } else { field.commit_decimals(0) };
+                let shown = field
                     .unit("%")
                     // Only the label scrubs; a drag on the field selects its text (#16814).
                     .label_scrub_only()
@@ -216,13 +216,20 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                         app.ui.tool_options.fill_opacity = *before as f32;
                     }
                 }
-                // A value typed out of range is clamped, and the reference says so (#18640).
-                out_of_range = shown.out_of_range.clone();
+                // Classic rounds first. A fraction that rounds into the range needs no alert.
+                // The whole-only field reports fractions as well as values outside the range.
+                out_of_range = shown.out_of_range.clone().filter(|alert| !classic || !(1.0..=100.0).contains(&alert.typed.round()));
+                if classic && (out_of_range.is_some() || blank) {
+                    // The alert takes the keyboard. Do not return it to the opacity field on close.
+                    ui.memory_mut(|memory| memory.surrender_focus(shown.edit.response.id));
+                }
             });
-            if let Some(out_of_range) = out_of_range {
+            if classic && (out_of_range.is_some() || blank) {
+                // The Classic field uses the same message for an empty or out-of-range commit.
+                crate::dialogs::alerts::alert(app, tl!("An integer between 1% and 100% is required. Closest value inserted."));
+            } else if let Some(out_of_range) = out_of_range {
                 crate::tools::option_cells::range_alert(app, ui, &out_of_range);
             } else if blank {
-                // The reference reports the range for an empty field too (#18640).
                 crate::tools::option_cells::blank_range_alert(app, ui, 1.0..=100.0, "%");
             }
         }

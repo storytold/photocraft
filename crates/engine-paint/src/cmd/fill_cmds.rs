@@ -120,10 +120,15 @@ fn inks_only(doc: &photocraft_doc::Document) -> bool {
     doc.is_multichannel_inks_only()
 }
 
-/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
-/// channels it fills (#17479).
+/// Fill writes into every ink channel at 8 and 16 bits; 32-bit documents still need one channel targeted.
+fn inks_depth_supported(depth: SampleType) -> bool {
+    matches!(depth, SampleType::U8 | SampleType::U16)
+}
+
+/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8- or 16-bit Multichannel document, whose
+/// ink channels it fills (#17479, #25358).
 pub fn enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|st| inks_only(&st.doc) && st.doc.depth == SampleType::U8) {
+    if s.active().is_some_and(|st| inks_only(&st.doc) && inks_depth_supported(st.doc.depth)) {
         return Ok(());
     }
     crate::commands::has_pixel_or_channel(s)
@@ -141,8 +146,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
-    if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
-        return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
+    if inks && s.active().is_some_and(|st| !inks_depth_supported(st.doc.depth)) {
+        return Err(EngineError::Other("Fill into every channel of a 32-bit Multichannel document is not supported yet; target one channel".into()));
     }
     if inks && matches!(contents, "history" | "contentAware") {
         return Err(EngineError::Other(
@@ -709,6 +714,10 @@ mod multichannel_fill_tests;
 
 #[cfg(test)]
 mod multichannel_fill_grey_level_tests;
+
+#[cfg(test)]
+#[path = "fill_multichannel_16_bit_tests.rs"]
+mod fill_multichannel_16_bit_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]

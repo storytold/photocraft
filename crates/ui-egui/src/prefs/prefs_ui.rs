@@ -33,6 +33,9 @@ pub struct Runtime {
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
     /// starts on it, Cancel and OK alike (#14315).
     pub(crate) shortcuts_area: Option<String>,
+    /// The Apply to All Commands tick of the keyboard shortcuts dialog, shared by Tools and Taskspaces and kept for
+    /// the next opening, Cancel and OK alike (#25170).
+    pub(crate) apply_to_all_commands: bool,
     /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
     pub(crate) menus_tree: shortcuts::MenusTree,
     /// The Menus tab's Menu For choice, kept between openings, Cancel and OK alike (#14447).
@@ -77,7 +80,7 @@ mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
-pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
+pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
@@ -85,7 +88,7 @@ pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
+pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
@@ -123,11 +126,17 @@ mod shortcut_match_case_tests;
 #[cfg(test)]
 mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
+mod shortcut_menu_tree_tests;
+#[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]
 mod shortcut_summarize_tests;
 #[cfg(test)]
+mod shortcut_taskspaces_tests;
+#[cfg(test)]
 mod shortcut_tool_key_rules_tests;
+#[cfg(test)]
+mod shortcut_tools_order_tests;
 #[cfg(test)]
 mod shortcut_undo_tests;
 #[cfg(test)]
@@ -144,6 +153,9 @@ mod export_page_tests;
 mod grid_unit_conversion_tests;
 
 #[cfg(test)]
+mod presentation_labels_tests;
+
+#[cfg(test)]
 mod prev_next_search_tests;
 
 #[cfg(test)]
@@ -155,3 +167,6 @@ mod search_escape_tests;
 mod search_field_place_tests;
 #[cfg(test)]
 mod search_suggestion_keys_tests;
+
+#[cfg(test)]
+mod units_rulers_ranges_ui_tests;

@@ -53,6 +53,8 @@ pub(crate) enum DialogPick {
     SatinDrag,
     /// A drag on the image moves the selected Gradient Overlay's offset.
     GradientDrag,
+    /// A drag on the image moves the selected Pattern Overlay's phase (#14966).
+    PatternOverlayDrag,
     /// A drag on the image moves the Pattern Fill phase (`pattern_fill_ui`'s gesture).
     PatternPhase,
     /// A click on the image moves a filter preview's view to the point.
@@ -96,7 +98,11 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         if draft.drags_satin() {
             return Some(DialogPick::SatinDrag);
         }
-        return draft.drags_gradient().then_some(DialogPick::GradientDrag);
+        if draft.drags_gradient() {
+            return Some(DialogPick::GradientDrag);
+        }
+        // Measured under the Hand tool only (#14966); with another tool a drag keeps doing what it did before.
+        return (draft.drags_pattern() && app.ui.tool == Tool::Hand).then_some(DialogPick::PatternOverlayDrag);
     }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
         if dialogs.get_by_id::<ColorPickerDialog>(*dropper).is_some() {
@@ -119,10 +125,17 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
 }
 
 /// The tool the toolbar and the options bar show as current: the Eyedropper while Fill is open, since a click on the
-/// image then picks the Foreground colour with it (#14654); otherwise the selected tool. The selected tool itself stays
-/// as it is, so work in progress with it (a path being drawn with the Pen, a lasso outline) is not ended by Fill.
+/// image then picks the Foreground colour with it (#14654), and while Replace Color is open, whose droppers sample the
+/// image (#26058); otherwise the selected tool. The selected tool itself stays as it is, so work in progress with it (a
+/// path being drawn with the Pen, a lasso outline) is not ended by the dialog, and shows again once it closes.
 pub(crate) fn shown_tool(app: &PhotocraftApp) -> Tool {
-    if armed(app) == Some(DialogPick::FillForeground) { Tool::Eyedropper } else { app.ui.tool }
+    if armed(app) == Some(DialogPick::FillForeground) || replace_color_open(app) { Tool::Eyedropper } else { app.ui.tool }
+}
+
+/// Whether Replace Color is open, also under a dialog it opened (the Result swatch's Color Picker).
+fn replace_color_open(app: &PhotocraftApp) -> bool {
+    let dialogs = &app.framework.dialogs;
+    dialogs.stack().ids().any(|id| dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.key()) == Some(crate::filter_dialog::REPLACE_COLOR))
 }
 
 /// Records that the dialog `dialog` asked for a screen sample under the request `key`: the next presses on the image
@@ -456,6 +469,20 @@ pub(crate) fn drag_gradient(app: &mut PhotocraftApp, _start: [f64; 2], total: [f
     true
 }
 
+/// A drag step with a Pattern Overlay page selected in Layer Style (#14966). `start` is true on the press, `total` the
+/// pointer's travel since it in document pixels; the draft adds the travel to the phase, linked with the layer or not
+/// (the maths lives in craft-libs). `false` when no Pattern Overlay page is selected; `true` when the page took the step,
+/// even if nothing changed.
+pub(crate) fn drag_pattern(app: &mut PhotocraftApp, start: bool, total: [f64; 2]) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>() else { return false };
+    let draft = dialog.draft_mut();
+    if !draft.drags_pattern() {
+        return false;
+    }
+    draft.drag_pattern(start, total);
+    true
+}
+
 /// A press at `at` with a filter preview's locator armed: the preview's view centres on the point.
 pub(crate) fn locate(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     super::filter_preview_ui::centre_on(app, at);
@@ -464,7 +491,7 @@ pub(crate) fn locate(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 
 /// The end of a gesture of `pick`: a Layer Style drag ends. The other picks have nothing to end.
 pub(crate) fn release(app: &mut PhotocraftApp, pick: DialogPick) {
-    if matches!(pick, DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
+    if matches!(pick, DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternOverlayDrag)
         && let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>()
     {
         dialog.draft_mut().end_drag();
@@ -488,7 +515,9 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
             pipette(badge)
         }
         DialogPick::CurvesPoint => pipette(None),
-        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternPhase => Cursor::System(CursorIcon::Move),
+        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternOverlayDrag | DialogPick::PatternPhase => {
+            Cursor::System(CursorIcon::Move)
+        }
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
         // `match_font_ui::cursor` gives the box's own pointer where the pointer is known.
         DialogPick::MatchFontBox => Cursor::System(CursorIcon::Default),

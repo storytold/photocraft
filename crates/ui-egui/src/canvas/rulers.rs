@@ -218,15 +218,15 @@ pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, Ruler
 }
 
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
-/// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
-/// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+/// Rulers is on: the view lies inside them. Give the document's committed zero point to the ruler, which keeps the
+/// drag proposal between passes until [`run_rulers`] applies its completed edit. Only the active canvas takes the pointer.
 /// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
 /// rulers and the corner is the plain arrow, as in the reference application (#19590).
-pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
-    let doc = app.session.documents().get(host.idx)?.doc.clone();
-    *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
+pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'static>> {
+    let doc = &app.session.documents().get(host.idx)?.doc;
+    let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::given(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
 }
 
 /// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
@@ -242,7 +242,7 @@ pub(crate) fn guide_pointer(ctx: &egui::Context, view: &craft::behavior::CanvasV
 
 /// The pointer while the zero point is dragged out of the corner: the crosshair, from the drag's start to the button's
 /// release. `canvas` is the rect the rulers were shown at, whose top left square (up to where the view lies) is the
-/// corner. The drag is read from the pointer, not from the zero point's edit, which does not span the drag.
+/// corner. Read the pointer so the cursor also follows passes with no new zero-point edit event.
 pub(crate) fn zero_pointer(ctx: &egui::Context, canvas: egui::Rect, rulers: &craft::ui::canvas::RulersOutput) {
     use craft::behavior::{CursorIcon, CursorPriority};
     let corner = egui::Rect::from_min_max(canvas.min, rulers.content_rect().min);

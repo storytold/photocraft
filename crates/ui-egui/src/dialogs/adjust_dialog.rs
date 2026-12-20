@@ -797,13 +797,14 @@ fn shared_editor(
     }
 }
 
-/// Alt+Cancel (Reset) restores engine defaults for the kind and the dialog's mode.
+/// Alt+Cancel (Reset) restores engine defaults for the kind and the dialog's mode. The host passes the live value first
+/// and the opening value second.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
-    move |_opening, current| {
-        let (mode, isolated) = (current.cx.mode, current.cx.isolated.clone());
-        let mut reset_context = current.cx.clone();
+    move |live, opened| {
+        let (mode, isolated) = (opened.cx.mode, opened.cx.isolated.clone());
+        let mut reset_context = opened.cx.clone();
         let params = if let Some(setup) = &gradient_map {
-            let Ok(setup) = setup.lock() else { return current.clone() };
+            let Ok(setup) = setup.lock() else { return opened.clone() };
             let source = gradient_map_default_source(setup.swatches);
             if let Some(base) = reset_context.base.as_object_mut() {
                 base.remove("stops");
@@ -811,11 +812,16 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
             }
             json!({"source": source})
         } else {
-            let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return current.clone() };
-            photocraft_engine::adjust_params::to_params(&defaults)
+            let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return opened.clone() };
+            let mut params = photocraft_engine::adjust_params::to_params(&defaults);
+            // Photo Filter's Reset leaves Preserve Luminosity as the user left it (#25857).
+            if let (AdjustValue::PhotoFilter { value }, Some(object)) = (&live.value, params.as_object_mut()) {
+                object.insert("preserveLuminosity".into(), json!(value.preserve_luminosity));
+            }
+            params
         };
         let cx = value_cx(mode, isolated, params.clone());
-        let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| current.value.clone());
+        let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| opened.value.clone());
         DialogValue { value, cx: reset_context }
     }
 }
@@ -1357,3 +1363,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "photo_filter_reset_tests.rs"]
+mod photo_filter_reset_tests;

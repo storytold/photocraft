@@ -249,6 +249,9 @@ fn over_layer(l: &Layer, b: Cmyka, s: Cmyka, opacity: f32, at: Option<(i32, i32)
         let shown = crate::dissolve_noise(x, y) < s[4] * opacity;
         return over(b, [s[0], s[1], s[2], s[3], if shown { 1.0 } else { 0.0 }], 1.0);
     }
+    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
+        return over_special_fill(l, b, s);
+    }
     over_mode(l.blend, b, s, opacity, matches!(l.content, LayerContent::Text(_)))
 }
 
@@ -408,10 +411,6 @@ fn ref_layer(l: &Layer, clipped: &[Layer], x: i32, y: i32, b: Cmyka) -> Cmyka {
         _ => ref_own(l, x, y),
     };
     content = ref_clip(clipped, content, x, y);
-    // The special eight below 100% Fill, a layer's own blend and an isolated group's alike.
-    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
-        return over_special_fill(l, b, content);
-    }
     over_layer(l, b, content, op, Some((x, y)))
 }
 
@@ -2103,6 +2102,31 @@ fn raster_spec(blend: BlendMode, fill: (Rect, Cmyka), opacity: f32, clipped: boo
 
 fn group_spec(children: Vec<LayerSpec>, pass_through: bool) -> LayerSpec {
     LayerSpec::Group { children, pass_through, blend: BlendMode::Normal, opacity: 1.0, fill: 1.0, mask: None }
+}
+
+/// Reduced Fill changes the blend before text gamma mixes coverage (#26010).
+#[test]
+fn clipped_special_fill_agrees_with_the_split_route() {
+    let check = |kind, blend, fill, opacity, ink| {
+        let base = raster_spec(BlendMode::Normal, (Rect::new(0, 0, 1, 2), ink), 1.0, false);
+        let top = LayerSpec::Pixels {
+            kind,
+            blend,
+            fills: vec![(Rect::new(0, 0, 1, 1), [0.0, 1.0, 0.0, 0.0, 1.0])],
+            opacity,
+            fill,
+            clipped: true,
+            visible: true,
+            mask: None,
+        };
+        assert_split_matches_exact(&Spec { w: 5, h: 3, layers: vec![group_spec(vec![base, top], false)] });
+    };
+    check(Kind::Text, BlendMode::LinearLight, 0.944_984_6, 1.0, [0.0, 0.0, 0.0, 0.0, 1.0]);
+    for mode in SEPARABLE.into_iter().filter(|&m| crate::psblend::fill_is_special(m)) {
+        for fill in [0.0, 0.4, 1.0] {
+            check(Kind::Raster, mode, fill, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
+        }
+    }
 }
 
 /// A clipped Dissolve layer shows each pixel fully or not at all on the exact path too, as on the
