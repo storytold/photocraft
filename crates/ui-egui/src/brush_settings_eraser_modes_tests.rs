@@ -119,3 +119,14 @@ fn a_greyed_page_selected_before_the_mode_changed_takes_no_input() {
     set_mode(&mut h, "brush");
     assert!(fields(&h).iter().any(|greyed| !greyed), "back in Brush mode the pane takes input again");
 }
+
+/// CodeRabbit: the Mixer Brush greys the same rows, but its retained pane keeps taking input, as before this change.
+#[test]
+fn the_mixer_brush_keeps_a_retained_pane_live() {
+    let mut h = panel();
+    h.state_mut().ui.tool = Tool::MixerBrush;
+    h.state_mut().ui.brush_section = 5;
+    h.run_steps(3);
+    let greyed: Vec<bool> = h.query_all_by_label("Hue Jitter").map(|node| node.accesskit_node().is_disabled()).collect();
+    assert!(greyed.iter().any(|greyed| !greyed), "the Mixer Brush's Color Dynamics pane takes input: {greyed:?}");
+}
