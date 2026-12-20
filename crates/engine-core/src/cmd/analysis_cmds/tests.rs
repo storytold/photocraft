@@ -885,6 +885,7 @@ fn channel_levels_do_not_depend_on_the_chunk_size() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn eight_bit_selection_measurement_includes_level_127_and_excludes_126() {
     use photocraft_color::PixelFormat;
     use photocraft_raster::Surface;
@@ -1280,4 +1281,12 @@ fn grayscale_16_measurements_match_photoshop_32768_levels() {
     let edge = measure([385, 385, 385, 385]);
     assert_eq!(edge["grayMean"].as_f64(), Some(193.0));
     assert_eq!(edge["histogram"][0][1].as_u64(), Some(16));
+=======
+fn gray_image_converts_channel_levels_only_for_the_histogram() {
+    let s = half_transparent_red();
+    let doc = d(&s);
+    let r = doc.bounds();
+    assert!(gray_image(&doc, r, false).1.is_none(), "no histogram wanted, no channel conversion");
+    assert_eq!(gray_image(&doc, r, true).1.map(|p| p.len()), Some(3));
+>>>>>>> refs/sm/23717
 }
