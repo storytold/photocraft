@@ -205,11 +205,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
     // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
-    // of a menu-only id (Free Transform, which opens a box) runs it as that menu click, so it refuses the same (#26504),
-    // with or without params (`{"x":1}` would otherwise skip to the menu's own checks, which miss the lock in place);
-    // only a `ui` call that operates an open session of it goes on.
+    // of a menu-only id (Free Transform, which opens a box) runs it as that menu click, so it refuses the same (#26504).
+    // Free Transform's route takes no params, so `{"x":1}` refuses too instead of skipping to the menu's own checks,
+    // which miss the lock in place; other menu-only ids with params (`view.snapTo.grid {"on": true}`) are their own calls.
     let bare = params.as_object().is_none_or(serde_json::Map::is_empty);
-    let menu_only = photocraft_engine::commands::find(id).is_none() && (bare || (req.method == "engine.execute" && params.get("ui").is_none()));
+    let menu_only = photocraft_engine::commands::find(id).is_none() && (bare || (req.method == "engine.execute" && id == "edit.freeTransform"));
     if ((req.method == "ui.menu.invoke" && bare) || menu_only)
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
