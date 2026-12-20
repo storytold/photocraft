@@ -19,6 +19,11 @@ fn blending_names_the_edited_filter_and_leaves_scripted_visibility_alone() {
     assert!(!blur.visible);
     assert!((blur.opacity - 0.5).abs() < f32::EPSILON);
 
+    // The dialog opts in through the same checked command as a script.
+    s.execute(command, json!({"index": 0, "opacity": 0.5, "showFilter": true})).unwrap();
+    let state = s.active().unwrap();
+    assert!(super::smart(&state.doc, state.active_layer.unwrap()).unwrap().smart_filters[0].visible);
+
     // Without an index the command targets the top filter.
     s.execute(command, json!({"opacity": 0.75})).unwrap();
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Edit Filter Blending Options( Offset )"));
