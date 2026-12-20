@@ -56,10 +56,11 @@ fn opt_bool(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
     }
 }
 
-/// A percentage in -100..100 (clamped); anything but a finite number is an error.
+/// A whole percentage in -100..100: clamped, then rounded half away from zero, as the reference
+/// holds only whole numbers (#26549); anything but a finite number is an error.
 fn percent(cmd: &str, key: &str, v: &Value) -> Result<f32> {
     let x = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| bad(cmd, format!("`{key}` must be a number")))?;
-    Ok((x as f32).clamp(-100.0, 100.0))
+    Ok(x.clamp(-100.0, 100.0).round() as f32)
 }
 
 /// Selective Color from params. Accepts per-range arrays (`"reds":[c,m,y,k]` in percent) and the
@@ -1459,6 +1460,9 @@ fn black_white_auto(s: &mut Session, p: &Value) -> Result<Value> {
 mod hdr_toning_enabled_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod selective_color_rounding_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_order_tests.rs"]
