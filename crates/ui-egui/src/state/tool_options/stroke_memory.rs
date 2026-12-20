@@ -71,6 +71,12 @@ fn pair(tool: Tool) -> bool {
 }
 
 impl ToolOptions {
+    pub(crate) const STROKE_OPTION_KEYS: [&'static str; 5] =
+        ["stroke_width", "shape_stroke_color", "shape_stroke_cmyk", "shape_stroke", "shape_stroke_gradient"];
+
+    pub(crate) fn shape_stroke_differs(&self, old: &Self) -> bool {
+        Stroke::of(self) != Stroke::of(old)
+    }
     /// Record an edit even when its value equals the old factory default (notably No Color).
     pub(crate) fn shape_stroke_edited(&mut self) {
         if let Some(memory) = &mut self.shape_stroke_memory

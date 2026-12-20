@@ -115,6 +115,33 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Where the file that a write to `path` replaces or creates is on disk: below the write
+    /// root, as that root was configured at launch. Nothing is read or written; the file need not
+    /// exist yet. `None` without a write root or when `path` is outside it.
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(root.configured_path.join(relative))
+    }
+
+    /// Whether a scoped write would replace the tracked source.
+    pub fn replaces_file(&self, requested: &str, source: &Path) -> bool {
+        #[cfg(windows)]
+        if let Some(entry) = self.unc_replacement_location(requested) {
+            let source = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+            return entry == source || entry.to_string_lossy().eq_ignore_ascii_case(&source.to_string_lossy());
+        }
+        self.write_location(requested).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+    }
+
+    /// A UNC write replaces the named entry without following its final component.
+    #[cfg(windows)]
+    pub(crate) fn unc_replacement_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref().filter(|root| is_unc_root(root))?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(below_root(root, &relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::PathNotAuthorized(format!("{DENIED}: read authority is absent")));
@@ -702,11 +729,18 @@ struct DirHandle {
 impl photocraft_format::ByteSource for DirHandle {
     fn get(&self, path: &str, max: usize) -> photocraft_format::Result<Vec<u8>> {
         let missing = || photocraft_format::FormatError::Corrupt(format!("missing `{path}`"));
+        let not_regular = || photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file"));
+        // A FIFO or device would block the open itself (a FIFO until a writer appears, and the
+        // UI thread and control channel with it), so the entry's kind is checked before it is
+        // opened (#25472), as `write_stream` does. Links inside the bundle are followed.
+        if !self.dir.metadata(path).map_err(|_| missing())?.is_file() {
+            return Err(not_regular());
+        }
         let mut file = self.dir.open(path).map_err(|_| missing())?;
         let metadata = file.metadata().map_err(|_| missing())?;
         if !metadata.is_file() {
-            // A FIFO or device would block the open and stream without end.
-            return Err(photocraft_format::FormatError::Corrupt(format!("`{path}` is not a regular file")));
+            // Replaced between the check and the open: still never streamed.
+            return Err(not_regular());
         }
         photocraft_format::read_entry(&mut file, metadata.len(), max, path)
     }
@@ -747,6 +781,8 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Rasterize, Reset Transform, Interpolation, New Smart Object via Copy and the warps take no path and
+    // write no file; their re-renders of a linked source pass the session's gate (#18044).
     // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
@@ -756,6 +792,13 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
+            | "layer.smartObjects.rasterize"
+            | "layer.smartObjects.resetTransform"
+            | "layer.smartObjects.setInterpolation"
+            | "layer.smartObjects.newSmartObjectViaCopy"
+            | "layer.smartObjects.warp"
+            | "layer.smartObjects.puppetWarp"
+            | "layer.smartObjects.perspectiveWarp"
     ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
@@ -785,11 +828,33 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") || id == "measurementLog.export" {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
 }
+
+/// Image › Mode commands judged safe in a desktop session, whose Color Settings may name `.icc`
+/// files. Bitmap, Indexed Color, Color Table, Duotone, Multichannel and the bit depths take no
+/// profile. RGB, Grayscale, CMYK and Lab convert from the document's embedded profile (an
+/// untagged RGB or Grayscale document from its working space) to their `profile`: a path there is
+/// refused above ([`params_contain_ambient_path`]), and when either side would fall back to a
+/// working space that is not built in, the engine refuses them under any automation gate before
+/// reading it (`ColorState::working_reads_file`, `ColorState::untagged_reads_file`). Any other `image.mode.*` stays denied until it is judged.
+const DESKTOP_MODE_CHANGES: &[&str] = &[
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.bitmap",
+    "image.mode.indexedColor",
+    "image.mode.colorTable",
+    "image.mode.duotone",
+    "image.mode.multichannel",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+];
 
 /// [`authorize_engine_command`] as the function pointer [`photocraft_engine::Session::authorize`]
 /// stores. `actions.play` calls it for every nested step.
@@ -880,25 +945,28 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
         | "shape.presets.importCsh"
-        | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
         | "layer.layerStyle.contours.load"
-        | "curves.presets.load" => {
+        | "curves.presets.load"
+        | "tool.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
+        // ABR and GRD treat a null path as a request for data, just like an omitted path.
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
         }
         // Toolbar presets: a .tbr read or written by path.
         "edit.toolbar" => params.get("path").is_some() || ["loadPreset", "savePreset"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some()),
-        "plugin.reload" => true,
+        // Installing and removing write or delete files in the user plug-in folder, with `data` too.
+        "plugin.install" | "plugin.remove" | "plugin.reload" => true,
         _ => false,
     }
 }

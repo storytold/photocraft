@@ -1,6 +1,6 @@
 //! #13339: Create Rectangle opens with Width 100 px, Height 100 px, the radii at the options bar's Radius (0) and From
 //! Center off every time, whatever the last OK was. Its Width also takes 0, and OK then closes the dialog and creates
-//! nothing. Create Triangle and Polygon still open with their last OK, and Create Ellipse as #13229 has it.
+//! nothing. The other shape dialogs keep their own prefill and minimum dimensions.
 
 use craft::ui::dialog::StackDialog as _;
 use serde_json::{Value, json};
@@ -25,9 +25,9 @@ fn the_next_click_opens_the_defaults_whatever_the_last_ok_was() {
     let mut app = app();
     // The gear's Fixed Size isn't the dialog's size.
     (app.ui.tool_options.rect_constraint, app.ui.tool_options.rect_fixed_width, app.ui.tool_options.rect_fixed_height) = ("fixedSize".into(), 120.0, 60.0);
-    let options = serde_json::to_value(&app.ui.tool_options).unwrap();
     click(&mut app, Tool::Rectangle, [200.0, 150.0]);
     let id = only_dialog(&app);
+    let options = serde_json::to_value(&app.ui.tool_options).unwrap();
     set(&mut app, id, json!({"width": 150, "height": 80, "radii": [10, 10, 10, 10], "fromCenter": true}));
     confirm_by_id(&mut app, id);
     assert_eq!(live(&app), LiveShape::Rect { rect: [125.0, 110.0, 150.0, 80.0], radii: [10.0; 4] });
@@ -56,9 +56,8 @@ fn ellipse_triangle_and_polygon_keep_their_own_opening() {
         click(&mut app, tool, [300.0, 200.0]);
         only_dialog(&app);
         let f = fields(&app);
-        // Triangle and Polygon open with their last OK; Ellipse with the active ellipse's size (the one just drawn) and
-        // From Center off (#13229).
-        let from_center = tool != Tool::EllipseShape;
+        // Ellipse and Triangle use the active shape and their opening options. Polygon recalls its last OK.
+        let from_center = tool == Tool::Polygon;
         assert_eq!((f["width"].clone(), f["height"].clone(), f["fromCenter"].clone()), (json!(150.0), json!(80.0), json!(from_center)), "{tool:?}");
         // Their Width keeps its 1 px minimum: OK with 0 is refused and the dialog stays.
         let id = only_dialog(&app);

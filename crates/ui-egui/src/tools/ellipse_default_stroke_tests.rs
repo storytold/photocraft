@@ -125,6 +125,39 @@ fn legacy_presets_edit_only_the_selected_group_and_cannot_replace_internal_memor
 }
 
 #[test]
+fn an_unchanged_line_preset_does_not_replace_the_first_ellipse_stroke() {
+    let mut app = app();
+    select(&mut app, Tool::Line);
+    let preset = crate::preset_panels::tool_presets::new_params(&app, Tool::Line);
+    let name = app.run("tool.presets.new", preset).unwrap();
+    crate::preset_panels::tool_presets::select(&mut app, name["name"].as_str().unwrap());
+    select(&mut app, Tool::EllipseShape);
+    default_pair(&app);
+}
+
+#[test]
+fn a_legacy_stroke_switched_off_stays_off_after_serializing_saved_preferences() {
+    use photocraft_engine::prefs::{SavedPrefs, SavedPrefsExt};
+
+    let mut first = app();
+    first.session.prefs.edit(|prefs| prefs.tool_options = json!({"stroke_width": 6}));
+    crate::tool_memory::restore(&mut first);
+    select(&mut first, Tool::EllipseShape);
+    assert_eq!(first.ui.tool_options.stroke_width, 6.0, "the explicit legacy stroke was loaded");
+    set(&mut first, json!({"shapeStroke": null}));
+    let ctx = first.ctx().clone();
+    crate::tool_memory::persist(&mut first, &ctx);
+    let written = serde_json::to_string(&first.session.saved_prefs()).unwrap();
+    let saved: SavedPrefs = serde_json::from_str(&written).unwrap();
+
+    let mut restarted = app();
+    restarted.session.set_saved_prefs(saved);
+    crate::tool_memory::restore(&mut restarted);
+    select(&mut restarted, Tool::EllipseShape);
+    assert!(drag(&mut restarted)["stroke"].is_null(), "an explicit No Color survives the settings file's null stripping");
+}
+
+#[test]
 fn fresh_ellipse_and_linked_rectangle_controls_and_native_shape_info_use_black_one_pixel_strokes() {
     for tool in [Tool::EllipseShape, Tool::Rectangle] {
         let mut app = app();
