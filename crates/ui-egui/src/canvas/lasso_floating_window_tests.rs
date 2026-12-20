@@ -164,22 +164,23 @@ fn hiding_the_owning_canvas_ends_the_open_outline() {
 }
 
 /// Clicks an open outline with `tool` in the drawing window, then moves the pointer over another window.
-fn click_outline(h: &mut AppHarness, tool: Tool) -> Rect {
+fn click_outline(h: &mut AppHarness, tool: Tool) {
     h.state_mut().ui.tool = tool;
     h.run_steps(2);
     let host = CanvasHost::primary(h.state(), 2);
     let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the drawing window is shown").view;
     let point = |x, y| view.to_screen(craft::behavior::kurbo::Point::new(x, y));
     let button = |pos: Pos2, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    for at in [point(60.0, 60.0), point(300.0, 80.0), point(260.0, 300.0)] {
+    for at in [point(210.0, 170.0), point(300.0, 190.0), point(240.0, 260.0)] {
         h.event(Event::PointerMoved(at));
         h.run_steps(1);
         h.event(button(at, true));
         h.run_steps(1);
         h.event(button(at, false));
-        h.run_steps(2);
+        // Long enough that the next click is not a double-click, which closes the outline.
+        h.run_steps(30);
     }
-    h.event(Event::PointerMoved(point(120.0, 320.0)));
+    h.event(Event::PointerMoved(point(200.0, 240.0)));
     h.run_steps(2);
     assert!(h.state().canvas_tools.selection.outline_open(), "{tool:?}: the clicks leave the outline open");
     assert_only_one_outline(h, view.rect);
@@ -189,7 +190,6 @@ fn click_outline(h: &mut AppHarness, tool: Tool) -> Rect {
     h.event(Event::PointerMoved(other.center()));
     h.run_steps(2);
     assert_only_one_outline(h, view.rect);
-    view.rect
 }
 
 #[test]
@@ -207,15 +207,14 @@ fn click_outlines_stay_in_the_floating_window_that_received_the_clicks() {
 }
 
 #[test]
-fn closing_the_owner_of_a_click_outline_ends_it() {
+fn hiding_the_owning_canvas_ends_a_click_outline() {
     for tool in [Tool::PolygonLasso, Tool::MagneticLasso] {
         let mut h = floating_documents();
         click_outline(&mut h, tool);
-        let owner = h.state().session.documents()[2].doc.id;
-        let ctx = h.ctx.clone();
-        super::tabs::close_document(h.state_mut(), &ctx, owner);
-        h.run_steps(2);
-        assert!(!h.state().canvas_tools.selection.outline_open(), "{tool:?}: the closed document's outline ends");
+        // Full Screen Mode with every document floating shows only the active one, in the main document area.
+        h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+        h.run_steps(3);
+        assert!(!h.state().canvas_tools.selection.outline_open(), "{tool:?}: the outline's canvas is no longer shown");
         assert!(h.query_all_by_label("Selection outline").next().is_none());
     }
 }
