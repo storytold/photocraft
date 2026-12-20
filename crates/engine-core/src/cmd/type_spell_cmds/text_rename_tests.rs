@@ -127,3 +127,17 @@ fn an_undone_rename_does_not_stop_the_name_following_the_text() {
         assert_eq!(name(&s, id), "the dog", "{cmd} {params}: the name keeps following the text");
     }
 }
+
+/// A refused text edit forgets nothing: the undone rename's Redo brings the user's name back, and it stays.
+#[test]
+fn a_refused_edit_keeps_the_name_a_redo_brings_back() {
+    let (mut s, ids) = session_with(&["teh cat"]);
+    let id = ids[0];
+    s.execute("layer.renameLayer", json!({"layer": id, "name": "teh cat copy"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.execute("type.edit", json!({"layer": id, "kernPair": {"at": 0, "by": 20}})).is_err(), "no pair before the first character");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(name(&s, id), "teh cat copy");
+    s.execute("type.edit", json!({"layer": id, "text": "the cat"})).unwrap();
+    assert_eq!(name(&s, id), "teh cat copy", "the name the user gave stays");
+}

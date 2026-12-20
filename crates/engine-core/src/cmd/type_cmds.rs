@@ -964,13 +964,13 @@ pub(crate) fn check_text_unlocked(doc: &Document, id: LayerId) -> Result<()> {
 fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut TextLayer, f32, &mut Option<String>) -> Result<R>) -> Result<R> {
     let id = layer_id(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
-    forget_stale_typed_name(s, id);
     let typed = typed_name(s, id);
     // The Type tool's provisional "Layer N" stays until the commit names the layer, even when the
     // text reads "Layer 1" for a moment (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
     let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     let mut named = None;
+    let mut followed = false;
     let (r, damage) = s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -981,6 +981,7 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         let before = t.cache.as_ref().map(|c| c.tile_bounds());
         // Only a text change renames: a style or layout edit keeps a copy's "Title copy" (#9023).
         let old_text = auto_named.then(|| t.text.clone());
+        followed = auto_named;
         let mut rename = None;
         let r = f(t, dpi, &mut rename)?;
         refresh_at(dpi, format, t);
@@ -994,6 +995,7 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         }
         Ok((r, damage))
     })?;
+    forget_typed_name(s, id, followed);
     if let Some(n) = named {
         // The Type tool's commit names its provisional layer after the text (#12047): that name is
         // the text's, not one the user typed, so the layer keeps following its text.
@@ -1127,9 +1129,9 @@ pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Opt
 
 /// Whether type layer `id` of the active document follows its text: an automatic name (or a restored
 /// provisional one), and not the Type tool's provisional "Layer N" while its first edit is still open.
-/// The same test `type.edit` makes before it changes the text, which first forgets a typed name the layer no longer has.
-pub(crate) fn follows_text(s: &mut Session, id: LayerId) -> bool {
-    forget_stale_typed_name(s, id);
+/// The same test `type.edit` makes before it changes the text. After the edit succeeds, pass the result to
+/// [`forget_typed_name`].
+pub(crate) fn follows_text(s: &Session, id: LayerId) -> bool {
     let Some(d) = s.active() else { return false };
     let Some(l) = d.doc.layer(id) else { return false };
     let typed = typed_name(s, id);
@@ -1162,12 +1164,12 @@ pub(crate) fn note_typed_name(s: &mut Session, id: LayerId, name: &str) {
     }
 }
 
-/// Forgets the name the user gave layer `id` once the layer no longer has it, as after Undo of the rename: a later
-/// automatic rename to that same text is the text's name, not the user's, and keeps following the text.
-fn forget_stale_typed_name(s: &mut Session, id: LayerId) {
-    if let Some(d) = s.active_mut()
-        && d.typed_names.get(&id).is_some_and(|typed| d.doc.layer(id).is_none_or(|l| l.name != *typed))
-    {
+/// After a successful text edit of layer `id` that `followed` its text (see [`follows_text`]): a typed name still on
+/// record is one the layer no longer had, as after Undo of the rename, so it is forgotten. An automatic rename to that
+/// same text is the text's name, not the user's, and keeps following the text. A failed edit forgets nothing, so a
+/// Redo of the rename stays the user's.
+pub(crate) fn forget_typed_name(s: &mut Session, id: LayerId, followed: bool) {
+    if followed && let Some(d) = s.active_mut() {
         d.typed_names.remove(&id);
     }
 }
