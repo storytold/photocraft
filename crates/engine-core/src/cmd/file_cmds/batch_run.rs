@@ -1334,6 +1334,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let automation_gate = s.automation_gate;
     // Select Subject and Remove Background use the app's model in a scratch session too.
     let subject_model = s.subject_model();
+    // The hook carries the caller's interface language: the job runs on a worker thread.
+    let package_folder_name = s.package_folder_name.clone();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1523,6 +1525,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
                 scratch.set_subject_model(subject_model.clone());
+                scratch.package_folder_name = package_folder_name.clone();
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();
