@@ -1008,8 +1008,9 @@ pub(crate) fn shadows_highlights_enabled_with(s: &Session, p: &Value) -> Option<
 }
 
 /// Why Shadows/Highlights with `p` (its target filled in) must stop before it edits anything
-/// (#26564): [`shadows_highlights_enabled_with`]'s refusals, or an empty pixel layer.
-fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
+/// (#26564): [`shadows_highlights_enabled_with`]'s refusals, or an empty pixel layer. Also run before
+/// a floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
     if let Some(Err(why)) = shadows_highlights_enabled_with(s, p) {
         return Err(EngineError::Disabled(SHADOWS_HIGHLIGHTS_ID.into(), why));
     }
@@ -1020,6 +1021,8 @@ fn shadows_highlights_refusal(s: &Session, p: &Value) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
         && !has_visible_pixels(surface, d.doc.bounds())?
     {
         return Err(EngineError::Other(SHADOWS_HIGHLIGHTS_EMPTY.into()));

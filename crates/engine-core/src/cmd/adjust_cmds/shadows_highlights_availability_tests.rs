@@ -71,7 +71,8 @@ fn indexed_color_and_multichannel_documents_refuse_shadows_highlights() {
         s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
         assert!(!s.is_enabled(SH), "{mode}: Shadows/Highlights is greyed");
         let before = steps(&s);
-        assert!(s.execute(SH, params()).is_err(), "{mode}: refused");
+        let err = s.execute(SH, params()).unwrap_err().to_string();
+        assert!(err.contains(SHADOWS_HIGHLIGHTS_UNAVAILABLE), "{mode}: {err}");
         assert_eq!(steps(&s), before, "{mode}: no history state");
     }
 }
@@ -103,6 +104,39 @@ fn an_empty_layer_stops_with_the_empty_layer_alert() {
     assert_eq!(steps(&s), before, "no history state");
     paint(&mut s, [1.0, 0.0, 0.0, 1.0]);
     assert_works(&mut s, "painted");
+}
+
+/// An empty layer under a floating selection refuses before the float is dropped: dropping it would
+/// move the selection and add a Move history state.
+#[test]
+fn an_empty_layer_refuses_before_a_floating_selection_is_dropped() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let st = s.active().unwrap();
+    let (before, revision) = (steps(&s), st.revision);
+    let err = s.execute(SH, params()).unwrap_err().to_string();
+    assert!(err.contains(SHADOWS_HIGHLIGHTS_EMPTY), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!((steps(&s), st.revision), (before, revision), "no Move and no adjustment");
+    assert!(crate::float_cmds::floating(st).is_some(), "the selection still floats");
+}
+
+/// A layer without alpha is opaque wherever it has no tiles: it is never empty, so it is adjusted.
+#[test]
+fn an_opaque_layer_without_alpha_is_not_empty() {
+    for (depth, sample) in [(8, photocraft_color::SampleType::U8), (16, photocraft_color::SampleType::U16)] {
+        let mut s = doc_at(depth);
+        s.edit("Opaque zero default", |doc, active| {
+            *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() =
+                photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, sample, false));
+            Ok(())
+        })
+        .unwrap();
+        assert_works(&mut s, &format!("opaque layer without alpha, {depth} bit"));
+    }
 }
 
 #[test]
