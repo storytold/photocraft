@@ -271,6 +271,24 @@ pub(crate) fn click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     settle(app);
 }
 
+/// Presses the middle button at the document point `at` with `mods` held, and leaves it down.
+pub(crate) fn middle_press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
+    shown(app);
+    let pos = to_screen(app, at);
+    WindowHost::of(&ctx(app)).inject_click(egui::ViewportId::ROOT, pos, PointerButton::Middle, 1, held(mods), true);
+    settle(app);
+}
+
+/// Lets the middle button go at `at`, with `mods` held.
+pub(crate) fn middle_release(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
+    shown(app);
+    let pos = to_screen(app, at);
+    let host = WindowHost::of(&ctx(app));
+    host.inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
+    host.inject_release(egui::ViewportId::ROOT, Some(pos), Released::Button(PointerButton::Middle));
+    settle(app);
+}
+
 /// Presses the secondary button at `at` and leaves it down.
 pub(crate) fn secondary_press(app: &mut PhotocraftApp, at: [f64; 2]) {
     shown(app);
