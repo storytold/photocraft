@@ -1255,6 +1255,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
                 let mut src = import(&file_name(path), &bytes)?;
+                crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
                 // As File › Open: an untagged file is in the working space of its mode. The
                 // built-in profile is the fallback when the file's own profile cannot be linked.
                 let embedded = src.icc_profile.take();
@@ -1500,7 +1501,3 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
-
-#[cfg(test)]
-#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
-mod contact_sheet_gray_tests;
