@@ -144,8 +144,7 @@ mod tests {
 
     /// An app whose automation gate and command callback both apply [`policy`].
     fn confined_app() -> (Box<PhotocraftApp>, egui::Context) {
-        let services =
-            crate::Services { automation_authorize: Some(policy), automation_command: Some(Box::new(policy)), ..Default::default() };
+        let services = crate::Services { automation_authorize: Some(policy), automation_command: Some(Box::new(policy)), ..Default::default() };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
         app.background_jobs = false;
         let ctx = app.ctx().clone();
