@@ -734,6 +734,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let mods = pointer::mods(ui.ctx());
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -828,6 +829,10 @@ mod info_rotate_view_hint_tests;
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
 mod info_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "info_move_tool_hint_tests.rs"]
+mod info_move_tool_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
