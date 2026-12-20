@@ -61,6 +61,7 @@ fn paragraph_boxes_use_current_cell_left_width_and_sixteen_point_height_at_each_
     for (dpi, size, width, top) in [(72.0, 400, 185.0, 177.0), (300.0, 800, 385.0, 320.0)] {
         let d = sheet(&dir, json!({"resolution":dpi,"width":size,"height":size,"placeAcrossFirst":false}));
         assert_eq!(d.resolution_dpi, dpi as f32);
+        for (name, t) in captions(&d) { eprintln!("DBG {dpi} {name} {:?} {:?}", t.shape, t.transform.m); }
         for ((name, t), (x, y)) in captions(&d).into_iter().zip([(10.0, top), (10.0, top + width + 10.0), (width + 20.0, top)]) {
             let TextShape::Box { x: bx, y: by, width: w, height: h } = t.shape else { panic!("{name} must be paragraph type") };
             assert_eq!((bx, by, w), (0.0, 0.0, width as f32));
