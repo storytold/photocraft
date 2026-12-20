@@ -18,7 +18,7 @@ use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
 use craft::keymap::Overrides;
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ModeChoice, Size, SuiteChoice, ThemeId, ThemePair, resolve_sized};
-use craft::theme_store::{SelectionChange, SuiteClient};
+use craft::theme_store::{Scope, SelectionChange, SuiteClient, SuiteView};
 use craft::ui::canvas::ReadoutCorner;
 use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
@@ -178,7 +178,8 @@ pub struct Framework {
     /// The brush-tip step key held down, so the runtime keeps key repeats on through the idle passes
     /// before the OS repeat starts ([`brush_shortcut_repeats`](crate::shortcut_dispatch::brush_shortcut_repeats)).
     pub(crate) brush_step_held: Option<egui::Key>,
-    /// The suite's theme selection, shared with the other Craft apps.
+    /// The suite's theme selection, shared with the other Craft apps. PhotoCraft shows and writes the suite's choice
+    /// ([`Scope::Suite`]), the one every app follows, not a choice of its own.
     suite: SuiteClient,
     /// The theme slots and mode as PhotoCraft's preferences and the suite last agreed on them.
     synced: Option<ThemePrefs>,
@@ -295,6 +296,9 @@ fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
         TransformationValues::BottomRight => (true, ReadoutCorner::BottomRight),
     }
 }
+
+/// PhotoCraft's id in the suite's selection.
+const APP_ID: &str = "photocraft";
 
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
@@ -545,7 +549,7 @@ impl Framework {
             return false;
         }
         let mine = ThemePrefs::of(session.prefs());
-        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown()));
+        let suite = moved.then(|| ThemePrefs::of_suite(&self.suite.shown(&Scope::Suite)));
         let previous = self.synced.take();
         let agreed = match &previous {
             _ if !self.suite.selection_read() => mine.clone(),
@@ -575,11 +579,11 @@ impl Framework {
                     None if mine.size != blank.size => change.size = Some(suite_size(mine.size)),
                     None => {}
                 }
-                self.suite.change(change);
+                self.suite.change(Scope::Suite, change);
                 start
             }
             Some(agreed) if mine != *agreed => {
-                self.suite.change(mine.change_from(agreed));
+                self.suite.change(Scope::Suite, mine.change_from(agreed));
                 mine.clone()
             }
             Some(agreed) => match suite {
@@ -624,6 +628,17 @@ impl Framework {
     /// The suite: the Preferences window's theme rows read it, and tests put themes in its library.
     pub(crate) fn suite(&self) -> &SuiteClient {
         &self.suite
+    }
+
+    /// The suite as PhotoCraft's Appearance group shows it: PhotoCraft follows the suite's choice in every field
+    /// ([`sync_theme`](Self::sync_theme)), so it shows that choice and keeps none of its own, whatever its entry in
+    /// the suite holds. `None` only if the suite rejects PhotoCraft's id.
+    pub(crate) fn appearance_view(&self) -> Option<SuiteView> {
+        let app = craft::theme::AppId::parse(APP_ID).ok()?;
+        let mut view = self.suite.app_view(&app);
+        view.own = SuiteChoice::default();
+        view.shown = view.suite.clone();
+        Some(view)
     }
 
     /// Whether `shown` is what [`theme_for`](Self::theme_for) gives for the slot id `slot` in

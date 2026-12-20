@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
+use craft::ui::dialog::DialogId;
 #[cfg(not(target_arch = "wasm32"))]
-use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
 use photocraft_engine::prefs::save_formats::SaveFormats;
@@ -94,6 +95,8 @@ type Then = Box<dyn FnOnce(&mut PhotocraftApp, Picked) -> Result<Value, String>>
 
 /// The file dialog in progress.
 pub(crate) struct Pending {
+    /// Only Image Processor Source Folder is retired when its owning form closes.
+    image_processor_source_owner: Option<DialogId>,
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
@@ -130,6 +133,7 @@ pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
 
 enum SaveKind {
     Document,
+    SaveAs,
     Unnamed,
     Export,
 }
@@ -186,6 +190,36 @@ impl PhotocraftApp {
         Ok(json!({ "fileDialog": kind }))
     }
 
+    /// Uses the regular file picker, but ties this single purpose to its hosted form.
+    pub(crate) fn ask_image_processor_source_folder(
+        &mut self,
+        owner: DialogId,
+        request: PickRequest,
+        then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let result = self.ask_file(request, then)?;
+        if let Some(pending) = &mut self.file_dialog {
+            pending.image_processor_source_owner = Some(owner);
+        }
+        Ok(result)
+    }
+
+    /// Release only the pending source-folder picker owned by this Image Processor form.
+    pub(crate) fn forget_image_processor_source_folder(&mut self, owner: DialogId) {
+        let Some(pending) = self.file_dialog.take_if(|pending| pending.image_processor_source_owner == Some(owner)) else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.framework.files().forget(pending.id);
+            if let Some(dialog) = pending.recovery {
+                let ctx = self.ctx().clone();
+                self.framework.dialogs.cancel_by_id(&ctx, dialog);
+                let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        drop(pending);
+    }
+
     /// Hands `request` to the host's file service.
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, mut request: PickRequest, then: Then) -> Result<Pending, String> {
@@ -196,7 +230,7 @@ impl PhotocraftApp {
             request.fallback = true;
         }
         let id = self.framework.files().pick(request.clone());
-        Ok(Pending { id, request, recovery: None, then })
+        Ok(Pending { image_processor_source_owner: None, id, request, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -207,7 +241,7 @@ impl PhotocraftApp {
         let show = self.services.file_dialog.as_mut().ok_or(CANCELLED)?;
         let (tx, answer) = std::sync::mpsc::channel();
         show(web_request(&request), None, FileDialogReply { tx, ctx });
-        Ok(Pending { answer, then })
+        Ok(Pending { image_processor_source_owner: None, answer, then })
     }
 
     /// The answer of the pick in progress, once it has come.
@@ -321,7 +355,7 @@ impl PhotocraftApp {
         title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
+        self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
@@ -399,8 +433,14 @@ impl PhotocraftApp {
                 // An export doesn't start in a folder that is gone.
                 .filter(|dir| !export || folder_exists(dir))
                 .or_else(|| self.session.active().and_then(|d| d.path.as_deref()).and_then(|p| Path::new(p).parent()).map(Path::to_path_buf));
-            let remembered = export.then(|| self.session.prefs().export.last_folder.clone());
-            if let Some(dir) = export_start_dir(remembered.as_deref(), document_dir, folder_exists) {
+            // Successful opens and saves share the recent list across sessions. An untitled
+            // document's export folder is independent of where Save As starts.
+            let (remembered, fallback) = match kind {
+                SaveKind::Export => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                _ => (None, document_dir),
+            };
+            if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
                 suggested = dir.join(suggested);
             }
         }

@@ -60,6 +60,7 @@ fn preview_id(choice: &LutChoice) -> Option<&str> {
 /// Runs `params` on the layer and ends the preview. Errors (an unreadable LUT file) land in the status bar.
 fn set_adjustment(app: &mut PhotocraftApp, layer: LayerId, mut params: Value) {
     params["layer"] = json!(layer.0);
+    params["coalesce"] = json!(crate::adjust_editors::layer_key(app, layer, "colorLookup"));
     if let Err(e) = app.run("layer.setAdjustment", params) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -290,6 +291,38 @@ mod lookup_picker_tests {
         assert_eq!(params_of(&pick), Some(json!({"file": path.to_str().unwrap()})));
         set_adjustment(&mut app, layer, params_of(&pick).unwrap());
         assert_eq!(choice_of(&adjustment(&app, layer)), LutChoice::loaded("film.cube", 2));
+    }
+
+    #[test]
+    fn lookup_edits_and_reset_undo_together_until_the_target_changes() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let layer = color_lookup_layer(&mut app);
+        let other = app.session.active().unwrap().doc.layers[0].id;
+        app.run("layer.setAdjustment", json!({"layer": layer.0, "data": CUBE, "fileName": "start.cube", "dither": false})).unwrap();
+        let original = adjustment(&app, layer);
+        let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+        let before = steps(&app);
+        set_adjustment(&mut app, layer, json!({"dataOrder": "bgr"}));
+        set_adjustment(&mut app, layer, json!({"tableOrder": "rgb"}));
+        set_adjustment(&mut app, layer, json!({"dither": true}));
+        set_adjustment(&mut app, layer, json!({"lut": "warm"}));
+        let current = adjustment(&app, layer);
+        assert_eq!(choice_of(&current), LutChoice::Builtin("warm"));
+        let reset = crate::adjust_editors::layer_reset(&mut app, layer, &current);
+        app.run("layer.setAdjustment", reset).unwrap();
+        let cleared = adjustment(&app, layer);
+        assert_eq!(choice_of(&cleared), LutChoice::None);
+        assert_eq!(steps(&app), before + 1);
+
+        for id in [other, layer] {
+            app.run("layer.select", json!({"layer": id.0})).unwrap();
+        }
+        set_adjustment(&mut app, layer, json!({"dither": false}));
+        assert_eq!(steps(&app), before + 2);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(adjustment(&app, layer), cleared);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(adjustment(&app, layer), original);
     }
 
     #[test]

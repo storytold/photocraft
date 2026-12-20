@@ -33,6 +33,8 @@ pub mod multichannel;
 pub mod native;
 pub mod native_lab;
 pub mod pattern;
+#[cfg(test)]
+mod pattern_rotation_origin_tests;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
