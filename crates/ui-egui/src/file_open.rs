@@ -359,6 +359,10 @@ impl PhotocraftApp {
         if let Some(r) = crate::preset_files_ui::open(self, path, bytes) {
             return r.map(|()| Vec::new());
         }
+        // A PDF asks how to open first (Import PDF), as Photoshop does.
+        if crate::pdf_import_ui::wants_dialog(path, bytes) {
+            return crate::pdf_import_ui::open_placed(self, &display_name(path), Some(path), bytes, slot).map(|_| Vec::new());
+        }
         // Read before the bytes are decoded, so the type in them lays out in its own fonts.
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
@@ -427,7 +431,8 @@ impl PhotocraftApp {
         {
             return result.map(|()| Vec::new());
         }
-        if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
+        // A PDF is read here: its Import PDF dialog needs the file before anything opens.
+        if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) && ext != "pdf" {
             crate::jobs_ui::start_open(
                 self,
                 &display_name(path),
