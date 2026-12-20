@@ -199,13 +199,16 @@ fn a_source_whose_active_layer_is_empty_starts_on_merged() {
 #[test]
 fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
     let mut session = photocraft_engine::Session::new();
-    for name in ["off canvas", "no opacity", "plain"] {
+    for name in ["off canvas", "no opacity", "no fill", "plain"] {
         let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
         let mut layer = Layer::raster("paint", doc.pixel_format());
         let area = if name == "off canvas" { photocraft_geom::Rect::new(100, 100, 104, 104) } else { photocraft_geom::Rect::new(0, 0, 4, 4) };
         layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
         if name == "no opacity" {
             layer.opacity = 0.0;
+        }
+        if name == "no fill" {
+            layer.fill_opacity = 0.0;
         }
         let layer_id = layer.id;
         doc.layers.push(layer);
@@ -215,7 +218,7 @@ fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
     session.add_document(Document::with_background("target", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
     let mut app = PhotocraftApp::new(session, Default::default());
     let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
-    for name in ["off canvas", "no opacity"] {
+    for name in ["off canvas", "no opacity", "no fill"] {
         let index = index_of(&app, name).to_string();
         set(&mut app, id, "source", json!(index));
         assert!(field(&app, id, "sourceLayer").is_null(), "{name}: the layer cannot be sampled, so Layer stays on Merged");
