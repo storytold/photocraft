@@ -208,6 +208,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.session.clear_live_stroke();
     app.trail = None;
     crate::selection_brush_preview::clear(app);
+    crate::rasterize_prompt::forget_brush_new_layer_step(app);
 }
 
 /// Does a `tool` stroke change while the pointer is held still: a live stroke's airbrush or
@@ -815,6 +816,10 @@ impl CanvasTool for PaintTool<'_> {
             let tool = app.ui.tool;
             match button {
                 PointerButton::Primary => {
+                    // Remove keeps Alt to subtract from the brushed area even with Command held.
+                    if tool == Tool::Remove && mods.alt {
+                        return true;
+                    }
                     if crate::brush_resize::PaintResize::chord(tool, button, mods) || (alt_loads_mixer(tool, mods) && !mods.cmd) {
                         return true;
                     }
@@ -871,6 +876,9 @@ mod selection_brush_keys_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
+#[cfg(test)]
+#[path = "brush_new_layer_pref_tests.rs"]
+mod brush_new_layer_pref_tests;
 
 #[cfg(test)]
 #[path = "pencil_auto_erase_chain_end_tests.rs"]
