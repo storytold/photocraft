@@ -1361,7 +1361,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     paragraph["firstLineIndent"] = json!(0);
                     let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
                     let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
-                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= cell_w) {
+                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= box_w) {
                         text = paragraph;
                     }
                 }
@@ -1500,3 +1500,7 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
