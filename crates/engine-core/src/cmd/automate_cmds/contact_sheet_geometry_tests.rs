@@ -38,7 +38,7 @@ fn bounds(d: &Document, name: &str, text: bool) -> Rect {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let b = engine.layout(t, d.resolution_dpi).bounds().unwrap();
     let (ox, oy) = (t.transform.m[4], t.transform.m[5]);
-    Rect::new((ox + f64::from(b[0])).floor() as i32, (oy + b[1]).floor() as i32, (ox + f64::from(b[2])).ceil() as i32, (oy + b[3]).ceil() as i32)
+    Rect::new((ox + f64::from(b[0])).floor() as i32, (oy + f64::from(b[1])).floor() as i32, (ox + f64::from(b[2])).ceil() as i32, (oy + f64::from(b[3])).ceil() as i32)
 }
 
 fn assert_near(d: &Document, expected: &[(&str, [i32; 4])]) {
