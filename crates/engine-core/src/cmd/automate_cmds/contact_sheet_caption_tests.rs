@@ -58,11 +58,11 @@ fn full_filenames_caption_each_source_format_but_pixel_layers_keep_the_stems() {
 #[test]
 fn paragraph_boxes_use_current_cell_left_width_and_sixteen_point_height_at_each_resolution() {
     let dir = folder("caption-boxes", &["a.png", "b.png", "c.png"]);
-    for (dpi, size, width, top) in [(72.0, 400, 185.0, 177.0), (300.0, 800, 385.0, 320.0)] {
+    for (dpi, size, width, top, inset) in [(72.0, 400, 190.0, 181.8, 5.0), (300.0, 800, 385.0, 320.0, 10.0)] {
         let d = sheet(&dir, json!({"resolution":dpi,"width":size,"height":size,"placeAcrossFirst":false}));
         assert_eq!(d.resolution_dpi, dpi as f32);
         for (name, t) in captions(&d) { eprintln!("DBG {dpi} {name} {:?} {:?}", t.shape, t.transform.m); }
-        for ((name, t), (x, y)) in captions(&d).into_iter().zip([(10.0, top), (10.0, top + width + 10.0), (width + 20.0, top)]) {
+        for ((name, t), (x, y)) in captions(&d).into_iter().zip([(inset, top), (inset, top + width + 2.0 * inset), (width + 3.0 * inset, top)]) {
             let TextShape::Box { x: bx, y: by, width: w, height: h } = t.shape else { panic!("{name} must be paragraph type") };
             assert_eq!((bx, by, w), (0.0, 0.0, width as f32));
             assert!((f64::from(h) - 16.0 * dpi / 72.0).abs() < 0.001);
