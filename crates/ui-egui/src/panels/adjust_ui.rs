@@ -14,7 +14,7 @@ use craft::host::{PickRequest, Picked};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::pickers::Select;
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Adjustment, LayerId};
 use serde_json::{Value, json};
 
@@ -172,10 +172,12 @@ fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str
 /// applying it is not supported yet: the layer always holds a LUT, so its radio stays on 3DLUT File.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let Adjustment::ColorLookup { dither, source, lut, .. } = adj else { return };
-    // A 3D LUT is an RGB table: CMYK and Lab documents grey its row, and Lab greys Device Link too (#25617).
-    let mode = app.session.active().map(|d| d.doc.mode);
-    let lut_row = !matches!(mode, Some(ColorMode::Cmyk | ColorMode::Lab));
-    let device_link_row = mode != Some(ColorMode::Lab);
+    // A 3D LUT is an RGB table: 8-bit CMYK and Lab documents grey its row, and 8-bit Lab greys Device Link too (#25617);
+    // the other depths are not measured and keep today's rows.
+    let (mode, depth) = app.session.active().map_or((None, None), |d| (Some(d.doc.mode), Some(d.doc.depth)));
+    let measured = depth == Some(SampleType::U8);
+    let lut_row = !(measured && matches!(mode, Some(ColorMode::Cmyk | ColorMode::Lab)));
+    let device_link_row = !(measured && mode == Some(ColorMode::Lab));
     let mut shown = choice_of(adj);
     if let Some((layer, params)) = &app.live_adjust
         && *layer == id
