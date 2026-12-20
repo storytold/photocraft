@@ -67,6 +67,8 @@ pub mod rulers;
 mod rulers_corner_menu_tests;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
+#[cfg(test)]
+mod rulers_label_step_tests;
 pub mod sampling;
 #[cfg(test)]
 mod sampling_multichannel_alpha_tests;
