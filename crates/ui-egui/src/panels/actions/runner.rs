@@ -866,7 +866,7 @@ pub(crate) fn journal_view(app: &mut PhotocraftApp, id: &str, params: Value) {
         crate::canvas::tools::follow_rotation(app, 0.0);
     }
     actions_cmds::note_automation_step(&mut app.session, id, &params);
-    app.session.journal.push((id.into(), params));
+    app.session.push_journal((id.into(), params));
 }
 
 /// Show the outcome of a playback report (`{action, ran, failed | paused | stopped}`) in the status bar.

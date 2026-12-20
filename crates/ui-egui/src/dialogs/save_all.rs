@@ -209,7 +209,7 @@ fn note_saves(app: &mut PhotocraftApp) {
     let Some(at) = app.session.journal.iter().enumerate().skip(from).rfind(|(_, (id, _))| is_save(id)).map(|(at, _)| at) else { return };
     let recorded = app.session.recording.target.is_some_and(|(start, _)| at >= start);
     if recorded {
-        app.session.journal.remove(at);
+        app.session.remove_journal(at);
     }
     let Some(run) = app.save_all.as_mut() else { return };
     run.wrote = true;

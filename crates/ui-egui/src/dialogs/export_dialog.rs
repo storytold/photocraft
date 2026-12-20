@@ -1370,7 +1370,7 @@ fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Res
         step.insert("path".into(), json!(path));
         let step = Value::Object(step);
         photocraft_engine::actions_cmds::note_automation_step(&mut app.session, COMMAND, &step);
-        app.session.journal.push((COMMAND.into(), step));
+        app.session.push_journal((COMMAND.into(), step));
     }
     Ok(r)
 }

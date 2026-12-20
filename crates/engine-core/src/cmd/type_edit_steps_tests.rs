@@ -334,3 +334,70 @@ fn a_step_sets_the_folded_entry_of_a_new_text_made_without_the_key() {
     step(&mut s, "type-1", "forward");
     assert_eq!(replayed(&s), [text(&s, id)], "{:?}", s.journal);
 }
+
+/// Whether each journal entry was a control client's (#25938).
+fn origins(s: &Session) -> Vec<(String, bool)> {
+    s.journal.iter().enumerate().map(|(i, (id, _))| (id.clone(), s.journal_automated(i))).collect()
+}
+
+fn as_control<T>(s: &mut Session, run: impl FnOnce(&mut Session) -> T) -> T {
+    s.control_request = true;
+    let out = run(s);
+    s.control_request = false;
+    out
+}
+
+/// A step takes its change's entry out and puts it back with the origin it had; the later entry a control client
+/// journaled keeps its own, so the History Log neither logs it nor leaves out the user's typing.
+#[test]
+fn a_step_keeps_each_entrys_origin() {
+    let mut s = session();
+    let id = s.execute("type.create", json!({"x": 10, "y": 50, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("type.create", json!({"x": 10, "y": 80, "text": "Other", "size": 20})).unwrap();
+    append(&mut s, id, "type-2", "!");
+    append(&mut s, id, "type-2", "?");
+    as_control(&mut s, |s| s.execute("swatches.add", json!({"color": {"model": "rgb", "values": [255, 0, 0]}})).unwrap());
+    let before = origins(&s);
+    assert_eq!(before.last(), Some(&("swatches.add".to_string(), true)), "{before:?}");
+
+    step(&mut s, "type-2", "back");
+    let back = origins(&s);
+    assert!(back.len() < before.len(), "the change's entry went out: {back:?}");
+    assert_eq!(back.last(), Some(&("swatches.add".to_string(), true)), "the swatch stays the control client's: {back:?}");
+    step(&mut s, "type-2", "forward");
+    assert_eq!(origins(&s), before, "the change's entry came back as the user's");
+}
+
+/// A keystroke folds into the new text's entry only when both have one origin: a control client's keystroke into the
+/// user's new text, or the user's into a control client's, is an entry of its own.
+#[test]
+fn keystrokes_fold_only_into_an_entry_of_their_own_origin() {
+    for control_creates in [false, true] {
+        let mut s = session();
+        let create = |s: &mut Session| s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap();
+        if control_creates {
+            as_control(&mut s, create);
+        } else {
+            create(&mut s);
+        }
+        let entries = s.journal.len();
+        if control_creates {
+            type_folded(&mut s, "type-1", "Hello");
+        } else {
+            as_control(&mut s, |s| type_folded(s, "type-1", "Hello"));
+        }
+        let got = origins(&s);
+        assert_eq!(got.len(), entries + 1, "the keystroke is an entry of its own: {got:?}");
+        assert_eq!(got[entries - 1].1, control_creates, "the new text keeps its origin: {got:?}");
+        assert_eq!(got[entries].1, !control_creates, "the keystroke keeps its own: {got:?}");
+        assert_eq!(replayed(&s), ["Hello"], "{:?}", s.journal);
+    }
+    // One origin: the keystroke folds as today.
+    let mut s = session();
+    as_control(&mut s, |s| {
+        s.execute("type.create", json!({"x": 10, "y": 50, "text": "", "size": 20, "coalesce": "type-1"})).unwrap();
+        let entries = s.journal.len();
+        type_folded(s, "type-1", "Hello");
+        assert_eq!(s.journal.len(), entries, "folded: {:?}", s.journal);
+    });
+}

@@ -2369,7 +2369,9 @@ impl Session {
         // Every entry this command journaled, its own steps' included, is a control client's when its request is.
         let (marked_from, control) = (nested_from.unwrap_or(self.journal.len()), self.control_request);
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
-            self.mark_journal(marked_from, control);
+            // Its entries' flags are its own steps' and those it set itself: a typing step puts its change's entry back
+            // with the flag it had, ahead of later entries that keep theirs.
+            self.mark_journal(marked_from.max(self.journal_automation.len()), control);
             return;
         }
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
@@ -2390,10 +2392,15 @@ impl Session {
             for recorded in &hooks.step_recorded {
                 recorded(self, automation, id, &params);
             }
-            match crate::actions_record::fold_keystroke(self, id, &params, self.typed_layer) {
+            // A keystroke or a brush drag folds into the last entry only when that entry has the step's origin, so
+            // the History Log neither drops the user's typing nor logs a control client's under the user's entry.
+            let joins_last =
+                self.journal.len().checked_sub(1).is_none_or(|last| (if last >= marked_from { control } else { self.journal_automated(last) }) == control);
+            let previous = if joins_last { self.typed_layer } else { None };
+            match crate::actions_record::fold_keystroke(self, id, &params, previous) {
                 crate::actions_record::Keystroke::Folded => {}
                 crate::actions_record::Keystroke::None => {
-                    if !hooks.coalesce_journal.iter().any(|f| f(self, id, &params)) {
+                    if !(joins_last && hooks.coalesce_journal.iter().any(|f| f(self, id, &params))) {
                         self.journal.push((id.to_string(), params));
                     }
                 }
@@ -2419,6 +2426,50 @@ impl Session {
     /// control-channel, MCP or script step, not one the user made. The History Log leaves those out (#25938).
     pub fn journal_automated(&self, index: usize) -> bool {
         self.journal_automation.get(index).copied().unwrap_or(false)
+    }
+
+    /// Journal `entry` outside a command (a save or a view step the app journals itself), flagged by the request
+    /// running now, as a command's entries are.
+    pub fn push_journal(&mut self, entry: (String, Value)) {
+        let at = self.journal.len();
+        self.journal.push(entry);
+        self.mark_journal(at, self.control_request);
+    }
+
+    /// Take journal entry `at` out with its flag, so the entries after it keep theirs; `None` past the end.
+    pub fn remove_journal(&mut self, at: usize) -> Option<((String, Value), bool)> {
+        if at >= self.journal.len() {
+            return None;
+        }
+        let automated = self.journal_automated(at);
+        let entry = self.journal.remove(at);
+        if at < self.journal_automation.len() {
+            self.journal_automation.remove(at);
+        }
+        Some((entry, automated))
+    }
+
+    /// Put an entry [`Session::remove_journal`] took out back at `at` (at most the end) with its flag.
+    pub fn insert_journal(&mut self, at: usize, entry: (String, Value), automated: bool) {
+        let at = at.min(self.journal.len());
+        self.journal_automation.resize(self.journal.len(), false);
+        self.journal.insert(at, entry);
+        self.journal_automation.insert(at, automated);
+    }
+
+    /// Keep the journal entries `keep` says to, each with its flag.
+    pub fn retain_journal(&mut self, mut keep: impl FnMut(usize, &(String, Value)) -> bool) {
+        self.journal_automation.resize(self.journal.len(), false);
+        let flags = std::mem::take(&mut self.journal_automation);
+        let mut index = 0;
+        self.journal.retain(|entry| {
+            let kept = keep(index, entry);
+            if kept {
+                self.journal_automation.push(flags.get(index).copied().unwrap_or(false));
+            }
+            index += 1;
+            kept
+        });
     }
 
     /// Apply (or report the failure of) a job whose worker has delivered `r`.

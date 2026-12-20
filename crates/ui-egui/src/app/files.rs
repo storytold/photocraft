@@ -382,7 +382,7 @@ impl PhotocraftApp {
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
         FormatChoices { jpeg: None, ..choices }.record(&mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.save", &step);
-        self.session.journal.push(("file.save".into(), step));
+        self.session.push_journal(("file.save".into(), step));
         Ok(r)
     }
 
@@ -429,7 +429,7 @@ impl PhotocraftApp {
         }
         choices.record(&mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.saveAs", &step);
-        self.session.journal.push(("file.saveAs".into(), step));
+        self.session.push_journal(("file.saveAs".into(), step));
         Ok(r)
     }
 
@@ -879,7 +879,7 @@ impl PhotocraftApp {
         });
         if written.is_ok() {
             photocraft_engine::actions_cmds::note_automation_step(&mut self.session, record, &step);
-            self.session.journal.push((record.into(), step));
+            self.session.push_journal((record.into(), step));
         }
         match written {
             Err(e) => {

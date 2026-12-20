@@ -115,3 +115,54 @@ fn an_action_a_control_client_plays_is_not_logged() {
     history_log(&mut app);
     assert_eq!(*log.borrow(), "", "neither the play nor its steps");
 }
+
+#[test]
+fn a_view_step_a_control_client_runs_is_not_logged() {
+    let (mut app, log) = app();
+    execute(&mut app, "view.zoomIn", json!({}));
+    history_log(&mut app);
+    assert_eq!(*log.borrow(), "", "the view step the app journals itself is the client's too");
+    app.run("view.zoomIn", json!({})).unwrap();
+    history_log(&mut app);
+    assert!(!log.borrow().is_empty(), "the same step from the app is logged");
+}
+
+/// The whole app with the History Log on, as [`app`], and its control channel.
+fn window() -> (egui_kittest::Harness<'static, Box<PhotocraftApp>>, std::sync::mpsc::Sender<ControlRequest>, Rc<RefCell<String>>) {
+    let log = Rc::new(RefCell::new(String::new()));
+    let sink = log.clone();
+    let services = Services {
+        append_text: Some(Box::new(move |_, text| {
+            sink.borrow_mut().push_str(text);
+            Ok(())
+        })),
+        automation_authorize: Some(allow),
+        ..Default::default()
+    };
+    let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 1);
+    history_log(h.state_mut());
+    h.state_mut().session.edit_prefs(|p| {
+        p.history_log.enabled = true;
+        p.history_log.destination = prefs::LogDestination::TextFile;
+        p.history_log.detail = prefs::LogDetail::Concise;
+        p.history_log.file_path = "history.txt".into();
+    });
+    (h, transport, log)
+}
+
+#[test]
+fn a_shortcut_a_control_client_presses_is_not_logged_and_the_users_is() {
+    let (mut h, transport, log) = window();
+    let journaled = h.state().session.journal.len();
+    let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": "I", "command": true}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+    assert!(h.state().session.journal.len() > journaled, "the shortcut ran Invert: {:?}", h.state().session.journal);
+    history_log(h.state_mut());
+    assert_eq!(*log.borrow(), "", "the injected shortcut is the client's");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
+    h.run_steps(4);
+    history_log(h.state_mut());
+    assert_eq!(*log.borrow(), "Invert\n", "the user's own shortcut is logged");
+}
