@@ -37,6 +37,7 @@ pub fn command_tables() -> &'static [Table] {
 /// engine crates' `register`s run in doesn't change what it does.
 pub fn register(install: &mut Install) {
     let hooks = &mut install.hooks;
+    hooks.check_params.push(|_, id, p| if id == "image.trap" { crate::trap_cmds::parse_width(p).map(|_| ()) } else { Ok(()) });
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
     hooks.recorded_steps.push(("file.export.layerCompsToFiles", |_, _, p, _| crate::comps_cmds::recorded_export(p)));
 }
