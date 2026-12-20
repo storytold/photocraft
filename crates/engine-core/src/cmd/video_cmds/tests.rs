@@ -1254,3 +1254,51 @@ fn reload_frame_refusal_preserves_pending_floating_selection() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Loading a reshaped legacy `.pcraft` whose manifest omits `source_frames` must keep provenance
+/// unknown across deserialization so Reload Frame refuses immediately before any post-load reshape.
+#[test]
+fn loaded_reshaped_legacy_pcraft_without_source_frames_refuses_reload_frame() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLANK: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    let dir = tempfile::tempdir().unwrap();
+    let footage = dir.path().join("footage");
+    std::fs::create_dir_all(&footage).unwrap();
+    let footage_str = footage.to_string_lossy().into_owned();
+    write_sequence(&footage_str, &["#ff0000", "#00ff00", "#0000ff"]);
+
+    let mut writer = session();
+    let id = LayerId(writer.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": &footage_str})).unwrap()["layer"].as_u64().unwrap());
+    writer.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    let mut legacy_doc = (*writer.active().unwrap().doc).clone();
+    legacy_doc.layer_mut(id).unwrap().video.as_mut().unwrap().source_frames = None;
+    let bytes = photocraft_format::save_to_bytes(&legacy_doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let manifest = photocraft_format::read_manifest(&bytes).unwrap();
+    let saved_video = manifest.document.layers.iter().find_map(|l| l.video.as_ref()).expect("manifest holds video layer");
+    assert!(saved_video.source_frames.is_none(), "legacy fixture must omit source_frames in manifest");
+
+    let pcraft = dir.path().join("legacy.pcraft");
+    std::fs::write(&pcraft, &bytes).unwrap();
+    write_sequence(&footage_str, &["#00ffff", "#ff00ff", "#ffff00"]);
+
+    let mut loaded = crate::session();
+    let disk_bytes = std::fs::read(&pcraft).unwrap();
+    crate::file_cmds::open_bytes_as(&mut loaded, "legacy.pcraft", &disk_bytes, None, Some(pcraft.to_string_lossy().into_owned())).unwrap();
+    let loaded_id = loaded.active().unwrap().doc.layers.iter().find(|l| l.video.is_some()).expect("opened doc holds video layer").id;
+    loaded.execute("layer.select", json!({"layer": loaded_id.0})).unwrap();
+    assert!(loaded.active().unwrap().doc.layer(loaded_id).unwrap().video.as_ref().unwrap().source_frames.is_none());
+
+    // Reload Frame on shifted slot 2 (green) before any post-load reshape must refuse rather than
+    // loading positional file frame 2 (yellow) over green.
+    loaded.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
+    let before_shown = stack_pixels(&loaded, loaded_id, false);
+    let before_orig = stack_pixels(&loaded, loaded_id, true);
+    assert_eq!(before_shown, [RED, BLANK, GREEN, BLUE]);
+    let err = loaded.execute("layer.videoLayers.reloadFrame", json!({})).unwrap_err();
+    assert!(err.to_string().contains("no known source frame"), "unexpected error: {err}");
+    assert_eq!(stack_pixels(&loaded, loaded_id, false), before_shown);
+    assert_eq!(stack_pixels(&loaded, loaded_id, true), before_orig);
+}
