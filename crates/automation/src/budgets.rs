@@ -11,38 +11,25 @@ use crate::security::MAX_REQUEST_BYTES;
 
 /// Maximum encoded JSON reply, including its newline for JSON-lines transports.
 pub const MAX_RESPONSE_BYTES: usize = 8 << 20;
-/// Maximum PNG bytes before base64 expansion (leaves room for JSON/MCP metadata).
-pub const MAX_PNG_BYTES: usize = 5 << 20;
-/// Maximum requested preview edge. Zero still requests full size, within this ceiling.
-pub const MAX_PREVIEW_SIDE: u32 = 2048;
-/// Maximum source pixels processed by a headless automation preview.
-pub const MAX_RENDER_SOURCE_PIXELS: u64 = 64 << 20;
+pub use photocraft_engine::preview::{MAX_PNG_BYTES, MAX_PREVIEW_SIDE, MAX_RENDER_SOURCE_PIXELS};
+use photocraft_engine::{EngineError, error::AutomationErrorCode, preview};
 
-fn bad(message: impl Into<String>) -> AutomationError {
-    AutomationError::BadRequest(message.into())
+fn preview_error(error: EngineError) -> AutomationError {
+    match error.automation_code() {
+        AutomationErrorCode::InvalidParameters => AutomationError::BadRequest(error.to_string()),
+        AutomationErrorCode::BudgetExceeded => AutomationError::BudgetExceeded(error.to_string()),
+        _ => error.into(),
+    }
 }
 
 /// Check before the compositor runs. Oversized requests fail rather than silently downscale.
 pub fn check_preview(width: u32, height: u32, max_side: u32) -> Result<(), AutomationError> {
-    if width == 0 || height == 0 {
-        return Err(bad("automation preview requires nonzero document dimensions"));
-    }
-    if u64::from(width) * u64::from(height) > MAX_RENDER_SOURCE_PIXELS {
-        return Err(AutomationError::BudgetExceeded(format!("automation preview source exceeds {MAX_RENDER_SOURCE_PIXELS} pixels")));
-    }
-    let side = if max_side == 0 { width.max(height) } else { max_side };
-    if side > MAX_PREVIEW_SIDE {
-        return Err(AutomationError::BudgetExceeded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
-    }
-    Ok(())
+    preview::check_preview(width, height, max_side).map_err(preview_error)
 }
 
 /// Check before base64 encoding or writing a rendered PNG.
 pub fn check_png(bytes: usize) -> Result<(), AutomationError> {
-    if bytes > MAX_PNG_BYTES {
-        return Err(AutomationError::BudgetExceeded(format!("automation PNG exceeds {MAX_PNG_BYTES} bytes")));
-    }
-    Ok(())
+    preview::check_png(bytes).map_err(preview_error)
 }
 
 struct LimitedWriter {

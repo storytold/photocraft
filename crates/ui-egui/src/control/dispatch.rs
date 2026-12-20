@@ -5,6 +5,7 @@ use super::params::{
     modifiers_from, num_field, ok, uint_field,
 };
 use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting_command};
+use base64::Engine as _;
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
 use craft::behavior::kurbo::{Point, Size};
@@ -56,6 +57,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
         "engine.commands" => Reply::from_result(engine_commands(app)),
+        "doc.render" => document_preview(app, &req.params),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -67,6 +69,47 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+/// Render the document directly, without activating it or asking any window to capture a frame.
+fn document_preview(app: &PhotocraftApp, params: &Value) -> Reply {
+    if let Err(error) = input_object(params, None, &["index", "maxSide"]) {
+        return invalid_params(error);
+    }
+    // As in headless doc.render, an explicit null maxSide is invalid. The generic
+    // input parser otherwise drops null fields, so read values from the original object.
+    let index = match params.get("index") {
+        None | Some(Value::Null) => app.session.active_index(),
+        Some(value) => match value.as_u64().and_then(|index| usize::try_from(index).ok()) {
+            Some(index) => Some(index),
+            None => return invalid_params("`index` must be a non-negative integer"),
+        },
+    };
+    let max_side = match params.get("maxSide") {
+        None => 1024,
+        Some(value) => match value.as_u64().and_then(|side| u32::try_from(side).ok()) {
+            Some(side) => side,
+            None => return invalid_params("maxSide must be an unsigned 32-bit integer"),
+        },
+    };
+    let Some(state) = index.and_then(|index| app.session.documents().get(index)) else {
+        return control_error(EngineError::Automation {
+            code: AutomationErrorCode::NoDocument,
+            message: index.map_or_else(|| "no document open".into(), |index| format!("no document at index {index}")),
+        });
+    };
+    let doc = &state.doc;
+    use photocraft_engine::preview;
+    let render = || {
+        preview::check_preview(doc.size.width, doc.size.height, max_side)?;
+        let png = preview::render_png(doc, max_side)?;
+        preview::check_png(png.len())?;
+        Ok(json!({"mime": "image/png", "base64": base64::engine::general_purpose::STANDARD.encode(png)}))
+    };
+    match render() {
+        Ok(result) => ok(result),
+        Err(error) => control_error(error),
+    }
 }
 
 fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {

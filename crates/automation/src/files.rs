@@ -266,9 +266,6 @@ pub fn render_png_with_warnings(doc: &Document, max_side: u32, mut renderer: Opt
         warnings.push("scaled previews and thumbnails use CPU compositor; GPU rendering applies to full-size previews".into());
     }
 
-    let img = photocraft_compose::thumbnail(doc, side.max(1));
-    let image = photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels)
-        .map_err(|e| AutomationError::Other(e.to_string()))?;
-    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| AutomationError::Other(e.to_string()))?;
+    let png = photocraft_engine::preview::render_png(doc, max_side).map_err(|error| AutomationError::Other(error.to_string()))?;
     Ok((png, warnings))
 }

@@ -19,6 +19,81 @@ fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Valu
     }
 }
 
+#[test]
+fn control_document_preview_reads_inactive_composite_without_changing_the_view() {
+    use base64::Engine as _;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let mut run = |id, params| app.session.execute(id, params).unwrap();
+    run("file.new", json!({"width": 32, "height": 16, "background": "white"}));
+    run("edit.fill", json!({"color": "#ff0000"}));
+    run("layer.new.layer", json!({}));
+    run("select.rect", json!({"x": 16, "y": 0, "width": 16, "height": 16}));
+    run("edit.fill", json!({"color": "#0000ff"}));
+    run("select.deselect", json!({}));
+    run("file.new", json!({"width": 12, "height": 24, "background": "white"}));
+    app.sync_views();
+
+    let read = |app: &mut PhotocraftApp, params| {
+        let reply = call(app, &ctx, "doc.render", params);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["mime"], "image/png");
+        let png = base64::engine::general_purpose::STANDARD.decode(reply["result"]["base64"].as_str().unwrap()).unwrap();
+        photocraft_codecs::decode(&png).unwrap()
+    };
+    let active = app.session.active_index();
+    assert_eq!(active, Some(1));
+    let active_generation = app.session.active_generation();
+    let revisions: Vec<_> = app.session.documents().iter().map(|state| (state.revision, state.history.past_len())).collect();
+    let first = read(&mut app, json!({"index": 0, "maxSide": 8}));
+    assert_eq!(first.dimensions(), (8, 4));
+    let pixels = first.to_rgba8();
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+    assert_eq!(&pixels[pixels.len() - 4..], &[0, 0, 255, 255]);
+    assert_eq!(app.session.active_index(), active);
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"zoom": 2, "center": [2, 5], "panels": {"layers": false}}))["ok"], true);
+    let views = app.ui.views.clone();
+    let commands = app.commands_run;
+    let again = read(&mut app, json!({"index": 0, "maxSide": 8}));
+    assert_eq!(again.to_rgba8(), pixels);
+    assert_eq!(read(&mut app, json!({"index": 0, "maxSide": 0})).dimensions(), (32, 16));
+    assert_eq!(read(&mut app, json!({})).dimensions(), (12, 24));
+    assert_eq!(app.session.active_index(), active);
+    assert_eq!(app.commands_run, commands, "a document preview is read-only");
+    assert_eq!(app.session.active_generation(), active_generation, "even a temporary activation is forbidden");
+    assert_eq!(app.ui.views, views);
+    assert_eq!(app.session.documents().iter().map(|state| (state.revision, state.history.past_len())).collect::<Vec<_>>(), revisions);
+}
+
+#[test]
+fn control_document_preview_reports_typed_parameter_document_and_budget_errors() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let missing = call(&mut app, &ctx, "doc.render", json!({}));
+    assert_eq!(missing["errorCode"], "no_document", "{missing}");
+    app.session.execute("file.new", json!({"width": 2049, "height": 16, "background": "white"})).unwrap();
+    for (params, code) in [
+        (json!({"index": 1}), "no_document"),
+        (json!({"index": -1}), "invalid_parameters"),
+        (json!({"maxSide": -1}), "invalid_parameters"),
+        (json!({"maxSide": null}), "invalid_parameters"),
+        (json!({"path": "out.png"}), "invalid_parameters"),
+        (json!({"maxSide": 2049}), "budget_exceeded"),
+        (json!({"maxSide": 0}), "budget_exceeded"),
+    ] {
+        let reply = call(&mut app, &ctx, "doc.render", params.clone());
+        assert_eq!(reply["ok"], false, "{params}: {reply}");
+        assert_eq!(reply["errorCode"], code, "{params}: {reply}");
+    }
+    use photocraft_doc::{ColorMode, Document, SampleType, Size};
+    let large = Document::new("Oversized", Size::new(8193, 8192), ColorMode::Rgb, SampleType::U8);
+    app.session.add_document(large, None);
+    let reply = call(&mut app, &ctx, "doc.render", json!({"maxSide": 16}));
+    assert_eq!(reply["errorCode"], "budget_exceeded", "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("source"), "{reply}");
+}
+
 /// `ui.pointer` as the canvas takes it: the request is handled on the app's own context
 /// (`app.ctx()`; the tool host queues injected input per context), then canvas passes run until
 /// the window host reports its queue idle. `ToolHost::inject` asks the host for its pass, so
