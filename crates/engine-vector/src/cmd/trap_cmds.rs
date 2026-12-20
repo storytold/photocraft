@@ -3,6 +3,7 @@
 
 use photocraft_color::ColorMode;
 use photocraft_doc::LayerContent;
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -26,6 +27,7 @@ fn trap(s: &mut Session, p: &Value) -> Result<Value> {
         let id = active.ok_or(EngineError::NoDocument)?;
         crate::commands::check_pixels_unlocked(doc, id)?;
         let bounds = doc.bounds();
+        let selection = doc.selection.clone();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Raster(surf) = &mut l.content else {
             return Err(EngineError::BadParams {
@@ -40,6 +42,21 @@ fn trap(s: &mut Session, p: &Value) -> Result<Value> {
         let (w, h) = (bounds.width() as usize, bounds.height() as usize);
         let mut data = surf.read_region(bounds);
         photocraft_algo::trap::trap(&mut data, w, h, ch, width);
+        if let Some(selection) = &selection {
+            // Neighbouring inks participate in the trap even across the selection's edge.
+            // Mix the result back in the native ink channels, one row at a time.
+            let mut original = Vec::new();
+            let mut coverage = vec![0.0; w];
+            for (y, row) in (bounds.y0..bounds.y1).zip(data.chunks_exact_mut(w * ch)) {
+                surf.read_region_into(Rect::new(bounds.x0, y, bounds.x1, y + 1), &mut original);
+                selection.sample_row_strided(y, bounds.x0, 1, 0, &mut coverage);
+                for ((trapped, old), &k) in row.chunks_exact_mut(ch).zip(original.chunks_exact(ch)).zip(&coverage) {
+                    for (dst, &src) in trapped.iter_mut().zip(old).take(4) {
+                        *dst = src * (1.0 - k) + *dst * k;
+                    }
+                }
+            }
+        }
         surf.write_region(bounds, &data);
         Ok(())
     })?;
@@ -58,6 +75,10 @@ pub fn specs() -> Vec<CommandSpec> {
         run: |s, p| trap(s, p),
     }]
 }
+
+#[cfg(test)]
+#[path = "trap_selection_tests.rs"]
+mod trap_selection_tests;
 
 #[cfg(test)]
 mod tests {
