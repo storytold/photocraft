@@ -113,3 +113,112 @@ fn minimum_width_ranges_reset_tinted_gamma_on_neutral_midpoint() {
         }
     }
 }
+
+#[test]
+fn fractional_interior_neutral_samples_keep_gamma_at_one() {
+    let tinted = json!({
+        "red": {"gamma": 1.8},
+        "green": {"gamma": 0.9},
+        "blue": {"gamma": 0.6},
+    });
+    let compressed = json!({
+        "red": {"gamma": 1.8, "outBlack": 30, "outWhite": 220},
+        "green": {"gamma": 0.9, "outBlack": 30, "outWhite": 220},
+        "blue": {"gamma": 0.6, "outBlack": 30, "outWhite": 220},
+    });
+    for base in [json!({}), tinted, compressed] {
+        for level in [0.5f32, 254.5] {
+            let sample = [level / 255.0; 3];
+            let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+            let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+            for channel in per_channel {
+                assert!((channel.gamma - 1.0).abs() < 1e-4, "fractional neutral {level}/255 produced gamma {}", channel.gamma);
+            }
+        }
+    }
+}
+
+#[test]
+fn unclipped_dark_samples_neutralize_through_shadow_toe() {
+    for (sample_u8, expected_u8) in [([10u8, 60, 90], 52u8), ([4, 40, 40], 32)] {
+        let sample = sample_u8.map(|v| f32::from(v) / 255.0);
+        let target = rgb_luma(sample);
+        let gray = levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+        let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+
+        // Continuous compositor output matches the luma target on every channel, including red
+        // inside the shadow toe.
+        for (channel, value) in per_channel.iter().zip(sample) {
+            let out = photocraft_compose::adjust::levels(channel, value);
+            assert!(
+                (out - target).abs() < 1e-4,
+                "{sample_u8:?}: gamma {:.4} rendered {:.2}/255 instead of target {:.2}/255",
+                channel.gamma,
+                out * 255.0,
+                target * 255.0,
+            );
+        }
+
+        // Quantized 8-bit compositor output is neutral with no dark red cast.
+        let quantized: [u8; 3] = std::array::from_fn(|i| {
+            let v = photocraft_compose::adjust::levels_q(&per_channel[i], sample[i], Some(255.0));
+            (v * 255.0).round() as u8
+        });
+        assert_eq!(quantized, [expected_u8; 3], "{sample_u8:?} rendered {quantized:?}");
+    }
+}
+
+#[test]
+fn endpoint_clipping_neutral_pick_resets_tinted_gammas_but_preserves_degenerate_output_span() {
+    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+
+    // Tinted after Black=48, then picking a neutral sample below the black point resets to 1.00.
+    let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
+    let tinted_black = pick(&to_params(&black), CurvesEyedropper::NeutralGray, [30, 60, 90]);
+    let reset_black = pick(&to_params(&tinted_black), CurvesEyedropper::NeutralGray, [30; 3]);
+    let Adjustment::Levels { per_channel, .. } = reset_black else { panic!("expected Levels") };
+    for channel in per_channel {
+        assert!((channel.gamma - 1.0).abs() < 1e-4, "below-black neutral left gamma {}", channel.gamma);
+    }
+
+    // Tinted after White=208, then picking a neutral sample above the white point resets to 1.00.
+    let white = pick(&json!({}), CurvesEyedropper::White, [208; 3]);
+    let tinted_white = pick(&to_params(&white), CurvesEyedropper::NeutralGray, [220, 160, 100]);
+    let reset_white = pick(&to_params(&tinted_white), CurvesEyedropper::NeutralGray, [220; 3]);
+    let Adjustment::Levels { per_channel, .. } = reset_white else { panic!("expected Levels") };
+    for channel in per_channel {
+        assert!((channel.gamma - 1.0).abs() < 1e-4, "above-white neutral left gamma {}", channel.gamma);
+    }
+
+    // Default and compressed output ranges (including levels where f32 luma would drift by 1 ULP)
+    // reset tinted gammas on pure black and pure white picks.
+    let compressed = json!({
+        "red": {"gamma": 2.1, "outBlack": 35, "outWhite": 53},
+        "green": {"gamma": 0.7, "outBlack": 35, "outWhite": 53},
+        "blue": {"gamma": 1.4, "outBlack": 35, "outWhite": 53},
+    });
+    let tinted_default = pick(&json!({}), CurvesEyedropper::NeutralGray, [10, 60, 90]);
+    for base in [to_params(&tinted_default), compressed] {
+        for sample in [[0; 3], [255; 3]] {
+            let reset = pick(&base, CurvesEyedropper::NeutralGray, sample);
+            let Adjustment::Levels { per_channel, .. } = reset else { panic!("expected Levels") };
+            for channel in per_channel {
+                assert!((channel.gamma - 1.0).abs() < 1e-4, "endpoint {sample:?} left gamma {}", channel.gamma);
+            }
+        }
+    }
+
+    // A degenerate output span (outBlack == outWhite) preserves existing channel gammas untouched.
+    let degenerate = json!({
+        "red": {"gamma": 2.0, "outBlack": 128, "outWhite": 128},
+        "green": {"gamma": 0.6, "outBlack": 128, "outWhite": 128},
+        "blue": {"gamma": 1.5, "outBlack": 128, "outWhite": 128},
+    });
+    for sample in [[0; 3], [128; 3], [255; 3]] {
+        let kept = pick(&degenerate, CurvesEyedropper::NeutralGray, sample);
+        let Adjustment::Levels { per_channel, .. } = kept else { panic!("expected Levels") };
+        for (channel, expected) in per_channel.iter().zip([2.0f32, 0.6, 1.5]) {
+            assert!((channel.gamma - expected).abs() < 1e-3, "degenerate span changed gamma {} -> {}", expected, channel.gamma);
+        }
+    }
+}

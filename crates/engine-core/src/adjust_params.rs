@@ -1211,31 +1211,61 @@ fn set_levels_input(c: &mut LevelsChannel, sample: f32, black: bool) {
     }
 }
 
-/// One 8-bit level in 0..1; samples at or outside `[in_black, in_white]` clamp one level inside
+/// One 8-bit level in 0..1; samples at or outside `[in_black, in_white]` step one level inside
 /// the input range when solving for midtone gamma.
 const LEVELS_STEP: f32 = 1.0 / 255.0;
 
-/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1) via the analytic power
-/// curve `u^(1/gamma) = t`. Samples at or outside `[in_black, in_white]` clamp one 8-bit level
-/// inside the input range so a clipped channel still gets a finite neutralizing gamma; a target
-/// outside `(out_black, out_white)` leaves `c` unchanged.
+/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Interior samples
+/// (`0 < u < 1`) invert the compositor's [`photocraft_compose::adjust::levels_gamma`] curve so the
+/// shadow toe above gamma 1.0 is accounted for. Samples at or outside `[in_black, in_white]` step
+/// one 8-bit level inside the input range and solve the analytic power curve `u^(1/gamma) = t` so a
+/// clipped channel still gets a finite neutralizing gamma. Targets at or outside
+/// `[out_black, out_white]` reset `c.gamma` to `1.0`; degenerate input or output ranges leave `c`
+/// unchanged.
 fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
     let range = c.in_white - c.in_black;
     let span = c.out_white - c.out_black;
-    if !range.is_finite() || range <= 0.0 || span.abs() < 1e-6 {
-        return;
-    }
-    let min_u = (LEVELS_STEP / range).min(0.5);
-    let hi_u = 1.0 - min_u;
-    if !(min_u > 0.0 && min_u <= hi_u) {
+    if !range.is_finite() || range <= 0.0 || !span.is_finite() || span.abs() < 1e-6 {
         return;
     }
     let t = (target - c.out_black) / span;
-    if !(t > 0.0 && t < 1.0) {
+    if !t.is_finite() {
         return;
     }
-    let u = ((sample - c.in_black) / range).clamp(min_u, hi_u);
-    let gamma = u.ln() / t.ln();
+    if !(t > 0.0 && t < 1.0) {
+        c.gamma = 1.0;
+        return;
+    }
+    let raw_u = (sample - c.in_black) / range;
+    if !raw_u.is_finite() {
+        return;
+    }
+    let gamma = if raw_u > 0.0 && raw_u < 1.0 {
+        if t <= raw_u {
+            // At or below gamma 1.0, `levels_gamma` is the exact power curve `u^(1/gamma)`.
+            raw_u.ln() / t.ln()
+        } else {
+            // Above gamma 1.0, bisect `levels_gamma` (monotone in gamma) to include the shadow toe.
+            let (mut lo, mut hi) = (0.0f32, 9.99f32.ln());
+            for _ in 0..40 {
+                let mid = (lo + hi) / 2.0;
+                if photocraft_compose::adjust::levels_gamma(raw_u, mid.exp()) < t {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            ((lo + hi) / 2.0).exp()
+        }
+    } else {
+        let min_u = (LEVELS_STEP / range).min(0.5);
+        let hi_u = 1.0 - min_u;
+        if !(min_u > 0.0 && min_u <= hi_u) {
+            return;
+        }
+        let u = if raw_u <= 0.0 { min_u } else { hi_u };
+        u.ln() / t.ln()
+    };
     if gamma.is_finite() {
         c.gamma = gamma.clamp(0.01, 9.99);
     }
@@ -1281,7 +1311,8 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
             };
             let [r, g, b] = per_channel;
             let [sr, sg, sb] = sample;
-            let target = rgb_luma([stretched(r, sr), stretched(g, sg), stretched(b, sb)]);
+            let [tr, tg, tb] = [stretched(r, sr), stretched(g, sg), stretched(b, sb)];
+            let target = if tr == tg && tg == tb { tr } else { rgb_luma([tr, tg, tb]) };
             for (c, v) in per_channel.iter_mut().zip(sample) {
                 set_levels_gamma(c, v, target);
             }
