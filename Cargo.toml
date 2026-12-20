@@ -365,16 +365,14 @@ opt-level = "z"
 [profile.wasm-release.package.photocraft-paint]
 opt-level = 3
 
-# Keep the complete egui family and native event bridge on reviewed fork commits.
+# Keep the egui packages in use and native event bridge on reviewed fork commits.
+# Omit unused patches because lockfile-only vendors (Nix importCargoLock) do not fetch them.
 
 [patch.crates-io]
-krilla = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 hayro = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
-hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
-hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 vello_common = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
 vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "ed96b7f9fee5d4fd253993e61c8b157d76ac87ae" }
@@ -388,8 +386,5 @@ egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134
 egui_glow = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
