@@ -168,7 +168,8 @@ fn point_value(key: &str, v: &Value) -> Result<Value, Option<String>> {
 
 /// `stops` and `opacityStops` are the two halves of one gradient: a request with one of them keeps the other half the
 /// instance holds, and the pair is refused unless every entry is a stop, with two colour stops or more and no
-/// transparency stops or two or more.
+/// transparency stops or two or more, each at a location from 0 to 1 and an opacity from 0 to 100 (the parser would
+/// clamp one outside).
 fn gradient(held: &StyleParams, params: &mut Map<String, Value>) -> Result<(), String> {
     let (key, opacity_key) = (gradient_field::KEY, gradient_field::OPACITY_KEY);
     let (stops, opacity) = (params.get(key).cloned(), params.get(opacity_key).cloned());
@@ -185,8 +186,14 @@ fn gradient(held: &StyleParams, params: &mut Map<String, Value>) -> Result<(), S
     let opacity = opacity.or_else(|| current.map(|(_, opacity)| opacity)).unwrap_or_else(|| Value::Array(Vec::new()));
     let pair: Map<String, Value> = [(key.to_string(), stops.clone()), (opacity_key.to_string(), opacity.clone())].into_iter().collect();
     let len = |v: &Value| v.as_array().map(Vec::len);
-    let whole = gradient_field::stops_from_json(&Value::Object(pair.clone()))
-        .is_some_and(|g| len(&stops) == Some(g.color.len()) && len(&opacity) == Some(g.opacity.len()));
+    let within = |n: Option<&Value>, max: f64| n.and_then(Value::as_f64).is_some_and(|n| (0.0..=max).contains(&n));
+    let located = |list: &Value| list.as_array().is_some_and(|list| list.iter().all(|stop| within(stop.get(0), 1.0)));
+    let opaque = opacity.as_array().is_some_and(|list| list.iter().all(|stop| within(stop.get(1), 100.0)));
+    let whole = located(&stops)
+        && located(&opacity)
+        && opaque
+        && gradient_field::stops_from_json(&Value::Object(pair.clone()))
+            .is_some_and(|g| len(&stops) == Some(g.color.len()) && len(&opacity) == Some(g.opacity.len()));
     if !whole {
         return Err(refused());
     }

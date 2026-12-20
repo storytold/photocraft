@@ -193,6 +193,11 @@ fn gradient_overlay_values_are_checked_and_each_half_of_the_gradient_keeps_the_o
         json!({"stops": 5}),
         json!({"stops": [[0, "#000000"]]}),
         json!({"opacityStops": [[0, 100]]}),
+        // Out of range: the parser would clamp them into a gradient the page can't make.
+        json!({"on": false, "opacityStops": [[0, -50], [1, 150]]}),
+        json!({"opacityStops": [[0, 100], [1, 101]]}),
+        json!({"opacityStops": [[-0.5, 100], [1, 100]]}),
+        json!({"stops": [[0, "#000000"], [1.5, "#ffffff"]]}),
         json!({"offset": "x"}),
         json!({"sise": 5}),
         json!({"enabled": false}),
@@ -210,6 +215,12 @@ fn gradient_overlay_values_are_checked_and_each_half_of_the_gradient_keeps_the_o
     assert_eq!(listed["opacityStops"], faded, "the transparency stops alone change the gradient: {listed}");
     assert_eq!(listed["stops"], effect(&before, "gradientOverlay")["params"]["stops"], "and keep its colour stops");
     assert_eq!(listed["blend"], "Multiply", "a blend mode is stored by the page's name for it");
+
+    // The bounds themselves are valid.
+    let bounds = json!([[0.0, 0.0], [1.0, 100.0]]);
+    assert_eq!(set(&mut app, &dialog, &page, json!({"opacityStops": bounds}))["ok"], true);
+    assert_eq!(effect(&fields(&mut app, &dialog), "gradientOverlay")["params"]["opacityStops"], bounds);
+    assert_eq!(set(&mut app, &dialog, &page, json!({"opacityStops": faded}))["ok"], true);
 
     let colours = json!([[0.0, "#ff0000"], [1.0, "#0000ff"]]);
     assert_eq!(set(&mut app, &dialog, &page, json!({"stops": colours}))["ok"], true);
