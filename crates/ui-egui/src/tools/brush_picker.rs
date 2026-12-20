@@ -715,7 +715,6 @@ mod quick_selection_brush_picker_tests;
 mod healing_brush_popup_tests;
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "../brush_picker_test_rig.rs"]
 mod rig;
 
@@ -750,7 +749,7 @@ mod columns_tests;
 #[cfg(test)]
 #[path = "../brush_picker_resize_tests.rs"]
 mod resize_tests;
-=======
+
+#[cfg(test)]
 #[path = "../spot_healing_brush_popup_tests.rs"]
 mod spot_healing_brush_popup_tests;
->>>>>>> refs/sm/25908
