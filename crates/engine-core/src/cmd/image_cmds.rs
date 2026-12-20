@@ -8,7 +8,7 @@ use photocraft_algo::resample::{
     Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -269,6 +269,43 @@ fn scale_pattern(scale: &mut f32, k: f32, clamp: bool) {
     }
 }
 
+/// Scale the tile period (within the pattern scale range) and move the pixel-space phase of a
+/// pattern `fill`. Returns the unclamped scaled period, or `None` for other fills.
+fn scale_pattern_fill(fill: &mut Fill, sx: f64, sy: f64, k: f32) -> Option<f32> {
+    let Fill::Pattern { scale, phase, .. } = fill else { return None };
+    let resized_scale = *scale * k;
+    scale_pattern(scale, k, true);
+    *phase = ((f64::from(phase.0) * sx) as f32, (f64::from(phase.1) * sy) as f32);
+    Some(resized_scale)
+}
+
+/// A Pattern Fill is document content. Scale its editable tile period even when Scale Styles
+/// is off, and move the pixel-space phase with the image. Keep a matching imported cache when
+/// the new scalar pattern scale describes the resized pixels; otherwise draw from the model.
+fn resize_pattern_fill(layer: &mut Layer, sx: f64, sy: f64, k: f32, proportional: bool) {
+    // Shape fills and strokes are redrawn from their vector data after the resize.
+    if let LayerContent::Shape(sh) = &mut layer.content {
+        if let Some(fill) = &mut sh.fill {
+            scale_pattern_fill(fill, sx, sy, k);
+        }
+        if let Some(stroke) = &mut sh.stroke {
+            scale_pattern_fill(&mut stroke.paint, sx, sy, k);
+        }
+        return;
+    }
+    let LayerContent::Fill(fill) = &mut layer.content else { return };
+    let cache_matches = layer.fill_cache.as_ref().is_some_and(|cache| cache.fill == *fill);
+    let Some(resized_scale) = scale_pattern_fill(fill, sx, sy, k) else { return };
+    let Fill::Pattern { scale, .. } = fill else { return };
+    if proportional && *scale == resized_scale && cache_matches {
+        if let Some(cache) = &mut layer.fill_cache {
+            cache.fill = fill.clone();
+        }
+    } else {
+        layer.fill_cache = None;
+    }
+}
+
 /// Image Size's resampling methods; `None` changes the resolution only.
 #[derive(Clone, Copy)]
 enum Method {
@@ -465,8 +502,11 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
         };
     });
     let k = ((sx + sy) / 2.0) as f32;
+    // Each side rounds by up to half a pixel, so the factors may differ by that much per side.
+    let proportional = (sx - sy).abs() <= 0.5 / f64::from(ow.max(1)) + 0.5 / f64::from(oh.max(1));
     for_each_layer(&mut doc.layers, &mut |l| {
         l.psd_rect = None;
+        resize_pattern_fill(l, sx, sy, k, proportional);
         crate::smart_cmds::mockup::scale_calibration(l, canvas, sx, sy);
         if scale_styles {
             scale_effects(&mut l.effects, k);

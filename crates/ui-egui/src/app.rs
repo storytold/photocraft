@@ -44,7 +44,6 @@ impl PhotocraftApp {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
-        session.set_subject_model(services.subject_model.clone());
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
@@ -106,6 +105,8 @@ impl PhotocraftApp {
             opacity_keys: craft::behavior::DigitKeys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            full_screen_wait_reply: None,
             live_adjust: None,
             #[cfg(test)]
             preview_test_area_multiplier: 1,
@@ -152,6 +153,7 @@ impl PhotocraftApp {
             vanishing_committing: Vec::new(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
+            layer_style_opened_name: String::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,

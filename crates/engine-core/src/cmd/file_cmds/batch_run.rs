@@ -372,8 +372,6 @@ fn process_outputs<'a>(
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
-    // Select Subject and Remove Background use the app's model in a scratch session too.
-    let subject_model = s.subject_model();
     let authorize = s.authorize;
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -382,7 +380,6 @@ fn process_outputs<'a>(
         // Nested commands answer to the initiating session's authorization hook.
         scratch.authorize = authorize;
         scratch.prefs.edit(|prefs| prefs.actions = action_prefs.clone());
-        scratch.set_subject_model(subject_model.clone());
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
@@ -1062,7 +1059,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // The caller selects the source; calledActions supplies only its internal namespace.
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
-        called_name = Some(action.name.clone());
+        called_name = Some(crate::actions_record::PlaybackFrame::of(index, &action));
         kept = crate::actions_cmds::kept_gate(s, &action);
         let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
         if p.get("calledActions").is_some_and(|value| !value.is_null()) {
@@ -1074,8 +1071,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .action_history
         .as_ref()
         .map(|group| group.name.clone())
-        .or_else(|| s.recording.playback_stack.first().cloned())
-        .or_else(|| called_name.clone())
+        .or_else(|| s.recording.playback_stack.first().map(|frame| frame.name.clone()))
+        .or_else(|| called_name.as_ref().map(|frame| frame.name.clone()))
         .or_else(|| p.get("action").and_then(Value::as_str).map(str::to_string))
         .or_else(|| p.get("action").and_then(|action| action.get("name")).and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| "Batch".into());
@@ -1211,8 +1208,6 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Scratch sessions know automation's gate too, so an action the steps play (`actions.play`)
     // that automation wrote keeps it there as in this session (#11578).
     let automation_gate = s.automation_gate;
-    // Select Subject and Remove Background use the app's model in a scratch session too.
-    let subject_model = s.subject_model();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1367,7 +1362,6 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
-                scratch.set_subject_model(subject_model.clone());
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();

@@ -34,8 +34,19 @@ impl PhotocraftApp {
         while let Some(req) = channel.next_request() {
             // A Color panel preference an earlier request changed reaches the panel before this one edits it.
             crate::color_panel_ui::adopt_outside_change(self);
+            let command = |key| req.params.get(key).and_then(serde_json::Value::as_str);
+            let waits_for_full_screen = matches!(req.method.as_str(), "engine.execute" | "ui.menu.invoke")
+                && command("command").or_else(|| command("id")) == Some("view.screenMode.fullScreen")
+                && req.params.get("wait").and_then(serde_json::Value::as_bool).unwrap_or(true);
+            if waits_for_full_screen {
+                self.full_screen_wait_reply = Some(req.reply.clone());
+            }
             let reply = crate::control::handle(self, ctx, &req);
-            channel.settle(req, reply, self.document_identity(), settle);
+            let waits_on_notice = waits_for_full_screen && self.full_screen_wait_reply.is_none();
+            self.full_screen_wait_reply = None;
+            if !waits_on_notice {
+                channel.settle(req, reply, self.document_identity(), settle);
+            }
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
         }

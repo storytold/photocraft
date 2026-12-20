@@ -104,7 +104,8 @@ fn scratch_directory_is_a_local_headless_startup_option() {
     assert_eq!(live.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
 
-    for args in [&["serve"][..], &["mcp", "--headless"]] {
+    let headless = ["mcp", "--headless", "--automation-read-root", ".", "--automation-write-root", "."];
+    for args in [&["serve"][..], &headless[..]] {
         let failed = bin().args(args).arg("--scratch-dir").arg(&bad).env_remove("PHOTOCRAFT_TILE_BUDGET_MB").stdin(Stdio::null()).output().unwrap();
         assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
         assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
@@ -1512,7 +1513,18 @@ fn in_process_run_matches_binary() {
 
 #[test]
 fn mcp_stdio_handshake_and_tool_call() {
-    let mut child = bin().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let d = tmp("mcp-handshake");
+    let mut child = bin()
+        .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(&d)
+        .arg("--automation-write-root")
+        .arg(&d)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut send = |v: Value| mcp_send(&mut stdin, v);
@@ -2245,8 +2257,8 @@ fn control_port_env_switches_modes_with_a_notice_and_flags_win() {
     for empty in ["", "  "] {
         let Exited { code, stderr: err } = with_var(&["serve"], "PHOTOCRAFT_CONTROL_PORT", empty);
         assert!(code == Some(0) && !err.contains("PHOTOCRAFT_CONTROL_PORT"), "{empty:?}: {err}");
-        let err = with_var(&["mcp"], "PHOTOCRAFT_CONTROL_PORT", empty).stderr;
-        assert!(!err.contains("bridging"), "{empty:?}: {err}");
+        let Exited { code, stderr: err } = with_var(&["mcp", "--automation-read-root", ".", "--automation-write-root", "."], "PHOTOCRAFT_CONTROL_PORT", empty);
+        assert!(code != Some(2) && !err.contains("bridging"), "{empty:?}: {err}");
     }
 
     for (sub, bad) in [
@@ -2281,7 +2293,14 @@ fn control_token_env_vars_are_the_flags_fallbacks() {
         assert!(err.contains("PHOTOCRAFT_CONTROL_TOKEN") && err.contains("cannot be used with") && !err.contains(&token), "{mode:?}: {err}");
     }
     for sub in ["mcp", "serve"] {
-        let o = bin().arg(sub).env("PHOTOCRAFT_CONTROL_TOKEN", &token).env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token").stdin(Stdio::null()).output().unwrap();
+        let o = bin()
+            .arg(sub)
+            .args(["--automation-read-root", ".", "--automation-write-root", "."])
+            .env("PHOTOCRAFT_CONTROL_TOKEN", &token)
+            .env("PHOTOCRAFT_CONTROL_TOKEN_FILE", "token")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!err.contains("cannot be used with"), "{sub}: {err}");
         // stdio `serve` exits 0 at the end of its input; how headless `mcp` ends there isn't
@@ -2393,6 +2412,8 @@ fn every_configured_read_root_must_be_a_valid_directory() {
                     .arg("--automation-read-root")
                     .arg(roots[0])
                     .arg(format!("--automation-read-root={}", roots[1].display()))
+                    .arg("--automation-write-root")
+                    .arg(&good)
                     .stdin(Stdio::null())
                     .output()
                     .unwrap();
@@ -2456,6 +2477,8 @@ fn mcp_reads_roots_in_order_with_fallback() {
         .arg(format!("--automation-read-root={}", first.display()))
         .arg("--automation-read-root")
         .arg(&second)
+        .arg("--automation-write-root")
+        .arg(&d)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2573,6 +2596,44 @@ fn mcp_rejects_mismatched_flags() {
     }
 }
 
+/// #26173, AGENTS.md rule 18: `mcp` (plain or `--headless`) refuses to start without both
+/// automation roots, whatever the open window's agent settings are: a usage error that names both
+/// flags, before the server answers anything. `--bridge` needs none, since the app it reaches keeps
+/// agents to its own folders (`mcp_bridge_takes_a_port_or_an_address` starts one without roots).
+#[test]
+fn mcp_refuses_to_start_without_both_roots() {
+    let dir = tmp("mcp-no-roots");
+    let root = dir.to_str().unwrap();
+    // Agents allowed in every way the CLI reads: the AI-MCP flag, the launcher's switch, the
+    // app's own consent.
+    std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"connectAgents": true, "whenAppClosed": "headless"}}"#).unwrap();
+    std::fs::write(dir.join("flags.toml"), "[flags]\nAI-MCP = true\n").unwrap();
+    for args in [
+        &["mcp"][..],
+        &["mcp", "--headless"],
+        &["mcp", "--when-closed", "headless"],
+        &["mcp", "--automation-read-root", root],
+        &["mcp", "--automation-write-root", root],
+        &["mcp", "--headless", "--automation-read-root", root],
+        &["mcp", "--headless", "--automation-write-root", root],
+    ] {
+        let o = bin().args(args).env("PHOTOCRAFT_CONFIG_DIR", &dir).env("CRAFT_FLAGS_FILE", dir.join("flags.toml")).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(o.stdout.is_empty(), "{args:?}: nothing is served");
+        assert!(err.contains("give both --automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {err}");
+        // Plain `mcp` names the bridge too; a headless session can't use one.
+        assert_eq!(err.contains("--bridge PORT"), !args.contains(&"--headless"), "{args:?}: {err}");
+    }
+    // With both roots each starts and serves.
+    for args in [&["mcp"][..], &["mcp", "--headless"]] {
+        let args = [args, &["--automation-read-root", root, "--automation-write-root", root][..]].concat();
+        let r = mcp_session(&args, &[("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str())], &[("command_list", json!({}))]);
+        assert_ne!(r[0]["isError"], true, "{args:?}: {}", r[0]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One MCP exchange with `photocraft-cli mcp <args>`: initialize, then each tool call; returns the
 /// tool results.
 fn mcp_session(args: &[&str], env: &[(&str, &std::ffi::OsStr)], calls: &[(&str, Value)]) -> Vec<Value> {
@@ -2625,19 +2686,22 @@ fn mcp_without_consent_works_headless() {
     // own settings and an empty launcher folder as well, to say what it relies on.
     let env = [("PHOTOCRAFT_CONFIG_DIR", dir.as_os_str()), ("CRAFT_MCP_DIR", empty.as_os_str())];
     let calls = [("command_list", json!({})), ("ui_inspect", json!({}))];
-    let r = mcp_session(&["mcp", "--when-closed", "error"], &env, &calls);
+    let root = dir.to_str().unwrap();
+    let roots = ["--automation-read-root", root, "--automation-write-root", root];
+    let plain = [&["mcp", "--when-closed", "error"][..], &roots[..]].concat();
+    let r = mcp_session(&plain, &env, &calls);
     assert_ne!(r[0]["isError"], true, "headless commands run: {}", r[0]);
     // An unknown tool is a protocol error, so the reply has no `result`.
     assert!(r[1].is_null(), "headless mcp offers no ui_* tools: {}", r[1]);
     let mut env = env.to_vec();
     env.push(("PHOTOCRAFT_CONTROL_PORT", std::ffi::OsStr::new("not-a-port")));
-    let r = mcp_session(&["mcp", "--headless"], &env, &calls[..1]);
+    let r = mcp_session(&[&["mcp", "--headless"][..], &roots[..]].concat(), &env, &calls[..1]);
     assert_ne!(r[0]["isError"], true, "{}", r[0]);
     // Without the `AI-MCP` flag a Control Port saved before the agents switch (which the app
     // reads as "agents may connect") still leaves plain `mcp` headless: it neither looks for
     // the app nor applies When PhotoCraft Is Closed ("error" would fail this call).
     std::fs::write(dir.join("preferences.json"), r#"{"integrations": {"controlPort": 7878}}"#).unwrap();
-    let r = mcp_session(&["mcp", "--when-closed", "error"], &env[..2], &calls[..1]);
+    let r = mcp_session(&plain, &env[..2], &calls[..1]);
     assert_ne!(r[0]["isError"], true, "without the flag plain mcp stays headless: {}", r[0]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);
