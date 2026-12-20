@@ -3,6 +3,12 @@ use super::*;
 use photocraft_doc::text::CharStyle;
 
 fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
+    static_font(source, &format!("Numeric Test {style}"), "Numeric Test", style, ps)
+}
+
+/// `source` renamed to the static face `style` of `family` (legacy family name `legacy`) with the
+/// PostScript name `ps`, at weight class 400.
+fn static_font(source: &[u8], legacy: &str, family: &str, style: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let mut name_record = 0;
@@ -15,8 +21,7 @@ fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
             _ => {}
         }
     }
-    let legacy = format!("Numeric Test {style}");
-    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, "Numeric Test"), (17, style)];
+    let names = [(1u16, legacy), (2, "Regular"), (6, ps), (16, family), (17, style)];
     let mut table = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -512,4 +517,59 @@ fn postscript_name_of_a_named_instance_lays_out_at_that_instance() {
     let explicit = width(CharStyle { variations: axes, ..base });
     assert!(explicit < family * 0.8, "wdth 75 is narrower: {explicit} vs {family}");
     assert!((instance - explicit).abs() < 0.5, "instance: {instance} px, its axes: {explicit} px, default instance: {family} px");
+}
+
+/// #26496: a family whose static faces and variable face name the same faces (the bundled static
+/// Inter beside an installed variable Inter, both "Inter-Regular") lists each face once in Match
+/// Font, and each named instance carries its own PostScript name, weight and axis values instead
+/// of the variable face's, so it is drawn at that instance and not as the static Regular.
+#[test]
+fn match_font_lists_each_face_of_a_mixed_family_once_with_its_own_postscript_name() {
+    use crate::match_font::{MatchScript, candidates};
+    use photocraft_doc::TextLayer;
+    use photocraft_doc::text::TextRun;
+    use photocraft_raster::Interrupt;
+    // The variable face's first instance is "Light Condensed" (derived name), then "Regular" as the
+    // static face is; "Heavy" names itself InstanceTest-Black either way.
+    for first in ["Light Condensed", "Regular"] {
+        let mut engine = crate::TextEngine::new();
+        engine.fonts.register_font_data(static_font(&INTER_REGULAR, "Instance Test", "Instance Test", "Regular", "InstanceTest-Regular"));
+        engine.fonts.register_font_data(instance_font_named(&INTER_REGULAR, "Instance Test", None, first));
+        let rows: Vec<_> = candidates(&mut engine, MatchScript::Roman, &Interrupt::NONE).into_iter().filter(|c| c.family == "Instance Test").collect();
+        let names: Vec<(&str, Option<&str>)> = rows.iter().map(|c| (c.style.as_str(), c.postscript_name.as_deref())).collect();
+        let mut styles: Vec<&str> = names.iter().map(|(style, _)| *style).collect();
+        styles.sort_unstable();
+        styles.dedup();
+        let mut ps: Vec<_> = names.iter().map(|(_, ps)| *ps).collect();
+        ps.sort_unstable();
+        ps.dedup();
+        assert_eq!((styles.len(), ps.len()), (rows.len(), rows.len()), "{first}: each face once, each with its own PostScript name: {names:?}");
+        let row = |style: &str| rows.iter().find(|c| c.style == style).unwrap_or_else(|| panic!("{first}: no {style} row in {names:?}"));
+        assert_eq!(row("Heavy").postscript_name.as_deref(), Some("InstanceTest-Black"), "{first}");
+        assert!(row("Heavy").weight > row("Regular").weight, "{first}: {names:?}");
+        if first == "Regular" {
+            assert_eq!(rows.len(), 2, "the variable face's Regular is the static Regular's row: {names:?}");
+            continue;
+        }
+        assert_eq!(rows.len(), 3, "{names:?}");
+        let light = row("Light Condensed");
+        assert_eq!(light.postscript_name.as_deref(), Some("InstanceTest-LightCondensed"));
+        // Drawn as the search draws it: narrower than the static Regular (the instance's wdth 75).
+        let text = "Hamburgefonstiv 0123";
+        let mut width = |c: &crate::match_font::Candidate| {
+            let style = CharStyle {
+                font_family: c.family.clone(),
+                font_style: c.style.clone(),
+                postscript_name: c.postscript_name.clone(),
+                weight: c.weight.round() as u16,
+                variations: c.variations.clone(),
+                size_pt: 72.0,
+                ..Default::default()
+            };
+            let layout = engine.layout(&TextLayer { text: text.into(), runs: vec![TextRun { len: text.len(), style }], ..Default::default() }, 96.0);
+            layout.lines[0].x1 - layout.lines[0].x0
+        };
+        let (light_width, regular_width) = (width(light), width(row("Regular")));
+        assert!(light_width < regular_width * 0.8, "Light Condensed {light_width} px vs Regular {regular_width} px");
+    }
 }
