@@ -97,12 +97,14 @@ impl VarDef {
 }
 
 /// Reserve even names later in the list before numbering the new or retyped rows.
-fn fill_default_names(defs: &mut [VarDef]) {
+fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow], previous: &[VarDef]) {
     let needs_name = |d: &VarDef| d.suggested && d.name.is_empty();
     if !defs.iter().any(needs_name) {
         return;
     }
     let used: HashSet<_> = defs.iter().map(|d| d.name.clone()).collect();
+    let previous: HashSet<_> = previous.iter().map(|d| (d.name.as_str(), d.layer, d.ty.as_str())).collect();
+    let mut fresh = HashSet::new();
     let (mut visibility, mut pixel, mut text) = (1usize, 1usize, 1usize);
     for def in defs.iter_mut().filter(|d| needs_name(d)) {
         let (prefix, next) = match def.ty.as_str() {
@@ -118,6 +120,14 @@ fn fill_default_names(defs: &mut [VarDef]) {
                 break;
             }
         }
+        // Repeating an automated definition can generate the same binding again.
+        if !previous.contains(&(def.name.as_str(), def.layer, def.ty.as_str())) {
+            fresh.insert(def.name.as_str());
+        }
+    }
+    // Data sets key values by name alone. A new binding must not inherit a former owner's value.
+    for set in data_sets {
+        set.values.retain(|v| !fresh.contains(v.variable.as_str()));
     }
 }
 
@@ -360,7 +370,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         let layer = layers.first().map_or(0, |l| l.0);
         state.defs.push(VarDef::new(layer));
     }
-    fill_default_names(&mut state.defs);
+    fill_default_names(&mut state.defs, &mut state.data_sets, &[]);
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
@@ -487,7 +497,7 @@ impl StackDialog for VariablesDialog {
                     // Omitting the name requests a suggestion. An explicit name, even "", is an edit.
                     def.suggested = value[i].get("name").is_none();
                 }
-                fill_default_names(&mut defs);
+                fill_default_names(&mut defs, &mut self.state.data_sets, &self.state.defs);
                 self.state.defs = defs;
             }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
