@@ -39,7 +39,7 @@ fn the_default_open_snapshot_survives_a_full_history() {
         s.execute("layer.new.layer", json!({})).unwrap();
     }
     let st = s.active().unwrap();
-    assert_eq!(st.history.past_len(), 2, "the history filled up and older states fell off");
+    assert_eq!(st.history.entries().len(), 2, "the history filled up and older states fell off");
     assert!(st.history.entries().first().is_some_and(|label| label != "New"), "the opening state is gone from row 0: {:?}", st.history.entries());
     assert_eq!(source(&s), expected, "the default still names the document as opened");
     assert_eq!(st.snapshots().len(), 1, "the open snapshot is not a state and is never trimmed");
@@ -54,6 +54,31 @@ fn deleting_the_open_snapshot_leaves_no_source() {
     // An explicit state source still works after that.
     s.execute("history.setSource", json!({"state": 0})).unwrap();
     assert_eq!(source(&s)["state"], 0);
+}
+
+#[test]
+fn misspelled_history_source_parameters_do_not_change_the_selected_source() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = source(&s);
+    let snapshot = before["snapshot"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+
+    let err = s.execute("history.setSource", json!({"state": 1, "snapshop": snapshot})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `snapshop`"), "{err}");
+    assert_eq!(source(&s), before);
+
+    let selected = s.execute("history.setSource", json!({"state": 1})).unwrap();
+    assert_eq!(source(&s), selected);
+    assert_eq!(selected["state"], 1);
+    let err = s.execute("history.setSource", json!({"snapshot": snapshot, "sttae": 1})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `sttae`"), "{err}");
+    assert_eq!(source(&s), selected);
+
+    s.execute("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(source(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
 #[test]

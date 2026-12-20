@@ -65,8 +65,7 @@ fn define_rename_delete_and_pat_round_trip() {
 fn defined_patterns_over_4096_squared_paint_or_are_refused() {
     for depth in [8, 16] {
         let mut s = Session::new();
-        s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": depth})).unwrap();
-        s.execute("edit.fill", json!({"color": "#336699"})).unwrap();
+        s.execute("file.new", json!({"width": 4100, "height": 4100, "depth": depth, "background": "#336699"})).unwrap();
         s.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
         assert!(s.patterns.items.iter().any(|p| p.name == "Big" && p.is_paintable()), "depth {depth}");
         s.execute("file.new", json!({"width": 40, "height": 30, "depth": depth})).unwrap();
@@ -93,7 +92,7 @@ fn a_pattern_that_would_paint_nothing_is_reported() {
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8})).unwrap();
     // A 32-bit 5000 x 5000 pattern (declared only: 400 MB as a working copy, past the cap).
     let surface = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::RGBA32F);
-    s.patterns.items.push(Pattern { id: "huge".into(), name: "Huge".into(), width: 5000, height: 5000, source_mode: None, surface });
+    s.patterns.items.push(Pattern { id: "huge".into(), name: "Huge".into(), width: 5000, height: 5000, source_mode: None, source_table: None, surface });
     let list = s.execute("pattern.list", json!({})).unwrap();
     let huge = list.as_array().unwrap().iter().find(|p| p["name"] == "Huge").unwrap().clone();
     assert_eq!(huge["paintable"], json!(false));

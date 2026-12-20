@@ -96,11 +96,18 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         _ => return None,
     };
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
-    let stem = std::path::Path::new(name)
+    let mut stem = std::path::Path::new(name)
         .file_stem()
         .map(|s| s.to_string_lossy().trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| tl!("Imported").into());
+    // A brush import cuts the group name to this many bytes, so the clash check must too.
+    // A library made before that cut can hold a group under the full name: keep the full name
+    // then, so the question still opens and Replace drops that group (the engine stores the cut).
+    if what == "brushes" && !app.session.tools.presets.iter().any(|x| !x.builtin && x.group == stem) {
+        stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+        stem.truncate(stem.trim_end().len());
+    }
     let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {
@@ -138,21 +145,24 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             _ => ("Imported {n} gradient from {file}", "Imported {n} gradients from {file}"),
         };
         let imported = crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, one, other), &[("file", stem)]);
-        // Name the group too when it isn't the file's: "Kit (2)" beside an existing "Kit" (#10640).
+        // Name the group too when it isn't the file's: "Kit 2" beside an existing "Kit" (#10640).
         let imported = match r.get("group").and_then(Value::as_str) {
             Some(group) if group != stem.trim() => crate::i18n::fmt(tl!("{message} into “{group}”"), &[("message", &imported), ("group", group)]),
             _ => imported,
         };
-        app.ui.status = match warnings.first() {
-            Some(warning) => {
-                let template = "{message} (notes: {n}; {warning})";
-                crate::i18n::fmt(tl!(template), &[("message", &imported), ("n", &warnings.len().to_string()), ("warning", warning)])
-            }
-            None => imported,
-        };
         if what == "brushes" {
+            app.ui.status = imported.clone();
+            crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
             let _ = show_panel(app, "brushes", Some(true));
+        } else {
+            app.ui.status = match warnings.first() {
+                Some(warning) => {
+                    let template = "{message} (notes: {n}; {warning})";
+                    crate::i18n::fmt(tl!(template), &[("message", &imported), ("n", &warnings.len().to_string()), ("warning", warning)])
+                }
+                None => imported,
+            };
         }
         if what == "styles" {
             let _ = show_panel(app, "styles", Some(true));
@@ -220,28 +230,28 @@ mod tests {
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open");
         press(&mut app, "Cancel");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 0));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 0));
         assert!(prompt(&app).is_none(), "nothing is held once it is answered");
 
         // A file name with a trailing space (`Kit .abr`) names the same group.
         open(&mut app, "Kit .abr", &abr).unwrap().unwrap();
         assert!(prompt(&app).is_some(), "the prompt is open for the trimmed name");
         press(&mut app, "Cancel");
-        assert_eq!(in_group(&app, "Kit (2)"), 0);
+        assert_eq!(in_group(&app, "Kit 2"), 0);
 
         // The default answer imports beside it.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Import as New Group");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         // The status names the file and the group it landed in.
-        assert!(app.ui.status.ends_with("from Kit into “Kit (2)”"), "{}", app.ui.status);
+        assert!(app.ui.status.ends_with("from Kit into “Kit 2”"), "{}", app.ui.status);
         let size = |app: &PhotocraftApp| app.session.tools.presets.iter().find(|p| p.name == edited).map(|p| p.brush.size);
         assert_eq!(size(&app), Some(77.0), "the edited brush is kept");
 
         // Replace deletes the group's brushes first.
         open(&mut app, "Kit.abr", &abr).unwrap().unwrap();
         press(&mut app, "Replace");
-        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
+        assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit 2")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
         assert!(prompt(&app).is_none());
     }
@@ -303,5 +313,42 @@ mod tests {
         let TipShape::Sampled(tip) = &*app.session.tools.brush.tip else { panic!("sampled tip expected") };
         assert_eq!((tip.width, tip.height), (3, 8));
         assert!(is_shown(&app, "brushes"), "the Brushes tab shows the new brush");
+    }
+
+    /// Importing an `.abr` with unsupported bristle/erodible/airbrush tips posts a visible notice
+    /// naming the tip kinds and skipped presets, while computed round brushes import without one (#25339).
+    #[test]
+    fn abr_import_posts_a_notice_for_unsupported_tips_and_stays_quiet_for_round() {
+        use craft_psd::abr::write_v6;
+        use craft_psd::descriptor::{Descriptor, UnicodeString, Value as DV};
+
+        let text = |s: &str| DV::Text(UnicodeString::new_nul(s));
+        let px = |v: f64| DV::UnitFloat { unit: *b"#Pxl", value: v };
+        let preset = |name: &str, tip: Descriptor| Descriptor::new("brushPreset").with("Nm  ", text(name)).with("Brsh", DV::Descriptor(tip));
+        let round = Descriptor::new("computedBrush").with("Dmtr", px(19.0));
+        let bristle = Descriptor::new("dBrush").with("Dmtr", px(25.0));
+        let erodible = Descriptor::new("dTips").with("Dmtr", px(20.0)).with("dtipsType", DV::Integer(0));
+        let airbrush = Descriptor::new("dTips").with("Dmtr", px(40.0)).with("dtipsType", DV::Integer(1));
+
+        let clean = write_v6(2, &[], &[], &[preset("Plain Round", round.clone())], true).unwrap();
+        let mixed = write_v6(
+            2,
+            &[],
+            &[],
+            &[preset("Plain Round", round), preset("Round Point Stiff", bristle), preset("Square Charcoal", erodible), preset("Watercolor Wash", airbrush)],
+            true,
+        )
+        .unwrap();
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        open(&mut app, "Clean.abr", &clean).unwrap().unwrap();
+        assert!(app.ui.notices.is_empty(), "round-only import posts no notice: {:?}", app.ui.notices);
+
+        open(&mut app, "Mixed.abr", &mixed).unwrap().unwrap();
+        let notice = app.ui.notices.last().expect("unsupported tips post a notice");
+        assert!(notice.lines.iter().any(|l| l.contains("bristle") && l.contains("Round Point Stiff")), "{:?}", notice.lines);
+        assert!(notice.lines.iter().any(|l| l.contains("erodible") && l.contains("Square Charcoal")), "{:?}", notice.lines);
+        assert!(notice.lines.iter().any(|l| l.contains("airbrush") && l.contains("Watercolor Wash")), "{:?}", notice.lines);
+        assert!(is_shown(&app, "brushes"));
     }
 }

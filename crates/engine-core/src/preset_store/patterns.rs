@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::Pattern;
+use photocraft_doc::{ColorTable, Pattern};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
@@ -29,8 +29,9 @@ use crate::pattern_cmds::PatternLibrary;
 
 /// Library order and names.
 pub const PATTERNS_FILE: &str = "patterns.json";
-/// Largest `patterns.json` read or written.
-pub const MAX_PATTERN_INDEX_BYTES: u64 = 4 << 20;
+/// Largest `patterns.json` read or written: room for [`MAX_PATTERNS`] Indexed patterns, each
+/// with a 256-colour source table (about 1.7 KB of the index as hex) and a 64-character name.
+pub const MAX_PATTERN_INDEX_BYTES: u64 = 32 << 20;
 /// Largest pattern file read or written.
 pub const MAX_PATTERN_BYTES: u64 = 256 << 20;
 /// Most patterns loaded.
@@ -51,6 +52,47 @@ pub(super) struct Entry {
     /// Photoshop `.pat`, which records no source, so the index names it (older files: none).
     #[serde(default)]
     pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed document a defined pattern came from
+    /// (`Pattern::source_table`); older indexes and every other source: none. Stored as hex
+    /// (`"c02040…"`), so a full table costs about 1.5 KB of the index rather than 20 KB.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "hex_table")]
+    pub source_table: Option<ColorTable>,
+}
+
+/// [`Entry::source_table`] in the index: the colours as one hex string, six digits per entry.
+mod hex_table {
+    use photocraft_doc::ColorTable;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    /// An Indexed document's table holds at most 256 colours.
+    const MAX_COLORS: usize = 256;
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        colors: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transparent: Option<u8>,
+    }
+
+    pub fn serialize<S: Serializer>(table: &Option<ColorTable>, s: S) -> Result<S::Ok, S::Error> {
+        let stored =
+            table.as_ref().map(|t| Stored { colors: t.colors.iter().map(|[r, g, b]| format!("{r:02x}{g:02x}{b:02x}")).collect(), transparent: t.transparent });
+        stored.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ColorTable>, D::Error> {
+        let Some(stored) = Option::<Stored>::deserialize(d)? else { return Ok(None) };
+        let digits = stored.colors.as_bytes();
+        if digits.len() % 6 != 0 || digits.len() / 6 > MAX_COLORS || !digits.iter().all(u8::is_ascii_hexdigit) {
+            return Err(D::Error::custom("source_table: expected up to 256 six-digit hex colours"));
+        }
+        let byte = |i: usize| -> Result<u8, D::Error> {
+            let pair = digits.get(i..i + 2).and_then(|p| std::str::from_utf8(p).ok()).ok_or_else(|| D::Error::custom("source_table: bad hex"))?;
+            u8::from_str_radix(pair, 16).map_err(|_| D::Error::custom("source_table: bad hex"))
+        };
+        let colors = (0..digits.len() / 6).map(|c| Ok([byte(c * 6)?, byte(c * 6 + 2)?, byte(c * 6 + 4)?])).collect::<Result<_, D::Error>>()?;
+        Ok(Some(ColorTable { colors, transparent: stored.transparent }))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,7 +163,7 @@ fn preview(p: &Pattern) -> Pattern {
     }
     let mut surface = Surface::new(fmt);
     surface.write_region(Rect::new(0, 0, pw as i32, ph as i32), &data);
-    Pattern { id: p.id.clone(), name: p.name.clone(), width: pw, height: ph, source_mode: p.source_mode, surface }
+    Pattern { id: p.id.clone(), name: p.name.clone(), width: pw, height: ph, source_mode: p.source_mode, source_table: p.source_table.clone(), surface }
 }
 
 fn read_one(backend: &dyn PresetBackend, file: &str) -> Result<Pattern, String> {
@@ -135,6 +177,7 @@ pub(super) fn load_full(backend: &dyn PresetBackend, entry: &Entry) -> Result<Pa
     p.id = entry.id.clone();
     p.name = entry.name.clone();
     p.source_mode = entry.source_mode;
+    p.source_table = entry.source_table.clone();
     Ok(p)
 }
 
@@ -186,6 +229,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
                     p.id = e.id.clone();
                     p.name = e.name.clone();
                     p.source_mode = e.source_mode;
+                    p.source_table = e.source_table.clone();
                     Ok(Loaded { pattern: p, full: Some((e.width, e.height)) })
                 }
                 Err(_) => load_full(backend, &e).map(|p| Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }),
@@ -227,7 +271,15 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         .filter(|p| !crate::pattern_cmds::is_pristine_builtin(p, &builtins))
         .map(|p| {
             let (width, height) = library.stored.get(&p.id).copied().unwrap_or((p.width, p.height));
-            Entry { id: p.id.clone(), name: p.name.clone(), file: file_name(&p.id), width, height, source_mode: p.source_mode }
+            Entry {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                file: file_name(&p.id),
+                width,
+                height,
+                source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
+            }
         })
         .collect();
     // Unreadable files stay listed (at the end) until the library takes their pattern back.
@@ -243,6 +295,23 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} could not be read, so it was left unchanged"));
         files.index = want;
         return;
+    }
+    // The whole index must fit before any pattern file is written: a file the saved index doesn't
+    // name is lost on the next start. Entries that fail below only make it smaller.
+    if want.len() > MAX_PATTERNS {
+        warnings.push("patterns: index count limit exceeded".into());
+        return;
+    }
+    match serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: want.clone() }) {
+        Ok(b) if b.len() as u64 > MAX_PATTERN_INDEX_BYTES => {
+            warnings.push("patterns: index byte limit exceeded".into());
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            warnings.push(format!("Couldn't save patterns: {e}"));
+            return;
+        }
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
@@ -343,7 +412,15 @@ fn migrate_legacy(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (V
     let migration = (|| -> Result<(), String> {
         let entries: Vec<Entry> = patterns
             .iter()
-            .map(|p| Entry { id: p.id.clone(), name: p.name.clone(), file: file_name(&p.id), width: p.width, height: p.height, source_mode: p.source_mode })
+            .map(|p| Entry {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                file: file_name(&p.id),
+                width: p.width,
+                height: p.height,
+                source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
+            })
             .collect();
         let index = serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: entries.clone() }).map_err(|e| e.to_string())?;
         if index.len() as u64 > MAX_PATTERN_INDEX_BYTES {

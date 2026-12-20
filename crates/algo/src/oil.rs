@@ -49,6 +49,11 @@ pub(crate) fn reach(stylization: f32, scale: f32) -> f32 {
 }
 
 pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
+    if spec.lighting { paint::<true>(src, out, ctx, spec) } else { paint::<false>(src, out, ctx, spec) }
+}
+
+// Select lighting once per tile so the unlit stroke walk needs only colour samples.
+fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
@@ -92,14 +97,14 @@ pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Ve
             }
         })
         .collect();
-    // 5. Line integral convolution over `out` grown by 1 (for the relief gradient).
-    let r1 = out.inflate(1).intersect(&win);
+    // 5. Only relief lighting needs the neighbouring strokes for its height gradient.
+    let r1 = if LIGHTING { out.inflate(1).intersect(&win) } else { out };
     let (rw, rh) = (r1.width() as usize, r1.height() as usize);
     let len = stroke_len(spec.stylization);
     let h = (len / 10.0).max(1.0);
     let steps = (len / h).ceil() as i32;
     let mut col = vec![0.0f32; rw * rh * n];
-    let mut bristle = vec![0.0f32; rw * rh];
+    let mut bristle = if LIGHTING { vec![0.0f32; rw * rh] } else { Vec::new() };
     let sample = |x: f32, y: f32, acc: &mut [f32], k: f32| {
         let x = x.clamp(0.0, (ww - 1) as f32);
         let y = y.clamp(0.0, (wh - 1) as f32);
@@ -124,7 +129,9 @@ pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Ve
             let mut nsum = 0.0;
             sample(dx, dy, &mut acc[..n], 1.0);
             wsum += 1.0;
-            nsum += hash01(win.x0 + dx as i32, win.y0 + dy as i32, 71, 0);
+            if LIGHTING {
+                nsum += hash01(win.x0 + dx as i32, win.y0 + dy as i32, 71, 0);
+            }
             for dir in [1.0f32, -1.0] {
                 let (mut qx, mut qy) = (dx, dy);
                 let (mut px, mut py) = (0.0f32, 0.0f32);
@@ -145,14 +152,18 @@ pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Ve
                     let wk = 1.0 - k as f32 / (steps + 1) as f32;
                     sample(qx, qy, &mut acc[..n], wk);
                     wsum += wk;
-                    nsum += wk * hash01(win.x0 + round_i32(qx), win.y0 + round_i32(qy), 71, 0);
+                    if LIGHTING {
+                        nsum += wk * hash01(win.x0 + round_i32(qx), win.y0 + round_i32(qy), 71, 0);
+                    }
                 }
             }
             let o = (ry * rw + rx) * n;
             for c in 0..n {
                 col[o + c] = acc[c] / wsum;
             }
-            bristle[ry * rw + rx] = nsum / wsum - 0.5;
+            if LIGHTING {
+                bristle[ry * rw + rx] = nsum / wsum - 0.5;
+            }
         }
     }
     // 6. Relief lighting.
@@ -188,7 +199,7 @@ pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Ve
             if alpha {
                 px[n - 1] = src.get(x, y, n - 1);
             }
-            if spec.lighting {
+            if LIGHTING {
                 let hx = height((rx + 1).min(rw - 1), ry) - height(rx.saturating_sub(1), ry);
                 let hy = height(rx, (ry + 1).min(rh - 1)) - height(rx, ry.saturating_sub(1));
                 let nv = [-hx * 0.5, -hy * 0.5, 1.0];

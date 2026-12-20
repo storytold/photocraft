@@ -173,10 +173,11 @@ fn w_then_h_scale_the_line_in_its_own_frame_as_scale_paths_steps() {
 }
 
 #[test]
-fn zero_negative_or_no_number_changes_nothing() {
+fn no_number_changes_nothing() {
+    // A zero or negative value is clamped to 1 px (#19759, `line_tool_wh_range_tests`).
     let (mut h, id) = arrow_bar();
     let before = (arrow(&h, id), steps(&h));
-    for typed in ["0", "-5", "abc", "NaN", "inf"] {
+    for typed in ["abc", "NaN", "inf"] {
         for label in ["W:", "H:"] {
             type_into(&mut h, label, typed);
             assert_eq!((arrow(&h, id), steps(&h)), before, "{label} {typed}");

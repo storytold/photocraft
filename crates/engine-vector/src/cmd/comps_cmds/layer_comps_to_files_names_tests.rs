@@ -84,7 +84,7 @@ fn a_long_comment_is_shortened_and_the_export_goes_on() {
 #[test]
 fn a_cut_comp_name_leaves_out_the_comment() {
     let prefix = "p".repeat(243);
-    let name = comp_file_name(&prefix, 0, "界", "x", "png");
+    let name = comp_file_name(&prefix, Some(0), "界", "x", "png");
     assert!(name.len() <= MAX_FILE_NAME_BYTES, "{} bytes", name.len());
     assert!(name.ends_with("_0000_.png"), "{name}");
 }
@@ -93,5 +93,5 @@ fn a_cut_comp_name_leaves_out_the_comment() {
 #[test]
 fn a_part_that_fits_keeps_its_trailing_space() {
     let prefix = sanitize("A .");
-    assert!(comp_file_name(&prefix, 0, "Name", "x", "png").starts_with(&format!("{prefix}_0000_Name")), "{prefix:?}");
+    assert!(comp_file_name(&prefix, Some(0), "Name", "x", "png").starts_with(&format!("{prefix}_0000_Name")), "{prefix:?}");
 }
