@@ -36,6 +36,9 @@ const DESCRIPTION_KEY: &str = "file.print.description";
 /// the document it was typed for. Neither is a `file.print` parameter (`print_params` leaves them out).
 const DESCRIPTION_PENDING: &str = "descriptionPending";
 const DESCRIPTION_PENDING_DOC: &str = "descriptionPendingDoc";
+/// The document Edit... was pressed on, kept while Edit Description is open: its text belongs to that document even if
+/// another becomes active meanwhile.
+const DESCRIPTION_EDIT_DOC: &str = "descriptionEditDoc";
 
 /// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
 const MAX_BLEED_INCHES: f64 = 3.0;
@@ -938,17 +941,25 @@ impl StackDialog for DescriptionDialog {
     }
 }
 
-/// The active document's File Info description, empty when it has none.
-fn document_description(app: &PhotocraftApp) -> String {
+/// The File Info description of the open document `doc`, empty when it has none or the document is gone.
+fn description_of(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> String {
     app.session
-        .active()
+        .tracked(doc)
         .and_then(|state| photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"].as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
+/// The active document's File Info description, empty when it has none.
+fn document_description(app: &PhotocraftApp) -> String {
+    app.session.active().map(|state| description_of(app, state.doc.id)).unwrap_or_default()
+}
+
 /// Edit...: opens the Edit Description dialog on the document's File Info description.
 fn open_description(app: &mut PhotocraftApp) -> Option<DialogId> {
-    app.session.active()?;
+    let doc = app.session.active()?.doc.id.0;
+    if let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() {
+        dialog.fields_mut().set(DESCRIPTION_EDIT_DOC, FieldValue::Number(doc as f64));
+    }
     let description = pending_description(app).unwrap_or_else(|| document_description(app));
     let rows = vec![Param::new("description", tl!("Description"), ParamKind::text("")).multiline(5)];
     let dialog = HostedParamDialog::new(app.ctx(), DESCRIPTION_KEY, DialogFields::from_pairs([("description", description)]), move |fields| {
@@ -972,8 +983,9 @@ fn pending_description(app: &PhotocraftApp) -> Option<String> {
 fn take_description(app: &mut PhotocraftApp) {
     let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<DescriptionDialog>() else { return };
     let text = result.fields.text("description").unwrap_or_default().to_string();
-    let Some(doc) = app.session.active().map(|state| state.doc.id.0) else { return };
-    let unchanged = text.trim() == document_description(app);
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
+    let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let fields = dialog.fields_mut();
     if unchanged {
@@ -986,14 +998,29 @@ fn take_description(app: &mut PhotocraftApp) {
 }
 
 /// Writes the description typed in Edit Description when the Print dialog is answered with Print or Done, to the
-/// document it was typed for; the print then carries it. Nothing is written when another document is active now.
-fn write_pending_description(app: &mut PhotocraftApp, fields: &DialogFields) {
-    let (Some(text), Some(doc)) = (fields.text(DESCRIPTION_PENDING), fields.number(DESCRIPTION_PENDING_DOC)) else { return };
-    if app.session.active().map(|state| state.doc.id.0 as f64) != Some(doc) || text.trim() == document_description(app) {
-        return;
+/// document it was typed for; the print then carries it. False when the write failed (the error is shown), so a Print
+/// is not sent with the old description. Another active document, or the document closed, writes nothing and says so.
+fn write_pending_description(app: &mut PhotocraftApp, fields: &DialogFields) -> bool {
+    let (Some(text), Some(doc)) = (fields.text(DESCRIPTION_PENDING), fields.number(DESCRIPTION_PENDING_DOC)) else { return true };
+    let id = photocraft_doc::DocId(doc as u64);
+    if app.session.active().map(|state| state.doc.id) != Some(id) {
+        let notice = if app.session.tracked(id).is_some() {
+            "The description was typed for another document and was not written."
+        } else {
+            "The description was typed for a document that is closed and was not written."
+        };
+        crate::notices::error(app, notice.to_owned());
+        return true;
     }
-    if let Err(error) = app.run_command("file.fileInfo", json!({ "description": text })) {
-        crate::notices::error(app, error);
+    if text.trim() == description_of(app, id) {
+        return true;
+    }
+    match app.run_command("file.fileInfo", json!({ "description": text })) {
+        Ok(_) => true,
+        Err(error) => {
+            crate::notices::error(app, error);
+            false
+        }
     }
 }
 
@@ -1006,8 +1033,9 @@ mod print_description_edit;
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
-    write_pending_description(app, &fields);
+    let written = write_pending_description(app, &fields);
     match answer.finish {
+        PrintFinish::Print if !written => {}
         PrintFinish::Print => {
             if let Err(e) = print_confirm(app, &fields) {
                 app.ui.status = e;
@@ -1068,7 +1096,7 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC) || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC | DESCRIPTION_EDIT_DOC) || PRINT_SIZE_KEYS.contains(&k) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {

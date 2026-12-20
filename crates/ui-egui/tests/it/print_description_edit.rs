@@ -134,3 +134,21 @@ fn text_that_differs_only_by_surrounding_whitespace_adds_no_history_step() {
     click(&mut h, "Done");
     assert_eq!(h.state().session.active().expect("a document").revision, revision, "trailing whitespace is no edit");
 }
+
+/// The text goes to the document Edit... was pressed on, even if another document became active while the editor was
+/// open (an automation client's `document.activate`): it is never written to the other one (CodeRabbit on #26337).
+#[test]
+fn text_typed_for_one_document_is_not_written_to_another_that_became_active() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    let first = h.state().session.active().expect("a document").doc.id;
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50, "name": "Other"})).expect("a second document");
+    h.state_mut().run("file.fileInfo", json!({ "description": "Other's own" })).expect("File Info on the second");
+    assert_ne!(h.state().session.active().expect("a document").doc.id, first);
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Other's own", "the active document is not written to");
+    let state = h.state().session.tracked(first).expect("the first document is still open");
+    assert_eq!(photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"], json!("Harbour at dawn"));
+}
