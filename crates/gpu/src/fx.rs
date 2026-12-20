@@ -247,10 +247,12 @@ impl B {
     }
     /// A glow's last step: its contour over the Range, then (centre-source inner glows) the
     /// inverse, then × the shape when inner.
-    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool) {
+    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, pixel_area: bool) {
         let mut s =
             stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, f32::from(u8::from(lut.is_some())), f32::from(u8::from(inner))], 0);
         s.lut = lut.map(Arc::new);
+        s.p1[0] = f32::from(u8::from(pixel_area));
+        s.radius = i32::from(pixel_area);
         if inner {
             s.s = Some(In::Shape);
         }
