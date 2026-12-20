@@ -562,6 +562,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+                p = rows::separate_installed(command, p);
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
@@ -626,7 +627,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        // Its profile menus get the same separator before the installed profiles as every other profile menu (#9851).
+        list = super::color_settings_dialog::rows(app).into_iter().map(|p| rows::separate_installed(command, p)).collect();
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
