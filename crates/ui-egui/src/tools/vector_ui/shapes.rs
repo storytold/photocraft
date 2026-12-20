@@ -483,7 +483,11 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
 /// This handler defers to the options bar for other tools, unmeasured modes, a
 /// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
 fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    if !matches!(kind, ShapeKind::Line | ShapeKind::Rectangle | ShapeKind::Polygon) || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
+    if !matches!(kind, ShapeKind::Line | ShapeKind::Rectangle | ShapeKind::Polygon)
+        || app.ui.tool_options.shape_mode != super::VectorMode::Shape
+        || press.cmd
+        || press.ctrl
+    {
         return None;
     }
     let st = app.session.active()?;
