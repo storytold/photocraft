@@ -157,6 +157,9 @@ pub(crate) fn stroke_width(p: &Value) -> usize {
     p.get("width").and_then(Value::as_f64).filter(|w| w.is_finite()).unwrap_or(1.0).clamp(1.0, 250.0).ceil() as usize
 }
 
+/// Stroke without a selection needs pixels with coverage to outline.
+pub const NOTHING_TO_STROKE: &str = "There is nothing to stroke on this layer.";
+
 /// Edit › Stroke: a band along the selection edge (or the targeted surface's opaque edge without a selection).
 fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let width = stroke_width(p);
@@ -200,6 +203,13 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
             Some(m) => sel::mask_from_surface(Some(m), canvas),
             None => {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
+                if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                    && surf.format().alpha
+                    && surf.default_pixel().last() == Some(&0.0)
+                    && surf.covered_bounds().is_empty()
+                {
+                    return Err(EngineError::Other(NOTHING_TO_STROKE.into()));
+                }
                 let mut px = vec![[0.0f32; 4]; w * h];
                 surf.read_rgba_into(canvas, &mut px);
                 px.iter().map(|p| p[3]).collect()
@@ -1581,6 +1591,10 @@ mod layer_from_background_modes_tests;
 mod layer_from_background_visible_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "extra_cmds/stroke_nothing_tests.rs"]
+mod stroke_nothing_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
