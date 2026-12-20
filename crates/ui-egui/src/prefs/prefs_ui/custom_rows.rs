@@ -78,6 +78,9 @@ const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 pub(super) const GRID_COLORS: &str = "transparencyAndGamut.gridColors";
 const GRID_CUSTOM_LIGHT: &str = "transparencyAndGamut.customLight";
 const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
+/// Interface › Canvas Color, and the colour its Custom entry applies.
+pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
+pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -198,6 +201,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 units_rulers_number_row(ui, draft, SCREEN_RESOLUTION, tl!("Screen resolution"), prefs::UnitsAndRulers::default().screen_resolution)
             }
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft),
@@ -823,6 +827,33 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
             if let Some(request) = request {
                 *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
             }
+        }
+    });
+}
+
+/// The Canvas Color dropdown's colour entries, in order (#25946).
+const CANVAS_COLORS: [(&str, &str); 6] =
+    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
+
+/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
+/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
+/// Custom applies the remembered colour without opening the picker.
+fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
+    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
+    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
+    entries.push(Entry::separator());
+    entries.push(Entry::new(None, tl!("Select Custom Color…")));
+    Row::new().show(ui, |ui, _| {
+        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
+            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
+            Some(None) => {
+                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
+                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
+                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            }
+            None => {}
         }
     });
 }
@@ -1611,3 +1642,7 @@ mod type_page_labels_tests;
 #[cfg(test)]
 #[path = "performance_range_alert_tests.rs"]
 mod performance_range_alert_tests;
+
+#[cfg(test)]
+#[path = "select_custom_canvas_color_tests.rs"]
+mod select_custom_canvas_color_tests;

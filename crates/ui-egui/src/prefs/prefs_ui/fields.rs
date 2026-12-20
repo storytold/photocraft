@@ -503,8 +503,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
     // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
+    // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
+    tweak(&mut rules, "interface.canvasColor", |r| r.custom());
     for path in [
         "interface.theme",
+        "interface.canvasCustomColor",
         "interface.fullScreenWithMenusCanvasColor",
         "interface.fullScreenWithMenusCanvasCustomColor",
         "interface.fullScreenCanvasColor",
