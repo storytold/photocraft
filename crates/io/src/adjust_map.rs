@@ -97,10 +97,15 @@ fn parse_curves(d: &[u8]) -> Option<Adjustment> {
 }
 
 fn desc_num(d: &Descriptor, key: &str) -> Option<f32> {
+    desc_num64(d, key).map(|v| v as f32)
+}
+
+/// A number of the descriptor at full precision, for a caller that bounds it before it narrows to `f32`.
+fn desc_num64(d: &Descriptor, key: &str) -> Option<f64> {
     match d.get(key)? {
-        Value::Integer(v) => Some(*v as f32),
-        Value::Double(v) => Some(*v as f32),
-        Value::UnitFloat { value, .. } => Some(*value as f32),
+        Value::Integer(v) => Some(f64::from(*v)),
+        Value::Double(v) => Some(*v),
+        Value::UnitFloat { value, .. } => Some(*value),
         _ => None,
     }
 }
@@ -677,8 +682,10 @@ fn parse_black_white(d: &[u8]) -> Option<Adjustment> {
     let mut weights = BW_DEFAULT;
     for (w, k) in weights.iter_mut().zip(BW_KEYS) {
         // Kept as stored, outside the panel's -200..300 too (#25567).
-        if let Some(v) = desc_num(&desc, k).filter(|v| v.is_finite()) {
-            *w = v.clamp(-BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT);
+        // Bounded as a double first: 1e300 is finite and must read as the limit, not overflow `f32` to infinity.
+        if let Some(v) = desc_num64(&desc, k).filter(|v| v.is_finite()) {
+            let limit = f64::from(BW_WEIGHT_LIMIT);
+            *w = v.clamp(-limit, limit) as f32;
         }
     }
     let tint = desc_bool(&desc, "useTint").unwrap_or(false).then(|| crate::blocks::get_desc(&desc, "tintColor").and_then(desc_rgb).unwrap_or(BW_TINT));

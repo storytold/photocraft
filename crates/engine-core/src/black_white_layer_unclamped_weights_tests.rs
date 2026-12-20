@@ -48,6 +48,8 @@ fn a_layer_keeps_out_of_range_weights_and_the_pixels_use_them() {
     s.execute("layer.newAdjustmentLayer.blackWhite", json!({"reds": 999})).unwrap();
     assert_eq!(weights(&s)[0], 999.0);
     assert!(gray(&s) > at_end + 50.0, "Reds 999 is brighter than Reds 300: {} vs {at_end}", gray(&s));
+    // The grey #25567 measured in the reference application.
+    assert!((gray(&s) - 150.0).abs() < 0.5, "Reds 999 on (60,50,50) is 150: {}", gray(&s));
 
     let mut s = session([250, 245, 245]);
     s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap();
@@ -56,6 +58,7 @@ fn a_layer_keeps_out_of_range_weights_and_the_pixels_use_them() {
     s.execute("layer.setAdjustment", json!({"reds": -500})).unwrap();
     assert_eq!(weights(&s)[0], -500.0);
     assert!(gray(&s) < at_end - 10.0, "Reds -500 is darker than Reds -200: {} vs {at_end}", gray(&s));
+    assert!((gray(&s) - 220.0).abs() < 0.5, "Reds -500 on (250,245,245) is 220: {}", gray(&s));
 }
 
 #[test]

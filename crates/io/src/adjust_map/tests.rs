@@ -1072,3 +1072,17 @@ fn hue2_keeps_the_hidden_set() {
     assert_eq!(back, defaults);
     assert_eq!(write(&back)[0].1, bytes);
 }
+
+/// A finite weight too large for `f32` reads as the bound, with its sign, not as a missing field that falls back to the
+/// default weight (CodeRabbit on #26447).
+#[test]
+fn black_white_weights_beyond_f32_read_as_the_bound() {
+    let mut desc = craft_psd::descriptor::Descriptor::new("null");
+    for (i, key) in BW_KEYS.iter().enumerate() {
+        let huge = if i % 2 == 0 { 1e300 } else { -1e300 };
+        desc = desc.with(key, craft_psd::descriptor::Value::Double(huge));
+    }
+    let bytes = craft_psd::descriptor::VersionedDescriptor::new(desc).to_bytes();
+    let Some(Adjustment::BlackWhite { weights, .. }) = parse_black_white(&bytes) else { panic!("a Black & White block") };
+    assert_eq!(weights, [1e6, -1e6, 1e6, -1e6, 1e6, -1e6]);
+}
