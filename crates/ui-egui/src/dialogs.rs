@@ -497,6 +497,9 @@ pub(crate) mod params {
             if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
                 super::lens_batch_ui::choose(app, id);
             }
+            if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
+                super::file_forms::choose_droplet_output(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
@@ -1020,6 +1023,7 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+
 #[cfg(test)]
 mod calculations_source2_group_tests;
 pub(crate) mod calculations_ui;
@@ -1111,6 +1115,8 @@ pub mod layer_picker;
 pub mod layer_style;
 pub(crate) mod lens_batch_sources;
 pub(crate) mod lens_batch_ui;
+#[cfg(test)]
+mod levels_preview_alt_p_tests;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;

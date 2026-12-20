@@ -45,6 +45,9 @@ impl PhotocraftApp {
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
         session.set_subject_model(services.subject_model.clone());
+        // Package names its folder in the interface language (#13098). `run` replaces this with a
+        // name that keeps the language for a Batch run's worker thread.
+        session.package_folder_name.get_or_insert_with(|| std::sync::Arc::new(crate::dialogs::file_ui::package_folder_name_now));
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);

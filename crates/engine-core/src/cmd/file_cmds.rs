@@ -60,7 +60,7 @@ use open_as_smart_object::open_as_smart_object;
 pub use paths::destination_identity;
 use paths::is_file;
 pub use paths::join;
-pub(crate) use paths::openable_name;
+pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
