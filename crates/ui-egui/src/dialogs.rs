@@ -138,7 +138,7 @@ pub(crate) mod params {
             document: Some(crate::import_data_set_dialog::document),
             ..ParamFamily::new(crate::import_data_set_dialog::owns, crate::import_data_set_dialog::run)
         },
-        ParamFamily::new(new_layer_ui::owns, new_layer_ui::run),
+        ParamFamily { check: Some(new_layer_ui::check), document: Some(new_layer_ui::document), ..ParamFamily::new(new_layer_ui::owns, new_layer_ui::run) },
         ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
