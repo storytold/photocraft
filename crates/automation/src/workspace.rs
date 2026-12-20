@@ -828,11 +828,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    // Only a person agrees to a model's terms.
-    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id))
-        || id == "measurementLog.export"
-        || id == photocraft_engine::subject_model_cmds::INSTALL_CMD
-    {
+    if (id.starts_with("image.mode.") && !DESKTOP_MODE_CHANGES.contains(&id)) || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
