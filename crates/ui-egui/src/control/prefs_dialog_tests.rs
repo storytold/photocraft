@@ -2,6 +2,9 @@
 //! a value `prefs.set` refuses, with the same message, and leaves the draft as it was; `ui.dialog.confirm` writes the
 //! changes before it closes, so a refused write is its error and the window stays open.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
@@ -54,9 +57,15 @@ fn set_refuses_a_value_prefs_set_refuses_and_keeps_the_draft() {
 
 #[test]
 fn confirm_with_a_refused_write_fails_and_keeps_the_window_open() {
+    let denied = Arc::new(AtomicBool::new(true));
+    let gate = Arc::clone(&denied);
     let services = crate::Services {
-        automation_command: Some(Box::new(|id, _| {
-            if id == "prefs.set" { Err(photocraft_engine::EngineError::Other("preference changes denied".into())) } else { Ok(()) }
+        automation_command: Some(Box::new(move |id, _| {
+            if id == "prefs.set" && gate.load(Ordering::SeqCst) {
+                Err(photocraft_engine::EngineError::Other("preference changes denied".into()))
+            } else {
+                Ok(())
+            }
         })),
         ..Default::default()
     };
@@ -71,6 +80,67 @@ fn confirm_with_a_refused_write_fails_and_keeps_the_window_open() {
     assert_eq!(r["error"], "preference changes denied");
     assert_eq!(app.session.prefs().to_json(), before);
     assert!(window(&mut app, &ctx).is_some(), "the window stays open with the change");
+
+    // Asked again while the refusal holds, OK still saves nothing, so it fails again instead of closing.
+    let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(r["ok"], false, "a second OK is no success either: {r}");
+    assert_eq!(app.session.prefs().to_json(), before);
+    assert!(window(&mut app, &ctx).is_some(), "the window stays open");
+
+    // Once the write is allowed, OK saves the change it kept and closes.
+    denied.store(false, Ordering::SeqCst);
+    let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(window(&mut app, &ctx).is_none(), "OK closed the window");
+    assert_ne!(app.session.prefs().to_json(), before, "the kept change is saved");
+}
+
+#[test]
+fn confirm_with_a_dialog_over_the_window_saves_nothing() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let before = app.session.prefs().to_json();
+    let (id, mut values) = open(&mut app, &ctx, "interface");
+    values["interface"]["uiScale"] = json!(if values["interface"]["uiScale"] == "200" { "100" } else { "200" });
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    let parent = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("preferences")).map(|d| d.id).expect("Preferences is open");
+    assert!(crate::dialogs::alerts::preferences_warning_once(&mut app, "a warning over Preferences", "fileHandling.doNotAppendCopy.warning", parent).is_some());
+    let r = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(app.session.prefs().to_json(), before, "a refused OK saves nothing");
+    assert!(window(&mut app, &ctx).is_some(), "the window stays open");
+}
+
+#[test]
+fn set_takes_a_value_prefs_set_holds_to_its_range() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let (id, mut values) = open(&mut app, &ctx, "guidesGridAndSlices");
+    let wide = photocraft_engine::prefs::HOVER_WIDTH_RANGE.1 + 2.0;
+    values["guidesGridAndSlices"]["hoverLineWidth"] = json!(wide);
+    let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}));
+    assert_eq!(r["ok"], true, "prefs.set takes it, held to the range: {r}");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
+    let saved = app.session.prefs().guides_grid_and_slices.hover_line_width;
+    assert!(saved < wide && saved >= photocraft_engine::prefs::HOVER_WIDTH_RANGE.1, "saved within the range: {saved}");
+}
+
+#[test]
+fn set_refuses_a_grid_spacing_outside_the_range_of_its_unit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let (id, values) = open(&mut app, &ctx, "guidesGridAndSlices");
+    let mut edited = values.clone();
+    edited["guidesGridAndSlices"]["gridUnit"] = json!("percent");
+    edited["guidesGridAndSlices"]["gridlineEvery"] = json!(500);
+    let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": edited}));
+    assert_eq!(r["ok"], false, "{r}");
+    let refused = app
+        .run("prefs.set", json!({"values": {"guidesGridAndSlices.gridUnit": "percent", "guidesGridAndSlices.gridlineEvery": 500}}))
+        .expect_err("prefs.set refuses 500 percent");
+    assert!(r["error"].as_str().is_some_and(|e| refused.contains(e)), "the same message as prefs.set: {r} / {refused}");
+    let shown = window(&mut app, &ctx).expect("the window stays open");
+    assert_eq!(shown["fields"]["values"]["guidesGridAndSlices"], values["guidesGridAndSlices"], "the draft is as it was");
 }
 
 #[test]

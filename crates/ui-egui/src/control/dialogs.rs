@@ -530,11 +530,15 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         return super::control_error(error);
     }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
-    // and the window stays open with it, instead of an OK that saved nothing (#26500).
-    if key_of(app, id).as_deref() == Some("preferences")
-        && let Err(e) = crate::prefs_ui::apply_window(app)
-    {
-        return err(e);
+    // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
+    // it cannot close, so it writes nothing either.
+    if key_of(app, id).as_deref() == Some("preferences") {
+        if host(app).open_dialogs().iter().any(|d| d.parent == Some(id)) {
+            return err("confirm or cancel the dialog open over Preferences first");
+        }
+        if let Err(e) = crate::prefs_ui::apply_window(app) {
+            return err(e);
+        }
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);

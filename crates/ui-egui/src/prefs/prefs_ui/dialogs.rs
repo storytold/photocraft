@@ -155,6 +155,9 @@ pub(crate) struct PrefsDialog {
     no_copy_ticked: bool,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
+    /// Edits the engine refused to write. The document already counts them as saved, so they go again with the next
+    /// Apply or OK, which then fails again while the refusal holds instead of saving nothing (#26500).
+    unsaved: Vec<Edits>,
 }
 
 impl PrefsDialog {
@@ -165,6 +168,13 @@ impl PrefsDialog {
         }
     }
 
+    /// Puts the edits a write refused ahead of the ones the last Apply filed, so this Apply writes them again.
+    fn requeue_unsaved(&mut self) {
+        let mut edits = std::mem::take(&mut self.unsaved);
+        edits.append(&mut self.edits);
+        self.edits = edits;
+    }
+
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
     /// draft doesn't fit the settings; the message also shows in the window's footer.
     fn apply(&mut self) -> Result<(), String> {
@@ -173,6 +183,9 @@ impl PrefsDialog {
         let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
+        if applied.is_ok() {
+            self.requeue_unsaved();
+        }
         self.state.error = applied.as_ref().err().cloned();
         applied
     }
@@ -242,6 +255,9 @@ impl StackDialog for PrefsDialog {
             self.range_alert = Some(notice);
         }
         self.file_edits();
+        if out.applied {
+            self.requeue_unsaved();
+        }
         out.closed.map(|closed| match closed {
             Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
             _ => DialogResult::Cancel,
@@ -373,6 +389,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         range_alert: None,
         no_copy_ticked: false,
         edits: Vec::new(),
+        unsaved: Vec::new(),
     };
     app.framework.dialogs.open(dialog);
 }
@@ -426,11 +443,21 @@ fn write_edits(app: &mut PhotocraftApp, (values, resets): Edits) -> Result<Value
     Ok(reply)
 }
 
-/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest.
+/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest: the refused
+/// batch and the ones after it stay with the open window, unsaved, for its next Apply or OK.
 fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, String> {
     let mut reply = json!({});
-    for edits in batches {
-        reply = write_edits(app, edits)?;
+    let mut batches = batches.into_iter();
+    while let Some(edits) = batches.next() {
+        match write_edits(app, edits.clone()) {
+            Ok(written) => reply = written,
+            Err(error) => {
+                if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
+                    dialog.unsaved.extend(std::iter::once(edits).chain(batches));
+                }
+                return Err(error);
+            }
+        }
     }
     Ok(reply)
 }
@@ -532,23 +559,25 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
     result
 }
 
-/// Checks the `values` a control client hands the open window (`ui.dialog.set`) before the draft takes them: each key
-/// they change, as Apply would write it, gets the check `prefs.set` gives the value, with its message, and the last
-/// enabled scratch disk stays enabled, as on the page. `Err` leaves the draft as it was (#26500).
+/// Checks the `values` a control client hands the open window (`ui.dialog.set`) before the draft takes them: the keys
+/// they change from the saved preferences, as Apply would write them, go through a trial `prefs.set` (each value and
+/// the whole batch, with its message, nothing kept), and the last enabled scratch disk stays enabled, as on the page.
+/// `Err` leaves the draft as it was (#26500).
 pub(crate) fn check_values(app: &PhotocraftApp, values: &Value) -> Result<(), String> {
     let Some(shown) = app.framework.dialogs.get::<PrefsDialog>().and_then(StackDialog::json_fields) else { return Err("Preferences is not open".into()) };
     let shown = &shown["values"];
+    let saved = serde_json::to_value(PrefPages::of(app.session.prefs())).map_err(|e| e.to_string())?;
     let mut edits = Vec::new();
     for (page, keys) in values.as_object().into_iter().flatten() {
         for (key, value) in keys.as_object().into_iter().flatten() {
-            if shown.get(page).and_then(|keys| keys.get(key)) != Some(value) {
+            if saved.get(page).and_then(|keys| keys.get(key)) != Some(value) {
                 edits.push((format!("{page}.{key}"), Some(value.clone())));
             }
         }
     }
     let (writes, _) = PrefPages::edits_to_values(edits);
-    for (path, value) in writes.as_object().into_iter().flatten() {
-        photocraft_engine::prefs::check_value(path, value)?;
+    if let Some(writes) = writes.as_object() {
+        photocraft_engine::prefs::check_values(&app.session, writes)?;
     }
     if let Some(disks) = writes.get(super::custom_rows::SCRATCH_DISKS).and_then(Value::as_array) {
         let enabled = |disks: &[Value]| disks.iter().any(|disk| disk.get("enabled").and_then(Value::as_bool).unwrap_or(false));
