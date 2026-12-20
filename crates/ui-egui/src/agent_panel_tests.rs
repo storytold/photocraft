@@ -46,6 +46,13 @@ fn without_the_flag_window_has_no_agent_item_and_the_command_is_refused() {
     let mut h = harness(AgentSwitch::fixed(false, true), dir.path());
     assert!(!has_agent_row(h.state()), "no Agent item without the AI-MCP flag");
     assert!(open_panel(&mut h).is_err(), "the command is refused too");
+    let ctx = h.ctx.clone();
+    for (id, params) in
+        [("window.toggle.agent", json!({})), ("window.panel.activate", json!({"panel": "agent"})), ("ui.dock", json!({"operation": "open", "panel": "agent"}))]
+    {
+        assert!(crate::menus::invoke(h.state_mut(), &ctx, id, params.clone()).is_err(), "{id} {params} opens nothing");
+    }
+    h.run_steps(4);
     assert!(!crate::panel_docking::is_shown(h.state(), PANEL));
 
     h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(true, false));
@@ -93,12 +100,16 @@ fn ask_holds_what_acts_outside_the_document() {
         ("control_call", json!({"method": "app.quit"})),
         ("command_run", json!({"id": "file.saveAs"})),
         ("command_batch", json!({"steps": [{"id": "layer.new.layer"}, {"id": "file.close"}]})),
+        // Playing an action runs its recorded steps, which the request doesn't name.
+        ("command_run", json!({"id": "actions.play", "params": {"set": "Default Actions", "name": "Close"}})),
+        ("ui_menu_invoke", json!({"id": "actions.conditional"})),
     ] {
         assert!(context.approval(tool, &args).is_some(), "{tool} {args}");
     }
     for (tool, args) in [
         ("doc_inspect", json!({})),
         ("command_run", json!({"id": "layer.new.layer"})),
+        ("command_run", json!({"id": "actions.list"})),
         ("command_batch", json!({"steps": [{"id": "layer.new.layer"}, {"id": "image.adjustments.invert"}]})),
     ] {
         assert!(context.approval(tool, &args).is_none(), "{tool} {args}");

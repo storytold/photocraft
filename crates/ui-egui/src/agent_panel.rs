@@ -219,9 +219,12 @@ fn outside_the_document(tool: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether a command id acts outside the open document: files, the app, its preferences.
+/// Whether a command id acts outside the open document: files, the app, its preferences, and the action library,
+/// whose playback runs recorded steps (a Close or a Save among them) that the request doesn't name. Reading the
+/// library (`actions.get`, `actions.list`) stays inside.
 fn command_outside(id: &str) -> bool {
-    ["file.", "app.", "edit.preferences"].iter().any(|prefix| id.starts_with(prefix))
+    let actions = id.starts_with("actions.") && !matches!(id, "actions.get" | "actions.list");
+    actions || ["file.", "app.", "edit.preferences"].iter().any(|prefix| id.starts_with(prefix))
 }
 
 impl AgentContext for Context {

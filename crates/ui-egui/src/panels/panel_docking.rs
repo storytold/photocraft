@@ -154,6 +154,13 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
         actions.push(width);
     }
     let (next, closed) = planned(app, &actions)?;
+    // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
+    // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
+    // move or close.
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if next.layout().place(&agent).is_some() && app.ui.docking.layout().place(&agent).is_none() && !crate::agent_panel::offered(app) {
+        return Err(crate::agent_panel::NOT_OFFERED.to_owned());
+    }
     // The dock may still be drawing the previous layout while it collects the open action.
     if let Some(panel) = reveal.filter(|panel| next.layout().opens_in_flyout(panel)) {
         app.ui.flyout = Some(panel);
@@ -861,7 +868,6 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
 pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let result = match id {
         "window.panel.modifierKeys" => return None,
-        crate::agent_panel::COMMAND if !crate::agent_panel::offered(app) => Err(crate::agent_panel::NOT_OFFERED.to_owned()),
         "ui.dock" => ui_dock(app, params),
         "window.panel" | "window.panel.activate" => fields(params).and_then(|fields| {
             let panel = required_panel(&fields)?;
