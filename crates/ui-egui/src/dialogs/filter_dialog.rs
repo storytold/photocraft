@@ -521,9 +521,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
             }
-            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY {
-                p = convert_profile_param(p, remembered_destination);
-            }
+            p = convert_profile_param(command, p, remembered_destination);
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
                 p = p.decimals(0);
@@ -588,7 +586,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
 }
 
 /// Keep committed conversion memory authoritative while retaining the working-space choices.
-fn convert_profile_param(mut p: Param, remembered_destination: bool) -> Param {
+fn convert_profile_param(command: &str, mut p: Param, remembered_destination: bool) -> Param {
+    if command != CONVERT_PROFILE {
+        return p;
+    }
     // The engine records committed conversions, including scripts/actions. A stale form's
     // shared memory must not override that per-source destination or the last conversion options.
     if matches!(p.key.as_str(), "intent" | "bpc" | "dither" | "flatten") || (p.key == "profile" && remembered_destination) {
