@@ -101,3 +101,15 @@ fn a_fraction_that_stores_as_no_alpha_leaves_no_tail() {
     assert_eq!(end(8), 30, "8-bit: the bar ends at x = 30");
     assert_eq!(end(16), 31, "16-bit: the 0.001 tail is stored as alpha, so the bar reaches x = 31");
 }
+
+/// autocraft-bot: in a 32-bit document the rounding noise of `length / factor` (27 / (3 / 11) is 99.00000000000001) is not
+/// coverage, so it adds no tail column and `barRect` ends where the 99 px bar does.
+#[test]
+fn rounding_noise_in_the_length_leaves_no_tail_in_a_32_bit_document() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "resolution": 72, "depth": 32, "background": "white"})).unwrap();
+    s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 11, "logicalLength": 3, "units": "px"})).unwrap();
+    // 27 / (3 / 11) is 99.00000000000001 px, and 20 + that is 119.00000000000001.
+    let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 27, "displayText": false, "color": "black"})).unwrap();
+    assert_eq!(r["barRect"][2], 119, "the bar is 99 px from x = 20");
+}

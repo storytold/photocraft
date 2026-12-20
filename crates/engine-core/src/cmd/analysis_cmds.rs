@@ -1856,13 +1856,15 @@ fn fmt_sample(d: &Document) -> SampleType {
     d.pixel_format().sample
 }
 
-/// Whether coverage `v` is stored as a nonzero alpha: `write_sample` rounds to nearest in 8 and 16 bits and keeps every
-/// fraction in 32-bit float (#25871).
+/// Whether coverage `v` is stored as a nonzero alpha: the same arithmetic as `write_sample` in 8 and 16 bits, on the
+/// `f32` the tail is filled with. A 32-bit float keeps every fraction, but one under a millionth of a pixel is rounding
+/// noise of the length, not coverage (#25871).
 fn stores_alpha(sample: SampleType, v: f64) -> bool {
+    let v = (v as f32).clamp(0.0, 1.0);
     match sample {
-        SampleType::U8 => v * 255.0 + 0.5 >= 1.0,
-        SampleType::U16 => v * 65535.0 + 0.5 >= 1.0,
-        SampleType::F32 => v > 0.0,
+        SampleType::U8 => (v * 255.0 + 0.5) as u8 > 0,
+        SampleType::U16 => (v * 65535.0 + 0.5) as u16 > 0,
+        SampleType::F32 => v > 1e-6,
     }
 }
 
