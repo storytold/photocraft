@@ -227,7 +227,11 @@ pub fn normalize_date(value: &str) -> Option<String> {
     }
     let (date, time) = value.split_once(['T', ' ']).map_or((value, None), |(d, t)| (d, Some(t)));
     let date = date.replace('/', "-");
-    let year = |s: &str| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit());
+    // Chrono otherwise accepts short years in complete dates and silently pads them.
+    let year = date.split('-').next()?;
+    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     match time {
         Some(time) => {
             let stamp = format!("{date}T{time}");
@@ -241,12 +245,16 @@ pub fn normalize_date(value: &str) -> Option<String> {
             {
                 return Some(stamp);
             }
+            // XMP allows an unknown zone. Preserve the supplied precision without inventing one.
+            if time.len() == 5
+                && let Ok(local) = chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%dT%H:%M")
+            {
+                return Some(local.format("%Y-%m-%dT%H:%M").to_string());
+            }
             chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|d| d.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
         }
-        None if year(&date) => Some(date),
-        None if date.len() == 7 && date.split_once('-').is_some_and(|(y, _)| year(y)) => {
-            chrono::NaiveDate::parse_from_str(&format!("{date}-01"), "%Y-%m-%d").ok().map(|_| date)
-        }
+        None if date.len() == 4 => Some(date),
+        None if date.len() == 7 => chrono::NaiveDate::parse_from_str(&format!("{date}-01"), "%Y-%m-%d").ok().map(|_| date),
         None => chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").ok().map(|d| d.format("%Y-%m-%d").to_string()),
     }
 }

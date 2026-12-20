@@ -113,7 +113,9 @@ fn file_info_iptc_rejects_wrong_types_and_invalid_dates_before_any_edit() {
         json!({"title":"Changed", "dateCreated":"2025-02-30T10:30Z"}),
         json!({"title":"Changed", "dateCreated":"2026-01-02T10:60Z"}),
         json!({"title":"Changed", "dateCreated":"2026-01-02T10:30+24:00"}),
-        json!({"title":"Changed", "dateCreated":"2026-01-02T10:30"}),
+        json!({"title":"Changed", "dateCreated":"5/6/24"}),
+        json!({"title":"Changed", "dateCreated":"24/05/06 10:11:12"}),
+        json!({"title":"Changed", "dateCreated":"2026-01-02T10:60"}),
     ] {
         assert!(matches!(session.execute("file.fileInfo", change), Err(crate::EngineError::BadParams { .. })));
         let actual = session.active().unwrap();
@@ -264,4 +266,29 @@ fn file_info_iptc_refuses_ambiguous_document_edits_without_a_history_step() {
     assert_eq!(after.history.entries().len(), before);
     assert_eq!(after.doc.metadata.xmp.as_deref(), Some(packet));
     assert_eq!(write_file_info(Some(packet), &edit), packet);
+}
+
+#[test]
+fn file_info_iptc_replays_local_minute_precision_without_adding_seconds_or_zone() {
+    let stamp = "2024-05-06T10:11";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let imported = write_file_info(None, &json!({"dateCreated": stamp, "title": "Original"}));
+    session
+        .edit("Open synthetic metadata", |doc, _| {
+            doc.metadata.xmp = Some(imported.into());
+            Ok(())
+        })
+        .unwrap();
+
+    let mut reply = session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(reply["dateCreated"], stamp);
+    let history = session.active().unwrap().history.entries().len();
+    reply["title"] = json!("Updated");
+    let replay = session.execute("file.fileInfo", reply).unwrap();
+    assert_eq!(replay["title"], "Updated");
+    assert_eq!(replay["dateCreated"], stamp);
+    let active = session.active().unwrap();
+    assert_eq!(active.history.entries().len(), history + 1);
+    assert_eq!(read_file_info(active.doc.metadata.xmp.as_deref())["dateCreated"], stamp);
 }
