@@ -140,7 +140,7 @@ pub struct LayerExportParams {
     /// `mask` (the mask channel as grayscale over the whole canvas, its default filling the rest).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Export format by extension (default png).
+    /// Image format by extension: the default is the extension of `path` (png when it has none). A stated format must agree with the path and name a raster image format PhotoCraft writes.
     #[serde(default)]
     pub format: Option<String>,
     /// Document index from `session_list` (default: the active document; headless mode only).
