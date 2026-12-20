@@ -3,11 +3,11 @@
 //! with and without align.
 
 
-use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_doc::{Layer, LayerContent};
 use photocraft_engine::cmd::file_cmds::save_doc;
 use photocraft_engine::{EngineError, Session};
 use photocraft_geom::Rect;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// 96 x 72 textured PNG and TIFF files (texture, so Auto-Align finds features).
 fn files(dir: &std::path::Path) -> Vec<String> {

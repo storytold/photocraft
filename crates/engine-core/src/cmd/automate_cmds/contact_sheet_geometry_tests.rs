@@ -119,11 +119,12 @@ fn unmeasured_sizes_keep_every_image_and_caption_apart_on_the_page() {
         let placed: Vec<Rect> = d.layers.iter().skip(1).map(|l| l.surface().unwrap().content_bounds()).collect();
         assert_eq!(placed.len(), if p["caption"] == false { 6 } else { 12 }, "{p}");
         // A rounded image edge and an antialiased glyph edge may share one pixel row; more is an overlap or an escape.
-        let core = |r: &Rect| Rect::new(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1);
+        let grown = Rect::new(page.x0 - 1, page.y0 - 1, page.x1 + 1, page.y1 + 1);
         for (i, a) in placed.iter().enumerate() {
-            assert!(!a.is_empty() && page.contains_rect(&core(a)), "{p}: {a:?} outside the page");
+            assert!(!a.is_empty() && grown.contains_rect(a), "{p}: {a:?} outside the page");
             for b in &placed[i + 1..] {
-                assert!(core(a).intersect(&core(b)).is_empty(), "{p}: {a:?} overlaps {b:?}");
+                let shared = a.intersect(b);
+                assert!(shared.is_empty() || shared.x1 - shared.x0 <= 1 || shared.y1 - shared.y0 <= 1, "{p}: {a:?} overlaps {b:?}");
             }
         }
     }
