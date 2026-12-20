@@ -408,7 +408,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
 /// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers"];
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -428,6 +428,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     let key = SaveKey::named(super::params::memory_scope(command));
     let ctx = app.ctx().clone();
     let mut fields = saved_value::<Option<DialogFields>>(&ctx, &key).unwrap_or_default();
+    if command == super::stroke_ui::COMMAND {
+        // Only Width follows a scripted Stroke. Match the whole pixels used by the engine's stroke_width.
+        if let Some(width) = passed.get("width").and_then(Value::as_f64) {
+            fields.set("width", width.clamp(1.0, 250.0).ceil());
+            set_saved_value(&ctx, &key, Some(fields));
+        }
+        return;
+    }
     let mut changed = false;
     for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
         let Some(v) = passed.get(&param.key) else { continue };
