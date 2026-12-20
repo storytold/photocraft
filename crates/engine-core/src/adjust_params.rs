@@ -1211,39 +1211,43 @@ fn set_levels_input(c: &mut LevelsChannel, sample: f32, black: bool) {
     }
 }
 
-/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Bisection over the
-/// gamma range on the compositor's own Levels curve (monotone in gamma), so the shadow toe is
-/// accounted for. A sample at or outside the input range, or a target outside the output range,
-/// can't be reached by gamma and leaves `c` unchanged.
+/// One 8-bit level in 0..1; samples at or outside `[in_black, in_white]` clamp one level inside
+/// the input range when solving for midtone gamma.
+const LEVELS_STEP: f32 = 1.0 / 255.0;
+
+/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1) via the analytic power
+/// curve `u^(1/gamma) = t`. Samples at or outside `[in_black, in_white]` clamp one 8-bit level
+/// inside the input range so a clipped channel still gets a finite neutralizing gamma; a target
+/// outside `(out_black, out_white)` leaves `c` unchanged.
 fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
-    let u = (sample - c.in_black) / (c.in_white - c.in_black).max(1e-6);
+    let range = c.in_white - c.in_black;
     let span = c.out_white - c.out_black;
-    let t = (target - c.out_black) / span;
-    if !(u > 0.0 && u < 1.0) || span.abs() < 1e-6 || !(t > 0.0 && t < 1.0) {
+    if !range.is_finite() || range <= 0.0 || span.abs() < 1e-6 {
         return;
     }
-    let reached = |gamma: f32| {
-        let trial = LevelsChannel { gamma, ..c.clone() };
-        (photocraft_compose::adjust::levels(&trial, sample) - c.out_black) / span
-    };
-    let (mut lo, mut hi) = (0.01f32.ln(), 9.99f32.ln());
-    for _ in 0..40 {
-        let mid = (lo + hi) / 2.0;
-        if reached(mid.exp()) < t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+    let min_u = (LEVELS_STEP / range).min(0.5);
+    let hi_u = 1.0 - min_u;
+    if !(min_u > 0.0 && min_u <= hi_u) {
+        return;
     }
-    c.gamma = ((lo + hi) / 2.0).exp().clamp(0.01, 9.99);
+    let t = (target - c.out_black) / span;
+    if !(t > 0.0 && t < 1.0) {
+        return;
+    }
+    let u = ((sample - c.in_black) / range).clamp(min_u, hi_u);
+    let gamma = u.ln() / t.ln();
+    if gamma.is_finite() {
+        c.gamma = gamma.clamp(0.01, 9.99);
+    }
 }
 
 /// Photoshop's Levels eyedroppers on the Levels in `base` (params, as for `from_params`), from a
 /// colour sample of the image the Levels adjust. RGB: Set Black/White Point move each channel's
 /// input black/white to the sample's value in that channel, so the sample maps to the output
 /// black/white; Set Neutral Gray Point sets each channel's midtone gamma so the channel maps to
-/// the sample's luma, removing the cast while keeping its brightness. A new white point clears
-/// those channel gammas and keeps the composite. Grayscale picks move only the composite input.
+/// the sample's luma after the existing black/white endpoints, removing the cast while keeping
+/// its brightness. A new white point clears those channel gammas and keeps the composite.
+/// Grayscale picks move only the composite input.
 pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3], mode: ColorMode) -> Result<Adjustment> {
     const CMD: &str = "levels eyedropper";
     check_eyedropper(CMD, picker, sample, mode)?;
@@ -1269,7 +1273,15 @@ pub fn levels_eyedropper(base: &Value, picker: CurvesEyedropper, sample: [f32; 3
             }
         }
         CurvesEyedropper::NeutralGray => {
-            let target = rgb_luma(sample);
+            // Preserve the luma of the sample after each channel's existing black/white endpoints
+            // (with neutral gamma = 1), so a prior black or white pick stays in effect.
+            let stretched = |c: &LevelsChannel, v: f32| {
+                let u = ((v - c.in_black) / (c.in_white - c.in_black).max(1e-6)).clamp(0.0, 1.0);
+                c.out_black + u * (c.out_white - c.out_black)
+            };
+            let [r, g, b] = per_channel;
+            let [sr, sg, sb] = sample;
+            let target = rgb_luma([stretched(r, sr), stretched(g, sg), stretched(b, sb)]);
             for (c, v) in per_channel.iter_mut().zip(sample) {
                 set_levels_gamma(c, v, target);
             }
@@ -1916,6 +1928,11 @@ mod hue_saturation_sets_tests;
 
 #[cfg(test)]
 mod levels_degenerate_input_tests;
+
+#[cfg(test)]
+#[path = "levels_gray_eyedropper_gamma_tests.rs"]
+mod levels_gray_eyedropper_gamma_tests;
+
 #[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;

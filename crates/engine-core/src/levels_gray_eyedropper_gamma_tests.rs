@@ -1,0 +1,115 @@
+//! Synthetic RGB samples for the Levels Neutral Gray eyedropper (#25746).
+
+use super::*;
+
+#[test]
+fn black_then_gray_eyedropper_matches_reference_gammas_and_pixels() {
+    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
+    let gray = pick(&to_params(&black), CurvesEyedropper::NeutralGray, [30, 60, 90]);
+
+    let Adjustment::Levels { master, per_channel, .. } = &gray else { panic!("expected Levels") };
+    assert_eq!(master.in_black, 0.0);
+    assert_eq!(master.gamma, 1.0);
+    assert_eq!(master.in_white, 1.0);
+
+    let expected_gammas = [1.84f32, 0.98, 0.55];
+    for (channel, expected) in per_channel.iter().zip(expected_gammas) {
+        assert!((channel.in_black - 48.0 / 255.0).abs() < 1e-4);
+        assert!((channel.in_white - 1.0).abs() < 1e-4);
+        assert!((channel.gamma - expected).abs() <= 0.02, "gamma {:.3} differs from reference {expected:.2} by more than 0.02", channel.gamma);
+    }
+
+    let apply = |rgb: [u8; 3]| -> [u8; 3] {
+        std::array::from_fn(|i| {
+            let v = photocraft_compose::adjust::levels_q(&per_channel[i], f32::from(rgb[i]) / 255.0, Some(255.0));
+            let v = photocraft_compose::adjust::levels_q(master, v, Some(255.0));
+            (v * 255.0).round() as u8
+        })
+    };
+
+    // Reference outputs after Black=48 and NeutralGray=(30,60,90), within ±2 per channel.
+    // The three gray rows correspond to the 80, 112 and 160 strips of the 17-strip 340px ramp.
+    let cases: [([u8; 3], [u8; 3]); 8] = [
+        ([200, 50, 50], [215, 2, 0]),
+        ([50, 200, 50], [7, 186, 0]),
+        ([50, 50, 200], [7, 2, 145]),
+        ([255, 128, 0], [255, 97, 0]),
+        ([30, 60, 90], [0, 14, 14]),
+        ([80, 80, 80], [92, 38, 8]),
+        ([112, 112, 112], [135, 77, 30]),
+        ([160, 160, 160], [183, 136, 84]),
+    ];
+    for (input, expected) in cases {
+        let got = apply(input);
+        for c in 0..3 {
+            let diff = i16::from(got[c]) - i16::from(expected[c]);
+            assert!(diff.abs() <= 2, "{input:?}: got {got:?}, expected {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn neutral_sample_keeps_gammas_at_one_and_grayscale_rejects_gray_picker() {
+    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let black = pick(&json!({}), CurvesEyedropper::Black, [48; 3]);
+
+    for base in [json!({}), to_params(&black)] {
+        for sample in [[30; 3], [80; 3], [128; 3], [220; 3]] {
+            let gray = pick(&base, CurvesEyedropper::NeutralGray, sample);
+            let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+            for channel in per_channel {
+                assert!((channel.gamma - 1.0).abs() < 1e-4, "neutral {sample:?} produced gamma {}", channel.gamma);
+            }
+        }
+    }
+
+    // Re-picking a neutral gray over previously tinted gammas restores 1.00.
+    let tinted = pick(&to_params(&black), CurvesEyedropper::NeutralGray, [30, 60, 90]);
+    let neutralized = pick(&to_params(&tinted), CurvesEyedropper::NeutralGray, [128; 3]);
+    let Adjustment::Levels { per_channel, .. } = neutralized else { panic!("expected Levels") };
+    for channel in per_channel {
+        assert!((channel.gamma - 1.0).abs() < 1e-4);
+    }
+
+    assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [0.5; 3], ColorMode::Grayscale).is_err());
+}
+
+#[test]
+fn gray_eyedropper_clamps_above_white_point_and_respects_output_range() {
+    let pick = |base: &Value, picker, rgb: [u8; 3]| levels_eyedropper(base, picker, rgb.map(|v| f32::from(v) / 255.0), ColorMode::Rgb).unwrap();
+    let white = pick(&json!({}), CurvesEyedropper::White, [208; 3]);
+    let gray = pick(&to_params(&white), CurvesEyedropper::NeutralGray, [220, 160, 100]);
+    let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+    assert!(per_channel[0].gamma < 1.0, "above-white red should darken, got {}", per_channel[0].gamma);
+    assert!(per_channel[2].gamma > 1.0, "dark blue should brighten, got {}", per_channel[2].gamma);
+
+    let compressed = json!({
+        "red": {"inBlack": 20, "inWhite": 230, "outBlack": 30, "outWhite": 220},
+        "green": {"inBlack": 20, "inWhite": 230, "outBlack": 30, "outWhite": 220},
+        "blue": {"inBlack": 20, "inWhite": 230, "outBlack": 30, "outWhite": 220},
+    });
+    let neutral = pick(&compressed, CurvesEyedropper::NeutralGray, [128; 3]);
+    let Adjustment::Levels { per_channel, .. } = neutral else { panic!("expected Levels") };
+    for channel in per_channel {
+        assert!((channel.gamma - 1.0).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn minimum_width_ranges_reset_tinted_gamma_on_neutral_midpoint() {
+    for in_black in [1u8, 4, 127, 253] {
+        let in_white = in_black + 2;
+        let mid = in_black + 1;
+        let base = json!({
+            "red": {"inBlack": in_black, "gamma": 2.0, "inWhite": in_white},
+            "green": {"inBlack": in_black, "gamma": 0.6, "inWhite": in_white},
+            "blue": {"inBlack": in_black, "gamma": 1.5, "inWhite": in_white},
+        });
+        let neutral = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, [f32::from(mid) / 255.0; 3], ColorMode::Rgb).unwrap();
+        let Adjustment::Levels { per_channel, .. } = neutral else { panic!("expected Levels") };
+        for channel in per_channel {
+            assert!((channel.gamma - 1.0).abs() < 1e-4, "range [{in_black}, {in_white}] midpoint {mid} left gamma {}", channel.gamma);
+        }
+    }
+}
