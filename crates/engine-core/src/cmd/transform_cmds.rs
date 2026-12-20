@@ -33,6 +33,74 @@ fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "edit.transform".into(), msg: msg.into() }
 }
 
+/// Edit › Transform's flips and rotations: one-shot transforms that take a `"target"` and a `"layer"`.
+pub(crate) const PRESETS: [&str; 5] =
+    ["edit.transform.rotate180", "edit.transform.rotate90Cw", "edit.transform.rotate90Ccw", "edit.transform.flipHorizontal", "edit.transform.flipVertical"];
+
+/// Free Transform's and the presets' `"target"` and `"layer"`, checked before anything runs (#26493): a target
+/// that is none of the ones they know (`"mask "`, `5`, `{"foo":1}`) would read as the layer's pixels and turn
+/// them, and a layer the document doesn't have would fail later as an internal error.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "edit.transform" && !PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let bad = |msg: String| EngineError::BadParams { cmd: id.to_string(), msg };
+    let known = match p.get("target") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(t)) => matches!(t.as_str(), "pixels" | "mask" | "vectorMask" | "filterMask" | "quickMask"),
+        Some(Value::Object(o)) if o.len() == 1 => match o.iter().next() {
+            Some((key, v)) if key == "channel" => v.as_u64().is_some_and(|i| usize::try_from(i).is_ok()),
+            // A colour channel target (`{"color":i}`, `{"colors":[…]}`), checked as such where it is resolved.
+            Some((key, _)) => matches!(key.as_str(), "color" | "colors"),
+            None => false,
+        },
+        _ => false,
+    };
+    if !known {
+        let got = p.get("target").map(Value::to_string).unwrap_or_default();
+        return Err(bad(format!("`target` must be \"pixels\", \"mask\", \"vectorMask\", \"quickMask\" or {{\"channel\": i}}, got {got}")));
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    match crate::commands::explicit_layer(s, p) {
+        Ok(Some(layer)) if st.doc.layer(layer).is_none() => Err(bad(format!("no layer {}", layer.0))),
+        Err(EngineError::Other(msg)) => Err(bad(msg)),
+        other => other.map(|_| ()),
+    }
+}
+
+/// The menu's reason for greying Edit › Transform on a hidden smart object (#25418).
+pub const HIDDEN_SMART_OBJECT: &str = "This command is unavailable because the target layer is hidden.";
+
+/// A flip or rotation of a hidden smart object (#25418) or of one locked in place (#25417) is refused before it
+/// runs: the menu greys Edit › Transform for both, and a script or agent is refused the same way (#26504), as a
+/// disabled command. As the menu's rules: a targeted alpha channel, colour channel or the Quick Mask turns instead of
+/// the layer, and with several layers selected (none named) neither applies.
+pub(crate) fn admit_greyed_smart_object(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if !PRESETS.contains(&id) {
+        return Ok(());
+    }
+    let Some(st) = s.active() else { return Ok(()) };
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    if matches!(p.get("target"), Some(Value::Object(_))) || p.get("target").and_then(Value::as_str) == Some("quickMask") {
+        return Ok(());
+    }
+    let named = crate::commands::explicit_layer(s, &p)?;
+    if named.is_none() && st.selected_layers().len() > 1 {
+        return Ok(());
+    }
+    let Some(layer) = named.or(st.active_layer).and_then(|l| st.doc.layer(l)).filter(|l| matches!(l.content, LayerContent::Smart(_))) else {
+        return Ok(());
+    };
+    if !layer.visible {
+        return Err(EngineError::Disabled(id.to_string(), HIDDEN_SMART_OBJECT.into()));
+    }
+    // A mask turns without moving the layer; a locked layer's own pixels don't.
+    if p.get("target").and_then(Value::as_str).is_none_or(|t| t == "pixels") && locked_for_transform(&st.doc, layer.id) {
+        return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
+    }
+    Ok(())
+}
+
 /// Layers a transform moves as a whole, even with a selection: groups, and the kinds that keep the
 /// transform instead of pixels (type, shapes, smart objects), and generative layers, which move
 /// every variation as a smart object moves its source (#17243). Only pixel layers move just the
