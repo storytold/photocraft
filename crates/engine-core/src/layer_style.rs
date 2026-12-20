@@ -1147,8 +1147,21 @@ pub(crate) const RECORDED_SET: &str = "_atnLayerEffectsSet";
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
 
-/// The most strokes `add` puts on one layer: the Layer Style dialog's limit (#15140).
-pub(crate) const MAX_STROKES: usize = 10;
+/// The most Strokes (#15140) or Drop Shadows (#14891, #26504) `add` puts on one layer: the Layer Style dialog's limit.
+/// The other kinds that stack have none there.
+pub(crate) const MAX_INSTANCES: usize = 10;
+
+/// Why `e` can't be added beside `items`: its kind is one the dialog stops at [`MAX_INSTANCES`], and `items` has that
+/// many. A layer that already holds more (from a file or a script) keeps them; only adding stops.
+pub(crate) fn instance_limit(items: &[Effect], e: &Effect) -> Option<String> {
+    let kind = match e {
+        Effect::Stroke(_) => "strokes",
+        Effect::DropShadow(_) => "drop shadows",
+        _ => return None,
+    };
+    let count = items.iter().filter(|x| std::mem::discriminant(*x) == std::mem::discriminant(e)).count();
+    (count >= MAX_INSTANCES).then(|| format!("a layer takes at most {MAX_INSTANCES} {kind}"))
+}
 
 /// Applies blending options, effects, and shared light changes in one history step.
 /// Each entry builds an effect from `params`, or edits the snapshot it carried
@@ -1329,10 +1342,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         match l.effects.items.iter_mut().find(|e| same_kind(e, &fx)) {
             Some(slot) if !add => *slot = fx,
             _ => {
-                // A new stroke stops at ten, as the dialog's "+" does (#15140). A layer that
-                // already holds more (from a file or a script) keeps them; editing one still works.
-                if matches!(fx, Effect::Stroke(_)) && l.effects.items.iter().filter(|e| matches!(e, Effect::Stroke(_))).count() >= MAX_STROKES {
-                    return Err(bad(&format!("layer.layerStyle.{kind}"), format!("a layer takes at most {MAX_STROKES} strokes")));
+                // A new stroke or drop shadow stops at ten, as the dialog's "+" does; editing one still works.
+                if let Some(why) = instance_limit(&l.effects.items, &fx) {
+                    return Err(bad(&format!("layer.layerStyle.{kind}"), why));
                 }
                 l.effects.items.push(fx);
             }
