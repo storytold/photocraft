@@ -61,6 +61,8 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// column runs none of its own code, so none of this lives in them. A Batch preview in place of the documents
 /// ([`crate::jobs_ui::batch_preview`]) holds all of it back.
 pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Input anywhere in the window ends the new documents' open fits, also of a canvas this pass replays (#24491).
+    super::open_fit::each_pass(ctx);
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
@@ -266,6 +268,26 @@ pub(crate) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
         return app.session.active_index();
     }
     main_canvas_document(app)
+}
+
+/// Whether the canvas of `doc` in floating window `window` (`None`: the main document area) is on screen now.
+pub(crate) fn canvas_is_shown(app: &PhotocraftApp, doc: photocraft_doc::DocId, window: Option<u64>) -> bool {
+    let Some(idx) = document_index(app, doc) else { return false };
+    match window {
+        None => match arranged_panes(app, app.last_canvas_rect) {
+            Some(cells) => cells.iter().any(|(shown, _)| *shown == idx),
+            None => single_canvas_document(app) == Some(idx),
+        },
+        Some(id) => {
+            !super::document_windows::full_screen_shows_active(app)
+                && app
+                    .ui
+                    .document_windows
+                    .floating
+                    .iter()
+                    .any(|(group, _)| group.id == id && group.shown.or_else(|| group.documents.first().copied()).is_some_and(|key| key.doc == doc))
+        }
+    }
 }
 
 /// The view the single canvas of the main window shows, of [`single_canvas_document`]: the active document's front

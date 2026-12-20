@@ -31,6 +31,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::style::DataChannel;
 use egui::Ui;
 use photocraft_doc::LayerId;
 use photocraft_engine::adjust_params::HUE_RANGES;
@@ -47,7 +48,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::PropertiesAdjust;
+pub(crate) use session::{PropertiesAdjust, layer_key};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds edited here (Color Lookup has its own editor in `adjust_ui`; Invert has none).
@@ -430,7 +431,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                     .unit_kind(craft::ui::runtime::env::UnitKind::Percent),
                 AdjustField::new("tint", words.tint.clone(), -100.0..=100.0, 0.0).unit_kind(craft::ui::runtime::env::UnitKind::Percent),
             ];
-            fields.extend(AdjustField::vibrance(&words));
+            fields.extend(if context.is_dialog() { AdjustField::vibrance(&words) } else { AdjustField::vibrance_properties(&words) });
             let out = AdjustSliders::new("Vibrance", &fields, Bind::bound(values)).context(context).show(ui);
             let legacy = *use_legacy;
             let mut out = lifted(out.events, |values| AdjustValue::Vibrance { values, use_legacy: legacy });
@@ -499,7 +500,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events, |value| AdjustValue::ChannelMixer { value })
         }
         ("threshold", AdjustValue::Threshold { level }) => {
-            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::Neutral));
+            let data = setup.histograms.first().map(|counts| HistogramData::tone(&counts[..], ChannelColor::Channel(DataChannel::Luma)));
             let mut editor = ThresholdEditor::new("Threshold", Bind::bound(level)).context(context);
             if let Some(data) = &data {
                 editor = editor.histogram(data);
@@ -720,6 +721,10 @@ mod tests {
         assert_eq!(*pass.reported_clipping.lock().unwrap(), Some(LevelsClip::Shadows));
     }
 }
+
+#[cfg(test)]
+#[path = "adjust_vibrance_field_display_tests.rs"]
+mod adjust_vibrance_field_display_tests;
 
 #[cfg(test)]
 mod ui_tests;

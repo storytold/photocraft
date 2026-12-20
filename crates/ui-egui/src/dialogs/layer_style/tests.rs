@@ -471,6 +471,30 @@ fn blending_page_round_trips_advanced_blending_and_blend_if() {
     }
 }
 
+/// #23998: opening the Layer Style dialog and confirming it without an edit keeps a crossing
+/// Blend If range (`[100, 200, 50, 150]`) exactly as the script set it, instead of reordering the
+/// black pair past the white pair into `[100, 200, 200, 200]`.
+#[test]
+fn a_crossing_blend_if_range_survives_the_dialog_unchanged() {
+    let mut app = app_with_layer(16);
+    let id = {
+        let st = app.session.active().unwrap();
+        st.active_layer.unwrap()
+    };
+    let crossing = BlendRange { black: [100, 200], white: [50, 150] };
+    app.run("layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "gray", "thisLayer": [100, 200, 50, 150]}})).unwrap();
+    let dialog = open(&mut app, Some("blending")).expect("the Layer Style dialog opens");
+    let style = draft(&app, dialog).style.clone();
+    let entry = style.blending.blend_if.iter().find(|e| e.channel == 0).expect("the Gray entry");
+    assert_eq!(entry.this_layer, craft::imaging::layer_style::BlendIfRange([100, 200, 50, 150]), "the dialog model keeps the crossing range");
+    ok(&mut app, dialog);
+    // The stored range is crossing already: a rejected apply would leave it too, so check OK went through.
+    assert!(app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).is_none(), "OK closes the dialog");
+    assert!(!app.ui.status_error, "OK applies without an error: {}", app.ui.status);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layer(id).unwrap().blend_if.get(0)[0], crossing, "OK without an edit keeps the stored range");
+}
+
 /// A contour the Contour Editor child answers reaches the engine through the dialog's `set_contour`.
 #[test]
 fn contour_picker_and_editor_edit_the_effect_curve() {

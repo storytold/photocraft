@@ -1,6 +1,8 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{preview_frame_box, refresh_link_or_fail, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::rendering::{
+    preview_frame_box, refresh_link_or_fail_in, refresh_modified, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters,
+};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -73,6 +75,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
     let fit = fit.filter(|f| *f != Fit::None);
+    let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = instances(doc, contents_id);
@@ -85,6 +88,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
@@ -99,9 +103,9 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             }
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             if matches!(new, SmartSource::Linked { .. }) {
-                refresh_link_or_fail(doc, instance, false)?;
+                refresh_link_or_fail_in(doc, instance, false, &ctx)?;
             } else {
-                refresh_or_fail(doc, instance)?;
+                super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
         }
         Ok((doc.id, contents_id, changed, warnings))
@@ -128,6 +132,19 @@ fn kept_warp_warning(doc: &Document, id: LayerId, frame: Option<[f64; 4]>) -> Re
     Ok(Some(format!(
         "layer \"{name}\": its warp was kept as it is and still spans the replaced contents' source pixels, so new contents of another size are warped by the old contents' box: check Edit ▸ Transform ▸ Warp"
     )))
+}
+
+/// What the caller must be told when instance `id` came from a PSD placed layer whose warp could
+/// not be read (#10518): import kept the reference application's warped pixels, so the re-render after the source
+/// changes is the first time the copy is drawn without its warp. The note names the instance's id
+/// as well as its name: mockup copies often share one name, and each affected copy gets its own line.
+pub(crate) fn unreadable_warp_note(doc: &Document, id: LayerId) -> Result<Option<String>> {
+    let sm = smart(doc, id)?;
+    let unreadable = sm.warp.is_none() && sm.psd_raw.as_ref().is_some_and(|raw| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw.as_slice()));
+    Ok(unreadable.then(|| {
+        let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+        format!("layer \"{name}\" (id {}): its warp from the PSD could not be read, so the new contents are drawn without it", id.0)
+    }))
 }
 
 /// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
@@ -173,6 +190,7 @@ pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Re
         let mut warnings = std::collections::BTreeSet::new();
         for (instance, new) in &changed {
             let instance = *instance;
+            warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
             sm.source_size = None;
@@ -443,7 +461,13 @@ pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes
 /// over the new contents. Other instances sharing its contents keep theirs, so the layer gets
 /// contents of its own. The old warp, Distort/Perspective and stack mode belonged to the old
 /// contents and are cleared (not measured in the reference application).
-pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: SmartSource, transform: photocraft_geom::Affine) -> Result<()> {
+pub(crate) fn replace_placed_contents(
+    doc: &mut Document,
+    id: LayerId,
+    source: SmartSource,
+    transform: photocraft_geom::Affine,
+    ctx: &crate::jobs::JobCtx,
+) -> Result<()> {
     let sm = smart_mut(doc, id)?;
     sm.contents_id = SmartContentsId::fresh();
     sm.source = source;
@@ -453,7 +477,7 @@ pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: S
     sm.warp = None;
     sm.stack_mode = None;
     detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
-    refresh_or_fail(doc, id)
+    super::rendering::refresh_or_fail_in(doc, id, ctx)
 }
 
 /// The file name and bytes of smart object `id`'s contents.
@@ -528,20 +552,37 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     // Bundles keep their document id; each open copy needs its own.
     child.id = DocId::fresh();
     child.name = name;
+    let opened_size = child.size;
     let index = s.add_document(child, None);
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
-    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id });
+    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id, opened_size });
     Ok(json!({"document": index, "parentLayer": id.0}))
 }
 
+/// The source box the parent currently places. A PSD's stored size already defines that
+/// box, so fit the saved child directly to it. For native contents only the manifest is
+/// needed, and a link's recorded size avoids rereading a file that may have changed.
+fn parent_frame(doc: &Document, sm: &SmartObject, opened_size: photocraft_geom::Size) -> Option<[f64; 4]> {
+    if let Some(frame) = placed_frame(sm) {
+        return Some(frame);
+    }
+    let size = match &sm.source {
+        SmartSource::Linked { .. } => sm.source_size.unwrap_or(opened_size),
+        SmartSource::Embedded { bytes, .. } if photocraft_format::is_pcraft(bytes) => photocraft_format::read_manifest(bytes).ok()?.document.size,
+        SmartSource::Embedded { .. } => return source_box(doc, sm),
+    };
+    Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)])
+}
+
 /// Writes an Edit Contents document back into all its parent instances (one undoable step in the
-/// parent) and marks it saved. Returns false if `index` isn't an Edit Contents document.
-pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
-    let Some(st) = s.docs.get(index) else { return Ok(false) };
+/// parent) and marks it saved. Returns `None` if `index` isn't an Edit Contents document, else the
+/// warnings for the instances it re-rendered (a PSD warp that could not be read, #10518).
+pub fn commit_child(s: &mut Session, index: usize) -> Result<Option<Vec<String>>> {
+    let Some(st) = s.docs.get(index) else { return Ok(None) };
     let child = st.doc.clone();
-    let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(false) };
+    let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(None) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
     let bytes = Arc::new(encode_source(&child)?);
     let prev = s.active;
@@ -552,9 +593,18 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
         }
+        let new = [0.0, 0.0, f64::from(child.size.width), f64::from(child.size.height)];
+        let mut warnings = Vec::new();
         for id in ids {
-            restate_psd_placement(doc, id)?;
+            warnings.extend(unreadable_warp_note(doc, id)?);
+            let old = parent_frame(doc, smart(doc, id)?, link.opened_size);
             let sm = smart_mut(doc, id)?;
+            if let Some(m) = old.and_then(|frame| fit_map(frame, new, Fit::Contents))
+                && !already_fitted(&m)
+                && m.inverse().is_some()
+            {
+                compose_fit(sm, &m, None, new);
+            }
             let name = match &sm.source {
                 SmartSource::Embedded { file_name, .. } => file_name.as_str(),
                 SmartSource::Linked { .. } => child.name.as_str(),
@@ -565,15 +615,15 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
-        Ok(())
+        Ok(warnings)
     });
     s.active = prev;
     s.note_active_change();
-    r?;
+    let warnings = r?;
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
-    Ok(true)
+    Ok(Some(warnings))
 }
 
 /// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
@@ -606,15 +656,19 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
         .map(|(_, _, l)| l.id)
         .collect();
     let mut updated = Vec::new();
+    let mut warnings = Vec::new();
     s.edit("Update All Modified Smart Objects", |doc, _| {
         for id in &ids {
+            // Read before the re-render, which draws a copy with an unreadable PSD warp flat (#10518).
+            let note = unreadable_warp_note(doc, *id)?;
             if refresh_modified(doc, *id)? {
                 updated.push(id.0);
+                warnings.extend(note);
             }
         }
         Ok(())
     })?;
-    Ok(json!({"updated": updated}))
+    Ok(json!({"updated": updated, "warnings": warnings}))
 }
 
 #[cfg(test)]

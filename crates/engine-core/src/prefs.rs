@@ -54,7 +54,7 @@ choice!(
     /// Length units for rulers, the Info panel and size dialogs.
     Unit { Pixels = "pixels", Inches = "inches", Centimeters = "cm", Millimeters = "mm", Points = "points", Picas = "picas", Percent = "percent" } default Pixels
 );
-choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } default Points);
+choice!(TypeUnit { Pixels = "pixels", Points = "points", Millimeters = "mm" } default Points);
 choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
 choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
@@ -805,6 +805,7 @@ pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
@@ -937,7 +938,7 @@ impl Default for FileHandling {
             pdf_last_page: 0,
             exr_aces_cg: false,
             ask_before_saving_layered_tiff: true,
-            maximize_psd_compatibility: Ask::Always,
+            maximize_psd_compatibility: Ask::Ask,
             pcraft_full_composite: false,
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
@@ -1243,6 +1244,9 @@ pub struct TransparencyAndGamut {
     pub gamut_warning_opacity: u32,
 }
 
+/// Default gamut warning colour (sRGB bytes); also the canvas fallback when the stored colour does not parse.
+const GAMUT_WARNING_DEFAULT_RGB: [u8; 3] = [0x99; 3];
+
 impl Default for TransparencyAndGamut {
     fn default() -> Self {
         Self {
@@ -1250,13 +1254,20 @@ impl Default for TransparencyAndGamut {
             grid_colors: CheckerColors::Light,
             custom_light: "#ffffff".into(),
             custom_dark: "#cccccc".into(),
-            gamut_warning_color: "#808080".into(),
+            gamut_warning_color: {
+                let [r, g, b] = GAMUT_WARNING_DEFAULT_RGB;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            },
             gamut_warning_opacity: 100,
         }
     }
 }
 
 impl TransparencyAndGamut {
+    /// The gamut warning colour as sRGB bytes; the default when the stored colour does not parse.
+    pub fn gamut_color(&self) -> [u8; 3] {
+        parse_hex(&self.gamut_warning_color).unwrap_or(GAMUT_WARNING_DEFAULT_RGB)
+    }
     /// Checker square side in screen points (`None`: no checkerboard, transparency shows white).
     pub fn square(&self) -> Option<f32> {
         match self.grid_size {
@@ -1266,17 +1277,17 @@ impl TransparencyAndGamut {
             CheckerSize::Large => Some(16.0),
         }
     }
-    /// The two checkerboard colours (light, dark) as sRGB bytes.
+    /// The two checkerboard colours as sRGB bytes: the top-left cell's first, then the next cell's.
     pub fn colors(&self) -> [[u8; 3]; 2] {
         match self.grid_colors {
             CheckerColors::Light => [[255, 255, 255], [204, 204, 204]],
             CheckerColors::Medium => [[153, 153, 153], [102, 102, 102]],
-            CheckerColors::Dark => [[102, 102, 102], [51, 51, 51]],
+            CheckerColors::Dark => [[51, 51, 51], [102, 102, 102]],
             CheckerColors::Red => [[255, 255, 255], [255, 204, 204]],
-            CheckerColors::Orange => [[255, 255, 255], [255, 229, 204]],
-            CheckerColors::Green => [[255, 255, 255], [204, 255, 204]],
-            CheckerColors::Blue => [[255, 255, 255], [204, 229, 255]],
-            CheckerColors::Purple => [[255, 255, 255], [229, 204, 255]],
+            CheckerColors::Orange => [[255, 255, 255], [255, 216, 189]],
+            CheckerColors::Green => [[255, 255, 255], [204, 228, 204]],
+            CheckerColors::Blue => [[255, 255, 255], [204, 224, 248]],
+            CheckerColors::Purple => [[255, 255, 255], [220, 204, 248]],
             CheckerColors::Custom => [parse_hex(&self.custom_light).unwrap_or([255; 3]), parse_hex(&self.custom_dark).unwrap_or([204; 3])],
         }
     }
@@ -1289,18 +1300,50 @@ pub struct UnitsAndRulers {
     pub type_units: TypeUnit,
     /// Column Size › Width in points: Image Size and Canvas Size's Columns width unit
     /// (`n` columns are `n × column_width + (n − 1) × gutter`).
+    #[serde(deserialize_with = "column_width")]
     pub column_width: f64,
-    /// Gutter in points, as in Photoshop's Units & Rulers (12 pt default): the guide
-    /// layout dialog seeds its spacing from this value and converts it at the
-    /// document's resolution, so a bare number elsewhere still means pixels.
+    /// Column Size › Gutter in points, the space between columns, as in Photoshop's
+    /// Units & Rulers (12 pt default): the guide layout dialog seeds its spacing
+    /// from this value and converts it at the document's resolution, so a bare
+    /// number elsewhere still means pixels.
+    #[serde(deserialize_with = "gutter")]
     pub gutter: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub print_resolution: f64,
+    #[serde(deserialize_with = "preset_resolution")]
     pub screen_resolution: f64,
     pub point_size: PointSize,
     /// View › Rulers as last set: written when the user toggles the rulers and applied at
     /// launch, so new and opened documents show them as Photoshop does. Set from the View
     /// menu (⌘R), not from the Preferences dialog.
     pub show_rulers: bool,
+}
+
+impl UnitsAndRulers {
+    pub const COLUMN_WIDTH_RANGE: (f64, f64) = (0.1, 600.0);
+    pub const GUTTER_RANGE: (f64, f64) = (0.0, 600.0);
+    pub const RESOLUTION_RANGE: (f64, f64) = (0.025, 10_000.0);
+}
+
+fn clamped_f64<'de, D: serde::Deserializer<'de>>(deserializer: D, (lo, hi): (f64, f64)) -> std::result::Result<f64, D::Error> {
+    let saved = f64::deserialize(deserializer)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("expected a number"));
+    }
+    let clamped = saved.clamp(lo, hi);
+    Ok(if clamped == 0.0 { 0.0 } else { clamped })
+}
+
+fn column_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::COLUMN_WIDTH_RANGE)
+}
+
+fn gutter<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::GUTTER_RANGE)
+}
+
+fn preset_resolution<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    clamped_f64(deserializer, UnitsAndRulers::RESOLUTION_RANGE)
 }
 
 impl Default for UnitsAndRulers {
@@ -1485,6 +1528,9 @@ pub struct TypePrefs {
     /// (#17395). Off by default, as in the reference application.
     pub enable_glyph_alternates: bool,
     pub fill_new_type_layers_with_placeholder: bool,
+    /// Typing "1. ", "a) ", "* " or "- " at a paragraph start makes the paragraph a numbered, lettered or bulleted list
+    /// item instead of keeping the characters (#17396). On by default, as in the reference application.
+    pub auto_list_detection: bool,
     pub recent_fonts: u32,
     pub text_engine: TextEngine,
     pub font_preview: FontPreview,
@@ -1510,6 +1556,7 @@ impl Default for TypePrefs {
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
             enable_glyph_alternates: false,
+            auto_list_detection: true,
             check_spelling_as_you_type: true,
         }
     }
@@ -1940,8 +1987,8 @@ impl MenuCustomization {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
-/// `hidden` list, and the four Show flags that say which of the toolbar's further items it draws
-/// (#14622).
+/// `hidden` list, and the five Show flags that say which of the toolbar's further items it draws
+/// (#14622, #25470).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
@@ -1963,6 +2010,8 @@ pub struct ToolbarCustomization {
     pub show_quick_mask: bool,
     /// Draw the Screen Mode button in the toolbar's footer.
     pub show_screen_mode: bool,
+    /// Draw the "Add or generate images" button at the bottom of the toolbar's footer (#25470).
+    pub show_add_images: bool,
 }
 
 impl Default for ToolbarCustomization {
@@ -1970,7 +2019,16 @@ impl Default for ToolbarCustomization {
     /// written before they existed loads all-on and `edit.toolbar {"reset": true}` turns them all
     /// on again (#14622).
     fn default() -> Self {
-        Self { hidden: Vec::new(), toolbar: None, extras: None, show_more: true, show_colors: true, show_quick_mask: true, show_screen_mode: true }
+        Self {
+            hidden: Vec::new(),
+            toolbar: None,
+            extras: None,
+            show_more: true,
+            show_colors: true,
+            show_quick_mask: true,
+            show_screen_mode: true,
+            show_add_images: true,
+        }
     }
 }
 
@@ -2688,6 +2746,14 @@ impl Session {
 mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
+#[path = "prefs/maximize_default_tests.rs"]
+mod maximize_default_tests;
+
+#[cfg(test)]
+#[path = "prefs/gamut_warning_default_tests.rs"]
+mod gamut_warning_default_tests;
+
+#[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
 mod raw_defaults_resolution_tests;
 
@@ -2698,6 +2764,18 @@ mod raw_defaults_space_default_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
+
+#[cfg(test)]
+#[path = "prefs/transparency_preset_colors_tests.rs"]
+mod transparency_preset_colors_tests;
+
+#[cfg(test)]
+#[path = "prefs/type_units_order_tests.rs"]
+mod type_units_order_tests;
+
+#[cfg(test)]
+#[path = "prefs/units_rulers_ranges_tests.rs"]
+mod units_rulers_ranges_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]
