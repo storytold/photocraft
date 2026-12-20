@@ -121,6 +121,7 @@ fn scale_325_keeps_a_wider_transition_aligned_to_pixel_indices() {
     assert_eq!(row.last(), Some(&R));
     let mixed = row.iter().filter(|p| p[0] > 0 && p[1] > 0).count();
     assert!(mixed > 1, "magnification can produce multiple mixed pixels: {row:?}");
+    assert!(row[5][0] > 0 && row[5][1] > 0, "the pixel immediately before the wrap is mixed: {row:?}");
     assert_eq!(row[6], R, "the texel at the wrap is pure at its scaled index");
 }
 
