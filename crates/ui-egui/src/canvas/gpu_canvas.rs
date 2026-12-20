@@ -1260,9 +1260,9 @@ mod sharp_gpu_tests;
 mod tests;
 
 #[cfg(test)]
-mod zoom_out_gpu_tests;
-#[cfg(test)]
 mod unfiltered_gpu_tests;
+#[cfg(test)]
+mod zoom_out_gpu_tests;
 
 /// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
 /// when the driver removed the device between two polls (#13529), or with a message of the test's own.
