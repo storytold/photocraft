@@ -196,6 +196,42 @@ fn an_action_copy_keeps_an_older_export_running_and_stays_unmirrored() {
     assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds.width()), Some(8));
 }
 
+/// An empty OS read while an earlier copy's export still converts drops that export, but the
+/// action copy made since was never going to the OS clipboard: it stays the copy to paste.
+#[test]
+fn an_empty_read_during_an_older_export_keeps_the_action_copy() {
+    let os: OsClip = Arc::default();
+    let (get, set) = (os.clone(), os.clone());
+    let services = Services {
+        clipboard_get_image: Some(Box::new(move || Ok(get.lock().unwrap().clone()))),
+        clipboard_set_image: Some(Box::new(move |w: u32, h: u32, px: &[u8]| {
+            *set.lock().unwrap() = Some((w, h, px.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(Session::new(), services);
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.os_clip_sig.is_some() && !app.clip_unmirrored, "a first copy reached the OS clipboard");
+    app.background_jobs = true;
+    app.export_os_clipboard();
+    let steps = vec![
+        photocraft_engine::actions_cmds::ActionStep::new("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 4})),
+        photocraft_engine::actions_cmds::ActionStep::new("edit.copyMerged", json!({})),
+    ];
+    app.session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Copy", steps)).unwrap();
+    app.run("actions.play", json!({"action": "Copy"})).unwrap();
+    assert!(app.os_clip_export.is_some(), "the earlier export has not landed yet");
+    *os.lock().unwrap() = None;
+    assert!(!app.import_os_clipboard().unwrap());
+    assert!(app.os_clip_export.is_none(), "the superseded export must not overwrite what was copied since");
+    assert_eq!(app.session.clipboard.as_ref().map(|clip| clip.bounds.width()), Some(8), "the action copy is kept");
+    assert!(app.clip_unmirrored && !app.clip_external);
+}
+
 type OsClip = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 
 const CLIP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><path d="M1 1 C2 0 6 0 7 1 L7 5 L1 5 Z" fill="#e03020"/></svg>"##;

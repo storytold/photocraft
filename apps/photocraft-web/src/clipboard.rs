@@ -281,6 +281,14 @@ impl State {
         // A failed read leaves the last known image alone.
         if image.is_some() {
             self.known = image.clone();
+            // A copy made since that paste lies over this very image, also when the page has lost
+            // focus meanwhile: only another image is newer than the copy.
+            if !fresh
+                && let Some(copied) = &mut self.copied
+                && copied.paste == self.pastes
+            {
+                copied.under = image.clone();
+            }
         } else if fresh && shown.is_none() {
             self.known = None;
         }

@@ -92,6 +92,12 @@ impl PhotocraftApp {
         }
     }
 
+    /// The newest external image is still being read (browser): it is newer than anything copied
+    /// here, so a failed read must be reported rather than answered with an older copy.
+    pub(crate) fn clipboard_image_pending(&self) -> bool {
+        self.services.clipboard_image_pending.as_ref().is_some_and(|pending| pending())
+    }
+
     /// The OS clipboard holds something newer than the copy being converted for it (an image
     /// copied in another app meanwhile, now imported): the conversion must not overwrite it.
     fn drop_os_clipboard_export(&mut self) {
@@ -237,7 +243,7 @@ impl PhotocraftApp {
             Err(error) => {
                 // A browser read that is still running is a live external paste, not an
                 // unavailable clipboard: don't hide it behind an older internal copy.
-                if self.services.clipboard_image_pending.as_ref().is_some_and(|pending| pending()) {
+                if self.clipboard_image_pending() {
                     self.ui.status = error.clone();
                     self.ui.status_error = true;
                     return Err(error);
@@ -263,8 +269,10 @@ impl PhotocraftApp {
             // is gone: text or a file was copied since. That is newer, as if our copy had reached
             // the OS clipboard first; the conversion must not overwrite it.
             if self.os_clip_export.is_some() && self.os_clip_sig.is_some() {
+                // A superseded conversion belongs to an earlier copy: the current one was never
+                // going to the OS clipboard, so it stays unmirrored.
+                self.clip_unmirrored = self.os_clip_export_superseded;
                 self.drop_os_clipboard_export();
-                self.clip_unmirrored = false;
             }
             if self.clip_unmirrored && !self.clip_external && self.session.clipboard.is_some() {
                 self.os_clip_sig = None;

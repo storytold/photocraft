@@ -157,6 +157,37 @@ fn a_stale_successful_read_becomes_the_baseline_for_a_later_copy() {
     assert_eq!(clipboard.image(), Ok(None), "the copy still wins against the unchanged image");
 }
 
+/// A copy made while the image was being read lies over that image, also when the read lands after
+/// focus loss: coming back to the same image must not bring it back over the newer copy.
+#[test]
+fn a_stale_read_becomes_the_baseline_of_a_copy_made_while_it_ran() {
+    let clipboard = WebClipboard::default();
+    let number = clipboard.paste(true, false);
+    clipboard.copied();
+    clipboard.left();
+    clipboard.read(number, Ok(png(3, 2, RED)));
+    assert_eq!(clipboard.image(), Ok(None), "the copy is newer than the image read under it");
+    paste_image(&clipboard, png(3, 2, RED));
+    assert_eq!(clipboard.image(), Ok(None), "the unchanged image is still under the copy");
+    clipboard.left();
+    paste_image(&clipboard, png(4, 4, BLUE));
+    assert_eq!(size(&clipboard), Some((4, 4)), "a different image was copied since");
+}
+
+/// A copy from before the paste keeps its own baseline: the stale read shows another image.
+#[test]
+fn a_stale_read_does_not_move_the_baseline_of_an_older_copy() {
+    let clipboard = WebClipboard::default();
+    paste_image(&clipboard, png(3, 2, RED));
+    clipboard.copied();
+    clipboard.left();
+    let number = clipboard.paste(true, false);
+    clipboard.left();
+    clipboard.read(number, Ok(png(4, 4, BLUE)));
+    paste_image(&clipboard, png(4, 4, BLUE));
+    assert_eq!(size(&clipboard), Some((4, 4)), "the image copied after it wins");
+}
+
 /// While the newest image is being read, a paste must not fall back to the image shown before it,
 /// or to an older internal copy.
 #[test]
