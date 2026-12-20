@@ -1579,7 +1579,7 @@ fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetList
 
 /// The Tool Presets panel's own menu rows; the dock adds Close and the group rows after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet, MemoProps)]
-#[command(prefix = "toolPresetsPanel", scope = "app")]
+#[command(prefix = "toolPresetsPanel")]
 pub(crate) enum ToolPresetsCommand {
     /// Store the current tool's options as a new preset, as the footer's New button does.
     #[command(label = "New Tool Preset…")]

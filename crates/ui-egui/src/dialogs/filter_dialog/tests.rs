@@ -174,6 +174,29 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
 }
 
 #[test]
+fn profile_menus_draw_a_separator_before_the_installed_profiles() {
+    // #9851: the installed profiles follow the built-ins with a line between the two groups, so a long menu shows
+    // where they start.
+    let row = |options: &[(&str, &str)]| {
+        let options = options.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect();
+        Param::new("profile", Label::from("Profile"), ParamKind::choice(options, Some("srgb".to_owned())))
+    };
+    let built_ins = [("srgb", "sRGB"), ("display-p3", "Display P3")];
+    let both = [built_ins[0], built_ins[1], ("/profiles/matte-paper.icc", "Matte Paper"), ("/profiles/press.icc", "Press")];
+    let separated = rows::separate_installed("edit.convertToProfile", row(&both));
+    assert_ne!(separated, row(&both), "a separator joins the menu");
+    assert_eq!(separated, row(&both).separated_at(built_ins.len()), "it sits before the first installed profile");
+    // A refresh that runs again keeps one separator in the same place.
+    assert_eq!(rows::separate_installed("edit.convertToProfile", separated.clone()), separated);
+    // Built-ins alone, and menus that list no installed profiles, stay as they were.
+    assert_eq!(rows::separate_installed("view.proofSetup", row(&built_ins)), row(&built_ins));
+    assert_eq!(rows::separate_installed("filter.blur.gaussianBlur", row(&both)), row(&both));
+    // Color Settings' profile menus get the line when they are built, as after a refresh.
+    let working = |p: Param| Param::new("workingRgb", Label::from("RGB"), p.kind);
+    assert_eq!(rows::separate_installed("edit.colorSettings", working(row(&both))), working(row(&both)).separated_at(built_ins.len()));
+}
+
+#[test]
 fn load_selects_a_working_space_only_when_photoshop_would() {
     assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
     assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
