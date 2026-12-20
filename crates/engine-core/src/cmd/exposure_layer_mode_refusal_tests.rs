@@ -1,4 +1,4 @@
-//! Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639): refused, with a reason and no change, in CMYK, Lab, Bitmap, Indexed Color documents; made as
+//! Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639): refused, with a reason that names the mode and no change, in CMYK, Lab, Bitmap, Indexed Color documents; made as
 //! before in the modes that keep it.
 
 use photocraft_doc::{Adjustment, LayerContent};
@@ -21,13 +21,19 @@ fn refused_modes_disable_the_layer_and_change_nothing() {
     let mut indexed = document("rgb", 8);
     indexed.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
 
-    for mut s in [cmyk, lab, bitmap, indexed] {
+    let refused = [
+        (cmyk, "not available in CMYK mode"),
+        (lab, "not available in Lab mode"),
+        (bitmap, "not available in Bitmap mode"),
+        (indexed, "not available in Indexed Color mode"),
+    ];
+    for (mut s, reason) in refused {
         let before = s.active().unwrap();
         let doc = before.doc.clone();
         let steps = before.history.past_len();
         assert!(!s.is_enabled(COMMAND), "{:?}", doc.mode);
         let result = s.execute(COMMAND, json!({"exposure": 1.5}));
-        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, reason)) if !reason.is_empty()), "{:?}: {result:?}", doc.mode);
+        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why == reason), "{:?}: {result:?}", doc.mode);
         let after = s.active().unwrap();
         assert_eq!(after.doc, doc, "{:?}", doc.mode);
         assert_eq!(after.history.past_len(), steps, "{:?}", doc.mode);
