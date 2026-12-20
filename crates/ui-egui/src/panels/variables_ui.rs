@@ -25,7 +25,7 @@ use craft::ui::text::TextField;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::PhotocraftApp;
 
@@ -97,14 +97,9 @@ impl VarDef {
 }
 
 /// Reserve even names later in the list before numbering the new or retyped rows.
-fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow], previous: &[VarDef]) {
+fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow]) {
     let needs_name = |d: &VarDef| d.suggested && d.name.is_empty();
-    if !defs.iter().any(needs_name) {
-        return;
-    }
     let used: HashSet<_> = defs.iter().map(|d| d.name.clone()).collect();
-    let previous: HashSet<_> = previous.iter().map(|d| (d.name.as_str(), d.layer, d.ty.as_str())).collect();
-    let mut fresh = HashSet::new();
     let (mut visibility, mut pixel, mut text) = (1usize, 1usize, 1usize);
     for def in defs.iter_mut().filter(|d| needs_name(d)) {
         let (prefix, next) = match def.ty.as_str() {
@@ -120,14 +115,33 @@ fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow], previou
                 break;
             }
         }
-        // Repeating an automated definition can generate the same binding again.
-        if !previous.contains(&(def.name.as_str(), def.layer, def.ty.as_str())) {
-            fresh.insert(def.name.as_str());
-        }
     }
-    // Data sets key values by name alone. A new binding must not inherit a former owner's value.
+    bind_values(defs, data_sets);
+}
+
+/// Values are keyed by name on disk. During editing, remember which binding supplied each cell,
+/// even while a change of type temporarily frees that name.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum CellOwner {
+    #[default]
+    Supplied,
+    Orphan,
+    Bound(u64, String),
+}
+
+fn bind_values(defs: &[VarDef], data_sets: &mut [DataSetRow]) {
+    let by_name: HashMap<_, _> = defs.iter().map(|def| (def.name.as_str(), def)).collect();
     for set in data_sets {
-        set.values.retain(|v| !fresh.contains(v.variable.as_str()));
+        set.values.retain_mut(|v| {
+            let Some(def) = by_name.get(v.variable.as_str()) else { return true };
+            let owner = CellOwner::Bound(def.layer, def.ty.clone());
+            // Explicit names and values supplied before their definitions are deliberate.
+            if def.suggested && v.owner != CellOwner::Supplied && v.owner != owner {
+                return false;
+            }
+            v.owner = owner;
+            true
+        });
     }
 }
 
@@ -145,6 +159,8 @@ pub enum Cell {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetValue {
+    #[serde(skip)]
+    owner: CellOwner,
     /// The variable's name.
     pub variable: String,
     /// `visibility`, `text` or `pixels`.
@@ -232,12 +248,13 @@ impl VariablesState {
                             photocraft_doc::variables::Value::Text(t) => ("text", Cell::Text(t.clone())),
                             photocraft_doc::variables::Value::Pixels(p) => ("pixels", Cell::Text(p.clone())),
                         };
-                        SetValue { variable: dv.variable.clone(), kind: kind.into(), value }
+                        SetValue { variable: dv.variable.clone(), kind: kind.into(), value, owner: CellOwner::Orphan }
                     })
                     .collect(),
             })
             .collect();
         let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
+        bind_values(&state.defs, &mut state.data_sets);
         state.clamp();
         state
     }
@@ -269,7 +286,7 @@ impl VariablesState {
                     "pixelReplacement" => ("pixels", Cell::Text(String::new())),
                     _ => ("text", Cell::Text(String::new())),
                 };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
+                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value, owner: CellOwner::Bound(def.layer, def.ty.clone()) });
             }
         }
     }
@@ -336,6 +353,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
+    let mut binding_changed = false;
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -344,9 +362,11 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                 Row::new().show(ui, |ui, _| {
                     if TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui).value().is_some() {
                         def.suggested = false;
+                        binding_changed = true;
                     }
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
                         def.layer = *layer;
+                        binding_changed = true;
                     }
                     if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
                         def.set_type(ty);
@@ -370,7 +390,9 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         let layer = layers.first().map_or(0, |l| l.0);
         state.defs.push(VarDef::new(layer));
     }
-    fill_default_names(&mut state.defs, &mut state.data_sets, &[]);
+    if binding_changed || state.defs.iter().any(|d| d.suggested && d.name.is_empty()) {
+        fill_default_names(&mut state.defs, &mut state.data_sets);
+    }
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
@@ -497,10 +519,13 @@ impl StackDialog for VariablesDialog {
                     // Omitting the name requests a suggestion. An explicit name, even "", is an edit.
                     def.suggested = value[i].get("name").is_none();
                 }
-                fill_default_names(&mut defs, &mut self.state.data_sets, &self.state.defs);
+                fill_default_names(&mut defs, &mut self.state.data_sets);
                 self.state.defs = defs;
             }
-            "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
+            "dataSets" => {
+                self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
+                bind_values(&self.state.defs, &mut self.state.data_sets);
+            }
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
