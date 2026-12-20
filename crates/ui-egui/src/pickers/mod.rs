@@ -10,3 +10,4 @@ pub(crate) mod recents_bar;
 pub(crate) mod search;
 pub(crate) mod shell;
 pub(crate) mod state;
+pub(crate) mod ui_helpers;

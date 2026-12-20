@@ -138,7 +138,7 @@ impl Painters<'_, '_> {
             if self.has_group() {
                 self.group(&ghost_ui, ghost_rect, group, open, false, GROUP_DRAG_GHOST_OPACITY);
             } else {
-                crate::pickers::browser::groups::paint_with_opacity(&ghost_ui, ghost_rect, open, group.display_label(), depth, GROUP_DRAG_GHOST_OPACITY);
+                crate::pickers::browser::groups::paint_with_opacity(&mut ghost_ui, ghost_rect, open, group.display_label(), depth, GROUP_DRAG_GHOST_OPACITY);
             }
         }
         for ghost in ghosts.nested_groups {
@@ -150,7 +150,7 @@ impl Painters<'_, '_> {
                 egui::UiBuilder::new().layer_id(layer).max_rect(ghost_rect.expand(1.0)),
             );
             ghost_ui.set_clip_rect(app_window_clip);
-            crate::pickers::browser::groups::paint_with_opacity(&ghost_ui, ghost_rect, open, &name, depth, GROUP_DRAG_GHOST_OPACITY);
+            crate::pickers::browser::groups::paint_with_opacity(&mut ghost_ui, ghost_rect, open, &name, depth, GROUP_DRAG_GHOST_OPACITY);
         }
         for ghost in ghosts.items {
             let ItemDragGhost { rect: ghost_rect, group_index, item_index, display_mode: ghost_mode, list_layout, selected } = ghost;

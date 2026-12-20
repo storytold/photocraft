@@ -57,13 +57,13 @@ pub(crate) fn nested_header(
     (rect, response, disclosure, row_depth)
 }
 
-fn paint_with_selection(ui: &egui::Ui, rect: Rect, open: bool, name: &str, depth: usize, _hovered: bool, selected: bool) {
+fn paint_with_selection(ui: &mut egui::Ui, rect: Rect, open: bool, name: &str, depth: usize, _hovered: bool, selected: bool) {
     let tokens = Tokens::get(ui.ctx());
     paint_header_contents(ui, rect, open, name, depth, if selected { tokens.row_selected } else { tokens.card }, tokens.text_dim, tokens.card_border);
 }
 
 /// Paint the same header at a reduced opacity for its drag preview.
-pub(crate) fn paint_with_opacity(ui: &egui::Ui, rect: Rect, open: bool, name: &str, depth: usize, opacity: f32) {
+pub(crate) fn paint_with_opacity(ui: &mut egui::Ui, rect: Rect, open: bool, name: &str, depth: usize, opacity: f32) {
     let tokens = Tokens::get(ui.ctx());
     let with_opacity = |color: egui::Color32| color.linear_multiply(opacity);
     paint_header_contents(ui, rect, open, name, depth, with_opacity(tokens.card), with_opacity(tokens.text_dim), with_opacity(tokens.card_border));
@@ -71,7 +71,7 @@ pub(crate) fn paint_with_opacity(ui: &egui::Ui, rect: Rect, open: bool, name: &s
 
 #[allow(clippy::too_many_arguments)] // Header paint inputs are independent visual properties.
 fn paint_header_contents(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     rect: Rect,
     open: bool,
     name: &str,
@@ -91,21 +91,19 @@ fn paint_header_contents(
         egui::StrokeKind::Inside,
     );
     let content_left = rect.left() + TREE_LEFT_INSET + indent;
-    ui.painter().text(
-        pos2(content_left + 9.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        if open { "⌄" } else { "›" },
-        egui::FontId::proportional(14.0),
+    crate::pickers::ui_helpers::paint_icon(
+        ui,
+        Rect::from_center_size(pos2(content_left + 9.0, rect.center().y), vec2(12.0, 12.0)),
+        if open { "chevron_down" } else { "chevron_right" },
         foreground,
     );
-    ui.painter().text(
-        pos2(content_left + 23.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        if open { "▰" } else { "▱" },
-        egui::FontId::proportional(11.0),
+    crate::pickers::ui_helpers::paint_icon(
+        ui,
+        Rect::from_center_size(pos2(content_left + 25.0, rect.center().y), vec2(12.0, 12.0)),
+        if open { "folder_open" } else { "folder" },
         foreground,
     );
-    ui.painter().text(pos2(content_left + 38.0, rect.center().y), Align2::LEFT_CENTER, name, egui::FontId::proportional(11.5), foreground);
+    ui.painter().text(pos2(content_left + 41.0, rect.center().y), Align2::LEFT_CENTER, name, egui::FontId::proportional(11.5), foreground);
 }
 
 pub(crate) fn row_indent(depth: usize) -> f32 {

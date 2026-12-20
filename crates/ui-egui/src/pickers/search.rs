@@ -22,7 +22,8 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
         let asset = PickerAsset::from_kind(kind);
         let hint = label(PickerAction::Search, asset);
         ui.horizontal(|ui| {
-            ui.label("⌕");
+            let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            crate::pickers::ui_helpers::paint_icon(ui, icon_rect, "search", tokens.text_faint);
             let search_id = search_widget_id(ui, panel);
             let focused = ui.memory(|memory| memory.has_focus(search_id));
             let hint_color = tokens.text_faint.linear_multiply(hint_opacity(focused, query.is_empty()));
