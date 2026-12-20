@@ -104,3 +104,47 @@ fn levels_arms_no_pick_of_its_own() {
     let ctx = app.ctx().clone();
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
 }
+
+/// The (200, 50, 50) pixel of the layer under a click at (5, 5), as the preview shows it.
+fn measured() -> [f32; 3] {
+    [183.0, 63.0, 40.0].map(|v: f32| v / 255.0)
+}
+
+fn is_measured(picked: [f32; 3]) -> bool {
+    picked.iter().zip(measured()).all(|(a, b)| (a - b).abs() <= 1.0 / 255.0 + 1e-4)
+}
+
+/// CodeRabbit: where the layer path can't preview (here a Blend If layer), the canvas shows the filter run on a copy
+/// of the document, and the click picks that colour rather than the stored one.
+#[test]
+fn a_click_picks_the_cpu_preview_where_the_layer_path_cannot_preview() {
+    let mut app = app();
+    {
+        let st = app.session.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let mut ranges = [photocraft_doc::BlendRange::FULL; 2];
+        ranges[0].black = [10, 10];
+        doc.layer_mut(id).unwrap().blend_if.ranges =
+            vec![ranges, [photocraft_doc::BlendRange::FULL; 2], [photocraft_doc::BlendRange::FULL; 2], [photocraft_doc::BlendRange::FULL; 2]];
+    }
+    open(&mut app);
+    let ctx = app.ctx().clone();
+    crate::canvas::ensure_filter_preview(&mut app, 0, &ctx);
+    assert!(crate::adjust_preview::display_doc(&mut app, 0).is_none(), "Blend If keeps the temporary layer from previewing");
+    assert!(app.filter_preview.as_ref().is_some_and(|p| p.result.is_some()), "the canvas shows the CPU preview");
+    click(&mut app, [5.5, 5.5], Modifiers::NONE);
+    let picked = foreground(&app);
+    assert!(is_measured(picked), "the CPU preview's colour, not the stored (200, 50, 50): {picked:?}");
+}
+
+/// CodeRabbit: with Current Layer sampled, an unclipped pixel layer's previewed adjustment is part of the layer.
+#[test]
+fn a_current_layer_pick_includes_the_previewed_adjustment() {
+    let mut app = app();
+    app.ui.tool_options.eyedropper.source = craft::color_ui::ui::SampleSource::Current;
+    open(&mut app);
+    click(&mut app, [5.5, 5.5], Modifiers::NONE);
+    let picked = foreground(&app);
+    assert!(is_measured(picked), "Current Layer picks the previewed colour: {picked:?}");
+}

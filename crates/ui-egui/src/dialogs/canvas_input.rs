@@ -440,15 +440,75 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
     let zoom = f64::from(app.current_zoom());
     // The canvas's previewed document while the dialog previews, else the document as it is.
     let shown = super::adjust_preview::display_doc(app, idx).map(|(doc, _)| doc);
+    let cpu = if shown.is_none() { cpu_preview(app) } else { None };
     let Some(st) = app.session.active() else { return false };
-    let doc = shown.unwrap_or_else(|| st.doc.clone());
-    let [r, g, b, a] = photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], options.size.pixels(), Some(zoom), which);
+    let (mut doc, mut at, mut size) = (shown.unwrap_or_else(|| st.doc.clone()), at, options.size.pixels());
+    // A preview the layer path can't show (Blend If, a mask target...) is the filter run on a copy of the document, at
+    // a reduced size for a large one: its pixels are the canvas's, at the reduced coordinates.
+    if let Some(result) = cpu {
+        let scale = f64::from(result.size.width) / f64::from(st.doc.size.width.max(1));
+        at = [at[0] * scale, at[1] * scale];
+        size = if size == 1 {
+            1
+        } else {
+            photocraft_engine::sample_cmds::SAMPLE_SIZES.iter().copied().filter(|s| f64::from(*s) <= f64::from(size) * scale + 0.5).max().unwrap_or(1)
+        };
+        doc = result;
+    }
+    // Current Layer is the active layer on its own, and the layer path's temporary adjustment sits above it as a
+    // sibling: keep that one with the layer, as the canvas shows it.
+    let mut which = which;
+    if which == photocraft_engine::sample_cmds::SampleLayers::Current
+        && let Some(active) = st.active_layer
+        && let Some(solo) = current_layer_with_preview(&doc, active)
+    {
+        // The reduced document is already the layer on its own: the whole of it is sampled.
+        doc = std::sync::Arc::new(solo);
+        which = photocraft_engine::sample_cmds::SampleLayers::All;
+    }
+    let [r, g, b, a] = photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], size, Some(zoom), which);
     if a > 0.0
         && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
     {
         crate::notices::error(app, e);
     }
     true
+}
+
+/// The document the open adjustment dialog's CPU preview shows, when the dialog previews and that preview has
+/// finished: what the canvas draws where the layer path can't (`adjust_preview::unsupported`).
+fn cpu_preview(app: &PhotocraftApp) -> Option<std::sync::Arc<photocraft_doc::Document>> {
+    let open = super::adjust_dialog::open_value(app)?;
+    if !super::adjust_dialog::hosted(app, open.id)?.is_previewing() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let preview = app.filter_preview.as_ref().filter(|p| p.key.dialog == open.id && p.key.doc == st.doc.id && !p.committing)?;
+    preview.result.clone()
+}
+
+/// `doc` reduced to the layer `active` and the dialog's temporary adjustment clipped to it (the layer path puts that
+/// one above the layer in its container), so that a Current Layer sample sees the previewed layer. `None` when the
+/// preview layer isn't a sibling above `active`: an already clipped target holds it inside its own group, which a
+/// Current Layer sample keeps, and a document without the layer path's preview has nothing to add.
+fn current_layer_with_preview(doc: &photocraft_doc::Document, active: photocraft_doc::LayerId) -> Option<photocraft_doc::Document> {
+    let preview = doc.layer(super::adjust_preview::PREVIEW_LAYER)?;
+    let (path, above) = (doc.path_of(active)?, doc.path_of(super::adjust_preview::PREVIEW_LAYER)?);
+    let sibling = path.len() == above.len() && path[..path.len() - 1] == above[..above.len() - 1] && above.last() == path.last().map(|n| n + 1).as_ref();
+    if !sibling {
+        return None;
+    }
+    let mut layer = doc.layer(active)?.clone();
+    layer.visible = true;
+    layer.clipped = false;
+    layer.opacity = 1.0;
+    layer.fill_opacity = 1.0;
+    layer.blend = photocraft_color::BlendMode::Normal;
+    let mut preview = preview.clone();
+    preview.visible = true;
+    let mut solo = doc.clone();
+    solo.layers = vec![layer, preview].into();
+    Some(solo)
 }
 
 /// A press at `at` with Color Range open: samples the image under the dialog's sample tool and `mods`. `false` when
