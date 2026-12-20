@@ -36,7 +36,10 @@ fn bounds(d: &Document, name: &str, text: bool) -> Rect {
     let l = d
         .layers
         .iter()
-        .find(|l| matches!(l.content, LayerContent::Text(_)) == text && if text { l.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')) } else { l.name == name })
+        .find(|l| {
+            matches!(l.content, LayerContent::Text(_)) == text
+                && if text { l.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')) } else { l.name == name }
+        })
         .unwrap();
     l.surface().unwrap().content_bounds()
 }

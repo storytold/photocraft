@@ -2,7 +2,6 @@
 //! top layer inside it (the file name, extension included), and its contents `<name>.pcraft`,
 //! with and without align.
 
-
 use photocraft_doc::{Layer, LayerContent};
 use photocraft_engine::cmd::file_cmds::save_doc;
 use photocraft_engine::{EngineError, Session};

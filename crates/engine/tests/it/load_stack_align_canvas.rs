@@ -2,7 +2,6 @@
 //! so no aligned layer is cut off and the new area is transparent; without align, or when nothing
 //! moves, the canvas keeps the largest file's size.
 
-
 use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_engine::cmd::file_cmds::save_doc;
 use photocraft_engine::{EngineError, Session};
