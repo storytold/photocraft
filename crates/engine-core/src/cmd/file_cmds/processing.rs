@@ -337,7 +337,7 @@ fn processor_action(s: &Session, p: &Value) -> Result<Option<ProcessorAction>> {
     let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index})).map_err(rebrand)?;
     let nested = s.recording.playing > 0 || s.recording.batch_depth > 0;
     let mut playback_stack = s.recording.playback_stack.clone();
-    playback_stack.push(action.name.clone());
+    playback_stack.push(crate::actions_record::PlaybackFrame::of(index, &action));
     let recording = crate::ActionRecording {
         playing: s.recording.playing.saturating_add(1),
         playback_stack,
