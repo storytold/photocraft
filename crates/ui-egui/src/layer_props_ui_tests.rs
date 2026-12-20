@@ -110,6 +110,23 @@ fn a_lock_all_click_the_automation_gate_refuses_keeps_the_type_session() {
     assert!(!layer.locks.all, "the refused lock does not apply");
 }
 
+/// A command-only automation policy that refuses the lock also leaves the Type session open and the layer unlocked.
+#[test]
+fn a_lock_all_click_the_command_policy_refuses_keeps_the_type_session() {
+    let mut h = app();
+    h.state_mut().services.automation_command = Some(Box::new(|id: &str, _: &serde_json::Value| {
+        if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
+    }));
+    craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
+    let id = typing_hi(&mut h);
+    control_click(&mut h, json!({"label": "Lock all"}));
+
+    let state = h.state();
+    let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
+    assert!(state.ui.text_edit.is_some(), "the refused lock ends no Type session");
+    assert!(!layer.locks.all, "the refused lock does not apply");
+}
+
 /// The Layers panel's lock buttons change every selected layer (as do blend mode, Opacity and
 /// Fill), not only the active one.
 #[test]

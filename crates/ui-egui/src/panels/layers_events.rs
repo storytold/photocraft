@@ -942,8 +942,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
                     app.ui.status_error = true;
                     continue;
                 }
+                // Both policies `app.run` applies to automation input: the command check and the step authorizer.
                 let gate = if app.automation_input { app.services.automation_authorize } else { None };
-                if gate.is_none_or(|authorize| authorize("layer.setProps", &p).is_ok()) {
+                let command_ok =
+                    !app.automation_input || app.services.automation_command.as_ref().is_none_or(|authorize| authorize("layer.setProps", &p).is_ok());
+                if command_ok && gate.is_none_or(|authorize| authorize("layer.setProps", &p).is_ok()) {
                     crate::type_tool::commit_before_locking(app, &param_layer_ids(&p));
                 }
             }
