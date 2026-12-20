@@ -106,6 +106,8 @@ pub(crate) fn install(
     // input hook runs before the runtime's, which rewrites the moves for the hold.
     #[cfg(test)]
     crate::testing::emulate_system_pointer(ctx);
+    // Ahead of the runtime, to read each pass's input before it appends injected steps.
+    ctx.add_plugin(crate::canvas::tools::PersonPress);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
