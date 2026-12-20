@@ -337,9 +337,17 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
-    edit_filters(s, p, "Smart Filter Blending Options", |sm| {
-        let i = filter_index(CMD, p, sm)?;
+    let sm = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, layer_param(s, p)?)?;
+    let i = filter_index(CMD, p, sm)?;
+    // Dialog filters carry the menu ellipsis. Keep the existing history name for immediate filters.
+    let name = crate::commands::find(&sm.smart_filters[i].command).and_then(|spec| spec.label.strip_suffix('…'));
+    let label = name.map(|name| format!("Edit Filter Blending Options( {name} )"));
+    edit_filters(s, p, label.as_deref().unwrap_or("Smart Filter Blending Options"), |sm| {
         let f = &mut sm.smart_filters[i];
+        // Preview and OK opt in to showing the filter in this edit. Scripts only set blending by default.
+        if sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
+            f.visible = true;
+        }
         if let Some(b) = blend {
             f.blend = b;
         }
@@ -349,6 +357,10 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "tests/blend_history_name.rs"]
+mod blend_history_name;
 
 pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
     edit_filters_excluding(s, p, "Delete Smart Filter", |sm| {
