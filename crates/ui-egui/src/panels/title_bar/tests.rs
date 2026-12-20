@@ -105,6 +105,7 @@ fn painted(h: &Harness<'static, Box<PhotocraftApp>>, text: &str) -> Option<(egui
         match shape {
             egui::Shape::Text(shape) if shape.galley.text() == text => Some((shape.visual_bounding_rect(), shape.galley.elided)),
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).find_map(|shape| find(shape, text)),
             _ => None,
         }
     }
@@ -126,4 +127,25 @@ fn the_document_title_is_drawn_after_the_last_menu_at_125_percent() {
     let (drawn, cut) = painted(&h, &title).unwrap_or_else(|| panic!("the document title {title:?} is painted"));
     assert!(drawn.left() > help.right(), "the document title {drawn:?} lies after Help {help:?}");
     assert!(!cut, "the document title is whole");
+}
+
+/// #24102: while the menu bar shows its access-key underlines (F10 focuses it), no title is cut to an ellipsis: the
+/// underlined letter splits a title into runs that lose their kerning ("Ty" of Type, "Fe" of the German Fenster), so
+/// the bar has to leave room for the marked form as well as the plain one.
+#[test]
+fn no_menu_bar_title_is_cut_while_the_access_keys_show() {
+    for language in ["en", "de"] {
+        let mut h = integrated_app(vec2(1440.0, 800.0), 1.25, move |app| {
+            app.session.edit_prefs(|p| p.interface.language = language.to_owned());
+            with_unsaved_work(app);
+        });
+        h.key_press(egui::Key::F10);
+        h.run_steps(4);
+        let lang = crate::i18n::Lang::from_pref(language);
+        for menu in crate::menus::TOP_MENUS {
+            let shown = crate::i18n::tr(lang, menu);
+            let (_, cut) = painted(&h, shown).unwrap_or_else(|| panic!("the title {shown:?} is painted whole ({language})"));
+            assert!(!cut, "the menu title {shown:?} is whole ({language})");
+        }
+    }
 }

@@ -71,22 +71,27 @@ fn transfer_mixer_brush() -> BrushSettings {
     b
 }
 
-/// #3825: Mixer-only blocks follow the tool, including sliders, minimums and Fade steps; changing the tool changes
-/// only availability.
+/// #3825, #17756 and #17769: Transfer blocks follow the tool (Opacity is greyed on the Mixer Brush), including sliders,
+/// minimums and Fade steps.
 #[test]
-fn transfer_mixer_controls_follow_the_tool() {
+fn transfer_controls_follow_the_tool() {
     let mut h = harness(6, transfer_mixer_brush(), Tool::Brush);
     let before = h.state().brush.clone();
     for tool in Tool::ALL {
         h.state_mut().tool = tool;
         h.run_steps(2);
-        for (mixer_only, values) in [(false, [13.0, 17.0, 119.0, 27.0, 29.0, 229.0]), (true, [41.0, 43.0, 339.0, 63.0, 67.0, 449.0])] {
+        let blocks = [
+            (tool == Tool::MixerBrush, [13.0, 17.0, 119.0]),
+            (tool == Tool::Pencil, [27.0, 29.0, 229.0]),
+            (tool != Tool::MixerBrush, [41.0, 43.0, 339.0]),
+            (tool != Tool::MixerBrush, [63.0, 67.0, 449.0]),
+        ];
+        for (index, (disabled, values)) in blocks.into_iter().enumerate() {
             for value in values {
-                assert_eq!(spin(&h, value).accesskit_node().is_disabled(), mixer_only && tool != Tool::MixerBrush, "{tool:?}, {value}");
+                assert_eq!(spin(&h, value).accesskit_node().is_disabled(), disabled, "{tool:?}, {value}");
             }
-        }
-        for (index, node) in h.query_all_by_role(Role::ComboBox).enumerate() {
-            assert_eq!(node.accesskit_node().is_disabled(), index >= 2 && tool != Tool::MixerBrush, "{tool:?}: controller {index}");
+            let control = h.query_all_by_role(Role::ComboBox).nth(index).expect("each Transfer block has a Control");
+            assert_eq!(control.accesskit_node().is_disabled(), disabled, "{tool:?}: controller {index}");
         }
         assert_eq!(h.state().brush, before, "changing tool context only changes availability");
     }
@@ -109,16 +114,21 @@ fn set_controls(b: &mut BrushSettings, control: Control) {
     }
 }
 
-/// #3825: all six minimum fields follow their own Control; jitter remains editable.
+/// #3825: minimum fields follow their own Control; jitter remains editable.
+/// Transfer Opacity/Flow use the Brush tool (#17756 greys Opacity on the Mixer Brush); Wetness/Mix use the Mixer Brush.
 #[test]
 fn minimum_fields_are_disabled_only_when_their_control_is_off() {
-    for (section, values) in [(1, vec![20.0, 35.0]), (6, vec![40.0, 55.0, 60.0, 75.0])] {
-        let mut h = harness(section, minimum_brush(), Tool::MixerBrush);
+    for (section, tool, values) in [(1, Tool::MixerBrush, [20.0, 35.0]), (6, Tool::Brush, [40.0, 55.0]), (6, Tool::MixerBrush, [60.0, 75.0])] {
+        let mut h = harness(section, minimum_brush(), tool);
         for (control, _) in CONTROLS {
             set_controls(&mut h.state_mut().brush, control);
             h.run_steps(2);
-            for value in &values {
-                assert_eq!(spin(&h, *value).accesskit_node().is_disabled(), control == Control::Off, "section {section}, minimum {value}, {control:?}");
+            for value in values {
+                assert_eq!(
+                    spin(&h, value).accesskit_node().is_disabled(),
+                    control == Control::Off,
+                    "section {section}, {tool:?}, minimum {value}, {control:?}"
+                );
             }
             assert!(
                 h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(0.0) && !n.accesskit_node().is_disabled()),
@@ -126,10 +136,10 @@ fn minimum_fields_are_disabled_only_when_their_control_is_off() {
             );
         }
         set_controls(&mut h.state_mut().brush, Control::PenPressure);
-        if section == 1 {
-            h.state_mut().brush.shape_dynamics.size.control = Control::Off;
-        } else {
-            h.state_mut().brush.transfer.opacity.control = Control::Off;
+        match (section, tool) {
+            (1, _) => h.state_mut().brush.shape_dynamics.size.control = Control::Off,
+            (6, Tool::Brush) => h.state_mut().brush.transfer.opacity.control = Control::Off,
+            _ => h.state_mut().brush.transfer.wetness.control = Control::Off,
         }
         h.run_steps(2);
         for (index, value) in values.iter().enumerate() {
@@ -190,3 +200,6 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
         }
     }
 }
+
+#[path = "../brush_transfer_pencil_flow_tests.rs"]
+mod brush_transfer_pencil_flow_tests;

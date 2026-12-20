@@ -104,8 +104,10 @@ fn without_a_background_the_result_is_as_today() {
     s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     assert!(doc(&s).background().is_none());
     draw(&mut s, json!(true)).unwrap();
-    assert_eq!(names(&doc(&s).layers), ["Layer 0", "Red", "Artboard 1"]);
-    assert!(doc(&s).layers.last().unwrap().children().unwrap().is_empty());
+    // Layer 0 is the active layer after the conversion, so the board goes right above it (#25786).
+    assert_eq!(names(&doc(&s).layers), ["Layer 0", "Artboard 1", "Red"]);
+    let board = doc(&s).layers.iter().find(|l| l.name == "Artboard 1").unwrap();
+    assert!(board.children().unwrap().is_empty());
 }
 
 #[test]

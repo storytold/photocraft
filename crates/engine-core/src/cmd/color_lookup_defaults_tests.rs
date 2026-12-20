@@ -1,6 +1,6 @@
 //! #14419: Image › Adjustments › Color Lookup interpolates tetrahedrally and dithers unless the call says
-//! otherwise, as the reference application does. Explicit values still apply, and the adjustment layer keeps
-//! trilinear and no dither.
+//! otherwise, as the reference application does. Explicit values still apply. #18364: a new Color Lookup layer starts
+//! the same way, and an edit of a layer keeps the interpolation and dither it holds.
 
 use super::*;
 
@@ -99,6 +99,32 @@ fn without_interpolation_or_dither_the_adjustment_is_tetrahedral() {
 }
 
 #[test]
+fn color_lookup_rejects_a_misspelled_interpolation_before_editing() {
+    let mut s = strips(&[[128, 128, 128]]);
+    let st = s.active().unwrap();
+    let (before, history) = (st.doc.clone(), st.history.entries());
+    let err = s.execute(IMAGE, json!({"data": rg2(), "fileName": "rg2.cube", "interploation": "trilinear"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `interploation`"), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!(st.doc, before);
+    assert_eq!(st.history.entries(), history);
+}
+
+/// An Action recorded from the dialog holds its UI-only helper fields beside the real parameters.
+#[test]
+fn a_recording_with_the_dialogs_helper_fields_still_replays() {
+    let mut plain = strips(&[[128, 128, 128]]);
+    plain.execute(IMAGE, json!({"data": rg2(), "fileName": "rg2.cube"})).unwrap();
+    let mut s = strips(&[[128, 128, 128]]);
+    let recorded = json!({
+        "data": rg2(), "fileName": "rg2.cube", "lutCube": true, "lutSize": 2, "lutPicked": "rg2.cube", "lutError": ""
+    });
+    s.execute(IMAGE, recorded).unwrap();
+    assert_eq!(strip(&s, 0), strip(&plain, 0));
+    assert_eq!(s.active().unwrap().history.entries().len(), plain.active().unwrap().history.entries().len());
+}
+
+#[test]
 fn explicit_trilinear_and_no_dither_still_apply() {
     // Trilinear: red = r * g, so the grays darken in red (16 -> 1, 128 -> 64, 240 -> 226).
     let cases = [([16, 16, 16], [1, 16, 16]), ([128, 128, 128], [64, 128, 128]), ([240, 240, 240], [226, 240, 240])];
@@ -133,17 +159,24 @@ fn by_default_a_fraction_is_dithered_over_its_two_levels() {
     assert_eq!((low, high), (0, n), "an explicit `dither: false` rounds every pixel");
 }
 
-#[test]
-fn the_adjustment_layer_keeps_trilinear_and_no_dither() {
-    let mut s = strips(&[[128, 128, 128]]);
-    let id = photocraft_doc::LayerId(s.execute(LAYER, json!({"data": rg2(), "fileName": "rg2.cube"})).unwrap()["layer"].as_u64().unwrap());
-    let d = s.active().unwrap();
-    match &d.doc.layer(id).unwrap().content {
-        LayerContent::Adjustment(Adjustment::ColorLookup { tetrahedral, dither, .. }) => {
-            assert!(!tetrahedral && !dither, "tetrahedral {tetrahedral}, dither {dither}");
-        }
+/// The interpolation and dither of the Color Lookup layer `id`.
+fn layer_look(s: &Session, id: photocraft_doc::LayerId) -> (bool, bool) {
+    match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Adjustment(Adjustment::ColorLookup { tetrahedral, dither, .. }) => (*tetrahedral, *dither),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_new_adjustment_layer_is_tetrahedral_and_dithered_and_an_edit_keeps_what_it_holds() {
+    let mut s = strips(&[[128, 128, 128]]);
+    let new = |s: &mut Session, p: Value| photocraft_doc::LayerId(s.execute(LAYER, p).unwrap()["layer"].as_u64().unwrap());
+    let id = new(&mut s, json!({}));
+    assert_eq!(layer_look(&s, id), (true, true), "a new layer starts tetrahedral with Dither on");
+    let id = new(&mut s, json!({"interpolation": "trilinear", "dither": false}));
+    assert_eq!(layer_look(&s, id), (false, false), "explicit values win");
+    s.execute("layer.setAdjustment", json!({"layer": id.0, "data": rg2(), "fileName": "rg2.cube"})).unwrap();
+    assert_eq!(layer_look(&s, id), (false, false), "an edit that names neither keeps the layer's values");
 }
 
 /// The params line is what agents read and what the dialog opens with, so Dither opens checked there.
@@ -153,7 +186,7 @@ fn each_commands_params_name_its_own_defaults() {
     let image = crate::registry::find(IMAGE).unwrap().params;
     assert!(image.contains(r#""interpolation":"trilinear|tetrahedral"="tetrahedral""#) && image.contains(r#""dither":bool=true"#), "{image}");
     let layer = crate::registry::find(LAYER).unwrap().params;
-    assert!(layer.contains(r#""interpolation":"trilinear|tetrahedral"="trilinear""#) && layer.contains(r#""dither":bool=false"#), "{layer}");
+    assert!(layer.contains(r#""interpolation":"trilinear|tetrahedral"="tetrahedral""#) && layer.contains(r#""dither":bool=true"#), "{layer}");
 }
 
 /// A Smart Filter's editor opens on `lookup_filter_params`, so params the filter would refuse must reach it as
