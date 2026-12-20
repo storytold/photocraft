@@ -259,7 +259,7 @@ fn redoing_the_enter_keeps_the_target_and_eyes_picked_after_undo() {
 fn redoing_an_enter_from_the_composite_saves_the_ink_picked_after_undo() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(view(&s).all_inks, "Multichannel composite is all inks");
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert!(s.undo());
     s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();

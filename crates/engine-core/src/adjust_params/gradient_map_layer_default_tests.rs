@@ -35,7 +35,8 @@ fn layer_smooth_black_white_matches_measured_gray_ramp() {
     let LayerContent::Adjustment(Adjustment::GradientMap { stops, .. }) = &st.doc.layer(photocraft_doc::LayerId(id)).unwrap().content else {
         panic!("expected gradient map")
     };
-    let expected = [0, 0, 4, 15, 30, 46, 64, 82, 100, 118, 138, 159, 180, 202, 222, 241, 255];
+    // The smooth black-to-white ramp the destructive Gradient Map is measured at (gray 16 -> 9, gray 240 -> 246).
+    let expected = [0, 9, 22, 36, 52, 70, 89, 108, 128, 148, 168, 186, 204, 220, 234, 246, 255];
     for (input, target) in (0..=240).step_by(16).chain(std::iter::once(255)).zip(expected) {
         let t = input as f32 / 255.0;
         let pair = stops.windows(2).find(|p| t <= p[1].0).unwrap();
