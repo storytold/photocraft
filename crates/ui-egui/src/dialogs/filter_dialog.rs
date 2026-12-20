@@ -1487,6 +1487,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         crate::menus::view_cmds::strip_artboard_name_options(&mut map);
         crate::menus::view_cmds::nest_artboard_export_options(&mut map);
     }
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
