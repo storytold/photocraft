@@ -267,3 +267,28 @@ fn w_then_h_keep_a_diagonal_plain_line_live() {
     assert_eq!(undo_label(&h).as_deref(), Some("Scale Paths"));
     assert_eq!(shown(&h, "H:"), 8.0);
 }
+
+/// #23414: a W or H under the arrowhead's 1 px minimum would leave the outline resized but drop the
+/// line's live controls: no edit, and the status line says how small the line can go. The 223.61 px
+/// line with a 15 px wide, 10 px long head allows W 22.37 and H 1.50 (its 1 px shaft at 0.1 px).
+/// Whole numbers are typed: the harness locale may not read a decimal point.
+#[test]
+fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
+    let (mut h, id) = arrow_bar();
+    let before = (arrow(&h, id), steps(&h));
+    for (label, typed) in [("W:", "5"), ("H:", "1")] {
+        h.state_mut().ui.status.clear();
+        h.state_mut().ui.status_error = false;
+        type_into(&mut h, label, typed);
+        assert_eq!((arrow(&h, id), steps(&h)), before, "{label} {typed}");
+        let app = h.state();
+        assert!(app.ui.status_error && app.ui.status.contains("22.37 px") && app.ui.status.contains("1.50 px"), "{label}: {:?}", app.ui.status);
+    }
+    // A W and an H the line can be drawn at still resize it, and it stays live (`arrow` panics otherwise).
+    type_into(&mut h, "W:", "30");
+    type_into(&mut h, "H:", "2");
+    let (from, to, ..) = arrow(&h, id);
+    assert!(near((to[0] - from[0]).hypot(to[1] - from[1]), 30.0, 0.01));
+    assert!(near(shown(&h, "H:"), 2.0, 0.005));
+    assert_eq!(steps(&h), before.1 + 2);
+}
