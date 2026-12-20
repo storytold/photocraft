@@ -196,6 +196,7 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Stroke", |doc, _| {
         let canvas = doc.bounds();
         let (w, h) = (canvas.width() as usize, canvas.height() as usize);
+        let from_layer = doc.selection.is_none();
         let edge = match &doc.selection {
             Some(m) => sel::mask_from_surface(Some(m), canvas),
             None => {
@@ -241,6 +242,18 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
             .take(h)
             .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
             .collect();
+        // With no selection the edge is the layer's alpha, and the reference strokes it at the
+        // strength of that alpha: a 50 % edge gets a 50 % stroke (#26654). Each band pixel takes
+        // the most opaque layer pixel within the band's reach, so an opaque layer, anti-aliased
+        // edges included, keeps a full-strength stroke.
+        // A layer with no partly transparent pixel strokes at full strength: skip the weights.
+        let partial = from_layer && edge.iter().any(|a| *a > 0.0 && *a < 1.0);
+        let band = if partial {
+            let weight = max_within(&edge, w, h, out_px.max(in_px) + 1);
+            band.iter().zip(&weight).map(|(b, a)| b * a.clamp(0.0, 1.0)).collect()
+        } else {
+            band
+        };
         let band = sel::mask_to_surface(&band, canvas);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
         let area = band.content_bounds().intersect(&canvas);
@@ -251,6 +264,48 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The largest value of `m` (`w` × `h`) within `r` pixels of each pixel along both axes (a square
+/// window), by a row pass and a column pass, each linear in the line's length whatever `r` is.
+fn max_within(m: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    // A sliding-window maximum over one line with a deque of indices whose values decrease.
+    fn window(line: &[f32], r: usize, out: &mut Vec<f32>) {
+        let n = line.len();
+        let mut queue = std::collections::VecDeque::with_capacity(n.min(2 * r + 1));
+        let mut next = 0;
+        out.clear();
+        for i in 0..n {
+            while next < n && next <= i + r {
+                while queue.back().is_some_and(|&k: &usize| line[k] <= line[next]) {
+                    queue.pop_back();
+                }
+                queue.push_back(next);
+                next += 1;
+            }
+            while queue.front().is_some_and(|&k| k + r < i) {
+                queue.pop_front();
+            }
+            out.push(queue.front().map_or(0.0, |&k| line[k]));
+        }
+    }
+    let mut rows = vec![0.0f32; w * h];
+    let mut out = Vec::with_capacity(w.max(h));
+    for (src, dst) in m.chunks_exact(w.max(1)).zip(rows.chunks_exact_mut(w.max(1))) {
+        window(src, r, &mut out);
+        dst.copy_from_slice(&out);
+    }
+    let mut column = Vec::with_capacity(h);
+    let mut result = vec![0.0f32; w * h];
+    for x in 0..w {
+        column.clear();
+        column.extend((0..h).map(|y| rows[y * w + x]));
+        window(&column, r, &mut out);
+        for (y, v) in out.iter().enumerate() {
+            result[y * w + x] = *v;
+        }
+    }
+    result
 }
 
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
@@ -1579,6 +1634,9 @@ mod layer_from_background_modes_tests;
 #[cfg(test)]
 #[path = "layer_from_background_visible_tests.rs"]
 mod layer_from_background_visible_tests;
+#[cfg(test)]
+#[path = "extra_cmds/stroke_edge_alpha_tests.rs"]
+mod stroke_edge_alpha_tests;
 #[cfg(test)]
 mod tests;
 
