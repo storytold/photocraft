@@ -218,3 +218,20 @@ fn hiding_the_owning_canvas_ends_a_click_outline() {
         assert!(h.query_all_by_label("Selection outline").next().is_none());
     }
 }
+
+/// Outline Fill draws the Lasso's outline, Alt-click segments included, so it keeps to its window too.
+#[test]
+fn outline_fill_outline_stays_in_the_floating_window_between_straight_segments() {
+    let mut h = floating_documents();
+    h.state_mut().ui.tool = Tool::OutlineFill;
+    h.run_steps(2);
+    start_lasso(&mut h, true);
+    let steps = |h: &AppHarness| h.state().session.documents().iter().map(|state| state.history.past_len()).collect::<Vec<_>>();
+    let before = steps(&h);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Selection outline").next().is_none(), "letting go of Alt fills and ends the outline");
+    let after = steps(&h);
+    assert!(after[2] > before[2], "the outline fills its own document");
+    assert_eq!(after[..2], before[..2], "the other documents are unchanged");
+}
