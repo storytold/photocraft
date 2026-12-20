@@ -482,6 +482,14 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         crate::dialogs::take_results(app, ctx);
         return ok(Value::Null);
     }
+    // Layer Style's `selected`, `p:blendingOptions` and `p:<effect id>` edit its draft beside the framework's fields (#26501).
+    if let Some(result) = crate::layer_style::control_fields::set(app, id, field, &value) {
+        if let Err(e) = result {
+            return err(e);
+        }
+        crate::dialogs::take_results(app, ctx);
+        return ok(Value::Null);
+    }
     // Preferences takes no value `prefs.set` would refuse: its OK could not save it (#26500).
     if field == "values"
         && key_of(app, id).as_deref() == Some("preferences")
