@@ -114,7 +114,7 @@ pub(crate) fn refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, para
     let confirmed = confirmed_as(app, dialog);
     let mut checks = confirmed.iter().map(|(id, p)| (id.as_str(), p.clone())).chain(std::iter::once((command, params.clone())));
     if let Some(authorize) = app.services.automation_command.as_ref() {
-        return checks.find_map(|(id, p)| authorize(id, &p).err());
+        return checks.find_map(|(id, p)| authorize(id, &p).err().map(|e| e.to_string()));
     }
     let gate = app.session.authorize.or(app.services.automation_authorize)?;
     checks.find_map(|(id, p)| gate(id, &p).err().map(|e| e.to_string()))
@@ -146,7 +146,7 @@ mod tests {
     fn confined_app() -> (Box<PhotocraftApp>, egui::Context) {
         let services = crate::Services {
             automation_authorize: Some(policy),
-            automation_command: Some(Box::new(|id, params| policy(id, params).map_err(|e| e.to_string()))),
+            automation_command: Some(Box::new(|id, params| policy(id, params))),
             ..Default::default()
         };
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);

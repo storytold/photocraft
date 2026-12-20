@@ -155,7 +155,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     if let Some(error) = refused {
         // Show the document without a preview, and say why once per set of values.
         if !app.filter_preview.as_ref().is_some_and(|p| p.key == request && p.result.is_none()) {
-            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, committing: false });
+            app.filter_preview = Some(crate::filter_dialog::FilterPreview { key: request, result: None, pane_composite: None, fast: false, committing: false });
             crate::notices::error(app, error);
         }
         return None;
