@@ -4,7 +4,7 @@
 //! options as one history step; explicit params from Actions, CLI and MCP run the engine directly.
 
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{ButtonPlace, DialogId};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use photocraft_color::BlendMode;
 use serde_json::{Map, Value, json};
@@ -36,13 +36,15 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> DialogId {
     let title = if command == FROM_LAYERS { tl!("New Group from Layers") } else { tl!("New Group") };
     let greyed = greyed_keys(app);
     params::open_param(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        // The rows of the reference application (#26474): Name and Color, then Mode and Opacity, with OK over Cancel
+        // in a column on the right.
         let rows = vec![
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).beside_next(),
             super::new_layer_ui::color_param(),
-            mode_param(&greyed),
+            mode_param(&greyed).beside_next(),
             super::new_layer_ui::opacity_param(),
         ];
-        ParamDialog::command(command, title, rows).values(Bind::bound(fields))
+        ParamDialog::command(command, title, rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     })
 }
 
@@ -52,9 +54,15 @@ fn greyed_keys(app: &PhotocraftApp) -> Vec<String> {
     greyed.iter().map(|m| m.key().to_string()).collect()
 }
 
-/// The Mode row, Pass Through first, with the `greyed` modes listed but not choosable.
+/// The Mode row, Pass Through alone in the first of its seven groups, with the `greyed` modes listed but not choosable.
 fn mode_param(greyed: &[String]) -> Param {
-    super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough).disabled_options(greyed.iter().cloned())
+    let mut row = super::blend_options::blend_param("mode", tl!("Mode:"), true, BlendMode::PassThrough).disabled_options(greyed.iter().cloned());
+    if let ParamKind::Blend { modes, .. } = &mut row.kind
+        && let Some((entry, _)) = modes.iter_mut().find(|(entry, _)| entry.key == BlendMode::Normal.key())
+    {
+        entry.group_head = true;
+    }
+    row
 }
 
 /// Only the New Group params are passed to the engine.
@@ -79,6 +87,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let outcome = app.run(&result.key, params(&result.fields));
     super::alerts::report(app, outcome);
 }
+
+#[cfg(test)]
+#[path = "new_group_layout_tests.rs"]
+mod new_group_layout_tests;
 
 #[cfg(test)]
 mod tests;
