@@ -793,6 +793,8 @@ fn match_color_source_layer_picker_keeps_references_with_the_source() {
     let bottom = source.layers[0].id;
     source.layers.push(Layer::raster("Sample", source.pixel_format()));
     let top = source.layers[1].id;
+    // The top layer has pixels of its own: an empty one cannot be sampled, so its document would start on Merged.
+    source.layers[1].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
     // A different document can contain copied layer IDs. Changing Source must still reset Layer.
     let mut other = Document::with_background("other reference", source.size, source.mode, source.depth, Color::WHITE);
     other.layers = source.layers.clone();

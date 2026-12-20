@@ -1734,18 +1734,21 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
     fields.insert("__sourceState".into(), state);
 }
 
-/// Whether Match Color can sample `layer` alone: it has pixels of its own (not a group, adjustment or filter layer), and
-/// it is shown, or is the hidden plain pixel layer the engine renders anyway (`stats_pixels`).
+/// Whether Match Color can sample `layer` alone: it has pixels of its own (not a group, adjustment or filter layer, and
+/// not an empty pixel layer), and it is shown, or is the hidden plain pixel layer the engine renders anyway (`stats_pixels`).
 fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
     use photocraft_doc::LayerContent;
     match layer.content {
         LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
-        LayerContent::Raster(_) => {
-            layer.visible
-                || (layer.mask.is_none()
-                    && layer.vector_mask.is_none()
-                    && layer.effects.items.is_empty()
-                    && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents))))
+        LayerContent::Raster(ref surface) => {
+            // An empty one renders fully transparent too, and Match Color refuses it ("no opaque pixels").
+            let has_pixels = surface.rgba(0, 0)[3] > 0.0 || !surface.covered_bounds().is_empty();
+            has_pixels
+                && (layer.visible
+                    || (layer.mask.is_none()
+                        && layer.vector_mask.is_none()
+                        && layer.effects.items.is_empty()
+                        && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))))
         }
         _ => layer.visible,
     }

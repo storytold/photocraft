@@ -170,3 +170,27 @@ fn a_source_whose_active_layer_cannot_be_sampled_starts_on_merged() {
     set(&mut app, id, "source", json!(plain.to_string()));
     assert_eq!(field(&app, id, "sourceLayer"), json!(active.0), "a pixel layer still starts on itself");
 }
+
+/// CodeRabbit: an empty pixel layer renders fully transparent, so a source whose active layer is one (shown, or hidden
+/// but eligible) starts on Merged, over an opaque Background.
+#[test]
+fn a_source_whose_active_layer_is_empty_starts_on_merged() {
+    let mut session = photocraft_engine::Session::new();
+    for (name, visible) in [("empty shown", true), ("empty hidden", false)] {
+        let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut empty = Layer::raster("empty", doc.pixel_format());
+        empty.visible = visible;
+        let empty_id = empty.id;
+        doc.layers.push(empty);
+        session.add_document(doc, None);
+        session.select_layer(empty_id).unwrap();
+    }
+    session.add_document(Document::with_background("target", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    for name in ["empty shown", "empty hidden"] {
+        let index = index_of(&app, name).to_string();
+        set(&mut app, id, "source", json!(index));
+        assert!(field(&app, id, "sourceLayer").is_null(), "{name}: an empty pixel layer leaves Layer on Merged");
+    }
+}
