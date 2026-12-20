@@ -1108,7 +1108,7 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
 }
 
 /// The PostScript name of each named instance of `font`, in font order: the instance's own, or,
-/// without one, the name Adobe Technical Note #5902 derives: the variations prefix (name 25, else
+/// without one, the name Technical Note #5902 derives: the variations prefix (name 25, else
 /// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
 /// digits, joined by a hyphen ("Inter-ExtraLight"). [`FontDb::select_named_face`] finds the
 /// instance again by that name.
