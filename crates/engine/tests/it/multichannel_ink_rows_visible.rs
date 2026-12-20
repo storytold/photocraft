@@ -116,15 +116,6 @@ fn a_fill_right_after_the_conversion_changes_every_ink_plate() {
         let mut s = document(mode, depth);
         convert(&mut s);
         assert!(plates(&s, 50, 50).len() >= 3);
-        if depth != 8 {
-            // Fill into every channel is not supported above 8 bit (`multichannel_fill_tests`): refused, no plate changes.
-            let before = plates(&s, 50, 50);
-            let steps = s.active().unwrap().history.past_len();
-            assert!(s.execute("edit.fill", json!({"color": "#000000"})).is_err(), "{mode}/{depth}");
-            assert_eq!(plates(&s, 50, 50), before, "{mode}/{depth}: no ink plate changed");
-            assert_eq!(s.active().unwrap().history.past_len(), steps, "{mode}/{depth}: no history step");
-            continue;
-        }
         // Two different fills: a plate the fill missed holds the same value after both.
         s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
         let white = plates(&s, 50, 50);

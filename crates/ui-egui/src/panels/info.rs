@@ -742,6 +742,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             };
             [Some(hint), None]
         }
+        crate::state::Tool::SelectionBrush => {
+            let options = if cfg!(target_os = "macos") {
+                tl!("Shift, Option and Command change the selection options.")
+            } else {
+                tl!("Shift, Alt and Ctrl change the selection options.")
+            };
+            [Some(tl!("Click and drag to mark an area with the Selection Brush.")), Some(options)]
+        }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
             let hint = if mods.alt || mods.ctrl || mods.cmd || rotate_view_hint_blocked_by_canvas_tool(app) {
@@ -824,6 +832,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_selection_brush_hint_tests.rs"]
+mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_polygonal_lasso_hint_tests.rs"]

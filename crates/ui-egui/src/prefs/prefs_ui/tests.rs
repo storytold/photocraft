@@ -2761,3 +2761,6 @@ mod guides_grid_page_layout_tests;
 // Preferences › Tools hover texts (#19008); this module is test-only already, so the file needs no gate of its own.
 #[path = "tools_tooltips_tests.rs"]
 mod tools_tooltips_tests;
+
+#[path = "workspace_tooltips_tests.rs"]
+mod workspace_tooltips_tests;

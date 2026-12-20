@@ -881,7 +881,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     if label != "Edit Shape"
         && p.get("coalesce").is_some_and(|k| !k.is_null())
         && let Some(st) = s.active_mut()
-        && st.history.undo_label() == Some("Edit Shape")
+        && st.history.undo_label().unwrap_or(st.history.current_label()) == "Edit Shape"
     {
         st.history.set_current_label(label);
     }
