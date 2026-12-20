@@ -1062,7 +1062,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // The caller selects the source; calledActions supplies only its internal namespace.
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
-        called_name = Some(action.name.clone());
+        called_name = Some(crate::actions_record::PlaybackFrame::of(index, &action));
         kept = crate::actions_cmds::kept_gate(s, &action);
         let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
         if p.get("calledActions").is_some_and(|value| !value.is_null()) {
@@ -1074,8 +1074,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .action_history
         .as_ref()
         .map(|group| group.name.clone())
-        .or_else(|| s.recording.playback_stack.first().cloned())
-        .or_else(|| called_name.clone())
+        .or_else(|| s.recording.playback_stack.first().map(|frame| frame.name.clone()))
+        .or_else(|| called_name.as_ref().map(|frame| frame.name.clone()))
         .or_else(|| p.get("action").and_then(Value::as_str).map(str::to_string))
         .or_else(|| p.get("action").and_then(|action| action.get("name")).and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| "Batch".into());

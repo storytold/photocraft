@@ -892,7 +892,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let (background, from_live) = commit_brush_stroke(app, &d);
+        let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
+        let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
+        crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
         // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
         // paint ends where that leaves it.
         if !from_live && crate::stroke_constraint::connects(d.tool) && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing) {
@@ -983,9 +985,13 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`). The Pencil's
 /// auto-erase background decision, and whether the commit took the live stroke's pixels.
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> (Option<bool>, bool) {
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coalesce: Option<&str>) -> (Option<bool>, bool) {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+    // The step a Create new layer when brushing press opened, which the stroke joins (#25924).
+    if let Some(key) = coalesce {
+        p["coalesce"] = json!(key);
+    }
     // Without a live stroke (its preview failed or never started), the seed it would have had.
     if let Some(seed) = live.as_ref().and_then(|l| l.seed).or_else(|| brush_seed(app, d)) {
         p["seed"] = json!(seed);

@@ -82,8 +82,31 @@ fn prefs(dir: &Path, integrations: Value) {
     std::fs::write(dir.join("preferences.json"), json!({"integrations": integrations}).to_string()).unwrap();
 }
 
+/// Where a fake app keeps the agent settings it applies when they differ from the saved ones.
+const APPLIED: &str = "applied-agent-settings.json";
+
+/// How many more `agents.settings` requests the fake app in `dir` answers (`None`: every one), one
+/// fewer after each ([`answer_settings`]).
+fn answers_left(dir: &Path) -> Option<u32> {
+    let file = dir.join("agent-settings-answers-left");
+    let left: u32 = std::fs::read_to_string(&file).ok()?.trim().parse().ok()?;
+    std::fs::write(&file, left.saturating_sub(1).to_string()).unwrap();
+    Some(left)
+}
+
+/// The fake app in `dir` answers `agents.settings` only `times` more times, then fails it.
+fn answer_settings(dir: &Path, times: u32) {
+    std::fs::write(dir.join("agent-settings-answers-left"), times.to_string()).unwrap();
+}
+
+/// The fake app in `dir` applies `integrations` without saving them (Preferences changed, not yet saved).
+fn applied(dir: &Path, integrations: Value) {
+    std::fs::write(dir.join(APPLIED), integrations.to_string()).unwrap();
+}
+
 /// A desktop app as `mcp` sees it: a control server on a free port with a fresh token, its
-/// connection file published in `dir`. `ui.inspect` answers with `name`. [`quit`] stops it.
+/// connection file published in `dir`. `ui.inspect` answers with `name`; `agents.settings` with
+/// the integrations [`applied`] gave it, else the saved ones. [`quit`] stops it.
 struct FakeApp {
     port: u16,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -97,12 +120,13 @@ fn fake_app(dir: &Path, name: &'static str) -> FakeApp {
     agents::write_connection(dir, &Connection::new(port, token_file, "PhotoCraft test")).unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = stop.clone();
+    let dir = dir.to_path_buf();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             if stopped.load(Ordering::SeqCst) {
                 break;
             }
-            let token = token.clone();
+            let (token, dir) = (token.clone(), dir.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().unwrap();
                 // The app's own handshake (challenge or token), as the app's control server runs it.
@@ -122,6 +146,12 @@ fn fake_app(dir: &Path, name: &'static str) -> FakeApp {
                     let id = req["id"].clone();
                     let reply = match req["method"].as_str().unwrap_or("") {
                         "ui.inspect" => json!({"id": id, "ok": true, "result": {"app": name}}),
+                        "agents.settings" if answers_left(&dir) == Some(0) => json!({"id": id, "ok": false, "error": "no answer"}),
+                        "agents.settings" => {
+                            let read = |file: &str| std::fs::read_to_string(dir.join(file)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+                            let settings = read(APPLIED).unwrap_or_else(|| read("preferences.json").map_or(json!({}), |p| p["integrations"].clone()));
+                            json!({"id": id, "ok": true, "result": settings})
+                        }
                         m => json!({"id": id, "ok": false, "error": format!("unexpected {m}")}),
                     };
                     if writeln!(out, "{reply}").is_err() {
@@ -200,16 +230,21 @@ async fn agent_folders_names_the_default_agent_folder_of_a_headless_session() {
 }
 
 /// Calls going to the open window: `agent_folders` names the window's folders, its saved ones
-/// with the default for an empty setting, as its agent link opens them.
+/// with the default for an empty setting, as its agent link opens them. The command's roots hold
+/// them, so the window is used.
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_folders_names_the_open_windows_folders() {
     let dir = settings_dir("folders-window");
     let default = dir.join("Agents").join("PhotoCraft");
     let own = dir.join("in");
+    for d in [&default, &own] {
+        std::fs::create_dir_all(d).unwrap();
+    }
     prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": own.to_string_lossy()}));
     let app = fake_app(&dir, "window");
     let mut config = live(&dir, None);
     config.default_folder = Some(default.clone());
+    (config.read_roots, config.write_root) = (vec![dir.clone()], Some(dir.clone()));
     let client = connect(PhotocraftMcp::live(config)).await;
     let a = answer(&call(&client, "agent_folders", json!({})).await);
     assert_eq!(a, json!({"read_folder": shown(&own), "write_folder": shown(&default)}));
@@ -235,6 +270,66 @@ async fn agent_folders_names_the_root_flags_of_a_headless_session() {
     let client = connect(PhotocraftMcp::headless_with_workspace(photocraft_automation::AuthorizedWorkspace::default())).await;
     assert_eq!(answer(&call(&client, "agent_folders", json!({})).await), json!({"read_folder": null, "write_folder": null}));
     client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #26173, AGENTS.md rule 18: the command's roots bound the open window too. It is used only while
+/// its read folder lies inside a read root and its write folder inside the write root; otherwise
+/// the session works headless inside the roots, says why when a tool needs the window, and stays
+/// headless when the folders move back inside.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_is_used_only_inside_the_commands_roots() {
+    let dir = settings_dir("window-roots");
+    let (roots, inner, elsewhere) = (dir.join("roots"), dir.join("roots").join("agents"), dir.join("elsewhere"));
+    for d in [&inner, &elsewhere] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let folders = |read: &Path, write: &Path| {
+        prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": read.to_string_lossy(), "writeRoot": write.to_string_lossy()}));
+    };
+    let config = || {
+        let mut c = live(&dir, None);
+        (c.read_roots, c.write_root) = (vec![roots.clone()], Some(roots.clone()));
+        c
+    };
+    let app = fake_app(&dir, "window");
+
+    // Both folders inside the roots: the window.
+    folders(&inner, &inner);
+    let client = connect(PhotocraftMcp::live(config())).await;
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    assert!(text(&r).contains("window"), "{}", text(&r));
+    // The write folder moves out: headless inside the roots from the next call on.
+    folders(&inner, &elsewhere);
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+    assert!(!text(&r).contains("  "), "the message reads as one line: {}", text(&r));
+    assert_eq!(call(&client, "doc_new", json!({"width": 4, "height": 4})).await.is_error, Some(false));
+    let r = call(&client, "doc_save", json!({"path": "out.png"})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    assert!(roots.join("out.png").is_file(), "saved inside the command's write root");
+    assert!(!elsewhere.join("out.png").exists());
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a["write_folder"], shown(&roots), "{a}");
+    // Back inside: the session stays headless, so documents don't move under the agent.
+    folders(&inner, &inner);
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    client.cancel().await.unwrap();
+
+    // The read folder outside a read root is enough to keep the window out, and so is a folder
+    // that doesn't exist, whose place can't be checked.
+    for (read, write) in [(&elsewhere, &inner), (&roots.join("missing"), &inner)] {
+        folders(read, write);
+        let client = connect(PhotocraftMcp::live(config())).await;
+        let r = call(&client, "ui_inspect", json!({})).await;
+        assert_eq!(r.is_error, Some(true), "{read:?}: {}", text(&r));
+        assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+        client.cancel().await.unwrap();
+    }
+    quit(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -279,6 +374,50 @@ async fn follows_the_app_across_restarts_on_new_ports_and_tokens() {
     let r = call(&client, "ui_inspect", json!({})).await;
     assert_eq!(r.is_error, Some(true));
     client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #26173: the window is checked by the folders it applies, not only the saved ones. A folder
+/// changed in Preferences and not saved yet takes effect in the window at once, so a window whose
+/// saved folders lie inside the roots but whose applied write folder lies outside is not used.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_is_checked_by_the_folders_it_applies() {
+    let dir = settings_dir("window-applied");
+    let (roots, inner, elsewhere) = (dir.join("roots"), dir.join("roots").join("agents"), dir.join("elsewhere"));
+    for d in [&inner, &elsewhere] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let folders = |read: &Path, write: &Path| json!({"connectAgents": true, "whenAppClosed": "error", "readRoot": read.to_string_lossy(), "writeRoot": write.to_string_lossy()});
+    prefs(&dir, folders(&inner, &inner));
+    applied(&dir, folders(&inner, &elsewhere));
+    let app = fake_app(&dir, "window");
+    let mut c = live(&dir, None);
+    (c.read_roots, c.write_root) = (vec![roots.clone()], Some(roots.clone()));
+    let client = connect(PhotocraftMcp::live(c)).await;
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("outside this session's automation roots"), "{}", text(&r));
+    client.cancel().await.unwrap();
+
+    // The other way round: saved folders outside, applied ones inside. The window is used, and
+    // `agent_folders` names the folders it applies.
+    prefs(&dir, folders(&elsewhere, &elsewhere));
+    applied(&dir, folders(&inner, &inner));
+    let mut c = live(&dir, None);
+    (c.read_roots, c.write_root) = (vec![roots.clone()], Some(roots.clone()));
+    let client = connect(PhotocraftMcp::live(c)).await;
+    let r = call(&client, "ui_inspect", json!({})).await;
+    assert_eq!(r.is_error, Some(false), "{}", text(&r));
+    let a = answer(&call(&client, "agent_folders", json!({})).await);
+    assert_eq!(a, json!({"read_folder": shown(&inner), "write_folder": shown(&inner)}));
+    // The window stops saying which folders it applies after the call's own check: `agent_folders`
+    // is an error, not the saved folders, which it doesn't use.
+    answer_settings(&dir, 1);
+    let r = call(&client, "agent_folders", json!({})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(!text(&r).contains(&*elsewhere.to_string_lossy()), "{}", text(&r));
+    client.cancel().await.unwrap();
+    quit(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

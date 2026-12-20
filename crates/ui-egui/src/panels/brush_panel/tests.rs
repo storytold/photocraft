@@ -945,6 +945,32 @@ fn brush_settings_hamburger_menu_actions() {
     assert_eq!(scale(&app, crate::state::Tool::Eraser), 1.0, "a tool with Texture off keeps its own");
 }
 
+// #26185: the drawn Brush Settings panel menu enables the rows its states leave enabled, as the Tool Presets one does.
+#[test]
+fn the_drawn_brush_settings_menu_rows_are_live() {
+    use egui::accesskit::Role;
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = app();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
+    app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
+    let at = h.get_by_role_and_label(Role::TabPanel, "Brush Settings").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    for label in ["New Brush Preset…", "Clear Brush Controls"] {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    assert!(h.get_by_label("Reset All Locked Settings").accesskit_node().is_disabled(), "no section is locked");
+}
+
 /// Each event family of the section list, applied through the panel's own dispatch, runs its command
 /// and edits its state.
 #[test]
