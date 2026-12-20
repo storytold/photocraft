@@ -267,7 +267,6 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 let adj = crate::adjust_params::image_adjustment(adj);
-                let label = adj.label().to_string();
                 // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
                 // param still reports BadParams first, and before any write - the smart filter
                 // path included.
@@ -277,9 +276,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
-                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
+                // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
                     return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
+                let label = adj.label().to_string();
                 Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
@@ -338,3 +339,7 @@ mod curves_layer_bitmap_tests;
 #[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
+mod vibrance_smart_filter_name_tests;
