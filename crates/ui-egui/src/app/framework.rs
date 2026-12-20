@@ -30,6 +30,7 @@ use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
 use craft::ui::shell::embed;
+use craft::ui::style::ModalBackdrop;
 use craft::window::policy::Decision;
 // Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
 // the test's, so tests see no desktop services on any platform, as on Linux.
@@ -484,6 +485,7 @@ impl Framework {
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
+        root.values.set(if session.prefs().interface.dim_background_behind_dialogs { ModalBackdrop::Dim } else { ModalBackdrop::Clear });
         root.sizes = Arc::clone(number_field_sizes(session.prefs().interface.ui_font_size));
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
         root.shortcuts_repeat = shortcuts_repeat;
