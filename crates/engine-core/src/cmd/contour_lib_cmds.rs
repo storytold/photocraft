@@ -55,7 +55,14 @@ fn unique(lib: &[Contour], base: &str) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+    // The base is shortened so that the suffix still fits `MAX_NAME`: a longer name is cut on reload, which would move the
+    // suffix to the other contour.
+    let numbered = |i: usize| {
+        let suffix = format!(" {i}");
+        let head: String = base.chars().take(MAX_NAME.saturating_sub(suffix.chars().count())).collect();
+        format!("{head}{suffix}")
+    };
+    (2..).map(numbered).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
 }
 
 /// Adds `c` under `name` (made unique); the stored name.

@@ -5,6 +5,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -123,13 +124,39 @@ pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
+    // A tool preset's names before the edit: the Tool Presets panel keeps its selection by name.
+    let tools_before = (kind == "tools").then(|| tool_preset_names(app));
+    let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
     match app.run("edit.presets.presetManager", request) {
         Ok(_) => {
             if let Some(chosen) = chosen {
                 preset_browser::keep_chosen_shapes(app, chosen);
             }
+            if let (Some(before), Some(at)) = (tools_before, at) {
+                follow_tool_preset_selection(app, &before, at, deleted.is_some());
+            }
         }
         Err(error) => app.ui.status = error,
+    }
+}
+
+/// The names of the tool presets, in the Tool Presets panel's order.
+fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
+}
+
+/// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
+/// follows it as after the panel's own rename or delete: a rename moves it to the stored name (the one name the list
+/// did not have), a delete clears it.
+fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], at: usize, deleted: bool) {
+    let id = preset_browser::TOOL_PRESETS.id;
+    if before.get(at).is_none_or(|name| app.ui.presets_ui.selected.get(id) != Some(name)) {
+        return;
+    }
+    if deleted {
+        app.ui.presets_ui.selected.remove(id);
+    } else if let Some(renamed) = tool_preset_names(app).into_iter().find(|name| !before.contains(name)) {
+        app.ui.presets_ui.selected.insert(id.into(), renamed);
     }
 }
 

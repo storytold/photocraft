@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::presets::PresetsExt;
 
 const CMD: &str = "edit.presets.presetManager";
 
@@ -114,4 +115,33 @@ fn tools_list_every_tool_preset_and_edits_reach_the_tool_presets_panel() {
     let left = panel_presets(&mut s);
     assert!(!left.contains(&"Wide Frame".to_string()) && left.len() == presets.len() - 1, "{left:?}");
     assert_eq!(manager(&mut s, "tools"), left);
+}
+
+/// autocraft-bot: with Sort by Tool on, a move is refused (the next rename or delete would sort it back).
+#[test]
+fn a_tool_preset_move_is_refused_while_sort_by_tool_is_on() {
+    let mut s = crate::session();
+    let before = panel_presets(&mut s);
+    s.presets_mut().tool_presets_sorted = true;
+    let refused = s.execute(CMD, json!({"action": "move", "kind": "tools", "index": 1, "to": 0})).unwrap_err().to_string();
+    assert!(refused.contains("Sort by Tool"), "{refused}");
+    assert_eq!(panel_presets(&mut s), before, "nothing moved");
+    s.presets_mut().tool_presets_sorted = false;
+    s.execute(CMD, json!({"action": "move", "kind": "tools", "index": 1, "to": 0})).unwrap();
+    assert_eq!(panel_presets(&mut s)[0], before[1], "moves again once Sort by Tool is off");
+}
+
+/// CodeRabbit: a suffixed user contour name stays within the 255 characters a reload keeps, so the suffix cannot move to
+/// the other contour.
+#[test]
+fn a_renamed_contour_keeps_its_suffixed_name_within_the_limit() {
+    let long = "a".repeat(255);
+    let mut s = with_user_contours(&[long.as_str(), "Short"]);
+    let first = STANDARD.len();
+    s.execute(CMD, json!({"action": "rename", "kind": "contours", "index": first + 1, "newName": long})).unwrap();
+    let listed = manager(&mut s, "contours");
+    let (a, b) = (&listed[first], &listed[first + 1]);
+    assert_ne!(a, b);
+    assert!(a.chars().count() <= 255 && b.chars().count() <= 255, "{} and {} characters", a.chars().count(), b.chars().count());
+    assert!(b.ends_with(" 2"), "{b}");
 }

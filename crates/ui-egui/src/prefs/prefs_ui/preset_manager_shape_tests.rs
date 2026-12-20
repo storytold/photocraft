@@ -82,3 +82,23 @@ fn a_manager_rename_rekeys_the_chosen_shapes() {
     assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("Square"));
     assert_eq!(app.ui.presets_ui.custom_shape, keys[2]);
 }
+
+/// autocraft-bot: a Preset Manager rename or delete of the tool preset the Tool Presets panel has selected moves or
+/// clears that selection, as the panel's own rename and delete do.
+#[test]
+fn a_manager_rename_or_delete_of_the_selected_tool_preset_updates_the_panel_selection() {
+    use crate::panels::preset_browser::TOOL_PRESETS;
+    use photocraft_engine::presets::PresetsExt as _;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let names = |app: &PhotocraftApp| app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let first = names(&app)[0].clone();
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), first);
+    run_event(&mut app, "tools", PresetEvent::rename(0, "Wide Frame"));
+    assert_eq!(names(&app)[0], "Wide Frame");
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Wide Frame"), "the selection follows the rename");
+    // A preset other than the selected one leaves it alone.
+    run_event(&mut app, "tools", PresetEvent::rename(1, "Other Name"));
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Wide Frame"));
+    run_event(&mut app, "tools", PresetEvent::Delete(0));
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id), None, "the selection is cleared by the delete");
+}

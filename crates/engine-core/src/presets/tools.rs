@@ -691,6 +691,10 @@ pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()
 
 /// Preset Manager: moves the tool preset at `at` to `to`.
 pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    // With Sort by Tool on the list is kept in tool order: a move would be undone by the next rename, delete or load.
+    if s.presets().tool_presets_sorted {
+        return Err(bad(cmd, "turn off Sort by Tool before moving a tool preset"));
+    }
     crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
     presets_changed(s);
     Ok(())
