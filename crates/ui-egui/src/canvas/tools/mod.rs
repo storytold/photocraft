@@ -953,7 +953,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     // and an actual held Space command still routes independently inside Momentary.
     let hand_hud_press =
         primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
+    // An Alt + middle press is the layer pick (`middle_pick`), not the selected Hand's Alt zoom out.
+    let middle_pick_press =
+        out.press.phase.start().is_some_and(|start| start.button == PointerButton::Middle && super::middle_pick::takes(app, out.press.mods));
+    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press && !middle_pick_press);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);

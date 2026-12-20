@@ -34,7 +34,7 @@ pub fn is_gesture(mods: egui::Modifiers) -> bool {
 
 /// The latch of a middle press that picked: the button stays the tool's until it comes up.
 fn latch_id() -> Id {
-    Id::new("photocraft.alt-middle-pick")
+    Id::unique("photocraft.alt-middle-pick")
 }
 
 /// Whether the document canvas gives the middle button to its tool this pass, instead of panning with it: the chord
