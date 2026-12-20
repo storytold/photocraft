@@ -1356,11 +1356,13 @@ fn picker_param(p: &Value) -> std::result::Result<Option<Option<[f32; 2]>>, Stri
 
 /// Validate `brushSize` before applying a mixed update. The journaled
 /// `tools.setBrush` command stores the size as f32, so a finite f64 that rounds
-/// to infinity must be rejected here. Nonnumeric values remain a no-op (#744).
+/// to infinity must be rejected here, and so must a size below the brush's minimum (#26499), which the command
+/// would refuse only after the other fields were applied. Nonnumeric values remain a no-op (#744).
 fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     let Some(size) = p.get("brushSize").and_then(Value::as_f64) else { return Ok(None) };
-    if !(size as f32).is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
-        return Err(format!("brushSize must be finite as f32 and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
+    let min = photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
+    if !(size as f32).is_finite() || size < f64::from(min) || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
+        return Err(format!("brushSize must be between {min} and {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
 }
