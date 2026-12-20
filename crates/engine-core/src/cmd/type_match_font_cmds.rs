@@ -158,7 +158,7 @@ pub fn resolve_face(engine: &mut TextEngine, name: &str) -> Option<Face> {
                     // name can belong to another face of the family too (a static Regular), which
                     // would draw every instance at that face's weight.
                     let mut props = json!({"font": face.family, "fontStyle": instance.name, "variations": axes});
-                    if let Some(ps) = face.instance_postscript_names.get(i) {
+                    if let Some(Some(ps)) = face.instance_postscript_names.get(i) {
                         props["postscriptName"] = json!(ps);
                     }
                     return Some(Face { family: face.family.clone(), style: instance.name.clone(), props });

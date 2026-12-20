@@ -610,7 +610,8 @@ pub(crate) fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Int
                 chars,
             };
             if face.instances.is_empty() {
-                push_once(&mut out, &mut seen, base);
+                let ps = base.postscript_name.clone();
+                push_once(&mut out, &mut seen, base, ps.as_deref());
                 continue;
             }
             for (i, instance) in face.instances.iter().enumerate() {
@@ -618,25 +619,29 @@ pub(crate) fn candidates(engine: &mut TextEngine, script: MatchScript, ctl: &Int
                     instance.coordinates.iter().map(|(tag, value)| FontVariation { axis: String::from_utf8_lossy(tag).into_owned(), value: *value }).collect();
                 // The instance is drawn by its own PostScript name: the variable face's name would
                 // select another face of the family that has it (a static Regular) at its weight.
+                // Without one it keeps the variable face's, which every such instance shares, so
+                // only its style tells it from the others (#26496).
+                let own = face.instance_postscript_names.get(i).cloned().flatten();
                 let candidate = Candidate {
                     style: instance.name.clone(),
-                    postscript_name: face.instance_postscript_names.get(i).cloned().or_else(|| base.postscript_name.clone()),
+                    postscript_name: own.clone().or_else(|| base.postscript_name.clone()),
                     weight: variations.iter().find(|v| v.axis == "wght").map_or(base.weight, |v| v.value),
                     variations,
                     ..base.clone()
                 };
-                push_once(&mut out, &mut seen, candidate);
+                push_once(&mut out, &mut seen, candidate, own.as_deref());
             }
         }
     }
     out
 }
 
-/// Adds `c` unless a face listed before it in the same family has its PostScript name or its
-/// style: a static Regular and a variable face's Regular instance are one row.
-fn push_once(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, c: Candidate) {
+/// Adds `c` unless a face listed before it in the same family has its PostScript name `ps` (the
+/// face's own, not one shared with other instances) or its style: a static Regular and a variable
+/// face's Regular instance are one row.
+fn push_once(out: &mut Vec<Candidate>, seen: &mut HashSet<String>, c: Candidate, ps: Option<&str>) {
     let row = format!("{}\nstyle\n{}", c.family, c.style.to_lowercase());
-    let ps = c.postscript_name.as_ref().map(|ps| format!("{}\nps\n{}", c.family, ps.to_lowercase()));
+    let ps = ps.map(|ps| format!("{}\nps\n{}", c.family, ps.to_lowercase()));
     if seen.contains(&row) || ps.as_ref().is_some_and(|ps| seen.contains(ps)) {
         return;
     }

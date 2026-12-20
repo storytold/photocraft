@@ -197,8 +197,9 @@ pub struct FaceInfo {
     pub font_axes: Vec<FontAxis>,
     /// The named instances of a variable face, in font order.
     pub instances: Vec<NamedInstance>,
-    /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]).
-    pub instance_postscript_names: Vec<String>,
+    /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]); `None` for an
+    /// instance that has none and whose subfamily name gives none to derive.
+    pub instance_postscript_names: Vec<Option<String>>,
 }
 
 /// Result of a PostScript-name lookup.
@@ -1111,8 +1112,9 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
 /// without one, the name Technical Note #5902 derives: the variations prefix (name 25, else
 /// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
 /// digits, joined by a hyphen ("Inter-ExtraLight"). [`FontDb::select_named_face`] finds the
-/// instance again by that name.
-fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<String> {
+/// instance again by that name. A subfamily name with no ASCII letter or digit (a Japanese-only
+/// name) derives none (`None`): every such instance would get the same bare "Inter-".
+fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<Option<String>> {
     let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
     let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
     let prefix = name(StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)
@@ -1123,10 +1125,10 @@ fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<String> {
     font.named_instances()
         .iter()
         .map(|instance| {
-            instance
-                .postscript_name_id()
-                .and_then(name)
-                .unwrap_or_else(|| format!("{prefix}-{}", plain(&name(instance.subfamily_name_id()).unwrap_or_default())))
+            instance.postscript_name_id().and_then(name).or_else(|| {
+                let subfamily = plain(&name(instance.subfamily_name_id()).unwrap_or_default());
+                (!subfamily.is_empty()).then(|| format!("{prefix}-{subfamily}"))
+            })
         })
         .collect()
 }

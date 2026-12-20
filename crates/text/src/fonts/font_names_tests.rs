@@ -279,9 +279,15 @@ fn instance_font_with_prefix(source: &[u8], prefix: Option<&str>) -> Vec<u8> {
 
 /// [`instance_font_with_prefix`] with its family name and the subfamily name of its first instance.
 fn instance_font_named(source: &[u8], family: &str, prefix: Option<&str>, subfamily: &str) -> Vec<u8> {
+    instance_font_built(source, family, prefix, subfamily, ("Heavy", true))
+}
+
+/// [`instance_font_named`] with the second instance's subfamily name and whether it names itself
+/// `InstanceTest-Black` (else it has no PostScript name either).
+fn instance_font_built(source: &[u8], family: &str, prefix: Option<&str>, subfamily: &str, (heavy, heavy_ps): (&str, bool)) -> Vec<u8> {
     let mut names = vec![(1u16, family), (2, "Regular"), (6, "InstanceTest-Regular"), (16, family)];
     names.extend(prefix.map(|p| (25, p)));
-    names.extend([(256, "Weight"), (257, "Width"), (258, subfamily), (259, "InstanceTest-Black"), (260, "Heavy")]);
+    names.extend([(256, "Weight"), (257, "Width"), (258, subfamily), (259, "InstanceTest-Black"), (260, heavy)]);
     let mut name = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -308,7 +314,7 @@ fn instance_font_named(source: &[u8], family: &str, prefix: Option<&str>, subfam
         fvar.extend([0, 0]);
         fvar.extend(name_id.to_be_bytes());
     }
-    for (subfamily, coords, ps) in [(258u16, [300.0, 75.0], 0xFFFFu16), (260, [900.0, 100.0], 259)] {
+    for (subfamily, coords, ps) in [(258u16, [300.0, 75.0], 0xFFFFu16), (260, [900.0, 100.0], if heavy_ps { 259 } else { 0xFFFF })] {
         fvar.extend(subfamily.to_be_bytes());
         fvar.extend([0, 0]);
         for v in coords {
@@ -572,4 +578,21 @@ fn match_font_lists_each_face_of_a_mixed_family_once_with_its_own_postscript_nam
         let (light_width, regular_width) = (width(light), width(row("Regular")));
         assert!(light_width < regular_width * 0.8, "Light Condensed {light_width} px vs Regular {regular_width} px");
     }
+}
+
+/// #26496: named instances without a PostScript name whose subfamily names have no ASCII letter
+/// or digit (Japanese-only names) derive no name, so they do not all become "InstanceTest-" and
+/// Match Font lists every one of them, not only the first.
+#[test]
+fn match_font_lists_every_instance_whose_name_derives_no_postscript_name() {
+    use crate::match_font::{MatchScript, candidates};
+    use photocraft_raster::Interrupt;
+    let mut engine = crate::TextEngine::new();
+    engine.fonts.register_font_data(instance_font_built(&INTER_REGULAR, "Instance Test", None, "細字", ("極太", false)));
+    let faces = engine.fonts.faces("Instance Test");
+    let names: Vec<_> = faces.iter().flat_map(|f| f.instance_postscript_names.clone()).collect();
+    assert!(names.len() == 2 && names.iter().all(Option::is_none), "nothing to derive from the names: {names:?}");
+    let rows: Vec<_> = candidates(&mut engine, MatchScript::Roman, &Interrupt::NONE).into_iter().filter(|c| c.family == "Instance Test").collect();
+    let styles: Vec<&str> = rows.iter().map(|c| c.style.as_str()).collect();
+    assert!(styles.contains(&"細字") && styles.contains(&"極太"), "every instance is listed: {styles:?}");
 }
