@@ -60,7 +60,7 @@ fn ui_set_refuses_a_gradient_mode_the_mode_list_greys() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 64, "height": 64, "mode": "grayscale", "depth": 32})).unwrap();
-    assert!(crate::gradient_ui::mode_greyed(&app, photocraft_color::BlendMode::Overlay, None, false), "the Mode list greys Overlay in Gray 32-bit");
+    assert!(crate::gradient_ui::mode_greyed(&app, photocraft_color::BlendMode::Overlay, None, false, None), "the Mode list greys Overlay in Gray 32-bit");
     let r = call(&mut app, &ctx, "ui.set", json!({"gradientBlendMode": "overlay"}));
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(app.ui.tool_options.gradient_blend_mode, photocraft_color::BlendMode::Normal, "the mode is unchanged");
@@ -87,7 +87,7 @@ fn ui_set_checks_a_gradient_mode_against_the_mask_target_it_sets() {
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": true}))["ok"], true);
     assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
-    assert!(crate::gradient_ui::mode_greyed(&app, BlendMode::Hue, None, false), "the list greys Hue on the mask");
+    assert!(crate::gradient_ui::mode_greyed(&app, BlendMode::Hue, None, false, None), "the list greys Hue on the mask");
 
     // Leaving the mask for the pixels takes Hue in the same request.
     let r = call(&mut app, &ctx, "ui.set", json!({"maskTarget": false, "gradientBlendMode": "hue"}));
@@ -142,8 +142,9 @@ fn ui_set_checks_a_gradient_mode_against_a_filter_mask_target_it_sets() {
     assert_eq!(crate::canvas::paint_target(&app), json!("filterMask"), "the filter mask is the target the mode was checked on");
 }
 
-/// Selecting a frame in the same request untargets the layer mask, so the Mode check reads the pixels; a `maskTarget`
-/// in the request targets the mask again and keeps the refusal.
+/// Selecting a frame in the same request makes the frame or its content active and untargets the layer mask, so the
+/// Mode check reads that layer's pixels; a `maskTarget` in the request targets the mask again and keeps the refusal
+/// where that layer has one.
 #[test]
 fn ui_set_checks_a_gradient_mode_against_the_frame_selection_it_makes() {
     use photocraft_color::BlendMode;
@@ -164,6 +165,15 @@ fn ui_set_checks_a_gradient_mode_against_the_frame_selection_it_makes() {
     assert_eq!(r["ok"], false, "{r}");
     assert_ne!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
 
+    // The frame itself has no mask: targeting a mask there leaves its pixels, so Hue is taken.
+    let r = call(&mut app, &ctx, "ui.set", json!({"frameTarget": "frame", "maskTarget": true, "gradientBlendMode": "hue"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+
+    // Back on the content with its mask targeted.
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"frameTarget": "content", "maskTarget": true, "gradientBlendMode": "normal"}))["ok"], true);
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
     let r = call(&mut app, &ctx, "ui.set", json!({"frameTarget": "content", "gradientBlendMode": "hue"}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);

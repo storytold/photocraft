@@ -77,11 +77,11 @@ fn greyed(mode: BlendMode, on_mask: bool, indexed: bool, document: &[BlendMode])
 /// Whether the Mode list greys `mode` for the document and the target: the current one, or the one a request leaves
 /// that also sets the Layers panel's mask target to `mask_target`, or targets the smart object's filter mask
 /// (`filter_mask`), which takes the target off a layer mask. `ui.set` refuses it, as the list does (#26504).
-pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>, filter_mask: bool) -> bool {
+pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>, filter_mask: bool, layer: Option<photocraft_doc::LayerId>) -> bool {
     let target = if filter_mask {
         serde_json::json!("filterMask")
     } else {
-        mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m))
+        mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m, layer))
     };
     greyed(
         mode,
