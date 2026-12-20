@@ -72,7 +72,7 @@ fn the_entry_asks_first_and_cancel_changes_nothing() {
 #[test]
 fn ok_with_remove_deletes_the_converted_tool_presets_and_the_box_is_kept() {
     let mut app = app_with(Services::default(), MIXED);
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Mine pencil".into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, "Mine pencil");
     let brushes = brush_presets(&app);
     let id = pick(&mut app);
     tick_remove(&mut app, id, true);

@@ -84,7 +84,7 @@ fn with_sort_by_tool_on_a_set_comes_in_sorted() {
     for (set, params) in [
         ("defaults", json!({"mode": "append"})),
         ("printSize", json!({"set": "printSize", "mode": "append"})),
-        ("printSize", json!({"set": "printSize", "mode": "replace"})),
+        ("type", json!({"set": "type", "mode": "replace"})),
     ] {
         let mut s = session_with_mine();
         s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
@@ -199,4 +199,16 @@ fn a_load_past_the_cap_is_refused_as_a_whole() {
     // Replace fits: the file is the whole list.
     s.execute("tool.presets.load", json!({"data": data, "mode": "replace"})).unwrap();
     assert_eq!(s.presets().tool_presets, before);
+}
+
+#[test]
+fn type_set_append_still_numbers_taken_names() {
+    let mut s = crate::session();
+    for _ in 0..2 {
+        s.execute("tool.presets.loadSet", json!({"set": "type", "mode": "append"})).unwrap();
+    }
+    let names = names(&s);
+    let first = &type_set()[0].name;
+    assert!(names.contains(first));
+    assert!(names.contains(&format!("{first} 2")));
 }
