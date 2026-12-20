@@ -40,6 +40,9 @@ pub(crate) use color_settings_presets::{
 pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
+const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
+const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
+const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
@@ -917,6 +920,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     } else {
         result.remember(ctx);
     }
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        remember_match_color_selections(ctx, &result.fields);
+    }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
@@ -1245,7 +1251,21 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     {
         fields.set("fuzziness", fuzziness.clone());
     }
-    let reset = reset_values(&params, &fields);
+    let mut reset = reset_values(&params, &fields);
+    if command == MATCH_COLOR {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            set_match_color_selection_checkbox(&mut reset, key, false);
+        }
+    }
+    if command == MATCH_COLOR
+        && let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+    {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            if let Some(checked) = saved.bool(key) {
+                fields.set(key, checked);
+            }
+        }
+    }
     let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
     if let Some(key) = &assign_memory
         && let Some(profile) = craft::ui::runtime::memory::saved_value::<Option<String>>(app.ctx(), key)
@@ -1461,6 +1481,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    apply_match_color_selection_params(command, fields, &mut map);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1650,6 +1671,56 @@ fn source_index(fields: &Map<String, Value>) -> Option<usize> {
     source.as_u64().or_else(|| source.as_str()?.parse().ok()).and_then(|i| usize::try_from(i).ok())
 }
 
+pub(super) fn set_match_color_selection_checkbox(fields: &mut DialogFields, key: &str, checked: bool) {
+    fields.set(key, checked);
+    fields.set(format!("__{key}Edited"), true);
+}
+
+fn apply_match_color_selection_params(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == MATCH_COLOR && fields.contains(MATCH_COLOR_SELECTIONS) {
+        for key in MATCH_COLOR_SELECTION_FLAGS {
+            let (enabled, checked) = match_color_selection_checkbox(fields, key);
+            params.insert(key.into(), json!(enabled && checked));
+        }
+    }
+}
+
+/// The custom rows are excluded from generic form memory. Store their confirmed choices alongside
+/// the other dialog values. Disabled rows keep the raw choice behind their display-only state.
+fn remember_match_color_selections(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(MATCH_COLOR));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    for flag in MATCH_COLOR_SELECTION_FLAGS {
+        let (enabled, checked) = match_color_selection_checkbox(fields, flag);
+        if let Some(value) = if enabled { Some(checked) } else { fields.bool(flag) } {
+            saved.set(flag, value);
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// Whether the checkbox can be edited and what it shows. A disabled box can display a checkmark
+/// without sending a selection flag to the command.
+pub(super) fn match_color_selection_checkbox(fields: &DialogFields, key: &str) -> (bool, bool) {
+    let Some(FieldValue::Json(Value::Array(selections))) = fields.get(MATCH_COLOR_SELECTIONS) else {
+        return (true, fields.bool(key).unwrap_or(false));
+    };
+    let target_selected = fields.bool(MATCH_COLOR_TARGET_SELECTED).unwrap_or(false);
+    let source = fields.text("source").and_then(|v| v.parse::<usize>().ok()).or_else(|| fields.int("source").and_then(|v| usize::try_from(v).ok()));
+    let Some(source_selected) = source.and_then(|index| selections.get(index)).and_then(Value::as_bool) else {
+        return (false, target_selected);
+    };
+    if !selections.iter().any(|selected| selected.as_bool() == Some(true)) {
+        return (false, false);
+    }
+    // In the measured two-selection case both start checked, unless edited in this dialog.
+    // Mixed-selection cases keep the existing field value.
+    let default_checked = target_selected && source_selected && fields.bool(&format!("__{key}Edited")) != Some(true);
+    let checked = default_checked || fields.bool(key).unwrap_or(false);
+    (true, checked)
+}
+
 /// Runs [`refresh_match_color_sources`] on the open Match Color dialog and writes back what it changed: the source
 /// index after a document closed, a source layer that was deleted, and the identities it compares the next frame with.
 pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
@@ -1676,6 +1747,13 @@ pub(crate) fn reconcile_match_color(app: &mut PhotocraftApp) {
     }
 }
 
+/// Selection facts for the shown controls and the command sent by OK.
+fn match_color_selection_state(session: &photocraft_engine::Session) -> (Value, bool) {
+    let sources = json!(session.documents().iter().map(|st| st.doc.selection.is_some()).collect::<Vec<_>>());
+    let target = session.active().is_some_and(|st| st.doc.selection.is_some());
+    (sources, target)
+}
+
 /// Keep Match Color's source choices live without reinterpreting a shifted document index.
 /// Rebuild layer lists only when a document changes; a closed source remains visibly unavailable.
 pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, fields: &mut Map<String, Value>) {
@@ -1683,6 +1761,9 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
+    let (selections, target_selected) = match_color_selection_state(session);
+    fields.insert(MATCH_COLOR_SELECTIONS.into(), selections);
+    fields.insert(MATCH_COLOR_TARGET_SELECTED.into(), json!(target_selected));
     let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name)).collect::<Vec<_>>());
     if fields.get("__sourceState") == Some(&state) {
         return;
@@ -1869,7 +1950,7 @@ fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: 
 
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
-pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
+pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, mut result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
@@ -1878,6 +1959,12 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
+    if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
+        // A nested dialog can change the selection and return to OK without drawing another frame.
+        let (selections, target_selected) = match_color_selection_state(&app.session);
+        result.fields.set(MATCH_COLOR_SELECTIONS, FieldValue::Json(selections));
+        result.fields.set(MATCH_COLOR_TARGET_SELECTED, target_selected);
+    }
     let params = without_unchanged_frame_size(app, command, with_exr_parts_source(app, command, command_params(command, &result.fields)));
     let params = crate::actions::playback_params(app, command, &result.fields, params);
     let captured = crate::dialogs::params::captured(app, command);
@@ -2667,3 +2754,7 @@ mod warp_text_styles_tests;
 #[cfg(test)]
 #[path = "color_settings_preview_tests.rs"]
 mod color_settings_preview_tests;
+
+#[cfg(test)]
+#[path = "match_color_use_selection_state_tests.rs"]
+mod match_color_use_selection_state_tests;
