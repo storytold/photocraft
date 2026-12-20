@@ -75,3 +75,35 @@ fn ui_set_refuses_a_gradient_mode_the_mode_list_greys() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(app.ui.tool_options.gradient_blend_mode, photocraft_color::BlendMode::Overlay);
 }
+
+/// The Mode check reads the target the request leaves: a `maskTarget` in the same `ui.set` applies after the mode.
+#[test]
+fn ui_set_checks_a_gradient_mode_against_the_mask_target_it_sets() {
+    use photocraft_color::BlendMode;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": true}))["ok"], true);
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
+    assert!(crate::gradient_ui::mode_greyed(&app, BlendMode::Hue), "the list greys Hue on the mask");
+
+    // Leaving the mask for the pixels takes Hue in the same request.
+    let r = call(&mut app, &ctx, "ui.set", json!({"maskTarget": false, "gradientBlendMode": "hue"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+
+    // Targeting the mask in the same request refuses a mode its list greys, and changes nothing.
+    let r = call(&mut app, &ctx, "ui.set", json!({"maskTarget": true, "gradientBlendMode": "luminosity"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue, "the mode is unchanged");
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"), "the target is unchanged");
+
+    // Keeping the mask target keeps the refusal.
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": true}))["ok"], true);
+    let r = call(&mut app, &ctx, "ui.set", json!({"maskTarget": true, "gradientBlendMode": "saturation"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_ne!(app.ui.tool_options.gradient_blend_mode, BlendMode::Saturation);
+}

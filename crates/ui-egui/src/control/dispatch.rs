@@ -820,7 +820,11 @@ fn gradient_blend_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<O
     let mode = photocraft_engine::commands::parse_blend(name)
         .filter(|m| photocraft_color::BlendMode::LAYER_MODES.contains(m))
         .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))?;
-    if crate::gradient_ui::mode_greyed(app, mode) {
+    // The mask target fields of the same request apply after the mode: check it against the target they leave. A vector
+    // or filter mask target untargets the layer mask; a `false` one keeps the current target.
+    let flag = |key| p.get(key).and_then(Value::as_bool);
+    let mask_target = if flag("vectorMaskTarget") == Some(true) || flag("filterMaskTarget") == Some(true) { Some(false) } else { flag("maskTarget") };
+    if crate::gradient_ui::mode_greyed_with_mask_target(app, mode, mask_target) {
         return Err(format!("gradient blend mode `{name}` is not available for this document or target"));
     }
     Ok(Some(mode))
