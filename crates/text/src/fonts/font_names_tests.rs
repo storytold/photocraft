@@ -3,6 +3,10 @@ use super::*;
 use photocraft_doc::text::CharStyle;
 
 fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
+    numeric_font_in_family(source, "Numeric Test", style, ps)
+}
+
+fn numeric_font_in_family(source: &[u8], family: &str, style: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let mut name_record = 0;
@@ -15,8 +19,8 @@ fn numeric_font(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
             _ => {}
         }
     }
-    let legacy = format!("Numeric Test {style}");
-    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, "Numeric Test"), (17, style)];
+    let legacy = format!("{family} {style}");
+    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, family), (17, style)];
     let mut table = Vec::new();
     let mut strings = Vec::new();
     for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
@@ -89,6 +93,30 @@ fn a_literal_postscript_name_wins_and_ambiguous_legacy_names_are_not_guessed() {
     assert!(db.resolve_postscript(ps).exact, "a literal name takes precedence");
     db.select_named_face(&mut style);
     assert_eq!(db.faces(&style.font_family)[0].postscript_name.as_deref(), Some(ps));
+}
+
+#[test]
+fn ambiguous_legacy_name_keeps_style_fallback_in_the_guessed_family() {
+    use photocraft_doc::{TextLayer, text::TextRun};
+    let mut engine = crate::TextEngine::new();
+    let db = &mut engine.fonts;
+    let ps = "Legacy-Collision-2";
+    db.register_font_data(numeric_font_in_family(&INTER_REGULAR, "Legacy-Collision", "Regular", "FallbackRegular"));
+    db.register_font_data(numeric_font_in_family(&INTER_SEMIBOLD, "Legacy-Collision", "Outline", "Legacy Collision-2"));
+    db.register_font_data(numeric_font(&INTER_REGULAR, "20", "Legacy-Collision 2"));
+    let resolved = db.resolve_postscript(ps);
+    assert!(!resolved.exact);
+    assert_eq!(resolved.family, "Legacy-Collision");
+    assert!(!db.family_draws_face(&resolved.family, ps, 700, false));
+    let mut style = CharStyle { font_family: resolved.family, font_style: "Regular".into(), postscript_name: Some(ps.into()), ..Default::default() };
+    let template = style.clone();
+    db.select_named_face(&mut style);
+    assert_eq!(db.faces(&style.font_family)[0].postscript_name.as_deref(), Some("FallbackRegular"));
+
+    let layer = |style| TextLayer { text: "Wide WWW iii".into(), runs: vec![TextRun { len: 12, style }], ..Default::default() };
+    let actual = engine.layout(&layer(template.clone()), 72.0);
+    let expected = engine.layout(&layer(CharStyle { postscript_name: Some("FallbackRegular".into()), ..template }), 72.0);
+    assert_eq!(actual.lines[0].x1, expected.lines[0].x1, "redrawing keeps the fallback face");
 }
 
 #[test]
@@ -484,6 +512,25 @@ fn postscript_name_prefers_the_family_that_matches_literally() {
         assert!(resolved.exact, "{resolved:?}");
         assert_eq!(resolved.family, "Instance Test Light", "{resolved:?}");
     }
+}
+
+#[test]
+fn literal_named_instance_precedes_legacy_static_but_loose_instance_does_not() {
+    let mut db = FontDb::new();
+    db.register_font_data(instance_font(&INTER_REGULAR));
+    db.register_font_data(numeric_font_in_family(&INTER_SEMIBOLD, "Instance Test", "Outline", "InstanceTest LightCondensed"));
+    let ps = "InstanceTest-LightCondensed";
+    assert_eq!(db.resolve_postscript(ps).weight, 300);
+    assert_eq!(instance_axes(&mut db, ps, vec![]), [("wdth".into(), 75.0), ("wght".into(), 300.0)]);
+
+    let loose = "InstanceTestLight-Condensed";
+    db.register_font_data(numeric_font_in_family(&INTER_SEMIBOLD, "Instance Test", "Other", "InstanceTestLight Condensed"));
+    assert_eq!(db.resolve_postscript(loose).weight, 400);
+    assert!(instance_axes(&mut db, loose, vec![]).is_empty());
+
+    db.register_font_data(numeric_font_in_family(&INTER_SEMIBOLD, "Instance Test", "Literal", ps));
+    assert_eq!(db.resolve_postscript(ps).weight, 400);
+    assert!(instance_axes(&mut db, ps, vec![]).is_empty());
 }
 
 /// A static face whose PostScript name matches exactly is selected as before (#8797 only adds
