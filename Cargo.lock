@@ -6950,6 +6950,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-psd",
  "getrandom 0.3.4",
+ "log",
  "photocraft-color",
  "photocraft-compose",
  "photocraft-doc",

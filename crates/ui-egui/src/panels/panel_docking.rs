@@ -861,6 +861,7 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
 pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let result = match id {
         "window.panel.modifierKeys" => return None,
+        crate::agent_panel::COMMAND if !crate::agent_panel::offered(app) => Err(crate::agent_panel::NOT_OFFERED.to_owned()),
         "ui.dock" => ui_dock(app, params),
         "window.panel" | "window.panel.activate" => fields(params).and_then(|fields| {
             let panel = required_panel(&fields)?;
