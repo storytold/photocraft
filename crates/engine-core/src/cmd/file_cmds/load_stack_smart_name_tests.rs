@@ -2,6 +2,8 @@
 //! top layer inside it (the file name, extension included), and its contents `<name>.pcraft`,
 //! with and without align.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use super::*;
 
 /// 96 x 72 textured PNG and TIFF files (texture, so Auto-Align finds features).

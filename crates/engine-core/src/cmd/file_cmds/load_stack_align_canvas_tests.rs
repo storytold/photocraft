@@ -2,6 +2,8 @@
 //! so no aligned layer is cut off and the new area is transparent; without align, or when nothing
 //! moves, the canvas keeps the largest file's size.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use super::*;
 
 const W: i32 = 160;
