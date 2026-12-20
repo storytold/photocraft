@@ -778,13 +778,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint(target))).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
-            let bounds = region.map_or(PixelRect::of_size(size), |region| region.union(&PixelRect::of_size(size)));
-            let side = craft::ui::primitives::texture_side(ctx);
-            let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
             let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
             if capture {
-                let sampling = CpuSampling::new(bounds, factor, out.detail, &space.view, ppp, mapping.is_some());
+                let side = craft::ui::primitives::texture_side(ctx);
+                let sampling = if mapping.is_some() {
+                    let zoom = space.view.zoom.min(space.view.zoom_x()) * f64::from(ppp);
+                    CpuSampling::mapped(bounds, composite.size(), side, zoom)
+                } else {
+                    let painted = PixelRect::of_size(composite.size());
+                    let bounds = region.filter(|_| !pattern).map_or(painted, |region| region.union(&painted));
+                    let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
+                    CpuSampling::new(bounds, factor, out.detail, &space.view, ppp)
+                };
                 picture_target(app, ctx, host, space.view).publish(PictureSampling::Cpu(sampling));
             }
             picture_cost(ctx, &mut picture_ms, "cpu display", started);
