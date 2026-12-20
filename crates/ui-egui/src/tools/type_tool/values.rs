@@ -17,7 +17,7 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
@@ -106,7 +106,13 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
+            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
+            // cover, as styling the whole text does (`type.setStyle`).
+            let paras = if a == 0 && b == t.text.len() && b > 0 {
+                t.paragraph_runs().into_iter().map(|r| r.style).collect()
+            } else {
+                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
+            };
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
@@ -393,6 +399,35 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
         }
     }
     values
+}
+
+/// The kind of list a Paragraph panel list button stands for (#26175).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Bulleted,
+    Numbered,
+}
+
+/// The list the Paragraph panel shows pressed: the kind every targeted paragraph has, else none. Selected type layers
+/// show the bottommost one's paragraphs, as the reference application does (a bulleted bottom layer under an unlisted
+/// one shows Bulleted pressed, the other way round nothing); an edit shows the paragraphs its selection touches.
+pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
+    let (_, mut paras) = target_styles(app);
+    if app.ui.text_edit.is_none()
+        && let Some(st) = app.session.active()
+        // The normalized selection is already ordered from bottom to top.
+        && let Some(bottom) = st.selected_layers().iter().find_map(|&id| text_layer(&st.doc, id))
+    {
+        paras = bottom.paragraph_runs().into_iter().map(|r| r.style).collect();
+    }
+    let kind = |p: &ParagraphStyle| {
+        p.list.as_ref().map(|l| match l.marker {
+            ListMarker::Bullet { .. } => ListKind::Bulleted,
+            ListMarker::Numbered { .. } => ListKind::Numbered,
+        })
+    };
+    let first = kind(paras.first()?);
+    paras.iter().all(|p| kind(p) == first).then_some(first).flatten()
 }
 
 /// Any of the formatted text is point text (no box): justification has no line width to fill.

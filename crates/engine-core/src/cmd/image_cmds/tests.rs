@@ -92,6 +92,84 @@ fn stored_psd_rect_follows_a_crop_and_is_dropped_by_a_resize() {
     assert_eq!(doc(&s).layers[1].psd_rect, None);
 }
 
+/// An original, generated two-colour tile is enough to distinguish a resized repeat from the
+/// initial scale, including after an imported fill cache is discarded or a PSD is reopened.
+#[test]
+fn image_size_scales_pattern_fill_model_and_redraw_independently_of_scale_styles() {
+    use photocraft_doc::{Fill, Pattern};
+
+    let mut source = crate::session();
+    source.execute("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    source
+        .edit("Test pattern", |doc, _| {
+            let mut tile = Surface::new(PixelFormat::RGBA8);
+            tile.fill_rect(Rect::new(0, 0, 4, 8), &[1.0, 0.0, 0.0, 1.0]);
+            tile.fill_rect(Rect::new(4, 0, 8, 8), &[0.0, 0.0, 1.0, 1.0]);
+            let mut pattern = Pattern::new("Test stripes", tile, 8, 8);
+            pattern.id = "resize-test-stripes".into();
+            doc.patterns.push(pattern);
+            Ok(())
+        })
+        .unwrap();
+    source.execute("select.rect", json!({"x": 8, "y": 8, "width": 48, "height": 32})).unwrap();
+    source.execute("layer.newFillLayer.pattern", json!({"pattern": "resize-test-stripes", "scale": 100, "phase": [4, 2]})).unwrap();
+    let source_doc = doc(&source).clone();
+    let psd = photocraft_io::export(&source_doc, "pattern.psd", &Default::default()).unwrap().bytes;
+    let imported = photocraft_io::import("pattern.psd", &psd).unwrap().document;
+    let pattern_layer = |d: &Document| d.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(Fill::Pattern { .. }))).unwrap().id;
+    let original = photocraft_compose::render(&source_doc, source_doc.bounds());
+
+    for scale_styles in [false, true] {
+        for (initial, cached) in [(&source_doc, false), (&imported, true)] {
+            let mut s = crate::session();
+            s.add_document(initial.clone(), None);
+            let id = pattern_layer(doc(&s));
+            let layer = doc(&s).layer(id).unwrap();
+            assert_eq!(layer.fill_cache.is_some(), cached, "fixture cache");
+            let LayerContent::Fill(Fill::Pattern { scale: old_scale, phase: old_phase, .. }) = &layer.content else { panic!("pattern fill") };
+            let (old_scale, old_phase) = (*old_scale, *old_phase);
+            s.execute("image.imageSize", json!({"width": 32, "height": 24, "resample": "nearest", "scaleStyles": scale_styles})).unwrap();
+            let resized = doc(&s);
+            let layer = resized.layer(id).unwrap();
+            let LayerContent::Fill(fill @ Fill::Pattern { scale, phase, .. }) = &layer.content else { panic!("pattern fill") };
+            let factor = resized.size.width as f32 / initial.size.width as f32;
+            assert!((*scale - old_scale * factor).abs() < 1e-5, "scaleStyles={scale_styles}, cached={cached}: {scale}");
+            assert_eq!(*phase, (old_phase.0 * factor, old_phase.1 * factor));
+            if cached {
+                assert_eq!(&layer.fill_cache.as_ref().expect("resized cached pixels").fill, fill);
+            }
+            let bytes = photocraft_io::export(resized, "resized.psd", &Default::default()).unwrap().bytes;
+            let mut saved = photocraft_io::import("resized.psd", &bytes).unwrap().document;
+            let saved_layer = saved.layer_mut(pattern_layer(&saved)).unwrap();
+            assert_eq!(saved_layer.content, layer.content, "the editable PSD descriptor survives round-trip");
+            // Force a redraw from the saved model, as an editor that reads the fill descriptor
+            // does. The selected rectangle's interior has tile edges aligned to the half-scale
+            // pixel grid, so its original pixel colours should agree exactly after nearest resize.
+            saved_layer.fill_cache = None;
+            let redraw = photocraft_compose::render(&saved, saved.bounds());
+            for y in 6..18 {
+                for x in 6..26 {
+                    let before = original.px[(2 * y * 64 + 2 * x) as usize];
+                    let after = redraw.px[(y * 32 + x) as usize];
+                    assert_eq!(after, before, "scaleStyles={scale_styles}, cached={cached}, pixel {x},{y}");
+                }
+            }
+            s.undo();
+            assert_eq!(*doc(&s), *initial, "undo restores the original scale and cache");
+        }
+    }
+    // A proportional resize may round a canvas edge. Keep its useful imported rendering in
+    // that case, but do not label an anisotropically stretched cache as a uniform pattern.
+    for (width, height, keep_cache) in [(31, 23, true), (32, 48, false)] {
+        let mut s = crate::session();
+        s.add_document(imported.clone(), None);
+        let id = pattern_layer(doc(&s));
+        s.execute("image.imageSize", json!({"width": width, "height": height, "resample": "nearest"})).unwrap();
+        let layer = doc(&s).layer(id).unwrap();
+        assert_eq!(layer.fill_cache.is_some(), keep_cache, "{width}×{height}");
+    }
+}
+
 /// Document-wide conversions must move every stored video frame, not just the displayed one (#4956).
 #[test]
 fn crop_moves_stored_video_frames() {

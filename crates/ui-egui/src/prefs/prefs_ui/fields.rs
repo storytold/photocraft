@@ -538,6 +538,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
+        r.label("Foreground composite caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing.")
+    });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
@@ -751,6 +754,7 @@ fn file_handling_page(rules: &mut BTreeMap<String, SettingRule>) {
         "rasterizeSvgGroupsDeeperThan",
         "recentFiles",
         "lutFolder",
+        "scriptsFolder",
     ] {
         row(rules, key, &|r| r.group(FILE_HANDLING_OWN_GROUP));
     }
@@ -919,6 +923,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "darkTheme" => "Dark Theme",
         "lightTheme" => "Light Theme",
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
+        "createNewLayerWhenBrushing" => "Create new layer when brushing",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
         // Export › Quick Export Color Space, as the reference application writes it (#13783).

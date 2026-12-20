@@ -519,6 +519,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
                 p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
+            // The naming form opens ready to replace its fixed UI suggestion. Scripting
+            // defaults and name validation remain the engine's existing behavior.
+            if command == "edit.defineCustomShape" && p.key == "name" {
+                p = Param::new(p.key, p.label, ParamKind::text("Shape 1")).select_on_focus();
+            }
             if command == "layer.new.artboardFromLayers" && p.key == "name" {
                 p = p.select_on_focus();
             }
@@ -557,6 +562,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+                p = rows::separate_installed(command, p);
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
@@ -621,7 +627,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        // Its profile menus get the same separator before the installed profiles as every other profile menu (#9851).
+        list = super::color_settings_dialog::rows(app).into_iter().map(|p| rows::separate_installed(command, p)).collect();
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
@@ -760,7 +767,8 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
     // Untitled document (#14278).
     if command == "edit.defineBrushPreset" {
-        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+        let name = photocraft_engine::edit_menu_cmds::brush_default_name(&app.session);
+        map.insert("name".into(), json!(super::brush_preset_dialog::capped_define_name(&app.session.tools.presets, name)));
     }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
@@ -974,6 +982,9 @@ pub(crate) fn title_of(label: &str) -> Label {
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
 /// gives it one (Arbitrary opens "Rotate Canvas", #14462).
 fn dialog_title(command: &str, label: &str) -> Label {
+    if command == "edit.defineCustomShape" {
+        return Label::from(tl!("Shape Name"));
+    }
     if command == "layer.new.artboardFromLayers" {
         return Label::from(tl!("New Artboard from Layers"));
     }
@@ -1025,6 +1036,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.defineCustomShape" {
+            dialog = dialog.opens_on_field(true);
+        }
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
@@ -1272,12 +1286,10 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     Ok(id)
 }
 
-/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
-const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
-
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
 fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits};
     use craft::ui::contract::{Props as _, ShowContainer as _};
     let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
@@ -1307,6 +1319,9 @@ fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Pa
     .opens_with(FieldValue::Text(initial))
     .on_set(|fields, key, value| {
         let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        if !brush_name_fits(name) {
+            return Err(tl!(BRUSH_NAME_TOO_LONG).to_owned());
+        }
         fields.set(key, FieldValue::Text(name.to_owned()));
         Ok(())
     })
@@ -2637,6 +2652,10 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../define_custom_shape_dialog_tests.rs"]
+mod define_custom_shape_dialog_tests;
 
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]

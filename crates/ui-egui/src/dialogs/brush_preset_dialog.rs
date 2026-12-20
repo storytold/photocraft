@@ -16,6 +16,8 @@ use crate::PhotocraftApp;
 use crate::dialogs::params;
 use crate::theme::Tokens;
 
+use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits, fit_brush_name};
+
 /// The key of the dialog.
 pub const KEY: &str = "brushPresets.new";
 const PREVIEW: f32 = 96.0;
@@ -34,11 +36,25 @@ pub(crate) fn owns(key: &str) -> bool {
 pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
     match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(tip_name) {
         Some(tip) => {
-            let base = format!("{tip} {}", size.round() as i64);
-            (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or_else(|| base.to_string())
+            let size = size.round() as i64;
+            first_available_name(presets, (1..=presets.len().saturating_add(1)).map(|n| fit_brush_name(tip, &format!(" {size} {n}"))))
         }
         None => crate::brush_panel::new_preset_name(presets),
     }
+}
+
+/// An overlong Define Brush Preset default can come from the document's name. Keep the dialog's
+/// usual free-name suggestion even if cutting the default to its field limit introduces a clash.
+pub(super) fn capped_define_name(presets: &[BrushPreset], name: String) -> String {
+    if brush_name_fits(&name) {
+        return name;
+    }
+    let candidates = std::iter::once(fit_brush_name(&name, "")).chain((2..=presets.len().saturating_add(2)).map(|n| fit_brush_name(&name, &format!(" {n}"))));
+    first_available_name(presets, candidates)
+}
+
+fn first_available_name(presets: &[BrushPreset], mut candidates: impl Iterator<Item = String>) -> String {
+    candidates.find(|name| !taken(presets.iter().map(|p| p.name.as_str()), name)).unwrap_or_else(|| crate::brush_panel::new_preset_name(presets))
 }
 
 /// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
@@ -87,7 +103,7 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
-            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())),
+            Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())).max_utf16_units(BRUSH_NAME_MAX_UTF16_UNITS),
             Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
             Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
             // Include Color belongs to the tool settings: only with them, as in Photoshop.
@@ -136,6 +152,8 @@ fn name(f: &DialogFields) -> &str {
 fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     if typed.trim().is_empty() {
         Some(tl!("Enter a name for the brush preset"))
+    } else if !brush_name_fits(typed) {
+        Some(tl!(BRUSH_NAME_TOO_LONG))
     } else if taken(names.iter().map(String::as_str), typed) {
         Some(tl!("A brush preset with this name already exists"))
     } else {

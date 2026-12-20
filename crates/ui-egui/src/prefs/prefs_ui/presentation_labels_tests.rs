@@ -28,7 +28,12 @@ fn the_presentation_rows_read_ui_language_ui_font_size_and_ui_scaling() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted(&h);
-    let top = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, top)| *top);
+    // The shared Appearance group above has a UI Font Size row of its own; the Presentation rows are those under the
+    // Presentation heading.
+    let heading = texts.iter().find(|(text, _)| text == "Presentation").map(|(_, top)| *top);
+    assert!(heading.is_some(), "the Presentation heading is painted");
+    let below = heading.unwrap_or_default();
+    let top = |name: &str| texts.iter().find(|(text, top)| text == name && *top > below).map(|(_, top)| *top);
     let tops: Vec<Option<f32>> = ["UI Language", "UI Font Size", "UI Scaling"].iter().map(|name| top(name)).collect();
     assert!(tops.iter().all(Option::is_some), "all three labels are painted: {tops:?}");
     let tops: Vec<f32> = tops.into_iter().flatten().collect();
