@@ -16,9 +16,24 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
+/// A missing width uses the one-pixel default. Reject widths that round below one pixel before
+/// dispatch can settle a floating selection or start a history edit.
+pub(crate) fn parse_width(p: &Value) -> Result<usize> {
+    let bad = |msg: &str| EngineError::BadParams { cmd: "image.trap".into(), msg: msg.into() };
+    let width = match p.get("width") {
+        Some(value) => value.as_f64().ok_or_else(|| bad("width must be a number in pixels"))?,
+        None => 1.0,
+    }
+    .round();
+    if width < 1.0 {
+        return Err(bad("width must round to at least one pixel"));
+    }
+    Ok(width as usize)
+}
+
 fn trap(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "image.trap";
-    let width = p.get("width").and_then(Value::as_f64).unwrap_or(1.0).round().max(0.0) as usize;
+    let width = parse_width(p)?;
     if s.active().ok_or(EngineError::NoDocument)?.doc.mode != ColorMode::Cmyk {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Trap needs a CMYK document".into() });
     }
@@ -65,7 +80,7 @@ mod tests {
     use photocraft_geom::Rect;
 
     /// Paints cyan | magenta halves on the active layer.
-    fn paint_halves(s: &mut Session) {
+    pub(super) fn paint_halves(s: &mut Session) {
         s.edit("paint", |doc, active| {
             let id = active.unwrap();
             let fmt = doc.pixel_format();
@@ -150,3 +165,7 @@ mod tests {
         assert!(s.execute("image.trap", json!({"width": 1})).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "trap_width_param_tests.rs"]
+mod trap_width_param_tests;
