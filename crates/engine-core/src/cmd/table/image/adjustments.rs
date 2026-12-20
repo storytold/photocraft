@@ -177,6 +177,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "exposure" => crate::adjust_cmds::exposure_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
+                "threshold" => crate::adjust_cmds::threshold_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {

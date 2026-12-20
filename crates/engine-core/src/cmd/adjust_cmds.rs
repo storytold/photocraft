@@ -440,6 +440,36 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     adjustable_layer_ok(s, None)
 }
 
+/// Image › Adjustments › Threshold is unavailable at 32 bits or on a hidden pixel layer.
+/// Empty layers stay enabled until the user applies the adjustment (#26665).
+pub(crate) fn threshold_enabled(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    let hidden = !crate::channel_cmds::edits_channel(s)
+        && d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+    if d.doc.depth == photocraft_color::SampleType::F32 || hidden {
+        return Err(r#"The command "Threshold" is not currently available."#.into());
+    }
+    has_adjustable(s)
+}
+
+/// Check the pixels before opening an edit. Masks, channels and Smart Filters have their own targets.
+fn threshold_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if Some(id) == d.active_layer
+        && let LayerContent::Raster(surface) = &layer.content
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other("Could not complete the Threshold command because the active layer is empty.".into()));
+    }
+    Ok(())
+}
+
 /// Image > Adjustments > Black & White's id.
 pub(crate) const BLACK_WHITE_ID: &str = "image.adjustments.blackWhite";
 /// Why Black & White cannot adjust this target.
@@ -866,7 +896,13 @@ pub(crate) fn smart_pixel_target(s: &Session, p: &Value) -> Result<Option<photoc
 /// the filter mask); `Ok(false)` when the command should edit pixels instead (a mask or channel
 /// target, or the active layer is not a smart object).
 pub(crate) fn adjust_as_smart_filter(s: &mut Session, kind: &str, label: &str, p: &Value) -> Result<bool> {
-    let Some(id) = smart_pixel_target(s, p)? else { return Ok(false) };
+    let Some(id) = smart_pixel_target(s, p)? else {
+        // Check for empty pixels only when falling through to a destructive Threshold edit.
+        if kind == "threshold" {
+            threshold_empty_refusal(s, p)?;
+        }
+        return Ok(false);
+    };
     // A pixel or full lock refuses the smart filter, as for `filter.*` on a smart object.
     crate::commands::check_pixels_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     // The recorded params are the command's own, minus the engine's private `__kind` key.
@@ -1487,3 +1523,7 @@ mod replace_color_localized_no_points_tests;
 #[cfg(test)]
 #[path = "adjust_match_color_hidden_source_tests.rs"]
 mod adjust_match_color_hidden_source_tests;
+
+#[cfg(test)]
+#[path = "threshold_refusals_tests.rs"]
+mod threshold_refusals_tests;
