@@ -60,7 +60,7 @@ fn ui_set_refuses_a_gradient_mode_the_mode_list_greys() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 64, "height": 64, "mode": "grayscale", "depth": 32})).unwrap();
-    assert!(crate::gradient_ui::mode_greyed(&app, photocraft_color::BlendMode::Overlay), "the Mode list greys Overlay in Gray 32-bit");
+    assert!(crate::gradient_ui::mode_greyed(&app, photocraft_color::BlendMode::Overlay, None), "the Mode list greys Overlay in Gray 32-bit");
     let r = call(&mut app, &ctx, "ui.set", json!({"gradientBlendMode": "overlay"}));
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(app.ui.tool_options.gradient_blend_mode, photocraft_color::BlendMode::Normal, "the mode is unchanged");
@@ -87,7 +87,7 @@ fn ui_set_checks_a_gradient_mode_against_the_mask_target_it_sets() {
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": true}))["ok"], true);
     assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
-    assert!(crate::gradient_ui::mode_greyed(&app, BlendMode::Hue), "the list greys Hue on the mask");
+    assert!(crate::gradient_ui::mode_greyed(&app, BlendMode::Hue, None), "the list greys Hue on the mask");
 
     // Leaving the mask for the pixels takes Hue in the same request.
     let r = call(&mut app, &ctx, "ui.set", json!({"maskTarget": false, "gradientBlendMode": "hue"}));

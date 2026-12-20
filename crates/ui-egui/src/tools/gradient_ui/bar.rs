@@ -74,13 +74,9 @@ fn greyed(mode: BlendMode, on_mask: bool, indexed: bool, document: &[BlendMode])
     (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode)
 }
 
-/// Whether the Mode list greys `mode` for the current target and document: `ui.set` refuses it, as the list does (#26504).
-pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode) -> bool {
-    mode_greyed_with_mask_target(app, mode, None)
-}
-
-/// `mode_greyed` for the target a request leaves that also sets the Layers panel's mask target to `mask_target`.
-pub(crate) fn mode_greyed_with_mask_target(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>) -> bool {
+/// Whether the Mode list greys `mode` for the document and the target: the current one, or the one a request leaves
+/// that also sets the Layers panel's mask target to `mask_target`. `ui.set` refuses it, as the list does (#26504).
+pub(crate) fn mode_greyed(app: &PhotocraftApp, mode: BlendMode, mask_target: Option<bool>) -> bool {
     let target = mask_target.map_or_else(|| crate::canvas::paint_target(app), |m| crate::canvas::paint_target_with_mask_target(app, m));
     greyed(
         mode,
