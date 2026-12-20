@@ -960,6 +960,19 @@ fn camel_case_and_underscore_postscript_names_resolve_to_their_installed_faces()
     }
 }
 
+#[test]
+fn a_hyphenated_legacy_postscript_name_does_not_warn_or_replace_an_installed_face() {
+    const FAMILY: &str = "Legacy Warning Probe 2";
+    let ps = "Legacy-Warning-Probe-2";
+    let mut s = session(8);
+    photocraft_text::shared().lock().unwrap().fonts.register_font_data(renamed_face(&photocraft_text::fonts::INTER_REGULAR, FAMILY, FAMILY));
+    let guess = photocraft_text::fonts::guess_from_postscript(ps).family;
+    let created = s.execute("type.create", json!({"text": "Probe", "font": guess, "postscriptName": ps})).unwrap();
+    assert!(created.get("warnings").is_none(), "{created}");
+    assert_eq!(s.execute("type.resolveMissingFonts", json!({})).unwrap()["missing"], json!([]));
+    assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 0);
+}
+
 /// #7332: the shell asks for an opened file's missing fonts on the UI thread. A document without
 /// type must answer without the shared text engine, whose first use waits for the installed-font
 /// scan (minutes on some machines). The engine is held locked meanwhile, which used to block it.

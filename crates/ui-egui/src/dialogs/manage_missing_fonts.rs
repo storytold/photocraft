@@ -1,6 +1,6 @@
 //! Type › Manage Missing Fonts (#18322): one row per missing font of the whole document (family and style, the style
 //! left out when it is Regular), sorted by family name (then style), each a dropdown that opens at Don't Replace and offers the
-//! default font and, after a separator, the installed fonts the document already uses (never a missing one). A check
+//! default font and, after a separator, the installed font families, including those not yet used. A check
 //! box replaces every missing font with the default font; while it is ticked the dropdowns are greyed. The dialog
 //! remembers nothing, so every open starts at Don't Replace with the box unticked. With no missing font nothing opens.
 //!
@@ -14,7 +14,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use photocraft_doc::{DocId, Document, LayerContent};
+use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -51,36 +51,6 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document").and_then(Value::as_u64).map(DocId)
 }
 
-/// The installed families the type layers of `doc` draw in, sorted. A run draws in the family layout picks for it:
-/// an exact PostScript face wins over its stored family label, and a guessed face family stands in only for a label
-/// the font database lacks (`adopt_postscript_face` in `photocraft_text`'s shaping). That family is offered only when
-/// it is installed and not missing, so a stored label the font database lacks (a PSD's guessed family) is never
-/// offered, while a run that shares a missing label, or has no label at all, but draws in an installed face still offers
-/// that face's family.
-fn families_in_use(doc: &Document, missing: &[(String, String)]) -> Vec<String> {
-    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<String> = Vec::new();
-    for (_, _, layer) in doc.walk() {
-        let LayerContent::Text(t) = &layer.content else { continue };
-        for run in t.char_runs() {
-            let family = run.style.font_family;
-            let label_installed = engine.has_family(&family);
-            let drawn = match &run.style.postscript_name {
-                Some(ps) if !engine.fonts.faces(&family).iter().any(|f| f.postscript_name.as_deref() == Some(ps.as_str())) => {
-                    let resolved = engine.fonts.resolve_postscript(ps);
-                    if resolved.exact || (!label_installed && engine.has_family(&resolved.family)) { resolved.family } else { family }
-                }
-                _ => family,
-            };
-            if !drawn.is_empty() && engine.has_family(&drawn) && !missing.iter().any(|(f, _)| *f == drawn) && !out.contains(&drawn) {
-                out.push(drawn);
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// Opens the dialog on the active document. `None` when no document is open or no font is missing: then there is
 /// nothing to manage and nothing opens.
 pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
@@ -90,9 +60,10 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         return None;
     }
     let default_family = photocraft_text::fonts::DEFAULT_FAMILY;
-    // The default font first, then the other installed families of the document.
-    let offered: Vec<String> =
-        std::iter::once(default_family.to_owned()).chain(families_in_use(&st.doc, &missing).into_iter().filter(|family| family != default_family)).collect();
+    // The default font first, then every other available family, including fonts not yet used
+    // in this document. A family with only some of its faces installed may still be a valid replacement.
+    let installed = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.families();
+    let offered: Vec<String> = std::iter::once(default_family.to_owned()).chain(installed.into_iter().filter(|family| family != default_family)).collect();
     let faces: Vec<Value> = missing.iter().map(|(family, style)| json!({"family": family, "style": style})).collect();
     let captured = json!({"document": st.doc.id.0, "faces": faces});
     Some(params::open_param_unsaved(app, KEY, DialogFields::new(), captured, move |fields: &mut DialogFields| {
@@ -101,14 +72,15 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
             .collect();
         let mut rows = vec![Param::content_line(
             "about",
-            tl!("Some fonts in this document are missing. Replace each one with the default font or with a font this document already uses, or replace all of them with the default font. Changes apply to the whole document.")
+            tl!("Some fonts in this document are missing. Replace each one with the default font or with any installed font, or replace all of them with the default font. Changes apply to the whole document.")
                 .to_owned(),
         )];
         for (index, (family, style)) in missing.iter().enumerate() {
             rows.push(
                 Param::new(row_key(index), row_label(family, style), ParamKind::choice(options.clone(), Some(KEEP.to_owned())))
-                    // The separator sits between the default font and the document's own fonts.
+                    // Keep the default font at the top of the searchable list.
                     .separated_at(2)
+                    .searchable()
                     .enabled_when(ALL, false)
                     .not_remembered(),
             );

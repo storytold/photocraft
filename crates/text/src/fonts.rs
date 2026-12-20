@@ -209,6 +209,20 @@ pub struct ResolvedFont {
     pub exact: bool,
 }
 
+/// Some legacy fonts store spaces in their PostScript names. Documents may spell those spaces
+/// as hyphens. Preserve the rest of the name (including digits) and prefer a literal match.
+fn legacy_postscript_matches(name: &str, requested: &str) -> bool {
+    name.contains(' ') && name.replace(' ', "-") == requested
+}
+
+fn static_face_index(faces: &[FaceInfo], ps: &str) -> Option<usize> {
+    faces.iter().position(|face| face.postscript_name.as_deref() == Some(ps)).or_else(|| {
+        let mut matches = faces.iter().enumerate().filter(|(_, face)| face.postscript_name.as_deref().is_some_and(|name| legacy_postscript_matches(name, ps)));
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    })
+}
+
 pub struct FontDb {
     pub(crate) fcx: FontContext,
     system_loaded: bool,
@@ -856,7 +870,7 @@ impl FontDb {
 
     fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
         let faces = self.faces(family);
-        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+        if static_face_index(&faces, ps).is_some() {
             return true;
         }
         let w = f32::from(weight);
@@ -880,11 +894,11 @@ impl FontDb {
     /// A PostScript name that no face has may name an instance of a variable face
     /// ("Bahnschrift-LightCondensed"): that face is selected and the instance's axis values are
     /// added to the style's variations, keeping any axis the style sets itself (#8797). Faces are
-    /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
+    /// tried in this order: literal or unique legacy PostScript name, named instance, then style, weight and italic.
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
         let faces = self.faces(&family);
-        let index = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
+        let index = style.postscript_name.as_deref().and_then(|ps| static_face_index(&faces, ps));
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
         let instance = match (index, &style.postscript_name) {
@@ -973,7 +987,8 @@ impl FontDb {
     }
 
     /// Finds a face by PostScript name (as stored in PSD files): exact match by reading the
-    /// `name` table of candidate faces, else a heuristic split (`Arial-BoldMT` → Arial, 700).
+    /// `name` table of candidate faces (including a unique legacy name with spaces written as
+    /// hyphens), else a heuristic split (`Arial-BoldMT` → Arial, 700).
     pub fn resolve_postscript(&mut self, ps: &str) -> ResolvedFont {
         if let Some(Some(r)) = self.ps_cache.get(ps) {
             return r.clone();
@@ -1003,6 +1018,7 @@ impl FontDb {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
+        let mut legacy_matches = Vec::new();
         for fam in &candidates {
             for face in self.faces(fam) {
                 let Some(name) = face.postscript_name else { continue };
@@ -1011,7 +1027,15 @@ impl FontDb {
                 if name == ps {
                     return Some(resolved);
                 }
+                if legacy_postscript_matches(&name, ps) {
+                    legacy_matches.push(resolved);
+                }
             }
+        }
+        // A unique legacy spelling still identifies the installed static face. If several faces
+        // would match it, leave the decision to the existing instance/family lookup.
+        if let [matched] = legacy_matches.as_slice() {
+            return Some(matched.clone());
         }
         // A static face named exactly wins over an instance, so instances are searched after. A
         // name that matches literally in any family wins over one that matches only once

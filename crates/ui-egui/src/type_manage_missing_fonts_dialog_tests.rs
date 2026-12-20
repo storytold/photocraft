@@ -120,7 +120,7 @@ fn the_dialog_lists_every_missing_face_sorted_at_dont_replace_with_the_box_untic
     }
     assert_eq!(fields.text(&row_key(ROWS.len())), None, "one row per missing face, none for the installed font");
     assert_eq!(fields.bool(ALL), Some(false), "the box opens unticked");
-    // The dropdowns offer the default font and the installed fonts of the document, never a missing one.
+    // The dropdowns offer the default font and installed families, never uninstalled ones.
     let default = photocraft_text::fonts::DEFAULT_FAMILY;
     assert!(set(&mut app, id, &row_key(0), json!(format!("{USE}{default}"))).is_ok());
     assert!(set(&mut app, id, &row_key(0), json!(format!("{USE}{INSTALLED}"))).is_ok());
@@ -176,6 +176,25 @@ fn ok_replaces_each_face_as_its_row_chose_in_one_step() {
     assert!(!app.session.active().unwrap().doc.layer(b_bold).unwrap().visible, "the hidden layer is replaced and stays hidden");
     assert!(app.session.undo());
     assert_eq!([family(&app, b_bold), family(&app, b)], [B_FONT, B_FONT], "one undo restores everything");
+}
+
+#[test]
+fn a_font_not_yet_used_in_the_document_can_replace_every_matching_layer() {
+    let mut app = new_app();
+    let first = layer(&mut app, "First", 60, A_FONT, "Regular");
+    let second = layer(&mut app, "Second", 100, A_FONT, "Regular");
+    let other = layer(&mut app, "Other", 140, B_FONT, "Regular");
+    app.run("layer.setProps", json!({"layer": second.0, "visible": false})).unwrap();
+    let before = history(&app);
+    let id = pick(&mut app).expect("missing fonts open the dialog");
+    set(&mut app, id, &row_key(0), json!(format!("{USE}{INSTALLED}"))).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!([family(&app, first), family(&app, second)], [INSTALLED, INSTALLED]);
+    assert_eq!(family(&app, other), B_FONT);
+    assert!(!app.session.active().unwrap().doc.layer(second).unwrap().visible);
+    assert_eq!(history(&app).len(), before.len() + 1);
+    assert!(app.session.undo());
+    assert_eq!([family(&app, first), family(&app, second)], [A_FONT, A_FONT]);
 }
 
 #[test]

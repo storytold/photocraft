@@ -62,6 +62,36 @@ fn numeric_subfamilies_with_identical_weights_select_distinct_faces() {
 }
 
 #[test]
+fn a_legacy_postscript_name_with_spaces_matches_its_hyphenated_document_name() {
+    let mut db = FontDb::new();
+    db.register_font_data(numeric_font(&INTER_REGULAR, "20", "Legacy Display 1"));
+    db.register_font_data(numeric_font(&INTER_SEMIBOLD, "30", "Legacy Display 2"));
+    let ps = "Legacy-Display-2";
+    let resolved = db.resolve_postscript(ps);
+    assert_eq!((resolved.family.as_str(), resolved.exact), ("Numeric Test", true));
+    assert!(!db.resolve_postscript("Legacy-Display-3").exact, "a different name stays missing");
+
+    // The two faces have identical CSS attributes, so layout must select by the resolved name.
+    let mut style = CharStyle { font_family: resolved.family, postscript_name: Some(ps.into()), ..Default::default() };
+    db.select_named_face(&mut style);
+    assert_eq!(db.faces(&style.font_family)[0].postscript_name.as_deref(), Some("Legacy Display 2"));
+}
+
+#[test]
+fn a_literal_postscript_name_wins_and_ambiguous_legacy_names_are_not_guessed() {
+    let mut db = FontDb::new();
+    db.register_font_data(numeric_font(&INTER_REGULAR, "20", "Legacy Collision-2"));
+    db.register_font_data(numeric_font(&INTER_SEMIBOLD, "30", "Legacy-Collision 2"));
+    let ps = "Legacy-Collision-2";
+    assert!(!db.resolve_postscript(ps).exact, "two distinct faces would match the alias");
+    db.register_font_data(numeric_font(&INTER_REGULAR, "40", ps));
+    let mut style = CharStyle { font_family: "Numeric Test".into(), postscript_name: Some(ps.into()), ..Default::default() };
+    assert!(db.resolve_postscript(ps).exact, "a literal name takes precedence");
+    db.select_named_face(&mut style);
+    assert_eq!(db.faces(&style.font_family)[0].postscript_name.as_deref(), Some(ps));
+}
+
+#[test]
 fn an_unspecified_style_prefers_regular_between_faces_with_identical_attributes() {
     let mut db = FontDb::new();
     db.register_font_data(numeric_font(&INTER_SEMIBOLD, "Outline", ""));

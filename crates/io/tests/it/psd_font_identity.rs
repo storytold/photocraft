@@ -107,6 +107,14 @@ fn exact_postscript_identity_wins_over_installed_prefix_family() {
 }
 
 #[test]
+fn legacy_postscript_names_with_spaces_survive_psd_reopen_and_edit() {
+    const FAMILY: &str = "Legacy Display Probe 2";
+    let ps = "Legacy-Display-Probe-2";
+    photocraft_text::shared().lock().unwrap().fonts.register_font_data(renamed_font(&JETBRAINS_MONO_REGULAR, FAMILY, FAMILY));
+    roundtrip_registered_fonts(FAMILY, Some(ps));
+}
+
+#[test]
 fn installed_family_survives_a_face_indexed_under_its_typographic_family() {
     const FAMILY: &str = "Indexed Alias";
     const PS: &str = "IndexedAlias-Regular";
