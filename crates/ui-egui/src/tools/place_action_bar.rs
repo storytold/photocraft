@@ -46,7 +46,7 @@ pub fn is_image_layer(st: &photocraft_engine::DocState, layer_id: photocraft_doc
 /// All conditions for the bar to show: the toggle is on, no dialog, no transform box open,
 /// no modal tool (Crop or Type) task bar active, exactly one active image layer is selected,
 /// and it is not a group.
-fn wanted(app: &PhotocraftApp) -> bool {
+fn wanted(app: &PhotocraftApp, chrome_hiding: bool) -> bool {
     if !app.ui.panels.context_task_bar {
         return false;
     }
@@ -54,7 +54,7 @@ fn wanted(app: &PhotocraftApp) -> bool {
         return false;
     }
     // Tab and Shift+Tab take the image bar down with the chrome and the dock, as the other task bars.
-    if crate::view_cmds::chrome_hiding(app) {
+    if chrome_hiding {
         return false;
     }
     if app.ui.transform.is_some() {
@@ -85,7 +85,7 @@ fn wanted(app: &PhotocraftApp) -> bool {
 /// Whether the bar can show now — called from `ui.inspect` so a bar hidden by `ui.set` before
 /// the next draw no longer reports last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app)
+    wanted(app, crate::view_cmds::chrome_hiding(app))
 }
 
 /// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (such as
@@ -128,7 +128,7 @@ fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocra
 /// Draws the image Quick Actions contextual task bar below the canvas bottom edge.
 /// Called from the active-document canvas overlay (`canvas::document_display`).
 pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
+    if !wanted(app, crate::view_cmds::chrome_hiding_in(app, ui)) {
         return;
     }
     let Some(st) = app.session.active() else { return };
