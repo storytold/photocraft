@@ -116,7 +116,7 @@ fn every_click_is_one_modify_state_and_undo_takes_it_back() {
     click(&mut s, id, 6.0);
     let names = entries(&s);
     assert_eq!(names.len(), start + 2, "two clicks, two states: {names:?}");
-    assert_eq!(names.last().map(String::as_str), Some("Modify Vibrance Layer"));
+    assert_eq!(names.last().map(String::as_str), Some("Modify Color and vibrance Layer"));
     assert!(s.undo());
     assert_eq!(adjustment(&s, id), first);
     assert!(s.undo());

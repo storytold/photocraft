@@ -259,9 +259,11 @@ enum Pick {
     Rect(photocraft_geom::Rect),
 }
 
-/// `paint.adjustmentBrush` with `"point"` or `"rect"`: the object Object Selection's non-AI finder
-/// finds at that point, or its rectangle search finds inside that rectangle, on the composite
-/// (Sample All Layers, whatever layer is active), applied to the mask. With an adjustment layer of
+/// `paint.adjustmentBrush` with `"point"` or `"rect"`: the object "Choose an object"'s non-AI finder
+/// finds at that point (Object Selection's, except that an object inside another is part of it, a
+/// textured area is one object and a flat composite is one object covering the canvas: #20044), or
+/// Object Selection's rectangle search finds inside that rectangle, on the composite (Sample All
+/// Layers, whatever layer is active), applied to the mask. With an adjustment layer of
 /// `kind` active its mask takes the object; otherwise a new layer of `kind` is made directly above
 /// the active one. Where no object is found the reference application records one "Adjustment
 /// Brush" state and changes no mask pixel (#17619, #17620); a rectangle also shows an alert.
@@ -279,7 +281,7 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
     let found = s.active().and_then(|st| {
         let layer = st.active_layer;
         match pick {
-            Pick::Point(x, y) => photocraft_engine_core::smartselect_cmds::find_object(&st.doc, layer, true, x, y),
+            Pick::Point(x, y) => photocraft_engine_core::smartselect_cmds::find_choose_object(&st.doc, x, y),
             Pick::Rect(r) => photocraft_engine_core::smartselect_cmds::find_object_in_rect(&st.doc, layer, true, r),
         }
     });
@@ -426,7 +428,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite, an object inside another as part of it, a textured area as one object, a flat composite as the whole canvas: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,

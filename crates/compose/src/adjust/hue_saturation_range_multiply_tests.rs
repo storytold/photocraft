@@ -6,7 +6,7 @@ use super::*;
 fn hue_sat(master: f32, reds: f32) -> Adjustment {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = reds;
-    Adjustment::HueSaturation { hue: 0.0, saturation: master, lightness: 0.0, colorize: false, ranges }
+    Adjustment::HueSaturation { hue: 0.0, saturation: master, lightness: 0.0, colorize: false, ranges, inactive: None }
 }
 
 fn run(adj: &Adjustment, c: [f32; 3], depth: SampleType) -> [f32; 3] {
