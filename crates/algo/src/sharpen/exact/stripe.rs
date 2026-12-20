@@ -16,7 +16,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn new(radius: f32, area: Rect, extent: Rect) -> Option<Self> {
-        if !(16.0..=64.0).contains(&radius) || !super::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
+        if !(16.0..=1000.0).contains(&radius) || !super::valid_area(extent) || !extent.contains_rect(&area) || area.width().min(area.height()) < 1024 {
             return None;
         }
         let kernel = crate::blur::gaussian_kernel(radius);

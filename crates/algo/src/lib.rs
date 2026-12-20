@@ -1551,16 +1551,12 @@ fn apply_tiled_with_impl(
     };
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
-    let sharpen = match (params, extent) {
-        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
-            let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
-            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
-                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
-        }
-        _ => None,
-    };
+    let sharpen = extent.filter(|_| checked_sharpen).and_then(|extent| {
+        let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
+        sharpen::prepared::Prepared::new(surface, area, extent, params, preview_scale, exact_auto_tiles, ctl)
+    });
     #[cfg(not(target_arch = "wasm32"))]
-    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |(plan, _)| plan.tile_size(tile));
+    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |plan| plan.tile_size(tile));
     let tiles = output_tiles(area, step_x, step_y);
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
@@ -1592,9 +1588,9 @@ fn apply_tiled_with_impl(
         };
         let prepared = match *params {
             #[cfg(not(target_arch = "wasm32"))]
-            FilterParams::SmartSharpen { .. } => match &sharpen {
-                Some((plan, combine)) => {
-                    let Some(tile) = plan.render(surface, *t, ctl, combine) else {
+            FilterParams::SmartSharpen { .. } | FilterParams::UnsharpMask { .. } => match &sharpen {
+                Some(plan) => {
+                    let Some(tile) = plan.render(surface, *t, ctl) else {
                         return (*t, TileData::Samples(Vec::new()));
                     };
                     Some(tile)

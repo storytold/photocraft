@@ -648,3 +648,24 @@ fn filter_halos_repeat_the_nearest_source_sample_including_corners() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn wide_unsharp_stripes_preserve_threshold_decisions_at_the_canvas_edge() {
+    let extent = Rect::new(-10, -20, 1021, 1004);
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    surface.fill_rect(extent, &[0.8, 0.1, 0.4, 1.0]);
+    // End on a partial stripe. Its halo spans both opaque and translucent rows.
+    let out = Rect::new(1014, 995, extent.x1, extent.y1);
+    surface.fill_rect(out, &[0.1, 0.15, 0.9, 0.5]);
+    let radius = 100.25;
+    let params = crate::FilterParams::UnsharpMask { amount: 150.0, radius, threshold: 127.5 };
+    let plan = prepared::Prepared::new(&surface, extent, extent, &params, None, true, &Interrupt::NONE).unwrap();
+    let (original, actual) = plan.render(&surface, out, &Interrupt::NONE).unwrap();
+    let src = Image::read_clamped(&surface, out.inflate(exact::halo(radius)), extent);
+    let ctx = Ctx { bounds: extent, mode: ColorMode::Rgb, alpha: true };
+    let expected = reference::unsharp(&src, out, &ctx, 150.0, radius, 127.5);
+    assert!(actual[0] < original.data[0]);
+    assert_eq!(actual[1], original.data[1]);
+    same_bits(&actual, &expected);
+}
