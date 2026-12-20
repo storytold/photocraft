@@ -1034,7 +1034,7 @@ fn builder(
             .layout(layout_of(&key))
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
-            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
+            .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
             .alert_title(tl!("PhotoCraft"));
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
@@ -2524,6 +2524,9 @@ mod hdr_toning_methods_tests;
 mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "trim_alt_reset_tests.rs"]
+mod trim_alt_reset_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
