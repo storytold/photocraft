@@ -283,18 +283,17 @@ fn several_type_layers(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
-/// [`shown_scale`] as the target would read with an open, changed Skew box over several layers applied: the
-/// length of the vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is
-/// skewed by 23.26 degrees read 65.31 pt, as in the reference application (#25390). A Skew corner on type slides its
-/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, outside the
-/// Skew mode (Scale, Rotate and Free Transform boxes were not measured), for a target the box does not move, for one
-/// layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp, a placed
-/// object, a selection, mask, channel or path).
+/// [`shown_scale`] as the target would read with an open, changed box over several layers applied: the length of the
+/// vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is skewed by 23.26
+/// degrees read 65.31 pt, as in the reference application (#25390). It follows the box however it changed, by a handle
+/// or by the options bar's fields, in every mode (#26497): two 40 pt layers in Free Transform read 46.19 pt with an H
+/// skew of 30 degrees typed in, 92.38 pt with W and H at 200% as well, and the same with a 30 degree angle and a V skew
+/// of 20 degrees added, as the reference application reads them. A Skew corner on type slides its whole edge, so a
+/// corner and an edge skew leave the same box and read alike. `None` with no such box, for a target the box does not
+/// move, for one layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp,
+/// distort, perspective, a placed object, a selection, mask, channel or path).
 fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
     let t = app.ui.transform.as_ref()?;
-    if t.session.current_mode() != craft::behavior::geometry::TransformMode::Skew {
-        return None;
-    }
     if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
         return None;
     }
@@ -306,9 +305,14 @@ fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
         return None;
     }
     let layer = text_layer(&app.session.active()?.doc, LayerId(id))?;
-    let (r, [a, b, _, d]) = (t.session.rect(), t.session.quad());
+    let (r, [a, b, opposite, d]) = (t.session.rect(), t.session.quad());
     let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
     if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // A distorted or perspective box has no single map of the layers: they read as today.
+    let slack = 1e-4 * w.max(h);
+    if (a.x + opposite.x - b.x - d.x).abs() > slack || (a.y + opposite.y - b.y - d.y).abs() > slack {
         return None;
     }
     // The box's map, from the corners at the top left, top right and bottom left: where it sends a unit step across
@@ -317,6 +321,12 @@ fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
     let [_, _, c, e, _, _] = layer.transform.m;
     let k = (across.0 * c + down.0 * e).hypot(across.1 * c + down.1 * e) as f32;
     (k.is_finite() && k > 1e-3).then_some(k)
+}
+
+/// [`shown_scale_in_box`], for the versions of the panels that show the size: a box changed by the options bar's fields
+/// or by a drag changes it without a command or a document edit (#26497).
+pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
+    shown_scale_in_box(app).map(f32::to_bits)
 }
 
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
