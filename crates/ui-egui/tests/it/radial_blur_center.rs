@@ -53,6 +53,20 @@ fn revision(h: &Harness<'_, Box<PhotocraftApp>>) -> u64 {
 }
 
 #[test]
+fn default_spin_applies_with_and_without_a_selection() {
+    for select in [false, true] {
+        let mut h = harness();
+        if select {
+            h.state_mut().run("select.rect", json!({"x": 1, "y": 1, "width": 18, "height": 19})).unwrap();
+        }
+        let opened = control(&mut h, "ui.menu.invoke", json!({"id": COMMAND}));
+        let before = revision(&h);
+        control(&mut h, "ui.dialog.confirm", json!({"dialog": opened["dialog"]}));
+        assert!(revision(&h) > before, "default Spin applied, selection={select}");
+    }
+}
+
+#[test]
 fn automation_moves_the_centre_and_ok_sends_both_coordinates() {
     let mut h = harness();
     let opened = control(&mut h, "ui.menu.invoke", json!({"id": COMMAND}));
@@ -60,12 +74,12 @@ fn automation_moves_the_centre_and_ok_sends_both_coordinates() {
     let id = opened["dialog"].clone();
     control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "method", "value": "zoom"}));
     let before = revision(&h);
-    for (field, value) in [("centerX", 0.12), ("centerY", 0.87)] {
-        control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": field, "value": value}));
-    }
-    // PLAN: assumed `ui.inspect` lists the open dialog's values, including the `center` row.
+    control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "centerX", "value": 0.12}));
     let inspected = control(&mut h, "ui.inspect", json!({}));
-    assert_eq!(find(&inspected, "center"), Some(&json!([0.12, 0.87])), "both fields moved the one centre row: {inspected}");
+    assert_eq!(find(&inspected, "center"), Some(&json!([12.0, 50.0])), "the untouched axis stays centered");
+    control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "centerY", "value": 0.87}));
+    let inspected = control(&mut h, "ui.inspect", json!({}));
+    assert_eq!(find(&inspected, "center"), Some(&json!([12.0, 87.0])), "the picker displays percentages");
     assert_eq!(revision(&h), before, "editing the centre is only a preview until confirmed");
 
     control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));

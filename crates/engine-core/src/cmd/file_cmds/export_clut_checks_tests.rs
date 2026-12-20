@@ -62,7 +62,7 @@ fn a_hidden_adjustment_layer_counts_and_the_export_runs() {
         std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap().visible = false;
     }
     assert!(!s.active().unwrap().doc.layer(id).unwrap().visible);
-    let r = s.execute(CMD, json!({"size": 3})).unwrap();
+    let r = s.execute(CMD, json!({"size": 7})).unwrap();
     assert!(r["cube"].as_str().unwrap().contains("0.500000 0.500000 0.500000"), "the identity table");
 }
 
@@ -77,10 +77,10 @@ fn a_hidden_only_adjustment_stack_exports_the_identity_in_cmyk_and_lab() {
             let st = s.active_mut().unwrap();
             std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap().visible = false;
         }
-        let r = s.execute(CMD, json!({"size": 3})).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        let r = s.execute(CMD, json!({"size": 7})).unwrap_or_else(|e| panic!("{mode}: {e}"));
         assert!(r["cube"].as_str().unwrap().contains("0.500000 0.500000 0.500000"), "{mode}: the identity table");
         assert_eq!(r["layerCount"], json!(0), "{mode}");
-        let e = s.execute(CMD, json!({"size": 3, "layers": [id.0]})).unwrap_err().to_string();
+        let e = s.execute(CMD, json!({"size": 7, "layers": [id.0]})).unwrap_err().to_string();
         assert!(e.contains("hidden") || e.contains("no visible"), "{mode}: an explicit hidden layer is still refused: {e}");
     }
 }

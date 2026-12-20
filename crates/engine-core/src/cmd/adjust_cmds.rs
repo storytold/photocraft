@@ -440,6 +440,69 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     adjustable_layer_ok(s, None)
 }
 
+/// Image > Adjustments > Black & White's id.
+pub(crate) const BLACK_WHITE_ID: &str = "image.adjustments.blackWhite";
+/// Why Black & White cannot adjust this target.
+pub(crate) const BLACK_WHITE_UNAVAILABLE: &str = "Black & White is unavailable for this target.";
+/// Why an empty RGB pixel layer cannot be adjusted.
+pub(crate) const BLACK_WHITE_EMPTY: &str = "Black & White requires nonempty layer pixels.";
+
+/// Black & White's precondition with no params: the Channels panel's target, as
+/// [`black_white_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn black_white_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, BLACK_WHITE_ID, Value::Null);
+    black_white_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Black & White's precondition for a call with `p`, its target filled in from the Channels panel
+/// (#14401): measured unsupported image modes and hidden RGB pixel layers (the active one or
+/// the one `"layer"` names) are refused; other layer checks remain [`has_adjustable`]'s. An alpha
+/// channel or Quick Mask target and the modes not measured (Bitmap, Duotone, Multichannel) keep
+/// [`has_adjustable`]; `None` for a layer mask or a filter mask, which keep their own checks.
+pub(crate) fn black_white_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::ColorMode;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            Some(match d.doc.mode {
+                ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Indexed => Err(BLACK_WHITE_UNAVAILABLE.into()),
+                // Not measured, so a hidden layer there is not refused either.
+                ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Multichannel => has_adjustable(s),
+                ColorMode::Rgb => {
+                    let layer = crate::commands::layer_param(s, p).ok();
+                    let hidden = layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+                    if hidden { Err(BLACK_WHITE_UNAVAILABLE.into()) } else { adjustable_layer_ok(s, layer) }
+                }
+            })
+        }
+    }
+}
+
+/// Refuse Black & White before any edit for an unavailable target or an empty RGB pixel layer.
+/// Unmeasured modes and non-pixel targets retain their current application path.
+pub(crate) fn black_white_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = black_white_enabled_with(s, p) {
+        return Err(EngineError::Disabled(BLACK_WHITE_ID.into(), why));
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if d.doc.mode != photocraft_color::ColorMode::Rgb || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha, even a zero-valued tileless default is opaque image content.
+        && surface.format().alpha
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(BLACK_WHITE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
 /// the menu and every other Image > Adjustments command checks), an id is the layer a step's
 /// params resolve to. A command that edits a layer it names must be checked on that layer: the
@@ -459,6 +522,116 @@ fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> s
         // "active layer" in the text, as every Image > Adjustments check says it.
         other => Err(format!("active layer is {} {} layer, not a pixel layer", other.article(), other.kind_name())),
     }
+}
+
+/// Image › Adjustments › Exposure: [`has_adjustable`], refused in the CMYK, Lab, Indexed Color and
+/// Multichannel documents measured in #14630 (`Session::precondition` refuses Bitmap for every
+/// adjustment but Invert). The mode check also covers alpha and Quick Mask targets. Duotone keeps
+/// its existing behavior. Through `Session::precondition`, a targeted layer mask or filter mask
+/// never reaches this function: [`mask_target_enabled`](crate::channel_cmds::mask_target_enabled)
+/// answers for it first, with the mask's own precondition, so the CMYK, Lab, Indexed Color and
+/// Multichannel refusal above does not apply to masks (the Bitmap refusal, which runs earlier in
+/// `Session::precondition`, still does). Callers that call this function directly skip that
+/// mask routing.
+pub(crate) fn exposure_enabled(s: &Session) -> std::result::Result<(), String> {
+    exposure_mode_refusal(s)?;
+    if crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    has_adjustable(s)
+}
+
+/// The engine's refusal of Exposure in a document mode it does not take, `{mode}` being the mode's English name. Scripts
+/// and automation keep this text; the app shows it in the interface language ([`exposure_mode_refusal_parts`]).
+pub const EXPOSURE_MODE_REFUSAL: &str = "Exposure needs an RGB or Grayscale document (this one is {mode})";
+
+/// Splits `error` into what comes before the refusal and the mode it names, when it is [`EXPOSURE_MODE_REFUSAL`]
+/// alone or the end of a longer message after a `: ` (a refused command, a failed action step, a batch's first
+/// failure). `None` for any other text.
+pub fn exposure_mode_refusal_parts(error: &str) -> Option<(&str, &str)> {
+    let (head, tail) = EXPOSURE_MODE_REFUSAL.split_once("{mode}")?;
+    let (before, after) = error.rsplit_once(head)?;
+    (before.is_empty() || before.ends_with(": ")).then_some(())?;
+    Some((before, after.strip_suffix(tail)?))
+}
+
+/// The document-mode refusal of Exposure, independent of what the Channels panel targets.
+pub(crate) fn exposure_mode_refusal(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    let d = s.active().ok_or("no document open")?;
+    let mode = match d.doc.mode {
+        ColorMode::Cmyk => Some("CMYK Color"),
+        ColorMode::Lab => Some("Lab Color"),
+        ColorMode::Indexed => Some("Indexed Color"),
+        ColorMode::Multichannel => Some("Multichannel"),
+        _ => None,
+    };
+    if let Some(m) = mode {
+        return Err(EXPOSURE_MODE_REFUSAL.replace("{mode}", m));
+    }
+    Ok(())
+}
+
+/// Image › Adjustments › Hue/Saturation's id.
+pub(crate) const HUE_SATURATION_ID: &str = "image.adjustments.hueSaturation";
+/// The reference application's alert for Hue/Saturation on a document or target it refuses.
+pub(crate) const HUE_SATURATION_UNAVAILABLE: &str = "The command \"Hue/Saturation\" is not currently available.";
+/// The reference application's alert for Hue/Saturation on an empty pixel layer.
+pub(crate) const HUE_SATURATION_EMPTY: &str = "Could not complete the Hue/Saturation command because the active layer is empty.";
+
+/// Hue/Saturation's precondition with no params: the Channels panel's target, as
+/// [`hue_saturation_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn hue_saturation_target_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, HUE_SATURATION_ID, Value::Null);
+    hue_saturation_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Hue/Saturation's precondition for a call with `p`, its target filled in from the Channels
+/// panel, as the reference application has it (#14749): greyed on a layer mask, in 8- and 16-bit
+/// Grayscale and in Multichannel documents and on a hidden pixel layer; otherwise [`has_adjustable`]'s (which
+/// already refuses type layers, groups and locked pixels, and the session refuses Bitmap). An
+/// alpha channel or Quick Mask target keeps [`has_adjustable`] alone, as before; `None` for a smart
+/// object's filter mask, which keeps its own check. A layer inside a hidden group, a hidden smart
+/// object and a 32-bit Grayscale document keep today's behaviour (not measured).
+pub(crate) fn hue_saturation_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    let d = s.active()?;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask => Some(Err(HUE_SATURATION_UNAVAILABLE.into())),
+        Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let gray = d.doc.mode == ColorMode::Grayscale && d.doc.depth != SampleType::F32;
+            if gray || d.doc.mode == ColorMode::Multichannel {
+                return Some(Err(HUE_SATURATION_UNAVAILABLE.into()));
+            }
+            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+            let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(HUE_SATURATION_UNAVAILABLE.into()) } else { has_adjustable(s) })
+        }
+    }
+}
+
+/// Why Hue/Saturation with `p` (its target filled in) must stop before it edits anything
+/// (#14749): [`hue_saturation_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every
+/// target Hue/Saturation works on.
+pub(crate) fn hue_saturation_refusal(s: &Session, p: &Value) -> Result<()> {
+    if let Some(Err(why)) = hue_saturation_enabled_with(s, p) {
+        return Err(EngineError::Disabled(HUE_SATURATION_ID.into(), why));
+    }
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        && !has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(HUE_SATURATION_EMPTY.into()));
+    }
+    Ok(())
 }
 
 /// Image › Adjustments › Brightness/Contrast's id.
@@ -898,10 +1071,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
     }
-    let localized = if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
-        if points.is_empty() {
-            return Err(bad(CMD, "localized clusters need eyedropper `points` (where the colour was picked)"));
-        }
+    // Without clicked points, Localized Color Clusters still apply with `color` (default: foreground, #26047).
+    let localized = if localized_requested && !points.is_empty() {
         let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
         Some(num(p, "range", 100.0).clamp(0.0, 100.0) / 100.0 * canvas.width().max(canvas.height()) as f32)
     } else {
@@ -945,10 +1116,28 @@ type Sample = (Vec<[f32; 4]>, Option<Vec<f32>>);
 
 fn stats_pixels(doc: &Document, layer: Option<u64>, use_selection: bool) -> Result<Sample> {
     let area = doc.bounds();
+    // Straight RGBA (16 B a pixel), and with the selection a coverage mask (4 B), over the whole
+    // canvas: refused past the working budget before anything is rendered.
+    let mask_bytes = if use_selection && doc.selection.is_some() { 4 } else { 0 };
+    crate::allocation::check_dense(area, 16 + mask_bytes, "reading the image's colours")?;
     let px: Vec<[f32; 4]> = match layer {
         Some(id) => {
             let l = doc.layer(photocraft_doc::LayerId(id)).ok_or(EngineError::NoLayer(photocraft_doc::LayerId(id)))?;
-            photocraft_compose::render_layer(l, area).into_px()
+            if !l.visible
+                && matches!(l.content, LayerContent::Raster(_))
+                && l.mask.is_none()
+                && l.vector_mask.is_none()
+                && l.effects.items.is_empty()
+                && doc.path_of(l.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents)))
+            {
+                // Match Color explicitly samples a hidden pixel source with visible ancestors. Render a
+                // clone so the source document's visibility/history/revision remain untouched.
+                let mut source = l.clone();
+                source.visible = true;
+                photocraft_compose::render_layer(&source, area).into_px()
+            } else {
+                photocraft_compose::render_layer(l, area).into_px()
+            }
         }
         None => photocraft_compose::flatten(doc).into_px(),
     };
@@ -987,22 +1176,39 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+fn hdr_toning_curve(p: &Value) -> Result<Vec<HdrCurvePoint>> {
+    const CMD: &str = "image.adjustments.hdrToning";
+    // One point per 8-bit input level is enough even for a fully sampled curve.
+    // Fractional coordinates and the caller's point order are still accepted.
+    const MAX_CURVE_POINTS: usize = 256;
+    let Some(curve) = p.get("curve") else { return Ok(Vec::new()) };
+    let points = curve.as_array().ok_or_else(|| bad(CMD, "curve must be an array of [input, output] pairs"))?;
+    if points.len() > MAX_CURVE_POINTS {
+        return Err(bad(CMD, format!("curve must have at most {MAX_CURVE_POINTS} points")));
+    }
+    points
+        .iter()
+        .enumerate()
+        .map(|(index, point)| {
+            let (input, output) = match point.as_array().map(Vec::as_slice) {
+                Some([input, output]) => (input, output),
+                _ => return Err(bad(CMD, format!("curve[{index}] must be an [input, output] pair"))),
+            };
+            let coordinate = |v: &Value, axis: &str| {
+                v.as_f64()
+                    .filter(|v| (0.0..=255.0).contains(v))
+                    .map(|v| v as f32 / 255.0)
+                    .ok_or_else(|| bad(CMD, format!("curve[{index}] {axis} must be a finite number in 0..=255")))
+            };
+            // This command's pairs retain their existing straight-line interpolation.
+            Ok(HdrCurvePoint { input: coordinate(input, "input")?, output: coordinate(output, "output")?, corner: true })
+        })
+        .collect()
+}
+
 fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
     let d = HdrToning::default();
-    // HDR Toning's separate 0–255 curve parameter retains its existing straight-line interpolation.
-    let curve = p
-        .get("curve")
-        .and_then(Value::as_array)
-        .map(|points| {
-            points
-                .iter()
-                .filter_map(|point| {
-                    Some(HdrCurvePoint { input: point.get(0)?.as_f64()? as f32 / 255.0, output: point.get(1)?.as_f64()? as f32 / 255.0, corner: true })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let h = HdrToning {
+    let mut h = HdrToning {
         radius: num(p, "radius", d.radius).clamp(1.0, 500.0),
         strength: num(p, "strength", d.strength).clamp(0.1, 4.0),
         gamma: num(p, "gamma", d.gamma).clamp(0.01, 9.99),
@@ -1012,14 +1218,20 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         highlight: num(p, "highlight", d.highlight).clamp(-100.0, 100.0),
         vibrance: num(p, "vibrance", d.vibrance).clamp(-100.0, 100.0),
         saturation: num(p, "saturation", d.saturation).clamp(-100.0, 100.0),
-        curve,
+        curve: Vec::new(),
     };
     // The Method menu (#14725): Local Adaptation uses every control above, Exposure and Gamma
     // only those two, the other two none.
     let method = match given(p, "method") {
-        None => ToneMethod::LocalAdaptation(h),
+        None => {
+            h.curve = hdr_toning_curve(p)?;
+            ToneMethod::LocalAdaptation(h)
+        }
         Some(v) => match v.as_str() {
-            Some("localAdaptation") => ToneMethod::LocalAdaptation(h),
+            Some("localAdaptation") => {
+                h.curve = hdr_toning_curve(p)?;
+                ToneMethod::LocalAdaptation(h)
+            }
             Some("exposureGamma") => ToneMethod::ExposureGamma { exposure: h.exposure, gamma: h.gamma },
             Some("highlightCompression") => ToneMethod::HighlightCompression,
             Some("equalizeHistogram") => ToneMethod::EqualizeHistogram,
@@ -1092,7 +1304,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.hdrToning",
             "HDR Toning…",
             ["Image", "Adjustments"],
-            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options)"##,
+            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options; Local Adaptation accepts up to 256 curve pairs; `shadow` is accepted and has no effect yet, #14724)"##,
             hdr_toning_enabled,
             hdr_toning
         ),
@@ -1265,3 +1477,13 @@ mod hdr_toning_methods_tests;
 #[cfg(test)]
 #[path = "color_lookup_layer_order_tests.rs"]
 mod color_lookup_layer_order_tests;
+
+#[cfg(test)]
+mod hdr_toning_curve_validation_tests;
+
+#[cfg(test)]
+mod replace_color_localized_no_points_tests;
+
+#[cfg(test)]
+#[path = "adjust_match_color_hidden_source_tests.rs"]
+mod adjust_match_color_hidden_source_tests;

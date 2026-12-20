@@ -5,12 +5,13 @@ use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
+use craft::ui::docking::{DockGrid, DockSizes};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, visible_slots};
+use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
@@ -22,6 +23,14 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_quick_mask_tip.rs"]
+mod quick_mask_tip;
+#[path = "toolbar_tool_cards.rs"]
+mod tool_cards;
+
+#[cfg(test)]
+#[path = "../toolbar_add_image_show_toggle_tests.rs"]
+mod toolbar_add_image_show_toggle_tests;
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
@@ -29,14 +38,29 @@ mod toolbar_add_image_slot_tests;
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
+#[path = "toolbar_double_click_flyout_tests.rs"]
+mod toolbar_double_click_flyout_tests;
+#[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
 #[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_hint_tests.rs"]
+mod toolbar_quick_mask_tooltip_hint_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_tests.rs"]
+mod toolbar_quick_mask_tooltip_tests;
+#[cfg(test)]
+#[path = "toolbar_rich_tooltips_tests.rs"]
+mod toolbar_rich_tooltips_tests;
+#[cfg(test)]
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
+#[cfg(test)]
+#[path = "toolbar_short_window_tests.rs"]
+mod toolbar_short_window_tests;
 #[cfg(test)]
 #[path = "toolbar_tab_reveal_tests.rs"]
 mod toolbar_tab_reveal_tests;
@@ -66,7 +90,7 @@ pub(crate) const TOOL_SECTIONS: &[&[&[Tool]]] = &[
         &[Tool::CloneStamp, Tool::PatternStamp],
         &[Tool::HistoryBrush, Tool::ArtHistoryBrush],
         &[Tool::Eraser, Tool::BackgroundEraser, Tool::MagicEraser],
-        &[Tool::Gradient, Tool::PaintBucket],
+        &[Tool::Gradient, Tool::PaintBucket, Tool::OutlineFill],
         &[Tool::Blur, Tool::Sharpen, Tool::Smudge],
         &[Tool::AdjustmentBrush],
         &[Tool::Dodge, Tool::Burn, Tool::Sponge],
@@ -173,11 +197,11 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
     visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
 }
 
-/// The toolbar's four Show flags (#14622): its "…" slot, then the footer's colour chips, Quick Mask
-/// button and Screen Mode button.
-fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool) {
+/// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
+/// button, Screen Mode button and "Add or generate images" button.
+fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
     let toolbar = &app.session.prefs().toolbar;
-    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
+    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
 }
 
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
@@ -240,11 +264,20 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     })
 }
 
-/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
-fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks. While the active
+/// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
+/// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
+/// own name.
+fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
+    let tip = quick_mask_tip::QuickMaskTip::new(app, state != QuickMaskState::Off);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).tips(&tip);
+    if state != QuickMaskState::Off {
+        button = button.button_title(tl!("Exit Quick Mask Mode"));
+    }
+    let out = button.show_with_tip(ui, |ui| tip.show(&0, ui));
+    quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
@@ -256,7 +289,7 @@ fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
 /// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
-fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool) {
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
     let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
         .label(tip.to_owned())
@@ -269,7 +302,6 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool)
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
     }
-    let key = button.id.with("add-image-flyout");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     // The button only senses the primary button; the right click reads the frame's pointer.
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
@@ -313,7 +345,9 @@ fn rail<'a>(
     opens: Side,
     show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
+    // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
+    // Zoom and Rotate View keep their view actions below as well.
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The "…" button is drawn selected while its pseudo-tool is current (#17833).
@@ -344,11 +378,18 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
     .show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, each drawn only while its Show
-/// flag is on (#14622), and the Add or generate images button (#16880). The flags live in the preferences, whose
+/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
+/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The flags live in the preferences, whose
 /// revision the footer's version holds.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
-    let (_, show_colors, show_quick_mask, show_screen_mode) = shown(app);
+    let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
+    // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
+    // that stops drawing the button (its Show flag off) can drop the flag: switched on again, the button comes back
+    // with its flyout closed.
+    let flyout_key = ui.scope_id().with("add-image-flyout");
+    if !show_add_images {
+        ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
+    }
     if show_colors {
         color_chips(app, ui);
     }
@@ -357,7 +398,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             quick_mask_button(app, ui);
         }
         if show_screen_mode {
-            ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
         }
     };
     // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
@@ -368,13 +410,24 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         if show_quick_mask || show_screen_mode {
             row().show(ui, |ui, _| modes(ui, app));
         }
-        row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+        if show_add_images {
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+        }
     } else {
-        row().show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                modes(ui, app);
-                add_image_button(app, ui, measuring);
-            });
+        // The mode and image buttons can have different widths. Give each its own centered row.
+        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+            if show_quick_mask {
+                row().show(ui, |ui, _| quick_mask_button(app, ui));
+            }
+            if show_screen_mode {
+                row().show(ui, |ui, _| {
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
+                });
+            }
+            if show_add_images {
+                row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+            }
         });
     }
 }
@@ -411,19 +464,7 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
     thread_local! {
         static LAST: std::cell::RefCell<Option<(MeasureKey, f32)>> = const { std::cell::RefCell::new(None) };
     }
-    let slots = app.toolbar_slots.get(&app.session.prefs);
-    let opens = FLYOUTS_OPEN;
-    let env = craft::ui::runtime::env::Env::of(ui);
-    let room = ui.available_size();
-    let key = MeasureKey {
-        width: width.to_bits(),
-        room: [room.x.to_bits(), room.y.to_bits()],
-        slots: std::sync::Arc::clone(&slots),
-        opens,
-        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
-        rtl: env.direction.is_rtl(),
-        tokens: std::sync::Arc::clone(&env.tokens),
-    };
+    let key = measure_key(app, ui, width);
     if let Some(height) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, height)| *height)) {
         return height;
     }
@@ -432,12 +473,62 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
     height
 }
 
+/// What the rail's height laid out `width` wide in `ui` depends on ([`MeasureKey`]).
+fn measure_key(app: &PhotocraftApp, ui: &egui::Ui, width: f32) -> MeasureKey {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let room = ui.available_size();
+    MeasureKey {
+        width: width.to_bits(),
+        room: [room.x.to_bits(), room.y.to_bits()],
+        slots: app.toolbar_slots.get(&app.session.prefs),
+        opens: FLYOUTS_OPEN,
+        pixels_per_point: ui.ctx().pixels_per_point().to_bits(),
+        rtl: env.direction.is_rtl(),
+        tokens: std::sync::Arc::clone(&env.tokens),
+    }
+}
+
+/// What [`fit_steps`] depends on: what the rail's height depends on, measured in the toolbar's group, and the column's
+/// own steps.
+type FitKey = (MeasureKey, u16);
+
+/// The tool columns the docked toolbar shows in a group `room` tall, when its column's own width is `steps` columns
+/// (#13426): `None` while the rail with its footer fits `room` at that width, else the fewest more columns at which
+/// it fits, or every column when none does. `None` also when the column already has every column, where there is
+/// nothing more to add. The column keeps its own steps in the workspace, so the toolbar goes back to the width the
+/// user chose once the window is tall enough again.
+///
+/// The answer is kept with what it depends on (the room, the steps and what the rail's height depends on) and found
+/// again only when one of them changes: finding it measures the rail at each width it tries.
+pub(crate) fn fit_steps(app: &mut PhotocraftApp, ui: &egui::Ui, room: f32, steps: u16) -> Option<u16> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(FitKey, Option<u16>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let key = (measure_key(app, ui, room), steps);
+    if let Some(fit) = LAST.with(|last| last.borrow().as_ref().filter(|(kept, _)| *kept == key).map(|(_, fit)| *fit)) {
+        return fit;
+    }
+    let grid = DockGrid::rail(cells(app)).resolved(&DockSizes::of(ui.ctx()));
+    let fit = if grid.valid() {
+        let steps = grid.clamp(steps);
+        let mut height = |width: f32| measure_now(app, ui, width);
+        // The slack the dock allows a stepped column's content: the rounding of laid-out sizes.
+        let fits = height(grid.width(steps)) <= room + 0.5;
+        if fits { None } else { Some(grid.steps_above_for_height(steps, room, height)).filter(|to| *to > steps) }
+    } else {
+        None
+    };
+    LAST.with(|last| *last.borrow_mut() = Some((key, fit)));
+    fit
+}
+
 /// [`measure`] without the kept height: a measuring run of the rail.
 fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
     rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
@@ -463,10 +554,16 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
+    // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
+    // choice of the user's, so what the rail reports as last used is dropped then.
+    let shows_selected = current == app.ui.tool;
     let (show_more, ..) = shown(app);
-    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    // Rich Tooltips (#17389): a tool's button and flyout row show its card in place of the plain label.
+    let cards = tool_cards::ToolCards::new(app);
+    let out = rail(&slots, &extras, &current, &remembered, opens, show_more).tips(&cards).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
@@ -490,7 +587,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
-    if let Some(next) = &out.last_used {
+    if shows_selected && let Some(next) = &out.last_used {
         for slot in slots.iter().chain(std::iter::once(&**extras)) {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)

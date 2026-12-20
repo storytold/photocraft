@@ -7,7 +7,7 @@ fn px(v: f32) -> Vec<[f32; 4]> {
 #[test]
 fn basic_statistics() {
     let layers = vec![px(0.1), px(0.9), px(0.2), px(0.3), px(0.1)];
-    let at = |s| combine(&layers, s)[0][0];
+    let at = |s| combine(&layers, s, Depth::Float)[0][0];
     assert!((at(Stat::Mean) - 0.32).abs() < 1e-6);
     assert!((at(Stat::Median) - 0.2).abs() < 1e-6);
     assert_eq!(at(Stat::Minimum), 0.1);
@@ -34,30 +34,30 @@ fn statistics_preserve_hdr_and_signed_samples() {
         (Stat::Variance, 9.0),
         (Stat::StandardDeviation, 3.0),
     ] {
-        assert_eq!(combine(&layers, mode)[0], [expected, expected, expected, 1.0], "{mode:?}");
+        assert_eq!(combine(&layers, mode, Depth::Float)[0], [expected, expected, expected, 1.0], "{mode:?}");
     }
     for mode in [Stat::Mean, Stat::Median] {
-        assert_eq!(combine(&[px(2.0), px(4.0)], mode)[0], [3.0, 3.0, 3.0, 1.0]);
-        assert_eq!(combine(&[px(-2.0), px(-4.0)], mode)[0], [-3.0, -3.0, -3.0, 1.0]);
+        assert_eq!(combine(&[px(2.0), px(4.0)], mode, Depth::Float)[0], [3.0, 3.0, 3.0, 1.0]);
+        assert_eq!(combine(&[px(-2.0), px(-4.0)], mode, Depth::Float)[0], [-3.0, -3.0, -3.0, 1.0]);
     }
     // These display-oriented statistics still apply their own normalisation.
     for mode in [Stat::Entropy, Stat::Skewness, Stat::Kurtosis] {
-        assert!((0.0..=1.0).contains(&combine(&layers, mode)[0][0]), "{mode:?}");
+        assert!((0.0..=1.0).contains(&combine(&layers, mode, Depth::Float)[0][0]), "{mode:?}");
     }
 }
 
 #[test]
 fn transparent_samples_are_ignored() {
     let layers = vec![vec![[0.5, 0.5, 0.5, 1.0]], vec![[1.0, 1.0, 1.0, 0.0]]];
-    assert_eq!(combine(&layers, Stat::Mean)[0], [0.5, 0.5, 0.5, 1.0]);
+    assert_eq!(combine(&layers, Stat::Mean, Depth::Float)[0], [0.5, 0.5, 0.5, 1.0]);
     let empty = vec![vec![[1.0, 1.0, 1.0, 0.0]]];
-    assert_eq!(combine(&empty, Stat::Mean)[0][3], 0.0);
+    assert_eq!(combine(&empty, Stat::Mean, Depth::Float)[0][3], 0.0);
 }
 
 #[test]
 fn median_removes_outlier() {
     let layers = vec![px(0.5), px(0.5), px(1.0)];
-    assert_eq!(combine(&layers, Stat::Median)[0][0], 0.5);
+    assert_eq!(combine(&layers, Stat::Median, Depth::Float)[0][0], 0.5);
 }
 
 fn sorted_median(v: &mut [f32]) -> f32 {
@@ -130,7 +130,7 @@ fn deep_median_stack_uses_only_visible_samples_per_channel() {
                 if i % 7 == 0 { vec![pixel] } else { vec![pixel, [0.0; 4]] }
             })
             .collect();
-        let actual = combine(&layers, Stat::Median);
+        let actual = combine(&layers, Stat::Median, Depth::Float);
         for channel in 0..3 {
             let mut samples: Vec<f32> = layers.iter().filter(|l| l[0][3] > 0.0).map(|l| l[0][channel]).collect();
             assert_eq!(actual[0][channel].to_bits(), sorted_median(&mut samples).to_bits());
@@ -156,8 +156,9 @@ fn bits(px: &[[f32; 4]]) -> Vec<[u32; 4]> {
     px.iter().map(|p| p.map(f32::to_bits)).collect()
 }
 
-/// Every mode except Entropy is bit-for-bit what the old serial loop produced. The expected
-/// bit patterns were recorded by running the unmodified `combine` on [`fixture`].
+/// In a 32-bit document every mode except Entropy is bit-for-bit what the old serial loop
+/// produced. The expected bit patterns were recorded by running the unmodified `combine` on
+/// [`fixture`].
 #[test]
 fn statistics_are_bit_identical_to_the_serial_implementation() {
     let layers = fixture();
@@ -284,14 +285,14 @@ fn statistics_are_bit_identical_to_the_serial_implementation() {
         ),
     ];
     for (mode, want) in expected {
-        assert_eq!(bits(&combine(&layers, mode)), want, "{mode:?}");
+        assert_eq!(bits(&combine(&layers, mode, Depth::Float)), want, "{mode:?}");
     }
 }
 
 /// Entropy against values worked out by hand (bits of the 8-bit histogram, over log2(N)).
 #[test]
 fn entropy_matches_hand_computed_values() {
-    let out = combine(&fixture(), Stat::Entropy);
+    let out = combine(&fixture(), Stat::Entropy, Depth::Float);
     let h = |ps: &[f64]| -> f64 {
         let n: f64 = ps.iter().sum();
         ps.iter().map(|c| -(c / n) * (c / n).log2()).sum::<f64>() / n.log2()
@@ -317,9 +318,11 @@ fn entropy_is_deterministic() {
     let layers: Vec<Vec<[f32; 4]>> = (0..7)
         .map(|k| (0..3 * CHUNK + 17).map(|i| [((i * 7 + k * 13) % 11) as f32 / 10.0, ((i + k) % 5) as f32 / 4.0, ((i * k) % 9) as f32 / 8.0, 1.0]).collect())
         .collect();
-    let first = bits(&combine(&layers, Stat::Entropy));
-    for _ in 0..8 {
-        assert_eq!(bits(&combine(&layers, Stat::Entropy)), first);
+    for depth in [Depth::Integer, Depth::Float] {
+        let first = bits(&combine(&layers, Stat::Entropy, depth));
+        for _ in 0..8 {
+            assert_eq!(bits(&combine(&layers, Stat::Entropy, depth)), first);
+        }
     }
 }
 
@@ -410,11 +413,11 @@ fn entropy_combine_matches_reference_with_changing_contributor_counts() {
             })
             .collect();
         let expected = bits(&combine_with(&layers, |v, _| entropy_reference(v)));
-        assert_eq!(bits(&combine(&layers, Stat::Entropy)), expected);
+        assert_eq!(bits(&combine(&layers, Stat::Entropy, Depth::Float)), expected);
         #[cfg(not(target_arch = "wasm32"))]
         for threads in [1, 3] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-            assert_eq!(pool.install(|| bits(&combine(&layers, Stat::Entropy))), expected, "{threads} threads");
+            assert_eq!(pool.install(|| bits(&combine(&layers, Stat::Entropy, Depth::Float))), expected, "{threads} threads");
         }
     }
 }
@@ -450,18 +453,20 @@ fn chunked_result_equals_per_pixel_result() {
         Stat::Summation,
         Stat::Variance,
     ] {
-        let whole = combine(&layers, mode);
-        assert_eq!(whole.len(), len);
-        for i in (0..len).step_by(97).chain([CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK - 1, 2 * CHUNK, len - 1]) {
-            let one: Vec<Vec<[f32; 4]>> = layers.iter().map(|l| l.get(i).map(|p| vec![*p]).unwrap_or_default()).collect();
-            assert_eq!(whole[i].map(f32::to_bits), combine(&one, mode)[0].map(f32::to_bits), "{mode:?} pixel {i}");
+        for depth in [Depth::Integer, Depth::Float] {
+            let whole = combine(&layers, mode, depth);
+            assert_eq!(whole.len(), len);
+            for i in (0..len).step_by(97).chain([CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK - 1, 2 * CHUNK, len - 1]) {
+                let one: Vec<Vec<[f32; 4]>> = layers.iter().map(|l| l.get(i).map(|p| vec![*p]).unwrap_or_default()).collect();
+                assert_eq!(whole[i].map(f32::to_bits), combine(&one, mode, depth)[0].map(f32::to_bits), "{mode:?} {depth:?} pixel {i}");
+            }
         }
     }
 }
 
 #[test]
 fn no_layers_gives_an_empty_result() {
-    assert!(combine(&[], Stat::Median).is_empty());
+    assert!(combine(&[], Stat::Median, Depth::Float).is_empty());
 }
 
 /// [`ipow`] multiplies in the order `x·x²` for the cube and `x²·x²` for the fourth power.
