@@ -73,10 +73,25 @@ fn a_new_layer_reads_load_3d_lut() {
         h.query_all_by_role(egui::accesskit::Role::ComboBox).next().map(|n| n.accesskit_node().value().unwrap_or_default().to_owned())
     };
     assert!(face(&h).is_some_and(|v| v.starts_with("Load 3D LUT")), "{:?}", face(&h));
+    assert_popup_has_no_none(&mut h, "new layer");
     let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
     h.state_mut().run("layer.setAdjustment", json!({"layer": layer, "lut": "warm"})).unwrap();
     frames(&mut h, 2);
     h.get_by_label("Reset to defaults").click();
     frames(&mut h, 4);
     assert!(face(&h).is_some_and(|v| v.starts_with("Load 3D LUT")), "after Reset: {:?}", face(&h));
+    assert_popup_has_no_none(&mut h, "after Reset");
+}
+
+/// Opens the 3DLUT dropdown and checks that its list has the Load 3D LUT... entry and no None entry, then closes it.
+fn assert_popup_has_no_none(h: &mut Harness<'_, Box<PhotocraftApp>>, when: &str) {
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).next().expect("the 3DLUT dropdown").click();
+    frames(h, 4);
+    let entries = |h: &Harness<'_, Box<PhotocraftApp>>, text: &str| {
+        h.query_all_by_role(egui::accesskit::Role::ListBoxOption).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(text))).count()
+    };
+    assert!(entries(h, "Load 3D LUT") >= 1, "{when}: the list has a Load 3D LUT... entry");
+    assert_eq!(entries(h, "None"), 0, "{when}: the list has no None entry");
+    h.key_press(egui::Key::Escape);
+    frames(h, 3);
 }
