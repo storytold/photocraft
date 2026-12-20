@@ -201,6 +201,8 @@ pub struct AdjustPreview {
     live: LivePreview,
     /// The session's [`base_document`], or None when it previews on the CPU proxy.
     base: Option<Arc<Document>>,
+    /// The session survives Cancel for switch-back damage tracking. Its reason is shown only while open.
+    cpu_reason: Option<&'static str>,
     /// The last key `live` gave: the key of the settings shown, [`PreviewKey::NONE`] before the first.
     keyed: PreviewKey,
     /// Hash of the kind, settings and Preview checkbox (0: no dialog).
@@ -373,10 +375,6 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         // fallback.
         let gpu_refuses = app.gpu.as_ref().zip(base.as_ref()).is_some_and(|(g, b)| !g.supports(b));
         let why = (!channel_target).then(|| unsupported(&doc, target)).flatten().or(gpu_refuses.then_some("the GPU can't draw the result"));
-        match why.or(mean_pivot.then_some(tl!("Use Legacy pivots at the mean luma"))) {
-            Some(why) => crate::render_path::adjust_preview_cpu(app, doc_id.0, why),
-            None => crate::render_path::adjust_preview_ok(app),
-        }
         let base = base.filter(|b| cheap(app, b)).map(Arc::new);
         let region = if base.is_some() { region(&doc, target) } else { Rect::EMPTY };
         let mut live = LivePreview::new(PreviewLane::Dialog);
@@ -386,6 +384,7 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             revision,
             live,
             base,
+            cpu_reason: why.or(mean_pivot.then_some(tl!("Use Legacy pivots at the mean luma"))),
             keyed: PreviewKey::NONE,
             hash: 0,
             layer_path: false,
@@ -393,6 +392,15 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
             settings: (String::new(), Value::Null),
             proxy: None,
         });
+    }
+    // A new session and a retained session on reopen both start with no dialog settings.
+    if let Some(p) = &app.adjust_preview
+        && p.hash == 0
+    {
+        match p.cpu_reason {
+            Some(why) => crate::render_path::adjust_preview_cpu(app, doc_id.0, why),
+            None => crate::render_path::adjust_preview_ok(app),
+        }
     }
     let now = now_s(app);
     let p = app.adjust_preview.as_mut()?;

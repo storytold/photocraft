@@ -778,6 +778,23 @@ fn captured_subset_preview_stays_on_the_command_path_when_the_panel_changes() {
     }
 }
 
+#[test]
+fn reopening_legacy_brightness_contrast_restores_the_cpu_reason() {
+    let (doc, target) = document(ColorMode::Rgb, SampleType::U8, false);
+    let id = doc.id.0;
+    let mut app = app_with(doc, target);
+    app.render_path.assume_gpu = true;
+    for _ in 0..2 {
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        edit(&mut app, dialog, &json!({"legacy": true, "contrast": 40}));
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(id), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")));
+        close_dialog(&mut app, dialog);
+        assert!(!on_layer(&mut app, 0));
+        assert_eq!(app.render_path.current(id), None);
+    }
+}
+
 /// Legacy Brightness/Contrast on an 8-bit RGB layer pivots at the mean luma of the pixels, which the
 /// layer's fixed pivot can't draw: its preview runs the real command through the CPU proxy, with its
 /// own reason, so it matches OK (#14346). Other depths and the non-legacy curve keep the layer path.
