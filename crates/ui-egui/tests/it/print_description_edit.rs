@@ -192,3 +192,25 @@ fn text_confirmed_by_an_automation_client_is_written_only_if_it_may_edit_file_in
     assert_eq!(description(&h), "Harbour at dawn", "the local Done does not launder the client's text");
     assert!(!h.state().automation_input, "the write leaves the input origin as it found it");
 }
+
+/// An untouched OK on a second document leaves the first document's staged text where it was, so it still reaches the
+/// first document at Done (CodeRabbit on #26337).
+#[test]
+fn an_untouched_ok_on_another_document_keeps_the_first_documents_staged_text() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    let first = h.state().session.active().expect("a document").doc.id;
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    click(&mut h, "OK");
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50, "name": "Other"})).expect("a second document");
+    press_edit(&mut h);
+    click(&mut h, "OK");
+    let staged =
+        h.state().framework.dialogs.get::<super::HostedPrint>().expect("the Print dialog").fields().text(super::DESCRIPTION_PENDING).map(str::to_owned);
+    assert_eq!(staged.as_deref(), Some("Pier at dusk"), "the first document's text is still staged");
+    let index = h.state().session.documents().iter().position(|state| state.doc.id == first).expect("the first document is open");
+    assert!(h.state_mut().session.set_active(index));
+    h.run_steps(3);
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Pier at dusk", "and it is written to the first document");
+}

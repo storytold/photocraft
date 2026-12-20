@@ -993,9 +993,12 @@ fn take_description(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let fields = dialog.fields_mut();
     if unchanged {
-        fields.remove(DESCRIPTION_PENDING);
-        fields.remove(DESCRIPTION_PENDING_DOC);
-        fields.remove(DESCRIPTION_PENDING_AUTOMATION);
+        // Only the draft of this document: an untouched OK on another one leaves a draft staged for the first.
+        if fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64) {
+            fields.remove(DESCRIPTION_PENDING);
+            fields.remove(DESCRIPTION_PENDING_DOC);
+            fields.remove(DESCRIPTION_PENDING_AUTOMATION);
+        }
     } else {
         fields.set(DESCRIPTION_PENDING, FieldValue::Text(text));
         fields.set(DESCRIPTION_PENDING_DOC, FieldValue::Number(doc as f64));
