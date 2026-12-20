@@ -5,7 +5,7 @@ use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 
 use crate::PhotocraftApp;
 
-const CATALOG: &str = "\tWorking RGB\tPracovní RGB\n\tRGB Policy\tZásady RGB\n\tAsk On Mismatch\tDotázat se při neshodě\n\tIntent\tZpůsob převodu\n\tRasterize Placed\tRastrovat umístěné\n\tPreserve\tZachovat\n\tRelative\tRelativní\n\tAuto\tAutomaticky\n";
+const CATALOG: &str = "\tWorking RGB\tPracovní RGB\n\tRGB Policy\tZásady RGB\n\tAsk On Mismatch\tDotázat se při neshodě\n\tIntent\tZpůsob převodu\n\tRasterize Placed\tRastrovat umístěné\n\tPreserve\tZachovat\n\tRelative\tRelativní\n\tAuto\tAutomaticky\n\tRGB\tRGB (pracovní)\n\tAsk When Opening\tDotázat se při otevření\n\tPreserve Embedded Profiles\tZachovat vložené profily\n\tRelative Colorimetric\tRelativně kolorimetricky\n\tMonitor Profile\tProfil monitoru\n";
 
 fn rows(command: &str) -> Vec<Param> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -23,15 +23,18 @@ fn option<'a>(rows: &'a [Param], key: &str, id: &str) -> &'a str {
     options.iter().find(|(i, _)| i == id).map_or("", |(_, l)| l.as_str())
 }
 
+/// Color Settings builds its own rows, which carry the reference's captions and are looked up
+/// themselves; the labels here must not replace them with the generated ones.
 #[test]
 fn color_settings_rows_and_menus_are_translated() {
     let rows = rows("edit.colorSettings");
-    assert_eq!(label(&rows, "workingRgb"), "Pracovní RGB");
-    assert_eq!(label(&rows, "policyRgb"), "Zásady RGB");
-    assert_eq!(label(&rows, "askOnMismatch"), "Dotázat se při neshodě");
+    assert_eq!(label(&rows, "workingRgb"), "RGB (pracovní)");
+    assert_eq!(label(&rows, "policyRgb"), "RGB (pracovní)");
+    assert_eq!(label(&rows, "askOnMismatch"), "Dotázat se při otevření");
     assert_eq!(label(&rows, "intent"), "Způsob převodu");
-    assert_eq!(option(&rows, "policyRgb", "preserve"), "Zachovat");
-    assert_eq!(option(&rows, "intent", "relative"), "Relativní");
+    assert_eq!(label(&rows, "monitorProfile"), "Profil monitoru");
+    assert_eq!(option(&rows, "policyRgb", "preserve"), "Zachovat vložené profily");
+    assert_eq!(option(&rows, "intent", "relative"), "Relativně kolorimetricky");
     assert_eq!(option(&rows, "monitorProfile", "auto"), "Automaticky");
 }
 
@@ -41,14 +44,27 @@ fn convert_to_profile_rows_and_menus_are_translated() {
     assert_eq!(label(&rows, "intent"), "Způsob převodu");
     assert_eq!(label(&rows, "rasterizePlaced"), "Rastrovat umístěné");
     assert_eq!(option(&rows, "intent", "relative"), "Relativní");
+    assert_eq!(label(&rows, "profile"), "Profile");
 }
 
-/// Without a translation the rows read in English, with the colour models spelled as such.
+/// Without a translation the rows read in English.
 #[test]
 fn untranslated_rows_read_in_english() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let spec = photocraft_engine::commands::find("edit.convertToProfile").unwrap().params;
+    let rows = crate::i18n::with_language(crate::i18n::Lang::EN, || super::params(&mut app, "edit.convertToProfile", spec));
+    assert_eq!(label(&rows, "intent"), "Intent");
+    assert_eq!(option(&rows, "intent", "relative"), "Relative");
+}
+
+/// Without a translation Color Settings reads with the reference's captions, the colour models
+/// spelled as such.
+#[test]
+fn untranslated_color_settings_rows_read_in_english() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let spec = photocraft_engine::commands::find("edit.colorSettings").unwrap().params;
     let rows = crate::i18n::with_language(crate::i18n::Lang::EN, || super::params(&mut app, "edit.colorSettings", spec));
-    assert_eq!(label(&rows, "workingCmyk"), "Working CMYK");
+    assert_eq!(label(&rows, "workingCmyk"), "CMYK");
+    assert_eq!(label(&rows, "askOnMismatch"), "Ask When Opening");
     assert_eq!(option(&rows, "policyGray", "off"), "Off");
 }

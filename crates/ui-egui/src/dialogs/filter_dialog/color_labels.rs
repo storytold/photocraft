@@ -1,14 +1,17 @@
-//! Color Settings and Convert to Profile: the labels of their rows and the names in their menus go
-//! through the translation system (#22380). The generic dialog names a row after its parameter key
-//! (`workingRgb` is "Working Rgb") and a menu entry after its id, and neither is looked up, so a
-//! translated interface showed these two dialogs half in English. Profile names stay as they are.
+//! Convert to Profile: the labels of its rows and the names in its menus go through the translation
+//! system (#22380). The generic dialog names a row after its parameter key and a menu entry after its
+//! id, and neither is looked up, so a translated interface showed this dialog half in English.
+//! Profile names stay as they are. Color Settings builds its own rows (`color_settings_dialog::rows`), each
+//! caption already a `tl!` of its own, so its dialog is translated there and these generated names
+//! would only replace the reference's captions.
 
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::runtime::env::Label;
 
-/// Gives `command`'s rows and menu entries their translated names; other commands are left alone.
+/// Gives Convert to Profile's rows and menu entries their translated names; other commands are left
+/// alone.
 pub(super) fn translate(command: &str, list: &mut [Param]) {
-    if !matches!(command, "edit.colorSettings" | "edit.convertToProfile") {
+    if command != "edit.convertToProfile" {
         return;
     }
     for p in list.iter_mut() {
