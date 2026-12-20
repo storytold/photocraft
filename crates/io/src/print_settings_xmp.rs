@@ -37,11 +37,13 @@ pub(crate) fn write<'a>(packet: Option<&'a str>, settings: Option<PrintSettings>
     if settings.is_none() && packet.is_none_or(|packet| read(packet).is_none()) {
         return Ok(packet.map(Cow::Borrowed));
     }
-    if packet.is_some_and(|packet| packet.len() > craft_crs::MAX_XMP_BYTES) {
-        return Err(unsupported("the XMP packet is too large to merge safely".into()));
-    }
     if settings.is_some_and(|settings| !settings.is_valid()) {
         return Err(unsupported("position, scale or bleed is invalid".into()));
+    }
+    // Print metadata is optional. If the existing packet cannot be safely edited,
+    // keep it unchanged rather than refusing to save the document.
+    if let Some(packet) = packet.filter(|packet| packet.len() > craft_crs::MAX_XMP_BYTES) {
+        return Ok(Some(Cow::Borrowed(packet)));
     }
     let record = settings
         .map(|settings| serde_json::to_string(&serde_json::json!({"version": 1, "settings": settings})))
@@ -54,9 +56,10 @@ pub(crate) fn write<'a>(packet: Option<&'a str>, settings: Option<PrintSettings>
     let fresh = write_xmp_with(&Metadata::default(), &XmpWrite { toolkit: "PhotoCraft", namespace: Some(NS), properties: &properties });
     let merged = match packet {
         None => fresh,
-        Some(packet) => {
-            merge_xmp(packet, &fresh, MergeRules { owned: &[KEY], namespaces: &[NS], ..Default::default() }).map_err(|error| unsupported(error.to_string()))?
-        }
+        Some(packet) => match merge_xmp(packet, &fresh, MergeRules { owned: &[KEY], namespaces: &[NS], ..Default::default() }) {
+            Ok(merged) if merged.len() <= craft_crs::MAX_XMP_BYTES => merged,
+            _ => return Ok(Some(Cow::Borrowed(packet))),
+        },
     };
     if merged.len() > craft_crs::MAX_XMP_BYTES {
         return Err(unsupported("the merged XMP packet is too large".into()));

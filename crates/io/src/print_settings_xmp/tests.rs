@@ -68,12 +68,13 @@ fn absent_settings_leave_original_and_malformed_metadata_untouched() {
 }
 
 #[test]
-fn unsafe_xmp_merge_and_invalid_model_are_refused_instead_of_discarding_metadata() {
-    assert!(write(Some("<broken"), Some(choices())).is_err());
-    assert!(write(Some(FOREIGN), Some(PrintSettings { scale: f64::NAN, ..choices() })).is_err());
+fn unsafe_merge_leaves_the_packet_opaque_but_invalid_settings_are_refused() {
     let huge = " ".repeat(craft_crs::MAX_XMP_BYTES + 1);
-    assert_eq!(read(&huge), None);
-    assert!(write(Some(&huge), Some(choices())).is_err());
+    for original in ["<broken", huge.as_str()] {
+        assert_eq!(read(original), None);
+        assert!(matches!(write(Some(original), Some(choices())).unwrap(), Some(Cow::Borrowed(retained)) if retained == original));
+    }
+    assert!(write(Some(FOREIGN), Some(PrintSettings { scale: f64::NAN, ..choices() })).is_err());
 }
 
 #[test]
@@ -109,4 +110,27 @@ fn old_psd_without_owned_settings_uses_defaults_and_preserves_its_unknown_xmp() 
     assert_eq!(restored.print_settings, None);
     assert_eq!(restored.print_settings.unwrap_or_default(), PrintSettings::default());
     assert!(restored.metadata.xmp.as_deref().unwrap().contains(IMPOSTOR));
+}
+
+#[test]
+fn psd_save_keeps_existing_xmp_when_print_settings_cannot_be_inserted() {
+    for original in ["<opaque".to_string(), " ".repeat(craft_crs::MAX_XMP_BYTES + 1)] {
+        let mut doc = Document::with_background("Opaque XMP", Size::new(3, 2), ColorMode::Rgb, SampleType::U8, Color::rgb(0.3, 0.4, 0.5));
+        doc.metadata.xmp = Some(original.into());
+        let before = crate::document_to_psd(&doc).expect("the packet can be saved without print settings").to_bytes().unwrap();
+        doc.print_settings = Some(choices());
+
+        let saved = crate::document_to_psd(&doc).expect("optional print settings must not prevent saving the document");
+        let encoded = saved.to_bytes().unwrap();
+        let actual = craft_psd::PsdFile::from_bytes(&encoded).unwrap();
+        let baseline = craft_psd::PsdFile::from_bytes(&before).unwrap();
+        let expected_packet = &baseline.resources.iter().find(|r| r.id == craft_psd::resources::ids::XMP).unwrap().data;
+        let actual_packet = &actual.resources.iter().find(|r| r.id == craft_psd::resources::ids::XMP).unwrap().data;
+        assert!(actual_packet == expected_packet, "the existing XMP bytes survive the save");
+        let (actual_doc, _) = crate::psd_to_document(&actual);
+        let (baseline_doc, _) = crate::psd_to_document(&baseline);
+        assert_eq!(actual_doc.metadata.xmp, baseline_doc.metadata.xmp);
+        assert_eq!(actual_doc.print_settings, None);
+        assert_eq!(doc.print_settings, Some(choices()), "export leaves the live settings intact");
+    }
 }
