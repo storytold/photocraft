@@ -61,7 +61,8 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     };
     if !known {
         let got = p.get("target").map(Value::to_string).unwrap_or_default();
-        let known = if preset { "\"pixels\", \"mask\", \"vectorMask\", \"filterMask\", \"quickMask\"" } else { "\"pixels\", \"mask\", \"filterMask\", \"quickMask\"" };
+        let known =
+            if preset { "\"pixels\", \"mask\", \"vectorMask\", \"filterMask\", \"quickMask\"" } else { "\"pixels\", \"mask\", \"filterMask\", \"quickMask\"" };
         return Err(bad(format!("`target` must be {known} or {{\"channel\": i}}, got {got}")));
     }
     let Some(st) = s.active() else { return Ok(()) };
