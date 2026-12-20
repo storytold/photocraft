@@ -627,6 +627,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             app.layers_rename = Some(id);
             Ok(Value::Null)
         })()),
+        // Layer › New Adjustment Layer › <kind>… asks with the New Layer dialog first (#25572); with params it runs as is.
+        // The Layers panel's adjustment button runs the command itself, so it makes the layer at once.
+        adjustment if crate::new_layer_ui::asks_adjustment_first(adjustment, params) => {
+            Some(crate::new_layer_ui::open_adjustment(app, adjustment).map(dialog_reply).map_err(EngineError::Other))
+        }
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
