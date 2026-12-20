@@ -243,11 +243,13 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
             .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
             .collect();
         // With no selection the edge is the layer's alpha, and the reference strokes it at the
-        // strength of that alpha: a 50 % edge gets a 50 % stroke (#26654). Each band pixel takes
-        // the most opaque layer pixel within the band's reach, so an opaque layer, anti-aliased
-        // edges included, keeps a full-strength stroke.
-        // A layer with no partly transparent pixel strokes at full strength: skip the weights.
-        let partial = from_layer && edge.iter().any(|a| *a > 0.0 && *a < 1.0);
+        // strength of that alpha: a 50 % edge gets a 50 % Center stroke (#26654). Each band pixel
+        // takes the most opaque layer pixel within the band's reach, so an opaque layer,
+        // anti-aliased edges included, keeps a full-strength stroke. Inside and Outside were not
+        // measured and keep the full-strength band; so does a layer with no partly transparent
+        // pixel, which skips the weights.
+        let center = !matches!(location.as_str(), "inside" | "outside");
+        let partial = from_layer && center && edge.iter().any(|a| *a > 0.0 && *a < 1.0);
         let band = if partial {
             let weight = max_within(&edge, w, h, out_px.max(in_px) + 1);
             band.iter().zip(&weight).map(|(b, a)| b * a.clamp(0.0, 1.0)).collect()

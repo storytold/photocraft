@@ -96,3 +96,23 @@ fn the_weights_window_matches_a_brute_force_maximum() {
         }
     }
 }
+
+/// Inside and Outside were not measured on a partly transparent edge: they keep today's
+/// full-strength band.
+#[test]
+fn inside_and_outside_keep_todays_band_on_a_partly_transparent_edge() {
+    for (location, x) in [("outside", 8), ("inside", 12)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let half = photocraft_raster::from_rgba(&surf.format(), [0.0, 128.0 / 255.0, 1.0, 0.5]);
+            surf.fill_rect(photocraft_geom::Rect::new(10, 10, 40, 30), &half);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.stroke", json!({"width": 4, "location": location, "color": "#c81e1e"})).unwrap();
+        // x 8 is in the Outside band, x 12 in the Inside one.
+        assert_eq!(at(&s, x, 20), [200, 30, 30, 255], "{location}: full strength at ({x}, 20)");
+    }
+}
