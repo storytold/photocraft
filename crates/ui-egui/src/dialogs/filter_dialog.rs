@@ -1686,7 +1686,10 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
         return;
     }
     let documents = session.documents();
-    let state = json!(documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name, st.active_layer.map(|l| l.0))).collect::<Vec<_>>());
+    // The scratch generation is read before the layers are scanned: a tile that failed to read looks empty, and the list
+    // is rebuilt once it reads again.
+    let scratch = crate::scratch_reads::generation();
+    let state = json!((scratch, documents.iter().map(|st| (st.doc.id.0, st.revision, &st.doc.name, st.active_layer.map(|l| l.0))).collect::<Vec<_>>()));
     if fields.get("__sourceState") == Some(&state) {
         return;
     }
@@ -1741,9 +1744,11 @@ fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
     match layer.content {
         LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
         LayerContent::Raster(ref surface) => {
-            // An empty one renders fully transparent too, and Match Color refuses it ("no opaque pixels").
-            let has_pixels = surface.rgba(0, 0)[3] > 0.0 || !surface.covered_bounds().is_empty();
+            // An empty one renders fully transparent too, and Match Color refuses it ("no opaque pixels"); so does one
+            // whose pixels lie off the canvas, which is all the sample reads, and one shown at no opacity.
+            let has_pixels = surface.rgba(0, 0)[3] > 0.0 || !surface.covered_bounds().intersect(&doc.bounds()).is_empty();
             has_pixels
+                && layer.opacity > 0.0
                 && (layer.visible
                     || (layer.mask.is_none()
                         && layer.vector_mask.is_none()

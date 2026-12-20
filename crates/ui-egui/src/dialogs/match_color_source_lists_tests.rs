@@ -194,3 +194,63 @@ fn a_source_whose_active_layer_is_empty_starts_on_merged() {
         assert!(field(&app, id, "sourceLayer").is_null(), "{name}: an empty pixel layer leaves Layer on Merged");
     }
 }
+
+/// CodeRabbit: a layer with pixels only off the canvas, or at no opacity, renders fully transparent in the sample too.
+#[test]
+fn a_source_whose_active_layer_cannot_show_a_pixel_starts_on_merged() {
+    let mut session = photocraft_engine::Session::new();
+    for name in ["off canvas", "no opacity", "plain"] {
+        let mut doc = Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut layer = Layer::raster("paint", doc.pixel_format());
+        let area = if name == "off canvas" { photocraft_geom::Rect::new(100, 100, 104, 104) } else { photocraft_geom::Rect::new(0, 0, 4, 4) };
+        layer.surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+        if name == "no opacity" {
+            layer.opacity = 0.0;
+        }
+        let layer_id = layer.id;
+        doc.layers.push(layer);
+        session.add_document(doc, None);
+        session.select_layer(layer_id).unwrap();
+    }
+    session.add_document(Document::with_background("target", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    for name in ["off canvas", "no opacity"] {
+        let index = index_of(&app, name).to_string();
+        set(&mut app, id, "source", json!(index));
+        assert!(field(&app, id, "sourceLayer").is_null(), "{name}: the layer cannot be sampled, so Layer stays on Merged");
+    }
+    let index = index_of(&app, "plain").to_string();
+    set(&mut app, id, "source", json!(index));
+    assert!(!field(&app, id, "sourceLayer").is_null(), "a layer with pixels on the canvas is still the start layer");
+}
+
+/// CodeRabbit: a pixel read that failed and then recovered rebuilds the start layers, which the failed read had
+/// cached as empty.
+#[test]
+fn the_start_layers_are_rebuilt_after_a_scratch_read_recovers() {
+    let mut session = photocraft_engine::Session::new();
+    let mut doc = Document::with_background("source", Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let layer = Layer::raster("paint", doc.pixel_format());
+    let layer_id = layer.id;
+    doc.layers.push(layer);
+    session.add_document(doc, None);
+    session.select_layer(layer_id).unwrap();
+    let mut fields = serde_json::Map::new();
+    fields.insert("__command".into(), json!(MATCH_COLOR));
+    crate::filter_dialog::refresh_match_color_sources(&session, &mut fields);
+    assert_eq!(fields["__sourceActive"], json!([null]), "an empty layer is not sampled");
+    // The layer's pixels turn up without a revision (a tile that read as empty reads again).
+    let st = session.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut())
+        .layer_mut(layer_id)
+        .unwrap()
+        .surface_mut()
+        .unwrap()
+        .fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    crate::filter_dialog::refresh_match_color_sources(&session, &mut fields);
+    assert_eq!(fields["__sourceActive"], json!([null]), "nothing changed, so the list is kept");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    crate::filter_dialog::refresh_match_color_sources(&session, &mut fields);
+    assert_eq!(fields["__sourceActive"], json!([layer_id.0]), "the recovered read rebuilds the list");
+}
