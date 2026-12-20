@@ -190,6 +190,7 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc);
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {

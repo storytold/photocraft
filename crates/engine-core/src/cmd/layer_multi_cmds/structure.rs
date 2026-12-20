@@ -542,6 +542,7 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc);
         *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
         Ok(())
     })?;

@@ -130,6 +130,17 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     Ok(())
 }
 
+/// Drops every variable whose layer is gone, and the data set values that named it, as deleting a layer does in the
+/// reference application (#26707). The layer deletes call it inside their own edit, so Undo brings both back.
+pub(crate) fn drop_unbound(doc: &mut Document) {
+    let (bound, gone): (Vec<VariableDef>, Vec<VariableDef>) = std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| doc.layer(d.layer).is_some());
+    doc.variables.defs = bound;
+    let vars = &mut doc.variables;
+    for set in &mut vars.data_sets {
+        set.values.retain(|v| !gone.iter().any(|g| g.name == v.variable) || vars.defs.iter().any(|d| d.name == v.variable));
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -140,6 +151,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
         let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
         if doc.layer(layer).is_none() {
+            // The dialog sends back a variable its document still held for a deleted layer (an older file): it goes
+            // instead of failing the whole dialog (#26707). An unknown layer the document never bound stays an error.
+            if doc.variables.defs.iter().any(|e| e.name == name && e.layer == layer) {
+                continue;
+            }
             return Err(EngineError::NoLayer(layer));
         }
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
@@ -1167,3 +1183,6 @@ mod apply_history_name_tests;
 
 #[cfg(test)]
 mod smart_object_pixels_tests;
+
+#[cfg(test)]
+mod delete_layer_tests;

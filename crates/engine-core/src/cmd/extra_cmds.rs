@@ -885,6 +885,7 @@ fn delete_where(s: &mut Session, label: &str, pred: fn(&Layer) -> bool) -> Resul
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
         crate::clip_group::settle(doc, &[], &before, false);
+        crate::variables_cmds::drop_unbound(doc);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
             *active = doc.top_layer();
         }
