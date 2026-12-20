@@ -395,7 +395,8 @@ fn solid_color_fill() -> Vec<CommandSpec> {
                     Some(k) if doc.mode == ColorMode::Cmyk => Fill::Solid(Color { mode: ColorMode::Cmyk, c: k, alpha: c[3] }),
                     _ => Fill::Solid(Color::rgba(c[0], c[1], c[2], c[3])).in_mode(doc.mode),
                 };
-                let mut l = Layer::new(doc.next_layer_name("Color Fill"), LayerContent::Fill(fill));
+                // One above the highest "Color Fill N", as the reference names it (#26630).
+                let mut l = Layer::new(doc.next_numbered_layer_name("Color Fill"), LayerContent::Fill(fill));
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.solidColor", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
                 *active = Some(id);
