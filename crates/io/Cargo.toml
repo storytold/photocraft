@@ -77,7 +77,7 @@ kurbo = { version = "0.13", optional = true }
 winapi-util = "0.1"
 
 [dev-dependencies]
-lopdf = { version = "0.38", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 miniz_oxide = "0.9"
 crc32fast = "1.5"
 craft-affinity = { workspace = true, features = ["synth"] }

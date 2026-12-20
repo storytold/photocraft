@@ -43,7 +43,7 @@ craft = { workspace = true, features = ["automation-agents", "control-agents"] }
 
 # Optional native GPU rendering backend
 photocraft-gpu = { workspace = true, optional = true }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"], optional = true }
 pollster = { version = "1", optional = true }
 
 [dev-dependencies]
