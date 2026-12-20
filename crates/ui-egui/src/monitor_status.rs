@@ -212,7 +212,7 @@ fn reason_text(reason: &str, display: Option<&str>) -> String {
         if let Some((profile, error)) = rest.split_once("` can't be used as a display profile: ") {
             return crate::i18n::fmt(tl!("`{profile}` can't be used as a display profile: {error}"), &[("profile", profile), ("error", error)]);
         }
-        if let Some((profile, space)) = rest.strip_suffix(" profile, not RGB").and_then(|r| r.split_once("` is a ")) {
+        if let Some((profile, space)) = rest.strip_suffix(" profile, not RGB").and_then(|r| r.rsplit_once("` is a ")) {
             return crate::i18n::fmt(tl!("`{profile}` is a {space} profile, not RGB"), &[("profile", profile), ("space", space)]);
         }
     }
@@ -668,6 +668,12 @@ mod tests {
         assert_eq!(read, "profil displeje nelze přečíst: bad tag table");
         assert_eq!(reason_text_cs("`Generic CMYK` is a Cmyk profile, not RGB"), "`Generic CMYK` je profil Cmyk, ne RGB");
         assert_eq!(reason_text_cs("`Odd` can't be used as a display profile: no TRC"), "`Odd` nelze použít jako profil displeje: no TRC");
+        // A name holding the delimiter or a placeholder stays whole (CodeRabbit on #23519): the
+        // colour space is the engine's own word, after the last delimiter, and values are inserted
+        // as they are.
+        assert_eq!(reason_text_cs("`Proof` is a test` is a Cmyk profile, not RGB"), "`Proof` is a test` je profil Cmyk, ne RGB");
+        let odd = reason_text_cs("`My {error} profile` can't be used as a display profile: no TRC");
+        assert_eq!(odd, "`My {error} profile` nelze použít jako profil displeje: no TRC");
         // A sentence that only looks like one keeps its words.
         assert_eq!(reason_text_cs("`Odd` is a profile"), "`Odd` is a profile");
         let mut app = app();

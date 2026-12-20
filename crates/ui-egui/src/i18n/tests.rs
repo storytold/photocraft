@@ -485,3 +485,14 @@ fn language_cache_separates_catalogs_and_keys() {
     with_language(second, || assert_eq!(cache.get_or_build(1, || t("All").to_owned()), "second"));
     with_language(first, || assert_eq!(cache.get_or_build(1, || "unexpected rebuild".to_owned()), "first"));
 }
+
+/// Each `{name}` of the template is filled in once: a value holding a placeholder of its own, or
+/// another argument's name, is inserted as it is (CodeRabbit on #23519). An unknown or unclosed
+/// `{` stays.
+#[test]
+fn fmt_fills_each_placeholder_once() {
+    assert_eq!(super::fmt("`{profile}` failed: {error}", &[("profile", "My {error}"), ("error", "no TRC")]), "`My {error}` failed: no TRC");
+    assert_eq!(super::fmt("{a} {a}", &[("a", "x")]), "x x");
+    assert_eq!(super::fmt("{b} {a", &[("a", "x")]), "{b} {a");
+    assert_eq!(super::fmt("{{a}}", &[("a", "x")]), "{x}");
+}
