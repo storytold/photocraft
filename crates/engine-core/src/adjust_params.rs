@@ -1805,7 +1805,7 @@ mod gradient_map_layer_default_tests;
 mod hue_saturation_sets_tests;
 
 #[cfg(test)]
+mod levels_degenerate_input_tests;
+#[cfg(test)]
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;
-#[cfg(test)]
-mod levels_degenerate_input_tests;
