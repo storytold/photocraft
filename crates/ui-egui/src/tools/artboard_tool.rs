@@ -422,11 +422,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 }
 
 #[cfg(test)]
-#[path = "artboard_label_drag_history_tests.rs"]
-mod artboard_label_drag_history_tests;
-#[cfg(test)]
 #[path = "artboard_label_alt_copy_tests.rs"]
 mod artboard_label_alt_copy_tests;
+#[cfg(test)]
+#[path = "artboard_label_drag_history_tests.rs"]
+mod artboard_label_drag_history_tests;
 #[cfg(test)]
 #[path = "artboard_press_inside_tests.rs"]
 mod artboard_press_inside_tests;
