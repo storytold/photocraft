@@ -124,7 +124,7 @@ fn unmeasured_sizes_keep_every_image_and_caption_apart_on_the_page() {
             assert!(!a.is_empty() && grown.contains_rect(a), "{p}: {a:?} outside the page");
             for b in &placed[i + 1..] {
                 let shared = a.intersect(b);
-                assert!(shared.is_empty() || shared.x1 - shared.x0 <= 1 || shared.y1 - shared.y0 <= 1, "{p}: {a:?} overlaps {b:?}");
+                assert!(shared.is_empty() || shared.y1 - shared.y0 <= 1, "{p}: {a:?} overlaps {b:?}");
             }
         }
     }
