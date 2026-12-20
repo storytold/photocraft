@@ -9,6 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::memory::Lifetime;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -37,15 +38,21 @@ pub fn open_statistics(app: &mut PhotocraftApp) -> DialogId {
 fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statistics: bool) -> DialogId {
     let mut rows = Vec::new();
     if statistics {
-        let modes = photocraft_doc::StackMode::ALL.iter().map(|m| (m.id().to_string(), Label::from(m.label().to_string()))).collect();
+        // Statistics has its own order, independent of the Layer › Smart Objects menu.
+        use photocraft_doc::StackMode::*;
+        let modes = [Mean, Summation, Minimum, Maximum, Median, Variance, StandardDeviation, Skewness, Kurtosis, Range, Entropy]
+            .into_iter()
+            .map(|m| (m.id().to_string(), Label::from(tl!(m.label()))))
+            .collect();
         rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("median".into()))));
     }
     let source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
-    // The reference's hint for Load Layers (#14006), a line above the file list: the shared Files row shows no hint of
-    // its own. Statistics keeps none (not measured there).
-    if !statistics {
-        rows.push(Param::content_line("hint", tl!("Choose two or more files to load into an image stack.")));
-    }
+    let hint = if statistics {
+        tl!("Choose two or more files to compute the statistics operation on.")
+    } else {
+        tl!("Choose two or more files to load into an image stack.")
+    };
+    rows.push(Param::content_line("hint", hint));
     rows.push(source);
     rows.push(Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(false)));
     if !statistics {
@@ -64,7 +71,9 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
         {
             *align = align.clone().disabled();
         }
-        ParamDialog::command(command, title.clone(), rows).values(Bind::bound(fields)).ok_enabled(ready)
+        let dialog = ParamDialog::command(command, title.clone(), rows).values(Bind::bound(fields)).ok_enabled(ready);
+        // The form remembers choices and checkboxes, leaving the Files row and its folder mode fresh.
+        if statistics { dialog.remember_for(Lifetime::Run) } else { dialog }
     })
 }
 
@@ -112,7 +121,7 @@ fn paths(fields: &DialogFields, command: &str) -> Option<Value> {
 }
 
 /// OK: loads the list (or the folder) into a new document.
-pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let Some(paths) = paths(&result.fields, &result.key) else {
         app.ui.status = tl!("Add the files to load").to_string();
         app.ui.status_error = true;
@@ -127,7 +136,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         app.run(COMMAND, json!({"paths": paths, "align": align, "createSmartObject": smart}))
     };
     match outcome {
-        Ok(_) => app.sync_views(),
+        Ok(_) => {
+            if result.key == STATISTICS {
+                result.remember(ctx);
+            }
+            app.sync_views();
+        }
         Err(error) => {
             app.ui.status = error;
             app.ui.status_error = true;
@@ -144,3 +158,10 @@ pub(crate) fn listing(_app: &PhotocraftApp, folder: &Path) -> Vec<PathBuf> {
 mod tests;
 #[cfg(test)]
 mod two_files_tests;
+
+#[cfg(test)]
+mod statistics_hint_tests;
+#[cfg(test)]
+mod statistics_mode_order_tests;
+#[cfg(test)]
+mod statistics_remember_tests;
