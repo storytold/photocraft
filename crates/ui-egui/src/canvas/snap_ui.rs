@@ -252,15 +252,22 @@ fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, 
     }
 }
 
+/// What `build` does besides the document's own targets: equal-spacing pulls, the user slices' edges, and leaving
+/// out layers locked with Lock All.
+#[derive(Clone, Copy)]
+struct BuildFlags {
+    equal_gaps: bool,
+    slices: bool,
+    skip_locked: bool,
+}
+
 fn build(
     st: &photocraft_engine::DocState,
     options: &SnapOptions,
     exclude: &[LayerId],
     grid: (Point, Vec2),
     start: Option<[f64; 4]>,
-    equal_gaps: bool,
-    slices: bool,
-    skip_locked: bool,
+    BuildFlags { equal_gaps, slices, skip_locked }: BuildFlags,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -403,7 +410,7 @@ fn targets_from(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps, slices, skip_locked));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, BuildFlags { equal_gaps, slices, skip_locked }));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
