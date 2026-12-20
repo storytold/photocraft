@@ -43,6 +43,8 @@ struct Key {
     slices: bool,
     /// Whether the artboards are the only layer targets (see [`boards_only`]).
     boards_only: bool,
+    /// A Path Selection drag leaves locked layers out (#20769); `build` checks the locks.
+    skip_locked: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -86,7 +88,7 @@ fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
 /// group does not snap to its own layers' starting edges), the type layer being edited (a paragraph-box handle drag
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
 /// scale box or a corner widget is pressing, the empty frame the Frame tool moves (#13871) and the shape layer whose
-/// path a Path Selection drag moves (#19817).
+/// path a Path Selection drag moves (#19817). That drag also leaves locked layers out, through `skip_locked`.
 pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     moving_set_for(app, moving_pixels(app))
 }
@@ -134,6 +136,12 @@ fn line_marquee(app: &PhotocraftApp) -> bool {
         return false;
     }
     app.canvas_tools.selection.marquee.phase() != SelectPhase::Idle || !moves_as_move_tool(app)
+}
+
+/// Whether document `idx`'s targets leave out the layers locked with Lock All: a Path Selection drag on the active
+/// document does (#20769). `build` checks the locks in its layer walk, so a cache hit walks nothing.
+fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
+    app.session.active_index() == Some(idx) && crate::vector_ui::path_selection_skips_locked(app)
 }
 
 /// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:
@@ -252,6 +260,7 @@ fn build(
     start: Option<[f64; 4]>,
     equal_gaps: bool,
     slices: bool,
+    skip_locked: bool,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -263,8 +272,8 @@ fn build(
         t = t.pull_to_equal_gaps();
     }
     if options.layers {
-        for (_, _, l) in doc.walk() {
-            if !l.visible || exclude.contains(&l.id) {
+        for (path, _, l) in doc.walk() {
+            if !l.visible || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
@@ -368,6 +377,7 @@ fn targets_from(
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
     let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
+    let skip_locked = skip_locked(app, idx);
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -379,6 +389,7 @@ fn targets_from(
         equal_gaps,
         slices,
         boards_only,
+        skip_locked,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
@@ -392,7 +403,7 @@ fn targets_from(
     } else {
         exclude
     };
-    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps, slices));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps, slices, skip_locked));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
