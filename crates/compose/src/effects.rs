@@ -610,11 +610,9 @@ mod outer_glow_precise_edge_tests;
 #[cfg(test)]
 mod outer_glow_softer_edge_tests;
 #[cfg(test)]
-<<<<<<< HEAD
 mod stroke_emboss_outside_tests;
-=======
+#[cfg(test)]
 mod outer_glow_softer_flat_edge_tests;
->>>>>>> refs/sm/24362
 
 #[cfg(test)]
 mod outer_glow_size_one_tests;
