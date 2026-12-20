@@ -298,7 +298,7 @@ fn warp_keeps_the_unfiltered_pixels_of_a_smart_object_with_an_unlinked_mask() {
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
     assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED, "the box shows the unfiltered source");
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "in Warp");
     assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED, "so does Warp");
     assert_eq!(preview_color(&app, [17, 26]).a(), 0, "with the mask where it is");
@@ -325,7 +325,7 @@ fn warp_keeps_the_texels_of_a_blurred_smart_object_with_an_unlinked_mask() {
         .unwrap();
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
-    crate::transform_tool::enter_warp(&mut app, &ctx);
+    crate::transform_tool::enter_warp(&mut app, &ctx).unwrap();
     assert!(open(&app).session.warp().is_some(), "in Warp");
     let size_in_warp = app.transform_preview.as_ref().unwrap().textures.level_image(0).unwrap().0.size;
     crate::transform_tool::leave_warp(&mut app);

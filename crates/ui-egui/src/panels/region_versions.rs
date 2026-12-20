@@ -85,7 +85,12 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 
 /// [`options_bar`] with `transform` as the open Free Transform's key.
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
-    let panels = (super::panel_docking::is_shown(app, "brushSettings"), super::panel_docking::is_shown(app, "cloneSource"), app.ui.tool_preset_picker);
+    let panels = (
+        super::panel_docking::is_shown(app, "brushSettings"),
+        super::panel_docking::is_shown(app, "cloneSource"),
+        app.ui.tool == Tool::Note && super::panel_docking::is_checked(app, "notes"),
+        app.ui.tool_preset_picker,
+    );
     let sessions = (panels, transform, crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     // Confirming a color already first in Recents changes the Frame stroke without changing preferences.
     let frame_stroke = (app.ui.tool == Tool::Frame).then(|| serialized(&app.ui.frame_tool.stroke));
@@ -107,10 +112,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
-    version(
-        app,
-        (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint),
-    )
+    let view = (bar_view(app), new_type_size(app));
+    version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
@@ -171,6 +174,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             keys,
             crate::menus::zoom_out_at_minimum(app),
             rows,
+            // A menu shown whole, and its reopen after Show All Menu Items (#14333).
+            (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
         ),
     )
 }
@@ -203,8 +208,12 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     match id {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
-        // dialogs' and panels' (a canvas drag's preview is not in them).
-        "navigator" => version(app, (view(app), previews(app))),
+        // dialogs' and panels' (a canvas drag's preview is not in them). The open Free Transform box too: its drag moves
+        // the pixels the Navigator draws over its picture (#17186), and a finished Content-Aware Scale preview replaces them.
+        "navigator" => {
+            let content_aware = app.transform_preview.as_ref().and_then(|pv| pv.content_aware.as_ref()).and_then(crate::cas_transform::Live::shown_serial);
+            version(app, (view(app), previews(app), serialized(&app.ui.transform), content_aware))
+        }
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
@@ -243,6 +252,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.tool == Tool::Type && app.ui.text_edit.is_some(),
                 super::info::tool_color_picker_open(app),
                 super::info::rotate_view_hint_blocked_by_canvas_tool(app),
+                // The idle Move hint leaves while a transform is open and returns on cancel,
+                // even if the pointer and document revision have not changed (#25469).
+                app.ui.tool == Tool::Move && app.ui.transform.is_some(),
             );
             version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
         }
@@ -268,7 +280,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
-        "character" => version(app, (colours(app), type_defaults(app), text_target(app), crate::type_tool::families_key())),
+        "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
@@ -354,6 +366,12 @@ fn brush(app: &PhotocraftApp) -> (u64, u64) {
 fn type_defaults(app: &PhotocraftApp) -> impl Hash + '_ {
     let o = &app.ui.tool_options;
     (&o.type_font, &o.type_style, o.type_size.to_bits(), &o.type_aa, &o.type_align, &o.type_direction, &o.type_style_defaults)
+}
+
+/// The Type tool's computed size for new type, which the options bar and the Character panel show in place of the
+/// stored size. It follows the view's zoom, and a view command is no counted command.
+fn new_type_size(app: &PhotocraftApp) -> Option<u32> {
+    crate::type_tool::new_type_size(app).map(f32::to_bits)
 }
 
 /// The adjustment preview the Histogram counts while it shows: an adjustment layer's Properties drag (its proposed

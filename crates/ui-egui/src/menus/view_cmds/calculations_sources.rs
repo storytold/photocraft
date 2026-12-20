@@ -57,6 +57,7 @@ impl Sources {
         for (source, ([document_key, layer_key, channel_key, invert_key], [document_label, layer_label, channel_label, invert_label])) in
             SOURCE_KEYS.into_iter().zip(labels).enumerate()
         {
+            rows.push(Param::section(document_label));
             let selected = fields.text(document_key).unwrap_or(&target).parse::<usize>().ok();
             let Some(document) = self.documents.iter().find(|doc| Some(doc.index) == selected) else { continue };
             let selected = document.index.to_string();
@@ -101,6 +102,8 @@ impl Sources {
             rows.push(choice(channel_key, channel_label, channel_options, &default_channel).not_remembered());
             rows.push(Param::new(invert_key, invert_label, ParamKind::bool(false)).not_remembered());
         }
+        // Blending and the Mask group do not belong to Source 2.
+        rows.push(Param::section_end("__source2End"));
         rows.extend(params.iter().skip_while(|param| param.key != "blending").cloned());
         rows
     }

@@ -102,7 +102,7 @@ fn state_accessor_matches_entries() {
 /// (no source) once a new step discards it.
 #[test]
 fn brush_source_follows_its_state() {
-    let mut h = History::new(3);
+    let mut h = History::new(4);
     let mut cur = Arc::new(base());
     assert_eq!(h.brush_source(), Some(0), "default: the oldest state");
     assert!(!h.set_brush_source(1), "no such row yet");
@@ -115,7 +115,7 @@ fn brush_source_follows_its_state() {
     assert_eq!((h.brush_source(), h.row_doc(1, &cur).unwrap().name.as_str()), (Some(1), "a"));
     assert_eq!(h.row_doc(2, &cur).unwrap().name, "b", "a redo row");
     cur = h.redo(cur).unwrap().0;
-    // Open falls off the 3-state limit: A's state moves up to row 0 and stays the source.
+    // Open falls off the 4-state limit: A's state moves up to row 0 and stays the source.
     edit(&mut h, &mut cur, "C", |d| d.name = "c".into());
     edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
     assert_eq!(h.entries(), ["A", "B", "C", "D"]);
@@ -332,8 +332,8 @@ fn non_linear_steps_respect_the_state_limit_and_the_tile_counter() {
     cur = h.undo(cur).unwrap().0;
     cur = h.undo(cur).unwrap().0;
     edit(&mut h, &mut cur, "branch", |d| d.name = "branch".into());
-    assert_eq!(h.past_len(), 3, "the oldest states beyond the limit go");
-    assert_eq!(h.entries(), ["paint 1", "paint 2", "paint 3", "branch"]);
+    assert_eq!(h.past_len(), 2, "the oldest states beyond the limit go");
+    assert_eq!(h.entries(), ["paint 2", "paint 3", "branch"]);
     assert_counter(&h, &cur);
 }
 
@@ -593,7 +593,7 @@ fn rollback_brings_back_the_states_the_limit_dropped_for_the_step() {
     cur = h.undo(cur).unwrap().0;
     h.redo(cur).unwrap();
     assert!(h.rollback().is_none());
-    assert_eq!(h.entries(), ["B", "C", "D"]);
+    assert_eq!(h.entries(), ["C", "D"]);
     // The byte budget: the trim after the step keeps only its newest state; the rollback
     // brings back the rest and the tile counter follows.
     let mut h = History { non_linear: true, ..History::default() };
@@ -627,7 +627,7 @@ fn rollback_puts_states_back_behind_the_pinned_brush_source() {
     h.max_states = 2;
     let a = cur.clone();
     edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
-    assert_eq!(h.entries(), ["Open", "C", "D"], "A and B go, the source (Open) stays");
+    assert_eq!(h.entries(), ["Open", "D"], "A, B and C go, the source (Open) stays");
     let (d, _) = h.rollback().unwrap();
     assert!(Arc::ptr_eq(&d, &a));
     assert_eq!(h.entries(), ["Open", "A"]);
@@ -671,8 +671,8 @@ fn max_states_bound() {
         cur = d;
         n += 1;
     }
-    assert_eq!(n, 3);
-    assert_eq!(cur.name, "6");
+    assert_eq!(n, 2);
+    assert_eq!(cur.name, "7");
 }
 
 #[test]

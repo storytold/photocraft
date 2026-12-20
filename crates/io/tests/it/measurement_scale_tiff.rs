@@ -177,3 +177,48 @@ fn flat_tiff_preserves_raw_pascal_scale_names_through_both_import_paths() {
         }
     }
 }
+
+#[test]
+fn macroman_scale_name_and_payload_survive_flat_tiff_psd_and_layered_tiff() {
+    use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
+
+    let raw = VersionedDescriptor::new(
+        Descriptor::new("null")
+            .with("pixelLength", Value::Double(100.0))
+            .with("logicalLength", Value::Double(2.0))
+            .with("logicalUnits", Value::Text(UnicodeString::new("cm")))
+            .with("unknown", Value::Integer(7)),
+    )
+    .to_bytes();
+    // Include both an isolated high byte and a sequence that resembles UTF-8.
+    let name = b"Caf\x8e \xc3\xa9";
+    let mut resource = ImageResource::new(SCALE, raw.clone());
+    resource.name = name.to_vec();
+    let mut image = photocraft_codecs::decode(&tiff(&document(ColorMode::Rgb, SampleType::U8, false), false)).unwrap();
+    image.meta.photoshop_resources = Some(resources_to_bytes(&[resource]).unwrap());
+    let flat = photocraft_codecs::encode(&image, photocraft_codecs::Format::Tiff, &Default::default()).unwrap();
+
+    let assert_resource = |resources: &[ImageResource]| {
+        let mut matches = resources.iter().filter(|resource| resource.id == SCALE);
+        let resource = matches.next().unwrap();
+        assert!(matches.next().is_none());
+        assert_eq!(resource.name.as_slice(), name);
+        assert_eq!(resource.data, raw);
+    };
+
+    let mut doc = import("scale.tif", &flat).unwrap().document;
+    assert_eq!(doc.measurement.scale, scale());
+    doc.layers.push(Layer::raster("Top", doc.pixel_format()));
+    let psd = export(&doc, "scale.psd", &Default::default()).unwrap().bytes;
+    assert_resource(&craft_psd::PsdFile::from_bytes(&psd).unwrap().resources);
+
+    let psd_doc = import("scale.psd", &psd).unwrap().document;
+    assert_eq!(psd_doc.measurement.scale, scale());
+    let layered = tiff(&psd_doc, true);
+    assert!(photocraft_codecs::tiff_photoshop_tags(&layered).1.is_some());
+    assert_resource(&resources(&layered));
+
+    let layered_doc = import("scale.tif", &layered).unwrap().document;
+    assert_eq!(layered_doc.measurement.scale, scale());
+    assert_resource(&resources(&tiff(&layered_doc, false)));
+}

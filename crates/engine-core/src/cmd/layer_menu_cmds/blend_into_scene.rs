@@ -47,7 +47,9 @@ pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     if !l.visible {
         return Err("the layer is hidden".into());
     }
-    let b = crate::damage::layer_bounds(l).ok_or("the layer is empty")?;
+    // Clear pixels are empty whatever colour they keep (the Eraser leaves it at zero alpha), so an erased layer is
+    // empty and clear margins don't make a layer span the canvas.
+    let b = l.surface().map(|s| s.covered_bounds()).filter(|b| !b.is_empty()).ok_or("the layer is empty")?;
     let canvas = doc.bounds();
     if b.x0 <= canvas.x0 && b.y0 <= canvas.y0 && b.x1 >= canvas.x1 && b.y1 >= canvas.y1 {
         return Err("the layer covers the whole canvas: nothing shows below it to blend into".into());

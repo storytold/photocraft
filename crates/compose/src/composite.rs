@@ -757,7 +757,7 @@ fn split_parts_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: 
     if sh.stroke.is_none() {
         return Ok(None);
     }
-    let Some((fs, ss)) = shape_split::split(sh, cx.canvas, cx.depth) else { return Ok(None) };
+    let Some((fs, ss)) = shape_split::split_with_patterns(sh, cx.canvas, cx.depth, cx.patterns.source(), cx.patterns.space()) else { return Ok(None) };
     Ok(Some((surface_to_buffer_with(&fs, rect, alloc)?, surface_to_buffer_with(&ss, rect, alloc)?, mask_vals(layer, rect, cx))))
 }
 
@@ -916,23 +916,24 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
     // transparency inside the blend, as Fill, and covers with Opacity × masks only, as
     // `blend_layer_into` does for an unclipped layer (#24130). A stroked shape whose Fill can
     // scale its coverage directly keeps the split path, where the stroke blends at the layer's
-    // full equation.
-    let (content, opacity, shapeless, mv) = if split_layer_fill(layer)
+    // full equation. Otherwise Fill stays apart from Opacity so the special eight blend it as
+    // they do unclipped (#15696).
+    let (content, opacity, fill, shapeless, mv) = if split_layer_fill(layer)
         && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
     {
         merge_shape_stroke(&mut content, &stroke, &mask, layer.fill_opacity);
         recycle_mask(mask);
-        (content, layer.opacity, false, None)
+        (content, layer.opacity, 1.0, false, None)
     } else {
         let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
+        let fill = layer.fill_opacity.clamp(0.0, 1.0);
         if !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend) {
-            (content, layer.opacity, true, mask_vals(layer, rect, cx))
+            (content, layer.opacity, fill, true, mask_vals(layer, rect, cx))
         } else {
-            (content, layer.opacity * layer.fill_opacity, false, None)
+            (content, layer.opacity, fill, false, None)
         }
     };
     let gamma = text_gamma(layer);
-    let fill = layer.fill_opacity.clamp(0.0, 1.0);
     for (i, p) in base.px.iter_mut().enumerate() {
         let alpha = p[3];
         if alpha <= 0.0 {
@@ -944,7 +945,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             // pixels by spatial coverage instead of continuously mixing the colours (#3052).
             let x = rect.x0 + (i as i32 % rect.width() as i32);
             let y = rect.y0 + (i as i32 / rect.width() as i32);
-            if dissolve_noise(x, y) < s[3] * opacity {
+            if dissolve_noise(x, y) < s[3] * opacity * fill {
                 *p = [s[0], s[1], s[2], alpha];
             }
             continue;
@@ -961,8 +962,9 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             let r = psblend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], [s[0], s[1], s[2], cover], opacity, fill * own, gamma);
             *p = [r[0], r[1], r[2], alpha];
         } else {
-            // Blend as if the base were opaque, then keep the base's alpha.
-            let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
+            // Blend as if the base were opaque, then keep the base's alpha. Fill stays apart from
+            // Opacity so the special eight blend it as they do unclipped (#15696).
+            let r = blend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, fill, gamma);
             *p = [r[0], r[1], r[2], alpha];
         }
     }

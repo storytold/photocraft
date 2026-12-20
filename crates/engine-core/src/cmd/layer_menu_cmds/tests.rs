@@ -457,6 +457,22 @@ fn blend_if_channel_names_follow_the_mode() {
     assert_eq!(active(&s).blend_if.get(0), [BlendRange::FULL; 2]);
 }
 
+/// #25484: on a document whose render area is past the dense budget, Create Layer is refused
+/// before anything is rendered, and the document is as it was, instead of failing
+/// `write_region`'s length check on the renderer's empty buffer (or allocating without a bound).
+#[test]
+fn create_layer_on_a_huge_document_is_refused_not_a_panic() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"distance": 4, "size": 2})).unwrap();
+    let before = doc(&s).layers.len();
+    let error = s.execute("layer.layerStyle.createLayer", json!({})).unwrap_err().to_string();
+    assert!(error.contains("Create Layer"), "{error}");
+    assert_eq!(doc(&s).layers.len(), before, "nothing was added");
+    assert!(!active(&s).effects.items.is_empty(), "the layer keeps its effects");
+}
+
 #[test]
 fn create_layer_splits_effects_and_keeps_the_look() {
     let mut s = session(8, "rgb");

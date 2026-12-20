@@ -14,6 +14,7 @@ use craft::imaging::ui::adjust::{
 use craft::imaging::ui::curve::Curve;
 use craft::imaging::ui::histogram::ChannelColor;
 use craft::theme::Srgba;
+use craft::ui::style::DataChannel;
 use photocraft_doc::ColorMode;
 use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, ToneSpace, curve_map, curve_map_outputs};
 use photocraft_engine::adjust_params::{self, HUE_RANGES};
@@ -139,12 +140,15 @@ fn tone_entries(space: ToneSpace, gray: bool, isolated: Option<&IsolatedCurveCha
     };
     if let Some(colors) = iso.components {
         let keys = adjust_params::channel_keys(space);
-        let mut entries = vec![(ToneChannel::named(iso.name.clone(), ChannelColor::Neutral), 0)];
+        let mut entries = vec![(ToneChannel::named(iso.name.clone(), ChannelColor::Channel(DataChannel::Luma)), 0)];
         entries.extend(colors.indices().filter_map(|k| keys.get(k).map(|key| (channel_of_key(key, space), k + 1))));
         return entries;
     }
-    let channel =
-        if iso.gray.is_none() && !iso.key.is_empty() { channel_of_key(iso.key, space) } else { ToneChannel::named(iso.name.clone(), ChannelColor::Neutral) };
+    let channel = if iso.gray.is_none() && !iso.key.is_empty() {
+        channel_of_key(iso.key, space)
+    } else {
+        ToneChannel::named(iso.name.clone(), ChannelColor::Channel(DataChannel::Luma))
+    };
     vec![(channel, iso.hist)]
 }
 
@@ -691,7 +695,7 @@ mod tests {
             assert!(!isolated.tint);
             let channels = tone_channels(space, false, Some(&isolated));
             let [first, second] = parts;
-            assert_eq!(channels.as_slice(), &[ToneChannel::named(label, ChannelColor::Neutral), first, second], "{mode}");
+            assert_eq!(channels.as_slice(), &[ToneChannel::named(label, ChannelColor::Channel(DataChannel::Luma)), first, second], "{mode}");
         }
     }
 
