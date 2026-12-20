@@ -98,7 +98,21 @@ cargo test --doc --workspace               # nextest does not run doctests
 PHOTOCRAFT_NO_SYSTEM_FONTS=1 cargo test -p <crate>
 ```
 
-Without it, tests that use the shared text engine scan every font installed on your machine, and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI never runs it. Tests that need installed fonts load them themselves, with either runner.
+In PowerShell or cmd the variable stays set for the rest of the session, until you remove it:
+
+```powershell
+$env:PHOTOCRAFT_NO_SYSTEM_FONTS = "1"
+cargo test -p <crate>
+Remove-Item Env:PHOTOCRAFT_NO_SYSTEM_FONTS
+```
+
+```bat
+set PHOTOCRAFT_NO_SYSTEM_FONTS=1
+cargo test -p <crate>
+set PHOTOCRAFT_NO_SYSTEM_FONTS=
+```
+
+Without the variable, tests that use the shared text engine scan every font installed on your machine, and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI never runs it. Tests that build their own engine with `TextEngine::with_system_fonts` still load installed fonts, with either runner. Tests that check for an installed font in the shared engine, such as `converting_48_point_arial_uses_its_line_height` (Arial), take their fallback branch instead; to run their installed-font checks, leave the variable unset.
 
 ### Long matrix tests and CI timings
 
