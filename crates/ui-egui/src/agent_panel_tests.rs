@@ -58,6 +58,16 @@ fn without_the_flag_window_has_no_agent_item_and_the_command_is_refused() {
     h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(true, false));
     assert!(has_agent_row(h.state()), "the flag brings the item");
     assert!(crate::menus::is_enabled(h.state(), COMMAND));
+
+    // A layout saved with the panel open does not bring it back once the flag is off.
+    open_panel(&mut h).unwrap();
+    assert!(crate::panel_docking::is_shown(h.state(), PANEL));
+    let saved = crate::panel_docking::snapshot(h.state());
+    h.state_mut().services.agent_switch = Some(AgentSwitch::fixed(false, true));
+    crate::panel_docking::load(h.state_mut(), &saved);
+    assert!(!crate::panel_docking::is_shown(h.state(), PANEL), "a workspace switch");
+    crate::panel_docking::load_at_launch(h.state_mut(), &saved);
+    assert!(!crate::panel_docking::is_shown(h.state(), PANEL), "a launch");
 }
 
 /// While the person does not let agents use PhotoCraft the panel says so, starts nothing and opens Preferences › AI

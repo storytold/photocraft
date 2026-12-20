@@ -1284,8 +1284,9 @@ pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
 }
 
 /// The workspace of a saved layout, fitted to the registry. A save that predates the toolbar panel brings the toolbar's
-/// old chrome flags over once ([`migrate_toolbar`]).
-fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
+/// old chrome flags over once ([`migrate_toolbar`]). A layout saved while the AI-MCP flag was on loads with the Agent
+/// panel closed (its place kept) when the flag is off now, as no other route opens it then.
+fn loaded(app: &mut PhotocraftApp, saved: &Value) -> Workspace {
     let default = registry::default_workspace();
     let toolbar = TOOLBAR.to_owned();
     let mut predates_toolbar = false;
@@ -1303,6 +1304,13 @@ fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
         }
     };
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);
+    let agent = crate::agent_panel::PANEL.to_owned();
+    if workspace.layout().contains(&agent)
+        && !crate::agent_panel::offered(app)
+        && let Err(error) = workspace.apply(Action::close(agent), false, |panel: &String| permissions(panel))
+    {
+        app.ui.status = error.to_string();
+    }
     if predates_toolbar {
         let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
         let rtl = crate::direction::for_language(language) == crate::direction::Dir::Rtl;
