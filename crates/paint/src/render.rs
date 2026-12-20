@@ -23,8 +23,11 @@ use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
 use crate::{Dab, StrokePoint, TipProfile};
 
+mod pencil_rim;
 #[cfg(not(target_arch = "wasm32"))]
 mod round_batches;
+
+use pencil_rim::{RimBand, RimDepth, measured_rim};
 
 /// Salt of the 8-bit dither's per-pixel noise.
 const DITHER_SALT: u64 = 0x0000_6469_7468_6572;
@@ -347,6 +350,9 @@ pub struct BrushContext {
     float_target: bool,
     /// The target stores 8-bit samples, the only depth the Eraser's soft build-up falloff is measured at (#17663).
     u8_target: bool,
+    /// The target is an 8 or 16-bit RGB document, where the aliased round tip takes the reference's
+    /// measured rim ([`pencil_rim`], #17698, #17699).
+    rim_depth: Option<RimDepth>,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -421,6 +427,11 @@ impl BrushContext {
     pub fn for_format(mut self, fmt: Option<PixelFormat>) -> Self {
         self.pixel_hotspot = fmt.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
         self.u8_target = fmt.is_some_and(|f| f.sample == SampleType::U8);
+        self.rim_depth = fmt.filter(|f| f.mode == ColorMode::Rgb).and_then(|f| match f.sample {
+            SampleType::U8 => Some(RimDepth::Rgb8),
+            SampleType::U16 => Some(RimDepth::Rgb16),
+            _ => None,
+        });
         self.float_target = fmt.is_some_and(|f| f.sample == SampleType::F32 && matches!(f.mode, ColorMode::Rgb | ColorMode::Grayscale));
         self
     }
@@ -439,6 +450,7 @@ impl BrushContext {
             brush,
             float_target: false,
             u8_target: false,
+            rim_depth: None,
         }
     }
 
@@ -639,6 +651,21 @@ impl BrushContext {
             && d.angle == 0.0
             && !pencil_pressure_floor_applies(b, d.pressure);
         let rm = float_round.then(|| float_radius_with_pencil_minimum(b, d)).flatten().unwrap_or(axis_rm);
+        // The plain round Pencil tip at a measured size takes the reference's measured rim
+        // (#17698, #17699); other tips, sizes and poses keep the disc of radius `rm`. A dab
+        // whose size pen pressure lowered was not measured; full pressure is the measured click.
+        let pressure_sized =
+            d.pressure < 1.0 && (b.pressure_size || (b.shape_dynamics.enabled && b.shape_dynamics.size.control == crate::brush::Control::PenPressure));
+        let rim = (aliased
+            && mips.is_none()
+            && !b.square
+            && d.roundness >= 1.0
+            && d.angle == 0.0
+            && d.proj_scale >= 0.999
+            && !pressure_sized
+            && !pencil_pressure_floor_applies(b, d.pressure))
+        .then(|| self.rim_depth.and_then(|depth| measured_rim(depth, 2.0 * d.radius, b.pencil_rim_hardness.unwrap_or(hardness))))
+        .flatten();
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
@@ -679,7 +706,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d.alpha, rect, out, profile, (ro, rm), (cx, cy), (aliased, hard_ellipse));
+            rasterize_round(d.alpha, rect, out, profile, (ro, rm), (cx, cy), (aliased, hard_ellipse, rim));
             return;
         }
         if w == 0 {
@@ -718,6 +745,7 @@ impl BrushContext {
             hot_y,
             block,
             full_scan: full_scan(),
+            rim,
         };
         // Rows are independent (noise is a pure hash of position, everything else is read-only),
         // so the pixels are the same whether they run in parallel or not. The serial path stays a
@@ -1973,7 +2001,15 @@ fn dab_axes(d: &Dab, aliased: bool, sampled: bool) -> (f32, f32) {
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(alpha: f32, rect: Rect, out: &mut [f32], profile: TipProfile, axes: (f32, f32), center: (f32, f32), (aliased, hard_ellipse): (bool, bool)) {
+fn rasterize_round(
+    alpha: f32,
+    rect: Rect,
+    out: &mut [f32],
+    profile: TipProfile,
+    axes: (f32, f32),
+    center: (f32, f32),
+    (aliased, hard_ellipse, rim): (bool, bool, Option<&'static RimBand>),
+) {
     let (cx, cy) = center;
     let (ro, rm) = axes;
     let w = rect.width() as usize;
@@ -1981,7 +2017,7 @@ fn rasterize_round(alpha: f32, rect: Rect, out: &mut [f32], profile: TipProfile,
         return;
     }
     let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha, aliased, hard_ellipse, x0: rect.x0, y0: rect.y0 };
+    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha, aliased, hard_ellipse, rim, x0: rect.x0, y0: rect.y0 };
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).
@@ -2008,6 +2044,8 @@ struct RoundTip {
     alpha: f32,
     aliased: bool,
     hard_ellipse: bool,
+    /// The measured rim of an aliased tip ([`pencil_rim`]), instead of the disc of radius `rm`.
+    rim: Option<&'static RimBand>,
     x0: i32,
     y0: i32,
 }
@@ -2018,14 +2056,34 @@ impl RoundTip {
         let (ro, _) = dab_axes(d, aliased, false);
         let reach = if aliased { rm } else { profile.reach().max(rm) };
         // The batched round dabs are not the hard ellipse `rasterize_round` draws for a roundness below 1.
-        Self { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, hard_ellipse: false, x0: rect.x0, y0: rect.y0 }
+        Self {
+            cx,
+            cy,
+            ro,
+            rm,
+            reach2: (reach + 0.5) * (reach + 0.5),
+            profile,
+            alpha: d.alpha,
+            aliased,
+            hard_ellipse: false,
+            rim: None,
+            x0: rect.x0,
+            y0: rect.y0,
+        }
     }
 
     /// Row `yy` of the tip's rectangle into `row`.
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32]) {
         let dy = (self.y0 + yy as i32) as f32 + 0.5 - self.cy;
-        if self.aliased {
+        if let Some(rim) = self.rim {
+            // The dab's centre is a pixel centre or corner, so the doubled offsets are whole.
+            let b = (2.0 * dy).round() as i32;
+            for (xx, dst) in row.iter_mut().enumerate() {
+                let dx = (self.x0 + xx as i32) as f32 + 0.5 - self.cx;
+                *dst = if rim.covers((2.0 * dx).round() as i32, b) { self.alpha } else { 0.0 };
+            }
+        } else if self.aliased {
             for (xx, dst) in row.iter_mut().enumerate() {
                 let dx = (self.x0 + xx as i32) as f32 + 0.5 - self.cx;
                 let d2 = (dx * self.ro).powi(2) + dy * dy;
@@ -2097,6 +2155,8 @@ struct GeneralTip<'a> {
     block: [i32; 4],
     /// Tests: scan every pixel of the row (read on the calling thread, see [`FULL_SCAN`]).
     full_scan: bool,
+    /// The measured rim of an aliased tip ([`pencil_rim`]), instead of the disc of radius `rm`.
+    rim: Option<&'static RimBand>,
 }
 
 #[cfg(test)]
@@ -2193,6 +2253,7 @@ impl GeneralTip<'_> {
             hot_x,
             hot_y,
             block,
+            rim,
             ..
         } = self;
         let b = &ctx.brush;
@@ -2249,7 +2310,9 @@ impl GeneralTip<'_> {
                         continue;
                     }
                     let dd = d2.sqrt();
-                    let val = if aliased {
+                    let val = if let Some(rim) = rim {
+                        if rim.covers((2.0 * u).round() as i32, (2.0 * v).round() as i32) { 1.0 } else { 0.0 }
+                    } else if aliased {
                         if dd <= rm { 1.0 } else { 0.0 }
                     } else if hard_ellipse {
                         hard_ellipse_coverage(u, v, ro, rm, dd)
@@ -2339,6 +2402,14 @@ mod sampled_tip_downscale_tests;
 #[cfg(test)]
 #[path = "pencil_32bit_tip_tests.rs"]
 mod pencil_32bit_tip_tests;
+
+#[cfg(test)]
+#[path = "pencil_disc_rim_tests.rs"]
+mod pencil_disc_rim_tests;
+
+#[cfg(test)]
+#[path = "pencil_low_hardness_rim_tests.rs"]
+mod pencil_low_hardness_rim_tests;
 
 #[cfg(test)]
 #[path = "block_square_tests.rs"]

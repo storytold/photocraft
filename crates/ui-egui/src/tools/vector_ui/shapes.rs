@@ -286,8 +286,8 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
-/// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Polygon,
-/// Triangle or Custom Shape path operation.
+/// at release; the mouse-down modifiers can pick the Line, Polygon, Triangle, Ellipse or
+/// Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     let history = tool_history_name(kind)
@@ -380,7 +380,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
-    // In Shape mode a supported tool's press can pick the operation before the options bar does.
+    // In Shape mode a supported tool can pick an operation at the press, before the options bar does.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
@@ -409,6 +409,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Triangle Tool");
         } else if kind == ShapeKind::Polygon && press_path_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Polygon Tool");
+        } else if ellipse_press_op(app, kind, press).is_some() {
+            p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
     if let Err(e) = app.run("shape.create", p) {
@@ -416,11 +418,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// In Shape mode, the shared route uses the Line, Polygon or Triangle press operation first,
+/// In Shape mode, the shared route uses the Line, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
 /// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    press_path_op(app, kind, press).or_else(|| triangle_press_op(app, kind, press)).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
+    press_path_op(app, kind, press)
+        .or_else(|| triangle_press_op(app, kind, press))
+        .or_else(|| ellipse_press_op(app, kind, press))
+        .or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
 }
 
 /// The Triangle tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode: the drag joins the active shape
@@ -433,6 +438,25 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
     }
     // Several selected layers keep the options bar's rule, as for the Polygon tool's press.
     if app.session.active().is_none_or(|st| st.selected_layers().len() != 1) {
+        return None;
+    }
+    match (press.shift, press.alt) {
+        (true, false) => Some("combine"),
+        (false, true) => Some("subtract"),
+        (true, true) => Some("intersect"),
+        (false, false) => None,
+    }
+}
+
+/// Ellipse press modifiers choose only the component operation (#13227). The framework still
+/// computes live geometry from the modifiers held during the drag. Unmeasured modes, mixed
+/// selections and Ctrl/Cmd chords retain the options bar's rule.
+fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
+    if kind != ShapeKind::Ellipse || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
+        return None;
+    }
+    let st = app.session.active()?;
+    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
         return None;
     }
     match (press.shift, press.alt) {

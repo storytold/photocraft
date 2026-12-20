@@ -11,7 +11,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, visible_slots};
+use craft::ui::rails::{FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
@@ -23,9 +23,14 @@ use std::sync::Arc;
 
 use crate::app::framework::{SourceStates, derived_states};
 
+#[path = "toolbar_quick_mask_tip.rs"]
+mod quick_mask_tip;
 #[path = "toolbar_tool_cards.rs"]
 mod tool_cards;
 
+#[cfg(test)]
+#[path = "../toolbar_add_image_show_toggle_tests.rs"]
+mod toolbar_add_image_show_toggle_tests;
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
 mod toolbar_add_image_slot_tests;
@@ -41,6 +46,9 @@ mod toolbar_flyout_mark_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
+#[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_hint_tests.rs"]
+mod toolbar_quick_mask_tooltip_hint_tests;
 #[cfg(test)]
 #[path = "toolbar_quick_mask_tooltip_tests.rs"]
 mod toolbar_quick_mask_tooltip_tests;
@@ -189,11 +197,11 @@ pub(crate) fn cells(app: &PhotocraftApp) -> usize {
     visible_slots(&app.toolbar_slots.get(&app.session.prefs), &[]).len() + usize::from(app.session.prefs().toolbar.show_more)
 }
 
-/// The toolbar's four Show flags (#14622): its "…" slot, then the footer's colour chips, Quick Mask
-/// button and Screen Mode button.
-fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool) {
+/// The toolbar's five Show flags (#14622, #25470): its "…" slot, then the footer's colour chips, Quick Mask
+/// button, Screen Mode button and "Add or generate images" button.
+fn shown(app: &PhotocraftApp) -> (bool, bool, bool, bool, bool) {
     let toolbar = &app.session.prefs().toolbar;
-    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode)
+    (toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images)
 }
 
 /// The Edit in Quick Mask Mode command, which the rail's footer shows as a rail button.
@@ -260,14 +268,16 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
 /// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
 /// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
 /// own name.
-fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
+fn quick_mask_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off);
+    let tip = quick_mask_tip::QuickMaskTip::new(app, state != QuickMaskState::Off);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).tips(&tip);
     if state != QuickMaskState::Off {
         button = button.button_title(tl!("Exit Quick Mask Mode"));
     }
-    let _ = button.show(ui);
+    let out = button.show_with_tip(ui, |ui| tip.show(&0, ui));
+    quick_mask_tip::after_button(app, ui, out.double_clicked);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
@@ -279,7 +289,7 @@ fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
 /// `measuring` is the dock's measuring run of the rail. The framework skips sensing there, so the run's button reports
 /// no click; keeping the open flag and the entry out of the run makes that a rule of this view and not an accident of
 /// the pass, so one frame's click opens the flyout once and runs [`PLACE_IMAGE`] once (#16880).
-fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool) {
+fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool, key: egui::Id) {
     let tip = tl!("Add or generate images");
     let button = IconButton::new(IconSpec::svg(IconId::new("image-plus")))
         .label(tip.to_owned())
@@ -292,7 +302,6 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool)
         // The measuring pass drew its button; the flyout and its entry stay out of a run that only wants a height.
         return;
     }
-    let key = button.id.with("add-image-flyout");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     // The button only senses the primary button; the right click reads the frame's pointer.
     let right = button.contains_pointer() && ui.input(|i| i.pointer.secondary_clicked());
@@ -369,11 +378,18 @@ fn footer(app: &mut PhotocraftApp, ui: &mut egui::Ui, rail: RailFooter, measurin
     .show(ui);
 }
 
-/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, each drawn only while its Show
-/// flag is on (#14622), and the Add or generate images button (#16880). The flags live in the preferences, whose
+/// The footer's content: the colour chips, then the Quick Mask and Screen Mode buttons, and the Add or generate images
+/// button (#16880), each drawn only while its Show flag is on (#14622, #25470). The flags live in the preferences, whose
 /// revision the footer's version holds.
 fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measuring: bool) {
-    let (_, show_colors, show_quick_mask, show_screen_mode) = shown(app);
+    let (_, show_colors, show_quick_mask, show_screen_mode, show_add_images) = shown(app);
+    // The Add or generate images flyout's open flag is kept under an id of the footer, not of the button, so a footer
+    // that stops drawing the button (its Show flag off) can drop the flag: switched on again, the button comes back
+    // with its flyout closed.
+    let flyout_key = ui.scope_id().with("add-image-flyout");
+    if !show_add_images {
+        ui.ctx().data_mut(|d| d.remove_temp::<bool>(flyout_key));
+    }
     if show_colors {
         color_chips(app, ui);
     }
@@ -394,7 +410,9 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
         if show_quick_mask || show_screen_mode {
             row().show(ui, |ui, _| modes(ui, app));
         }
-        row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+        if show_add_images {
+            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+        }
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
@@ -407,7 +425,9 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                     crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring));
+            if show_add_images {
+                row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+            }
         });
     }
 }
