@@ -558,6 +558,59 @@ fn curves_reset_keeps_the_captured_mask_or_native_space_after_retargeting() {
     }
 }
 
+#[test]
+fn gradient_map_reopens_from_swatches_and_alt_reset_restores_the_current_classic_source() {
+    const COMMAND: &str = "image.adjustments.gradientMap";
+    let mut app = app_with_image();
+    let ctx = app.ctx().clone();
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    let expected = json!({"stops": [[0.0, "#ff0000"], [1.0, "#0000ff"]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"});
+
+    let id = open(&mut app, COMMAND).unwrap();
+    assert_eq!(params(&mut app, id)["source"], expected);
+    let plain = json!({"stops": [[0.0, "#ffff00"], [1.0, "#00ffff"]]});
+    assert!(apply_params(&mut app, id, &plain));
+    let edited = params(&mut app, id);
+    assert!(edited.get("source").is_none(), "explicit plain stops drop the opening source");
+    assert_eq!(edited["stops"], plain["stops"]);
+    ok(&mut app, &ctx, id).unwrap();
+
+    let (mut h, reopened) = open_in_harness(app, COMMAND);
+    assert_eq!(params(h.state_mut(), reopened)["source"], expected, "ordinary reopen takes today's swatches, not the last OK");
+    let explicit = json!({"source": {"stops": [[0.0, "#103030"], [1.0, "#f0a000"]], "midpoints": [0.25], "smoothness": 0.2, "method": "linear"}});
+    assert!(apply_params(h.state_mut(), reopened, &explicit));
+    assert_eq!(params(h.state_mut(), reopened)["source"]["method"], "linear");
+
+    h.state_mut().run("tools.setColors", json!({"foreground": "#00a000", "background": "#ffff00"})).unwrap();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    press_reset(&mut h);
+    let reset = params(h.state_mut(), reopened);
+    assert_eq!(reset["source"], json!({"stops": [[0.0, "#00a000"], [1.0, "#ffff00"]], "midpoints": [0.5], "smoothness": 1.0, "method": "classic"}));
+    assert!(reset.get("stops").is_none(), "the editable source is separate from the baked map");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "Reset only changes the open adjustment");
+    ok(h.state_mut(), &ctx, reopened).unwrap();
+}
+
+#[test]
+fn a_legacy_action_dialog_uses_the_plain_ramp_with_colored_tool_swatches() {
+    let mut app = app_with_image();
+    let ctx = app.ctx().clone();
+    let command = "image.adjustments.gradientMap";
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    let legacy = photocraft_engine::actions_cmds::playback_params(&app.session, command, &json!({})).unwrap();
+    let id = open_with_params_checked(&mut app, command, &legacy).unwrap();
+    let p = params(&mut app, id);
+    assert_eq!(p["source"], Value::Null);
+    assert_eq!(p["stops"], json!([[0.0, "#000000"], [1.0, "#ffffff"]]));
+    cancel(&mut app, &ctx, id);
+
+    let recorded = json!({"stops": [[0.0, "#713ab0"], [1.0, "#ce8d21"]]});
+    let id = open_with_params_checked(&mut app, command, &recorded).unwrap();
+    let p = params(&mut app, id);
+    assert!(p.get("source").is_none());
+    assert_eq!(p["stops"], recorded["stops"], "recorded plain stops do not acquire a default source");
+}
+
 /// #9879: the reference application's Photo Filter reopens at Warming Filter (85) and 25 % after
 /// any OK, but keeps Preserve Luminosity as last confirmed (measured 2026-11-08); ⌥ reopens at all
 /// the last settings; Levels still opens at its neutral settings.
@@ -785,4 +838,56 @@ fn selective_color_dialog_folds_the_single_colour_form_into_the_rows() {
     assert!(shown.get("relative").is_none(), "folded: {shown}");
     assert_eq!(shown["method"], json!("absolute"));
     assert_eq!(shown["reds"][0].as_f64(), Some(10.0));
+}
+
+#[test]
+fn color_balance_alt_reset_selects_midtones_once_and_keeps_preserve_luminosity() {
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT;
+
+    let (mut h, id) = open_in_harness(app_with_image(), "image.adjustments.colorBalance");
+    set_params(h.state_mut(), id, &json!({"shadows": [10, 0, 0], "midtones": [0, -20, 0], "highlights": [0, 0, 30]}));
+    h.get_by_label("Preserve Luminosity").click();
+    h.run_steps(3);
+    assert_eq!(field(h.state_mut(), id, "preserveLuminosity"), false);
+    for tone in ["Shadows", "Highlights"] {
+        h.get_by_label(tone).click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label(tone).accesskit_node().toggled(), Some(Toggled::True));
+        press_reset(&mut h);
+        assert_eq!(h.get_by_label("Midtones").accesskit_node().toggled(), Some(Toggled::True));
+        let reset = params(h.state_mut(), id);
+        assert_eq!(reset["preserveLuminosity"], false);
+        for key in ["shadows", "midtones", "highlights"] {
+            assert_eq!(reset[key], json!([0.0, 0.0, 0.0]));
+        }
+    }
+}
+
+mod color_balance_preview_tests {
+    use super::super::{hosted, open};
+    use crate::PhotocraftApp;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+
+    #[test]
+    fn color_balance_remembers_preview_for_a_targeted_channel() {
+        const COMMAND: &str = "image.adjustments.colorBalance";
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 24, "mode": "rgb"})).unwrap();
+        app.run("channel.target", json!({"channel": "red"})).unwrap();
+        let mut h =
+            Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 650.0)).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+        let id = open(h.state_mut(), COMMAND).unwrap();
+        assert!(h.state().adjust_open.as_ref().unwrap().recorded.get("target").is_some());
+        h.run_steps(3);
+        h.get_by_label("Preview").click();
+        h.run_steps(3);
+        assert!(!hosted(h.state(), id).unwrap().is_previewing());
+        let ctx = h.ctx.clone();
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+        let reopened = open(h.state_mut(), COMMAND).unwrap();
+        assert!(!hosted(h.state(), reopened).unwrap().is_previewing());
+    }
 }
