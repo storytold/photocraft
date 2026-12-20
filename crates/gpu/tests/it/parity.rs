@@ -1027,6 +1027,21 @@ fn adjustment_layers() {
         let lv = Adjustment::Levels { master: lc, per_channel: Default::default(), space: Default::default(), black: LevelsChannel::default() };
         d.layers.push(Layer::new("lv", LayerContent::Adjustment(lv)));
         check(&mut g, &d, &format!("levels {depth:?}"));
+        // A script's threshold (equal input points) and a reversed record (#25750), at the gammas
+        // that took the float kernel's near-zero range to inf: a step on both compositors. Float
+        // only: integer depths read a table, which blends a sample within one entry of a step.
+        if depth == SampleType::F32 {
+            let lc = |b: f32, w: f32, gamma: f32| LevelsChannel { in_black: b, in_white: w, gamma, out_black: 0.05, out_white: 0.95 };
+            let lv = Adjustment::Levels {
+                master: lc(0.437, 0.437, 0.01),
+                per_channel: [lc(0.713, 0.291, 9.99), LevelsChannel::default(), lc(0.613, 0.613, 1.0)],
+                space: Default::default(),
+                black: LevelsChannel::default(),
+            };
+            d.layers.push(Layer::new("threshold", LayerContent::Adjustment(lv)));
+            check(&mut g, &d, &format!("levels threshold {depth:?}"));
+            d.layers.pop();
+        }
         // Photo Filter: SetLum on the encoded values in 16-bit, luminance-normalised in 32-bit.
         let pf = Adjustment::PhotoFilter { color: [0.93, 0.54, 0.0], density: 0.6, preserve_luminosity: true };
         d.layers.push(Layer::new("pf", LayerContent::Adjustment(pf)));

@@ -771,6 +771,11 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
     }
 }
 
+/// How far (in levels) past 0..255 a Levels threshold point is kept: a white point below black
+/// turns every level white (Photoshop: input (300, -20)), and 32-bit samples can lie outside
+/// 0..1, so the point is not pulled onto the range; this only bounds it.
+const LEVELS_THRESHOLD_REACH: f32 = 255.0;
+
 fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
@@ -783,8 +788,21 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
         chans = Default::default();
     }
     let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        let in_black = o.num("inBlack", c.in_black * 255.0, 0.0, 253.0)?;
-        let in_white = o.num("inWhite", c.in_white * 255.0, 2.0, 255.0)?.max(in_black + 2.0);
+        // Input black at or above input white, which only scripts and actions can pass (the
+        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+        // it, white above), and kept as one by a partial edit that names neither point. A stored
+        // crossing record that is not named keeps the dialog's rule below.
+        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+            (at, at)
+        } else {
+            let in_black = raw_black.clamp(0.0, 253.0);
+            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+        };
         Ok(LevelsChannel {
             in_black: in_black / 255.0,
             in_white: in_white / 255.0,
@@ -1787,5 +1805,9 @@ mod gradient_map_layer_default_tests;
 mod hue_saturation_sets_tests;
 
 #[cfg(test)]
+<<<<<<< HEAD
 #[path = "levels_white_eyedropper_gamma_tests.rs"]
 mod levels_white_eyedropper_gamma_tests;
+=======
+mod levels_degenerate_input_tests;
+>>>>>>> refs/sm/26239
