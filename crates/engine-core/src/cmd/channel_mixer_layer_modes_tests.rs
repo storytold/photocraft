@@ -1,4 +1,4 @@
-//! Channel Mixer is greyed and refused in Grayscale and Lab (#25590): refused, with a reason and no change, in Grayscale, Lab documents; made as
+//! Channel Mixer is greyed and refused in Grayscale and Lab (#25590): refused, with a reason that names the mode and no change, in Grayscale and Lab documents; made as
 //! before in the modes that keep it.
 
 use photocraft_doc::{Adjustment, LayerContent};
@@ -14,16 +14,13 @@ fn document(mode: &str, depth: u32) -> crate::Session {
 
 #[test]
 fn refused_modes_disable_the_layer_and_change_nothing() {
-    let grayscale = document("grayscale", 8);
-    let lab = document("lab", 8);
-
-    for mut s in [grayscale, lab] {
+    for (mut s, reason) in [(document("grayscale", 8), "not available in Grayscale mode"), (document("lab", 8), "not available in Lab mode")] {
         let before = s.active().unwrap();
         let doc = before.doc.clone();
         let steps = before.history.past_len();
         assert!(!s.is_enabled(COMMAND), "{:?}", doc.mode);
         let result = s.execute(COMMAND, json!({}));
-        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, reason)) if !reason.is_empty()), "{:?}: {result:?}", doc.mode);
+        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why == reason), "{:?}: {result:?}", doc.mode);
         let after = s.active().unwrap();
         assert_eq!(after.doc, doc, "{:?}", doc.mode);
         assert_eq!(after.history.past_len(), steps, "{:?}", doc.mode);
