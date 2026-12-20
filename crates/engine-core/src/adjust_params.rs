@@ -26,6 +26,10 @@ pub const HUE_RANGES: [&str; 6] = ["reds", "yellows", "greens", "cyans", "blues"
 /// Black & White default weights (percent) for [`HUE_RANGES`].
 pub const BW_DEFAULTS: [f32; 6] = [40.0, 60.0, 40.0, 60.0, 20.0, 80.0];
 
+/// Bound on a Black & White layer's weights: far outside the panel's -200..300, only there to keep
+/// a huge number finite.
+const BW_WEIGHT_LIMIT: f32 = 1e6;
+
 /// Photo Filter presets `(id, label, colour)`: common photographic filter colours.
 pub const PHOTO_FILTERS: &[(&str, &str, [u8; 3])] = &[
     ("warming85", "Warming Filter (85)", [236, 138, 0]),
@@ -137,9 +141,11 @@ pub fn from_command_params(kind: &str, p: &Value, base: Option<&Adjustment>, mod
 }
 
 /// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
-/// older method (#18837), whatever the params say.
+/// older method (#18837), whatever the params say, and its Black & White weights stay in
+/// -200..300 (a layer keeps them as given, #25567).
 pub fn image_adjustment(adj: Adjustment) -> Adjustment {
     match adj {
+        Adjustment::BlackWhite { weights, tint } => Adjustment::BlackWhite { weights: weights.map(|w| w.clamp(-200.0, 300.0)), tint },
         Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
         }
@@ -232,8 +238,10 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 Some(Adjustment::BlackWhite { weights, tint }) => (*weights, *tint),
                 _ => (BW_DEFAULTS, None),
             };
+            // A layer keeps weights outside the panel's -200..300 as given (#25567); only
+            // Image > Adjustments holds them to that range ([`image_adjustment`]).
             for (i, key) in HUE_RANGES.iter().enumerate() {
-                weights[i] = r.num(key, weights[i], -200.0, 300.0)?;
+                weights[i] = r.num(key, weights[i], -BW_WEIGHT_LIMIT, BW_WEIGHT_LIMIT)?;
             }
             // Photoshop's default tint colour is a light sepia.
             let color = r.color("tintColor", tint0.unwrap_or([0.882, 0.827, 0.702]))?;
@@ -1771,6 +1779,9 @@ mod brightness_contrast_limits_tests;
 
 #[cfg(test)]
 mod gradient_map_default_gradient_tests;
+
+#[cfg(test)]
+mod gradient_map_layer_default_tests;
 
 #[cfg(test)]
 mod hue_saturation_sets_tests;

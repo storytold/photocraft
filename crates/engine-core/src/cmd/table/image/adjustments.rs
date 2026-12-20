@@ -129,10 +129,34 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                "channelMixer" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "invert" => invert_layer_enabled,
                 _ => has_doc,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                if kind == "invert" {
+                    invert_layer_enabled(s).map_err(|why| crate::EngineError::Disabled("layer.newAdjustmentLayer.invert".into(), why))?;
+                }
+                let mut gradient_params = p.clone();
+                if kind == "gradientMap"
+                    && doc_mode(s) == photocraft_color::ColorMode::Rgb
+                    && s.active().is_some_and(|st| st.doc.depth == photocraft_doc::SampleType::U8)
+                    && !s.tools.mask_targeted
+                {
+                    crate::adjust_params::supply_gradient_map_source(&mut gradient_params, || {
+                        crate::adjust_params::gradient_map_default_source(crate::adjust_params::gradient_map_swatches(&s.tools))
+                    });
+                }
+                let p = &gradient_params;
                 let filled;
                 let p = if kind == "colorLookup" {
                     filled = lookup_defaults(p);
@@ -338,6 +362,16 @@ fn lookup_defaults(p: &Value) -> Value {
     p
 }
 
+/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
+    use photocraft_color::{ColorMode, SampleType};
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+        return Err("The command \"Make\" is not currently available.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "../../brightness_contrast_layer_bitmap_tests.rs"]
 mod brightness_contrast_layer_bitmap_tests;
@@ -351,5 +385,13 @@ mod curves_layer_bitmap_tests;
 mod color_balance_layer_modes_tests;
 
 #[cfg(test)]
+#[path = "../../channel_mixer_layer_modes_tests.rs"]
+mod channel_mixer_layer_modes_tests;
+
+#[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
+
+#[cfg(test)]
+#[path = "../../invert_layer_mode_refusal_tests.rs"]
+mod invert_layer_mode_refusal_tests;
