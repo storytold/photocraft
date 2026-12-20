@@ -1261,6 +1261,7 @@ mod tests;
 
 #[cfg(test)]
 mod zoom_out_gpu_tests;
+#[cfg(test)]
 mod unfiltered_gpu_tests;
 
 /// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
