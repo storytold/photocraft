@@ -927,6 +927,10 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        // A pending Free Transform is refused as for the menu's Save over automation (#24995): the file
+        // would hold the layer without it (#26171).
+        crate::transform_tool::commit_for_save(self, true)
+            .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message })?;
         // The file holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
         crate::type_tool::commit_before_reading(self);
         let target = {

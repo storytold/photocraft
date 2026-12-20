@@ -205,9 +205,9 @@ impl TextStyles {
     /// Paragraph attributes from Basic Paragraph and `para` (a missing id falls back to Basic
     /// Paragraph). The result references `para`.
     pub fn resolve_para(&self, para: Option<u32>) -> ParagraphStyle {
-        let mut s = apply_or_keep("resolve_para", None, ParagraphStyle::default(), &self.basic.para_attrs);
-        if let Some(def) = para.and_then(|id| self.para_style(id)) {
-            s = apply_or_keep("resolve_para", Some(def.id), s, &def.para_attrs);
+        let mut s = apply_or_keep("resolve_para.basic", Some(0), ParagraphStyle::default(), &self.basic.para_attrs);
+        if let Some(def) = para.filter(|id| *id != 0).and_then(|id| self.para_style(id)) {
+            s = apply_or_keep("resolve_para.paragraph", Some(def.id), s, &def.para_attrs);
         }
         s.style_sheet = para.filter(|id| *id != 0 && self.para_style(*id).is_some());
         s
@@ -218,13 +218,13 @@ impl TextStyles {
     /// references `chr`.
     pub fn resolve_char(&self, para: Option<u32>, chr: Option<u32>, default_family: &str) -> CharStyle {
         let base = CharStyle { font_family: default_family.to_string(), ..Default::default() };
-        let mut s = apply_or_keep("resolve_char", None, base, &self.basic.char_attrs);
+        let mut s = apply_or_keep("resolve_char.basic", Some(0), base, &self.basic.char_attrs);
         if let Some(def) = para.and_then(|id| self.para_style(id)).filter(|d| d.id != 0) {
-            s = apply_or_keep("resolve_char", Some(def.id), s, &def.char_attrs);
+            s = apply_or_keep("resolve_char.paragraph", Some(def.id), s, &def.char_attrs);
         }
         let chr = chr.filter(|id| self.char_style(*id).is_some());
         if let Some(def) = chr.and_then(|id| self.char_style(id)) {
-            s = apply_or_keep("resolve_char", Some(def.id), s, &def.attrs);
+            s = apply_or_keep("resolve_char.character", Some(def.id), s, &def.attrs);
         }
         s.style_sheet = chr;
         s
@@ -254,14 +254,14 @@ impl TextStyles {
     ) -> CharStyle {
         let overrides = old.char_overrides(run, old_para, family);
         let base = self.resolve_char(new_para, new_chr, family);
-        apply_or_keep("restyle_char", new_chr, base, &overrides)
+        apply_or_keep("restyle_char.overrides", new_chr, base, &overrides)
     }
 
     /// Re-resolves a paragraph against (possibly changed) styles, keeping its overrides.
     pub fn restyle_para(&self, old: &TextStyles, p: &ParagraphStyle, new_para: Option<u32>) -> ParagraphStyle {
         let overrides = old.para_overrides(p);
         let base = self.resolve_para(new_para);
-        let mut s = apply_or_keep("restyle_para", new_para, base, &overrides);
+        let mut s = apply_or_keep("restyle_para.overrides", new_para, base, &overrides);
         s.style_sheet = new_para.filter(|id| *id != 0 && self.para_style(*id).is_some());
         s
     }
