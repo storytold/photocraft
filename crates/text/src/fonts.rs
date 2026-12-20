@@ -1107,8 +1107,6 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
     }
 }
 
-/// Make a collection expose only the requested face without rewriting any font tables.
-/// TTC table offsets are absolute; changing its face directory preserves them verbatim.
 /// The PostScript name of each named instance of `font`, in font order: the instance's own, or,
 /// without one, the name Adobe Technical Note #5902 derives: the variations prefix (name 25, else
 /// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
@@ -1133,6 +1131,8 @@ fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<String> {
         .collect()
 }
 
+/// Make a collection expose only the requested face without rewriting any font tables.
+/// TTC table offsets are absolute; changing its face directory preserves them verbatim.
 fn isolated_face(blob: Blob<u8>, index: u32) -> Option<Blob<u8>> {
     match FileRef::new(blob.as_ref()).ok()? {
         FileRef::Font(_) => (index == 0).then_some(blob),
