@@ -57,9 +57,12 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                let refused =
+                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
