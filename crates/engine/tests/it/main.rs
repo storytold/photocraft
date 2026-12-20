@@ -122,7 +122,7 @@ mod layer_row_history_names;
 mod layer_set_position;
 mod layers_thumbnail_history_names;
 mod load_stack_align_canvas;
-mod load_stack_smart_name;
+mod load_stack_smart_object_name;
 mod live_dab_matches_replay;
 mod live_gradient_frame_damage;
 mod live_line_transform;

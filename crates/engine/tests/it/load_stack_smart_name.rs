@@ -2,16 +2,15 @@
 //! top layer inside it (the file name, extension included), and its contents `<name>.pcraft`,
 //! with and without align.
 
-
-use photocraft_doc::{Document, Layer, LayerContent};
-use photocraft_engine::cmd::file_cmds::save_doc;
+use photocraft_doc::{Layer, LayerContent};
+use photocraft_engine::file_cmds::save_doc;
 use photocraft_engine::{EngineError, Session};
 use photocraft_geom::Rect;
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// 96 x 72 textured PNG and TIFF files (texture, so Auto-Align finds features).
 fn files(dir: &std::path::Path) -> Vec<String> {
-    let mut s = photocraft_engine::session();
+    let mut s = Session::new();
     s.execute("file.new", json!({"width": 96, "height": 72, "background": "#606060"})).unwrap();
     s.edit("texture", |doc, active| {
         let surf = doc.layer_mut(active.ok_or(EngineError::NoDocument)?).and_then(Layer::surface_mut).ok_or(EngineError::NoDocument)?;
@@ -39,7 +38,7 @@ fn smart(s: &Session) -> (String, String, String) {
     let layer = &doc.layers[0];
     let LayerContent::Smart(so) = &layer.content else { panic!("not a smart object") };
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let contents = photocraft_engine::smart_cmds::decode_source(file_name, bytes).unwrap();
     (layer.name.clone(), file_name.clone(), contents.layers.last().unwrap().name.clone())
 }
 
@@ -47,7 +46,7 @@ fn smart(s: &Session) -> (String, String, String) {
 fn the_smart_object_is_named_after_its_top_layer() {
     let dir = tempfile::tempdir().unwrap();
     for align in [false, true] {
-        let mut s = photocraft_engine::session();
+        let mut s = Session::new();
         s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files(dir.path()), "align": align, "createSmartObject": true})).unwrap();
         let (name, contents, top) = smart(&s);
         assert_eq!(name, top, "align {align}: named after the top layer inside");
@@ -61,7 +60,7 @@ fn the_name_follows_whichever_file_is_on_top() {
     let dir = tempfile::tempdir().unwrap();
     let mut paths = files(dir.path());
     paths.rotate_left(1);
-    let mut s = photocraft_engine::session();
+    let mut s = Session::new();
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": paths, "createSmartObject": true})).unwrap();
     let (name, contents, top) = smart(&s);
     assert_eq!((name.as_str(), contents.as_str()), (top.as_str(), "a_base.png.pcraft"));
