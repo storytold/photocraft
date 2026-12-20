@@ -664,6 +664,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     (app, red, a, b)
 }
 
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
+}
+
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board
 /// (Photoshop's auto-nesting), so it shows there instead of staying in its old board, clipped away.
 /// ⌥-dragging does the same for the copy and leaves the original where it was.

@@ -156,6 +156,25 @@ fn whole_pixel_phases_at_100_and_50_percent_are_unchanged() {
     }
 }
 
+/// A reduced overlay keeps the pixel-centre sampling and fractional phase shared with Pattern Fill.
+#[test]
+fn minified_overlays_keep_fractional_phase() {
+    for (scale, phase) in [(0.5, (0.5, -0.5)), (0.75, (-0.25, 1.5))] {
+        let pattern = quadrants();
+        let fill = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale, angle: 0.0, link: false, phase };
+        let reference = doc_with(Layer::new("Pattern Fill", LayerContent::Fill(fill)), pattern);
+        let overlay = shape_doc(scale, phase);
+        let rounded = shape_doc(scale, (phase.0.round(), phase.1.round()));
+        let mut differs_from_rounded = false;
+        for (x, y, column) in [(100, 150, false), (110, 75, true), (100, 80, false)] {
+            let want = read(&reference, x, y, 40, column);
+            assert_runs(&format!("scale {scale} phase {phase:?}"), &read(&overlay, x, y, want.len(), column), &want);
+            differs_from_rounded |= want != read(&rounded, x, y, want.len(), column);
+        }
+        assert!(differs_from_rounded, "scale {scale} phase {phase:?}: rounding must be visible");
+    }
+}
+
 /// Not measured, so unchanged: a Pattern Fill layer shares the sampler and keeps its
 /// pixel-centre sampling at Scale 200, unlike the overlay (two mixed pixels per edge, as the
 /// issue reports for today's overlay).

@@ -247,9 +247,10 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
 
 /// The transparency checkerboard of Preferences › Transparency & Gamut, `None` when it is off.
 pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
-    let prefs = app.session.prefs();
-    prefs.transparency_and_gamut.square().map(|square| {
-        let [light, dark] = prefs.transparency_and_gamut.colors();
+    let preview = crate::prefs_ui::transparency_grid_preview(app);
+    let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
+    grid.square().map(|square| {
+        let [light, dark] = grid.colors();
         let color = |c: [u8; 3]| DataColor::new(Color32::from_rgb(c[0], c[1], c[2]));
         Checker::new().size(square).colors(color(light), color(dark))
     })

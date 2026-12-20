@@ -155,6 +155,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
     let wrap = app.ui.view.pattern_preview;
+    let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
     if slot.document.is_some_and(|id| id != st.doc.id) && photocraft_engine::channel_cmds::gray_target(&json!({"target": target})).is_some() {
@@ -168,7 +169,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     // The overlay shows the source at full strength whatever the brush Opacity and Flow; only the
     // panel's overlay Opacity applies (measured in #13177).
     let key = format!(
-        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}",
+        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{ignore_adjustments}:{}:{}:{}:{wrap}:{}:{}:{}",
         st.doc.id,
         st.revision,
         st.active_layer,
@@ -204,7 +205,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             ),
         };
         let mut buf = if tool == Tool::Healing {
-            photocraft_engine::retouch_cmds::healing_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
+            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap, ignore_adjustments)
         } else {
             photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
         }
@@ -264,8 +265,8 @@ impl EngineStroke {
 
     /// The brush engine's strokes can change while the pointer is held still (see
     /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does (and
-    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge stroke with the brush's
-    /// Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
+    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge or Burn stroke with the
+    /// brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682, #12665).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
@@ -577,6 +578,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
+        crate::retouch_ui::alt_swap(d.tool, d.modifiers.alt, &mut p);
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
@@ -890,7 +892,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let (background, from_live) = commit_brush_stroke(app, &d);
+        let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
+        let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
+        crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
         // A commit that rendered the stroke again used the session's Smoothing, which changed during the drag: the
         // paint ends where that leaves it.
         if !from_live && crate::stroke_constraint::connects(d.tool) && live_smoothing.is_some_and(|smoothing| smoothing != app.session.tools.brush.smoothing) {
@@ -981,9 +985,13 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`). The Pencil's
 /// auto-erase background decision, and whether the commit took the live stroke's pixels.
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> (Option<bool>, bool) {
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coalesce: Option<&str>) -> (Option<bool>, bool) {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+    // The step a Create new layer when brushing press opened, which the stroke joins (#25924).
+    if let Some(key) = coalesce {
+        p["coalesce"] = json!(key);
+    }
     // Without a live stroke (its preview failed or never started), the seed it would have had.
     if let Some(seed) = live.as_ref().and_then(|l| l.seed).or_else(|| brush_seed(app, d)) {
         p["seed"] = json!(seed);

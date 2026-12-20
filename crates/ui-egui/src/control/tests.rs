@@ -1150,7 +1150,7 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
-    app.framework.suite().watch().request(Op::Import { bytes: std::sync::Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false });
+    app.framework.suite().watch().request(Op::Import { bytes: std::sync::Arc::from(SAMPLE_THEME_JSON.as_bytes()), as_copy: false, show_in_apps: false });
     app.framework.sync_theme(&mut app.session);
     let before = app.ui.theme.clone();
 
@@ -1173,12 +1173,12 @@ fn ui_set_theme_picks_a_library_theme_the_suite_has_not_loaded() {
 /// #17096: a size another Craft app writes to the suite becomes PhotoCraft's density preference, which the root reads.
 #[test]
 fn a_size_another_app_picks_becomes_the_density_preference() {
-    use craft::theme_store::{Op, SelectionChange};
+    use craft::theme_store::{Op, Scope, SelectionChange};
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.framework.sync_theme(&mut app.session);
     assert_eq!(app.session.prefs().interface.density, photocraft_engine::prefs::UiDensity::Compact);
     let base = app.framework.suite().accepted().clone();
-    app.framework.suite().watch().request(Op::Update { base, change: SelectionChange::size(craft::theme::Size::Comfortable) });
+    app.framework.suite().watch().request(Op::Update { base, scope: Scope::Suite, change: SelectionChange::size(craft::theme::Size::Comfortable) });
     for _ in 0..4 {
         app.framework.sync_theme(&mut app.session);
     }
