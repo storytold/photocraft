@@ -180,3 +180,30 @@ fn parameters_that_are_not_an_object_reach_the_engine_and_open_no_dialog() {
     }
     assert_eq!((layer_count(&app), history_len(&app)), (layers, history));
 }
+
+/// The step belongs to the document it opened on: once another is active, OK is refused and nothing is made (CodeRabbit).
+#[test]
+fn ok_is_refused_once_another_document_is_active() {
+    let mut app = app();
+    menu(&mut app, BRIGHTNESS);
+    let id = top(&app);
+    app.run("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+    app.sync_views();
+    let (layers, history) = (layer_count(&app), history_len(&app));
+    let ctx = app.ctx().clone();
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK is refused");
+    assert_eq!((layer_count(&app), history_len(&app)), (layers, history), "the new document is untouched");
+}
+
+/// Automation judges the step's OK as the command it runs, with that command's parameters (CodeRabbit).
+#[test]
+fn automation_judges_the_step_as_the_command_it_runs() {
+    let mut app = app();
+    menu(&mut app, BRIGHTNESS);
+    let id = top(&app);
+    set(&mut app, id, "color", json!("green")).unwrap();
+    let (command, params) = crate::control::dialogs::hosted_command(&app, id).expect("the step stands for a command");
+    assert_eq!(command, BRIGHTNESS);
+    assert_eq!(params.get("layerColor"), Some(&json!("green")));
+    assert!(params.get("color").is_none() && params.get("fillNeutral").is_none(), "{params}");
+}

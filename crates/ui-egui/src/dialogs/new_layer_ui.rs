@@ -15,7 +15,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::value_drag::SliderScale;
-use photocraft_doc::{BlendMode, Document, LabelColor};
+use photocraft_doc::{BlendMode, DocId, Document, LabelColor};
 use photocraft_engine::new_layer::neutral_color;
 use serde_json::{Value, json};
 
@@ -31,7 +31,7 @@ pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
 /// The key prefix of an adjustment layer's New Layer step: the step's key is this followed by the entry's command, so
 /// the command's own editor (Record Again on a recorded step opens it under the bare command id) stays with the
 /// generic command dialogs.
-const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
+pub(crate) const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
 
 /// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
@@ -192,7 +192,9 @@ pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<
     let opacity_row = new_layer_opacity_param(app.ctx());
     let key = format!("{STEP_PREFIX}{command}");
     let open_key = key.clone();
-    Ok(params::open_param_unsaved(app, &open_key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+    // The step belongs to the document it opened on: OK is refused once another has been activated (like Rename Layers).
+    let captured = json!({"gen": app.session.active_generation(), "document": doc.id.0});
+    Ok(params::open_param_unsaved(app, &open_key, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
             color_param().access_key('C'),
@@ -204,18 +206,42 @@ pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<
     }))
 }
 
+/// The command an adjustment layer's New Layer step stands for, and the parameters OK gives it for the step's values
+/// `p`: the values, with the layer's colour tag under `layerColor` (`color` is the adjustment's own, Photo Filter's
+/// RGB). `None` for any other dialog key.
+pub(crate) fn step_command(key: &str, mut p: Value) -> Option<(String, Value)> {
+    let command = key.strip_prefix(STEP_PREFIX)?;
+    if let Some(fields) = p.as_object_mut() {
+        fields.remove("fillNeutral");
+        if let Some(tag) = fields.remove("color") {
+            fields.insert("layerColor".into(), tag);
+        }
+    }
+    Some((command.to_string(), p))
+}
+
+/// The document an adjustment layer's New Layer step opened on: it closes with that document.
+pub(crate) fn document(captured: &Value) -> Option<DocId> {
+    captured.get("gen")?;
+    captured.get("document").and_then(Value::as_u64).map(DocId)
+}
+
+/// Refuses an adjustment layer step's OK once another document has been activated since it opened.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if !result.key.starts_with(STEP_PREFIX) {
+        return Ok(());
+    }
+    let captured = params::captured(app, &result.key);
+    if captured.get("gen").and_then(Value::as_u64) != Some(app.session.active_generation()) {
+        return Err(Label::from(tl!("The document changed. Open New Layer again.")));
+    }
+    Ok(())
+}
+
 /// OK: makes the layer the values describe.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    if let Some(command) = result.key.strip_prefix(STEP_PREFIX) {
-        let mut p = params(&result.fields);
-        if let Some(fields) = p.as_object_mut() {
-            fields.remove("fillNeutral");
-            // The command's layer colour tag is `layerColor`; `color` is the adjustment's own (Photo Filter's RGB).
-            if let Some(tag) = fields.remove("color") {
-                fields.insert("layerColor".into(), tag);
-            }
-        }
-        let outcome = app.run(command, p);
+    if let Some((command, p)) = step_command(&result.key, params(&result.fields)) {
+        let outcome = app.run(&command, p);
         super::alerts::report(app, outcome);
         return;
     }
