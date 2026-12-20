@@ -135,9 +135,10 @@ fn match_color_params(d: &Descriptor) -> Option<serde_json::Map<String, Value>> 
     Some(p)
 }
 
-/// Every key in recorded order. A source document or layer, Neutralize or a selection option
-/// has no key in the event, so such a step is refused; the integers refuse a fraction or a
-/// value outside the command's range, which it plays clamped. A negative `source` is the
+/// Every key in recorded order. A source document or layer, Neutralize or a Use Selection option
+/// has no key in the event, so such a step is refused; Ignore Selection when Applying Adjustment
+/// is written as `selection` true when it is off and as no key when it is on. The integers refuse
+/// a fraction or a value outside the command's range, which it plays clamped. A negative `source` is the
 /// dialog's Source "None", which the command plays without a source, so it is written as one
 /// (as is a `sourceLayer` with it, which the command then ignores).
 pub(super) fn match_color_to(_: &str, p: &Value) -> Option<Descriptor> {
