@@ -235,3 +235,19 @@ fn outline_fill_outline_stays_in_the_floating_window_between_straight_segments()
     assert!(after[2] > before[2], "the outline fills its own document");
     assert_eq!(after[..2], before[..2], "the other documents are unchanged");
 }
+
+/// #26498: an open Polygonal or Magnetic Lasso outline hides the ants only in the canvas that draws it; another
+/// document's window keeps showing its selection.
+#[test]
+fn an_open_click_outline_hides_the_ants_only_in_its_own_window() {
+    use super::document_display::ants_shown;
+    for tool in [Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut h = floating_documents();
+        click_outline(&mut h, tool);
+        let app = h.state();
+        let (owner, other) = (CanvasHost::primary(app, 2), CanvasHost::primary(app, 0));
+        assert!(owner.window.is_some() && owner.window != other.window, "{tool:?}: the documents float in their own windows");
+        assert_eq!(ants_shown(app, owner.idx, owner.window), None, "{tool:?}: the outline's canvas hides the selection it replaces");
+        assert!(ants_shown(app, other.idx, other.window).is_some(), "{tool:?}: another document's window keeps its ants");
+    }
+}

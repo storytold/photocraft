@@ -130,6 +130,12 @@ impl SelectionTools {
         self.polygon.replaces_selection() || self.magnetic.replaces_selection()
     }
 
+    /// Whether the open Polygonal or Magnetic Lasso outline hides the selection of document `doc` in window `window`
+    /// (`None`: the main document area): only in the canvas that owns the outline, the one that draws it (#26498).
+    pub(crate) fn replaces_selection_on(&self, doc: DocId, window: Option<u64>) -> bool {
+        self.replaces_selection() && self.outline_canvas.is_none_or(|owner| owner == (doc, window))
+    }
+
     /// Ends the open outline of every lasso that is not `tool`, without a command: an outline lasts while its own tool
     /// is the selected one. The document is the draft's own check (`OutlineDraft::for_document`, each pass of its tool).
     pub(crate) fn end_outlines_but(&mut self, tool: Tool) {
