@@ -274,13 +274,18 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.transform.is_some(),
                 // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
                 crate::layer_props_ui::changed_type_box_key(app),
+                // The Character size of several type layers follows their changed box (#25390, #26497).
+                crate::type_tool::box_size_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
-        "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
+        "character" => version(
+            app,
+            (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key(), crate::type_tool::box_size_key(app)),
+        ),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),

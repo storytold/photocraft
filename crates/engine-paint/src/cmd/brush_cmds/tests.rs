@@ -196,6 +196,43 @@ fn paint_commands_bound_hostile_time_and_reject_oversized_brushes() {
 }
 
 #[test]
+fn brush_size_and_spacing_below_or_above_their_range_are_refused_everywhere() {
+    let mut s = session(40, 40);
+    let before = s.tools.brush.clone();
+    // tools.setBrush, top level and nested: size below 0.5 px, spacing outside 1..1000 %.
+    for patch in [
+        json!({"size": -5}),
+        json!({"size": 0}),
+        json!({"size": 0.4}),
+        json!({"spacing": 99999}),
+        json!({"spacing": 0}),
+        json!({"spacing": -1}),
+        json!({"brush": {"size": -5}}),
+        json!({"brush": {"spacing": 99999}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "size": 0}}}),
+        json!({"brush": {"dualBrush": {"enabled": true, "spacing": 99999}}}),
+    ] {
+        let err = s.execute("tools.setBrush", patch.clone()).expect_err(&format!("{patch} must be refused"));
+        assert!(err.to_string().contains("between"), "{patch}: {err}");
+    }
+    assert_eq!(s.tools.brush.size, before.size, "a refused update leaves the session brush alone");
+    assert_eq!(s.tools.brush.spacing, before.spacing);
+    // The ends of the ranges stay valid.
+    s.execute("tools.setBrush", json!({"size": 0.5, "spacing": 0.01})).unwrap();
+    s.execute("tools.setBrush", json!({"size": 5000, "spacing": 10})).unwrap();
+
+    // Every preset write refuses them too, and nothing is stored.
+    let count = s.execute("brush.presets.list", json!({})).unwrap().to_string();
+    for brush in [json!({"size": -5, "spacing": 99999}), json!({"size": 0}), json!({"spacing": 99999})] {
+        assert!(s.execute("brush.presets.save", json!({"name": "Neg", "brush": brush})).is_err(), "{brush}");
+    }
+    assert_eq!(s.execute("brush.presets.list", json!({})).unwrap().to_string(), count, "no bad preset was stored");
+    s.execute("brush.presets.save", json!({"name": "Fine", "brush": {"size": 12, "spacing": 0.5}})).unwrap();
+    assert!(s.execute("brush.presets.update", json!({"name": "Fine", "brush": {"size": -5}})).is_err());
+    assert!(s.execute("paint.stroke", json!({"points": [[8, 8]], "brush": {"size": -5}})).is_err(), "strokes refuse them as well");
+}
+
+#[test]
 fn replay_is_deterministic() {
     let params = json!({"points": [[10, 50], [60, 30, 0.7], [120, 60, 0.9], [180, 40]], "preset": "Spatter", "color": "#ff8800"});
     let run = || {
@@ -1635,7 +1672,9 @@ fn restored_brush_settings_are_clamped_or_rejected() {
     assert_eq!((b.size, b.opacity, b.flow, b.hardness, b.smoothing.amount), (1.0, 1.0, 0.0, 0.25, 1.0));
     let round = restored_settings(&s, &remembered_settings(&b).unwrap()).unwrap();
     assert_eq!(round, b, "a remembered brush reads back as it was");
-    for bad in [json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
+    let low = restored_settings(&s, &json!({"spacing": 0.0})).unwrap();
+    assert!(low.spacing > 0.0, "a spacing remembered below its range reads back at the minimum");
+    for bad in [json!({"spacing": 99999}), json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
         assert!(restored_settings(&s, &bad).is_none(), "{bad}");
     }
 }
