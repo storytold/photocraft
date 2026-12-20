@@ -143,6 +143,15 @@ fn check(spec: &EffectSpec, modes: &[Entry<String>], held: &StyleParams, key: &s
             let named = v.as_str().and_then(|name| modes.iter().filter_map(|m| m.value()).chain(own).find(|mode| mode.eq_ignore_ascii_case(name)));
             named.map(|mode| Value::String(mode.clone())).ok_or_else(|| Some(format!("`{key}` takes a blend mode the page lists, not {v}")))
         }
+        FieldKind::GradientMethod => {
+            // The page's four methods, and Custom while the page offers it: the instance holds none of the four (an
+            // imported curve the page keeps until a method is picked).
+            const METHODS: [&str; 4] = ["smooth", "perceptual", "linear", "classic"];
+            let custom = !matches!(held.get(key), Some(StyleValue::Text(own)) if METHODS.contains(&own.as_str()));
+            let valid = v.as_str().is_some_and(|s| METHODS.contains(&s) || (custom && s == "custom"));
+            let names = if custom { "smooth, perceptual, linear, classic or custom" } else { "smooth, perceptual, linear or classic" };
+            ok(valid, format!("`{key}` takes {names}"))
+        }
         // [`gradient`] checks the colour and transparency stops as one gradient.
         FieldKind::Gradient => Ok(v.clone()),
         FieldKind::Contour { .. } => ok(contour::from_param(v).is_some(), format!("`{key}` takes a contour preset's name or a curve")),

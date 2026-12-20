@@ -219,6 +219,23 @@ fn gradient_overlay_values_are_checked_and_each_half_of_the_gradient_keeps_the_o
 }
 
 #[test]
+fn a_gradient_method_the_page_does_not_offer_is_refused() {
+    let mut app = app_with_layer(32);
+    let dialog = open(&mut app, "gradientOverlay");
+    let fx = effect(&fields(&mut app, &dialog), "gradientOverlay")["id"].as_str().unwrap().to_string();
+    let page = format!("p:{fx}");
+    assert_eq!(set(&mut app, &dialog, &page, json!({"method": "classic"}))["ok"], true);
+    let before = fields(&mut app, &dialog);
+    assert_eq!(effect(&before, "gradientOverlay")["params"]["method"], "classic", "{before}");
+    // Custom is offered only while the instance holds an imported curve without a method.
+    for value in [json!({"method": false, "on": false}), json!({"method": "bogus"}), json!({"method": "custom"})] {
+        let reply = set(&mut app, &dialog, &page, value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
+}
+
+#[test]
 fn a_contour_the_page_cannot_name_is_refused() {
     let mut app = app_with_layer(32);
     let dialog = open(&mut app, "outerGlow");
