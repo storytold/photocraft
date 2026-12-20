@@ -243,6 +243,16 @@ mod tests {
         }
     }
 
+    fn finish_cancelled(worker: &mut Worker) {
+        // The canvas never shows a cancelled preview: it is discarded.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "the cancelled preview is discarded");
+            assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
+            std::thread::yield_now();
+        }
+    }
+
     fn finish(worker: &mut Worker) -> (FilterPreviewKey, Result<Computed, String>) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -296,7 +306,7 @@ mod tests {
         let (send_job, job) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         app.filter_preview_worker
-            .start(request, ctx.clone(), false, move |control| {
+            .start(request.clone(), ctx.clone(), false, move |control| {
                 send_job.send(control.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
                 Computed { result: None, ms: 0.0, fast: false }
@@ -310,7 +320,12 @@ mod tests {
         discard_closed(&mut app);
         assert!(job.cancelled(), "turning off Preview releases the worker");
         release.send(()).unwrap();
-        let _ = finish(&mut app.filter_preview_worker);
+        let worker = &mut app.filter_preview_worker;
+        finish_cancelled(worker);
+
+        // Turning Preview back on can reuse the same request without a stale result.
+        assert!(worker.start(request.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false }).unwrap());
+        assert_eq!(finish(worker).0, request);
     }
 
     #[test]
@@ -360,13 +375,7 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        // The canvas never shows a cancelled preview: it is discarded.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while worker.busy() {
-            assert!(worker.poll().is_none(), "the cancelled stale preview is discarded");
-            assert!(std::time::Instant::now() < deadline, "the stale preview did not stop");
-            std::thread::yield_now();
-        }
+        finish_cancelled(&mut worker);
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
