@@ -583,9 +583,11 @@ fn record_again_keeps_an_action_index_input_list_and_file_type_its_rows_cannot_h
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     // The re-recorded step also takes the form's other rows; these three must be as they were recorded.
     let step = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
-    for key in ["action", "input", "format"] {
+    for key in ["input", "format"] {
         assert_eq!(step.get(key), stored.get(key), "stored {key}");
     }
+    // The Action row now reads a recorded index as that action: index 0 is Invert, still the same action.
+    assert_eq!(step.get("action"), Some(&json!("Invert")), "stored action");
     let out = std::path::Path::new(&output);
     assert!(out.join("a.exr").exists(), "the recorded file type is written");
     assert!(!out.join("a.png").exists());

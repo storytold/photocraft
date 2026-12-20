@@ -276,7 +276,8 @@ fn w_then_h_keep_a_diagonal_plain_line_live() {
 fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
     let (mut h, id) = arrow_bar();
     let before = (arrow(&h, id), steps(&h));
-    for (label, typed) in [("W:", "2")] {
+    {
+        let (label, typed) = ("W:", "2");
         h.state_mut().ui.status.clear();
         h.state_mut().ui.status_error = false;
         type_into(&mut h, label, typed);

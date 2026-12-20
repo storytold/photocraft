@@ -406,7 +406,8 @@ fn zero_negative_or_no_number_changes_nothing() {
 fn a_size_under_the_arrowhead_minimum_changes_nothing_and_says_why() {
     let (mut h, id) = arrow();
     let before = (live(&h, id), steps(&h));
-    for (label, typed) in [("Width", "2")] {
+    {
+        let (label, typed) = ("Width", "2");
         h.state_mut().ui.status.clear();
         h.state_mut().ui.status_error = false;
         type_into(&mut h, label, typed);
