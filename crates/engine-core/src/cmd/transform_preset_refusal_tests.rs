@@ -54,6 +54,11 @@ fn an_unknown_target_is_a_parameter_error_and_turns_nothing() {
             assert!(err.contains("`target`"), "{id}: the error names the parameter: {err}");
         }
     }
+    // Free Transform can't move a vector mask or a colour channel by itself: it would scale the layer's pixels instead.
+    for target in [json!("vectorMask"), json!({"color": 0}), json!({"colors": [0]})] {
+        let err = refused(&mut s, "edit.transform", json!({"layer": layer.0, "target": target, "scaleX": 50}), AutomationErrorCode::InvalidParameters);
+        assert!(err.contains("`target`"), "{target}: the error names the parameter: {err}");
+    }
 }
 
 #[test]
@@ -111,6 +116,20 @@ fn a_hidden_smart_object_is_not_flipped_or_rotated() {
     }
 }
 
+/// Transform Again is greyed by the same menu rule as the presets, so it is refused the same way (#26504).
+#[test]
+fn transform_again_is_refused_on_a_hidden_or_locked_smart_object() {
+    let (mut s, layer) = smart_object(None);
+    s.execute("edit.transform", json!({"scaleX": 50})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": layer.0})).unwrap();
+    let err = refused(&mut s, "edit.transform.again", json!({}), AutomationErrorCode::CommandDisabled);
+    assert!(err.contains("hidden"), "{err}");
+    s.execute("layer.showLayers", json!({"layer": layer.0})).unwrap();
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    let err = refused(&mut s, "edit.transform.again", json!({}), AutomationErrorCode::CommandDisabled);
+    assert!(err.contains("locked"), "{err}");
+}
+
 #[test]
 fn a_hidden_pixel_layer_keeps_turning() {
     let (mut s, layer) = session();
@@ -125,6 +144,16 @@ fn a_smart_object_locked_in_place_is_refused_as_disabled() {
         for id in PRESETS {
             let err = refused(&mut s, id, json!({}), AutomationErrorCode::CommandDisabled);
             assert!(err.contains("locked"), "{id} {lock}: {err}");
+        }
+    }
+    // A linked layer mask and the filter mask move the whole layer, which the lock keeps in place.
+    let (mut s, layer) = smart_object(None);
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
+    for id in PRESETS {
+        for target in ["mask", "filterMask"] {
+            let err = refused(&mut s, id, json!({"layer": layer.0, "target": target}), AutomationErrorCode::CommandDisabled);
+            assert!(err.contains("locked"), "{id} {target}: {err}");
         }
     }
     // Lock image pixels alone keeps them, as the menu does.
