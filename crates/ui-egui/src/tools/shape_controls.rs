@@ -530,7 +530,15 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
                 _ => None,
             });
             let radius = radii.first().copied().unwrap_or(0.0);
-            let radius = live.map_or(radius, |live| shared_radius(&live, radius));
+            let radius = live.as_ref().map_or(radius, |live| shared_radius(live, radius));
+            // Capped back to the radius the layer already has: nothing changed, so no History step.
+            let current = match live {
+                Some(LiveShape::Polygon { corner_radius, .. } | LiveShape::Triangle { corner_radius, .. }) => Some(corner_radius),
+                _ => None,
+            };
+            if current == Some(radius) {
+                continue;
+            }
             json!({"layer": edit.key, "cornerRadius": radius, "coalesce": key})
         };
         // #13300 measures Properties, not this widget: declare the unchanged canvas label explicitly.
