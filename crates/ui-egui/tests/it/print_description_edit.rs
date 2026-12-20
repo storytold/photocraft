@@ -152,3 +152,43 @@ fn text_typed_for_one_document_is_not_written_to_another_that_became_active() {
     let state = h.state().session.tracked(first).expect("the first document is still open");
     assert_eq!(photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref())["description"], json!("Harbour at dawn"));
 }
+
+/// A document other than the one Edit... was pressed on is active at Print: nothing is written there, and the write
+/// does not count as done, so a Print is not sent without the confirmed text (CodeRabbit on #26337).
+#[test]
+fn a_refused_handoff_is_not_reported_as_written() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    click(&mut h, "OK");
+    let fields = h.state().framework.dialogs.get::<super::HostedPrint>().expect("the Print dialog").fields().clone();
+    h.state_mut().run("file.new", json!({"width": 50, "height": 50, "name": "Other"})).expect("a second document");
+    assert!(!super::write_pending_description(h.state_mut(), &fields), "the text was not written");
+    assert_eq!(description(&h), "", "the other document is not written to");
+}
+
+/// Text an automation client confirmed in Edit Description is judged as that client's own File Info edit even when the
+/// local user presses Done: a client not allowed to edit File Info cannot get its text written that way (CodeRabbit on
+/// #26337).
+#[test]
+fn text_confirmed_by_an_automation_client_is_written_only_if_it_may_edit_file_info() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        if id == "file.fileInfo" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    h.state_mut().automation_input = true;
+    click(&mut h, "OK");
+    h.state_mut().automation_input = false;
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Harbour at dawn", "the local Done does not launder the client's text");
+    assert!(!h.state().automation_input, "the write leaves the input origin as it found it");
+}

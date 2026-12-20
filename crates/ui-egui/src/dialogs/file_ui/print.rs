@@ -39,6 +39,9 @@ const DESCRIPTION_PENDING_DOC: &str = "descriptionPendingDoc";
 /// The document Edit... was pressed on, kept while Edit Description is open: its text belongs to that document even if
 /// another becomes active meanwhile.
 const DESCRIPTION_EDIT_DOC: &str = "descriptionEditDoc";
+/// 1 when an automation client answered Edit Description with OK: the write at Print or Done then goes through the
+/// automation policy for `file.fileInfo`, as that client's own write would, whoever presses Print.
+const DESCRIPTION_PENDING_AUTOMATION: &str = "descriptionPendingAutomation";
 
 /// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
 const MAX_BLEED_INCHES: f64 = 3.0;
@@ -986,36 +989,47 @@ fn take_description(app: &mut PhotocraftApp) {
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let Some(doc) = dialog.fields().number(DESCRIPTION_EDIT_DOC).map(|doc| doc as u64) else { return };
     let unchanged = text.trim() == description_of(app, photocraft_doc::DocId(doc));
+    let automated = app.automation_input;
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let fields = dialog.fields_mut();
     if unchanged {
         fields.remove(DESCRIPTION_PENDING);
         fields.remove(DESCRIPTION_PENDING_DOC);
+        fields.remove(DESCRIPTION_PENDING_AUTOMATION);
     } else {
         fields.set(DESCRIPTION_PENDING, FieldValue::Text(text));
         fields.set(DESCRIPTION_PENDING_DOC, FieldValue::Number(doc as f64));
+        fields.set(DESCRIPTION_PENDING_AUTOMATION, FieldValue::Number(f64::from(u8::from(automated))));
     }
 }
 
 /// Writes the description typed in Edit Description when the Print dialog is answered with Print or Done, to the
-/// document it was typed for; the print then carries it. False when the write failed (the error is shown), so a Print
-/// is not sent with the old description. Another active document, or the document closed, writes nothing and says so.
+/// document it was typed for; the print then carries it. False when the text could not be written (the notice says why):
+/// another document is active, the document closed, the command failed, or an automation client's text is not allowed
+/// to edit File Info. A Print is not sent then, so no job goes out without the confirmed text.
 fn write_pending_description(app: &mut PhotocraftApp, fields: &DialogFields) -> bool {
     let (Some(text), Some(doc)) = (fields.text(DESCRIPTION_PENDING), fields.number(DESCRIPTION_PENDING_DOC)) else { return true };
     let id = photocraft_doc::DocId(doc as u64);
     if app.session.active().map(|state| state.doc.id) != Some(id) {
         let notice = if app.session.tracked(id).is_some() {
-            "The description was typed for another document and was not written."
+            tl!("The description was typed for another document, so it was not written and nothing was printed.").to_string()
         } else {
-            "The description was typed for a document that is closed and was not written."
+            tl!("The description was typed for a document that is closed, so it was not written and nothing was printed.").to_string()
         };
-        crate::notices::error(app, notice.to_owned());
-        return true;
+        crate::notices::error(app, notice);
+        return false;
     }
     if text.trim() == description_of(app, id) {
         return true;
     }
-    match app.run_command("file.fileInfo", json!({ "description": text })) {
+    // The text keeps the authority of whoever confirmed it: the command-time policy checks the current input, which at
+    // Print or Done is the local user's.
+    let automated = fields.number(DESCRIPTION_PENDING_AUTOMATION) == Some(1.0);
+    let outer = app.automation_input;
+    app.automation_input = outer || automated;
+    let written = app.run_command("file.fileInfo", json!({ "description": text }));
+    app.automation_input = outer;
+    match written {
         Ok(_) => true,
         Err(error) => {
             crate::notices::error(app, error);
@@ -1096,7 +1110,9 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC | DESCRIPTION_EDIT_DOC) || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(k, "paperWidth" | "paperHeight" | DESCRIPTION_PENDING | DESCRIPTION_PENDING_DOC | DESCRIPTION_PENDING_AUTOMATION | DESCRIPTION_EDIT_DOC)
+            || PRINT_SIZE_KEYS.contains(&k)
+        {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {
