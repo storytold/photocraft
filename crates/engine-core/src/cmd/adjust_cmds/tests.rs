@@ -234,6 +234,31 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
 }
 
 #[test]
+fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
+    fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {
+        let result = s.execute("layer.newAdjustmentLayer.photoFilter", params).unwrap();
+        let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+        match &doc(s).layer(id).unwrap().content {
+            LayerContent::Adjustment(Adjustment::PhotoFilter { color, density, preserve_luminosity }) => (*color, *density, *preserve_luminosity),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    let mut s = session(8, "rgb");
+    let (color, density, on) = create(&mut s, json!({}));
+    assert!(on);
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": false, "filter": "blue", "density": 70})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, false));
+    assert!(create(&mut s, json!({"preserveLuminosity": true})).2);
+    assert!(s.execute("layer.setAdjustment", json!({"preserveLuminosity": true, "filter": "unknown"})).is_err());
+    s.execute("layer.setAdjustment", json!({"density": 40})).unwrap();
+    assert!(!create(&mut s, json!({})).2, "explicit creation, failed and unrelated edits leave the preference alone");
+    assert!(create(&mut session(8, "rgb"), json!({})).2, "a fresh session starts checked");
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": true})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, true));
+}
+
+#[test]
 fn selective_color_layer_and_destructive() {
     for depth in DEPTHS {
         for mode in ["rgb", "cmyk", "lab"] {
@@ -915,9 +940,9 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
     assert_eq!(rgba(&s, 44, 16), right);
-    // Clusters need a place to be near.
-    let err = s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap_err();
-    assert!(err.to_string().contains("points"), "{err}");
+    // Without clicked points, localized clusters apply with the sample colour (#26047);
+    // malformed points are still refused.
+    s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
     let err = s.execute("image.adjustments.replaceColor", json!({"points": [[1]]})).unwrap_err();
     assert!(err.to_string().contains("bad point"), "{err}");
 }

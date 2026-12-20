@@ -1,7 +1,8 @@
 //! The row of icon buttons that ends an adjustment layer's Properties (#18411): clip to the layer below, view the
 //! previous state while held, reset, visibility and delete. The buttons run the commands the panel's switches and
 //! Reset button ran before (`layer.setProps`, `layer.setAdjustment`, `layer.delete`). View previous state and Reset
-//! are greyed until the layer changed while the panel showed it; holding View previous state shows the composite with
+//! are greyed until the layer changed while the panel showed it (Color Balance uses its current tone values);
+//! holding View previous state shows the composite with
 //! the layer's settings from when the panel started showing it, and records nothing.
 
 use std::sync::Arc;
@@ -28,8 +29,7 @@ pub(crate) struct PreviousState {
     found: Adjustment,
     /// The document revision the settings were last compared at.
     seen: u64,
-    /// Whether the settings changed since the record started; it stays set (Color Balance's second Reset step
-    /// needs Reset after the first one returned to `found`).
+    /// Whether the settings changed since the record started; it stays set.
     changed: bool,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
@@ -63,6 +63,10 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
 /// The row under the layer's controls.
 pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let changed = follow(app, id);
+    let enabled = match adj {
+        Adjustment::ColorBalance { shadows, midtones, highlights, .. } => shadows.iter().chain(midtones).chain(highlights).any(|&v| v != 0.0),
+        _ => changed,
+    };
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
     let reset = ui.horizontal(|ui| {
         let clip_tip = if clipped {
@@ -78,16 +82,16 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         let previous = IconButton::new(IconId::new("undo_2"))
             .label(tl!("View previous state"))
             .tooltip(tl!("Hold to see the image without this layer's latest changes."))
-            .enabled(changed)
+            .enabled(enabled)
             .show(ui);
         // Held by the pointer, or by Space while the button has the keyboard focus.
         let by_key = previous.response.has_focus() && ui.input(|i| i.key_down(egui::Key::Space));
-        hold(app, changed && (previous.held || by_key));
+        hold(app, enabled && (previous.held || by_key));
 
         let reset = IconButton::new(IconId::new("reset"))
             .label(tl!("Reset to defaults"))
             .tooltip(tl!("Return this adjustment to its default settings."))
-            .enabled(changed)
+            .enabled(enabled)
             .show(ui);
 
         let eye = IconId::new(if visible { "eye" } else { "eye_off" });
@@ -105,7 +109,7 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     });
     // Outside the row: Black & White keeps its Custom mark under the panel's id.
     if reset.inner {
-        // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
+        // Reset through the layer's adjustment command.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;

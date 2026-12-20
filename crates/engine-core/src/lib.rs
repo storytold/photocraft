@@ -59,6 +59,7 @@ pub mod shortcut_sets;
 mod slots;
 pub mod snap;
 mod state;
+pub mod subject_model;
 pub use variables_cmds::{
     DATA_SET_ENCODINGS, DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet,
     data_set_preview, data_sets_problem, decode_data_sets, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
@@ -154,6 +155,7 @@ pub use cmd::smart_cmds;
 pub use cmd::smartselect_cmds;
 pub use cmd::solid_fill_cmds;
 pub use cmd::style_asl_cmds;
+pub use cmd::subject_model_cmds;
 pub use cmd::swatch_cmds;
 pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
@@ -355,6 +357,9 @@ pub struct Session {
     /// Each open document's linked smart objects' files that were not there when last looked at
     /// ([`LinkWatchExt::missing_links`](crate::link_watch::LinkWatchExt::missing_links)). Written only when the set changes, so its revision says when the list did.
     link_missing: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
+    /// The subject model the app installed (see [`subject_model`]); `None` keeps Select Subject
+    /// and Remove Background on their built-in method.
+    subject_model: Option<subject_model::SharedSubjectModel>,
     /// Each open document's linked files whose stamp the document recorded differs from the one
     /// last seen, as of the last look or open: only its revision is read, so the Layers panel
     /// rebuilds when a look alone changes which layers are out of date
@@ -404,7 +409,13 @@ mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
+mod group_modes_rgb32_lab8_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
+#[cfg(test)]
+mod new_group_name_counter_tests;
+#[cfg(test)]
+mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]

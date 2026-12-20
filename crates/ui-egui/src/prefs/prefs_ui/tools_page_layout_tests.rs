@@ -35,7 +35,8 @@ fn left_column() -> Vec<&'static str> {
     boxes
 }
 
-const RIGHT_COLUMN: &str = "Zoom Clicked Point to Center";
+/// The right column, top to bottom: General's three zoom settings, then Zoom Clicked Point to Center (#25918).
+const RIGHT_COLUMN: [&str; 4] = ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows", "Zoom Clicked Point to Center"];
 
 fn page() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1200.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
@@ -66,16 +67,15 @@ fn the_options_box_holds_the_reference_rows_in_two_columns() {
     let h = page();
     let options = h.get_by_role_and_label(Role::Group, "Options");
     let boxes = boxes_in(&options);
-    let right = boxes.iter().find(|(name, _)| name == RIGHT_COLUMN).map(|(_, rect)| *rect).expect("Zoom Clicked Point to Center is in the box");
-    let left: Vec<&(String, egui::Rect)> = boxes.iter().filter(|(name, _)| name != RIGHT_COLUMN).collect();
+    let right_rows: Vec<&(String, egui::Rect)> = boxes.iter().filter(|(name, _)| RIGHT_COLUMN.contains(&name.as_str())).collect();
+    assert_eq!(right_rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), RIGHT_COLUMN, "the right column, in the reference order");
+    let right = right_rows[0].1;
+    let left: Vec<&(String, egui::Rect)> = boxes.iter().filter(|(name, _)| !RIGHT_COLUMN.contains(&name.as_str())).collect();
     assert_eq!(left.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), left_column(), "the left column, in the reference order");
     let first = left[0].1;
     assert!(left.iter().all(|(_, rect)| (rect.left() - first.left()).abs() < 2.0), "the left column's boxes line up: {left:?}");
-    assert!(right.left() > first.left() + 100.0, "Zoom Clicked Point to Center stands in a column right of the others");
+    assert!(right_rows.iter().all(|(_, rect)| rect.left() > first.left() + 100.0), "the right column stands right of the others: {right_rows:?}");
     assert!((right.top() - first.top()).abs() < 4.0, "the right column starts level with the left: {right:?} vs {first:?}");
-    for absent in ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"] {
-        assert!(!boxes.iter().any(|(name, _)| name == absent), "{absent} stays on General until it moves here");
-    }
     let spring = left.iter().find(|(name, _)| name == "Spring-loaded Tool Shortcuts").map(|(_, rect)| *rect).unwrap();
     let timing = options.get_by_role_and_label(Role::SpinButton, "Timing Sensitivity").rect();
     assert!(timing.top() >= spring.bottom() && timing.left() < right.left(), "Timing Sensitivity sits under Spring-loaded Tool Shortcuts");

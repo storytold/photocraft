@@ -32,10 +32,11 @@ fn color_at(app: &PhotocraftApp, parent: DialogId, key: &str) -> Result<(Srgba, 
     let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent).ok_or("no Layer Style dialog")?;
     let id = EffectId::from_key(effect).ok_or("Layer Style effect no longer exists")?;
     let instance = dialog.draft().style.effect(id).ok_or("Layer Style effect no longer exists")?;
-    // A stroke's rows follow its Fill Type: a gradient stroke's stops are a Gradient row (#16766).
-    let spec = if instance.kind == EffectKind::Stroke { stroke_fill::spec(&instance.params) } else { EffectSpec::photoshop(instance.kind) };
-    let kind = &spec.field(field).ok_or("unknown Layer Style field")?.kind;
+    // A stroke's rows follow its Fill Type: a gradient stroke's stops are a Gradient row (#16766), and a row the page
+    // hides for the effect's values (a gradient stroke's Color) is not one it asks for (#21742).
+    let spec = if instance.kind == EffectKind::Stroke { stroke_fill::spec() } else { EffectSpec::photoshop(instance.kind) };
     let shown = instance.params.over(&spec.defaults);
+    let kind = &spec.field(field).filter(|_| spec.shows(field, &shown)).ok_or("unknown Layer Style field")?.kind;
     let color: Result<Srgba, String> = match (stop, kind, shown.get(field)) {
         (None, FieldKind::Color, Some(StyleValue::Color(c))) => Ok(*c),
         (None, ..) => Err("not a Layer Style color parameter".into()),

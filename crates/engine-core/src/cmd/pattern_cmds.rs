@@ -407,8 +407,10 @@ const MAX_DEFINE_EDGE: u32 = 8000;
 
 /// Whether `sel` is a single sharp-edged rectangle: nothing selected outside its own bounds and
 /// every pixel inside fully selected.
-fn is_sharp_rect(sel: &Surface) -> bool {
-    let bounds = sel.content_bounds();
+fn is_sharp_rect(sel: &Surface, bounds: Rect) -> bool {
+    if sel.known_solid_selection().is_some() {
+        return true;
+    }
     if bounds.is_empty() {
         return false;
     }
@@ -432,10 +434,14 @@ fn is_sharp_rect(sel: &Surface) -> bool {
 fn define_enabled(s: &Session) -> std::result::Result<(), String> {
     can_define(s)?;
     let st = s.active().ok_or("no document open")?;
-    if let Some(sel) = &st.doc.selection
-        && !is_sharp_rect(sel)
-    {
-        return Err("Define Pattern requires no selection or a single sharp rectangular selection".into());
+    if let Some(sel) = &st.doc.selection {
+        let bounds = sel.content_bounds();
+        let capture = bounds.intersect(&st.doc.bounds());
+        // Like an oversized canvas with no selection, let invocation report the edge limit.
+        // The shape cannot make an oversized capture valid, and scanning it could be expensive.
+        if capture.width().max(capture.height()) <= MAX_DEFINE_EDGE && !is_sharp_rect(sel, bounds) {
+            return Err("Define Pattern requires no selection or a single sharp rectangular selection".into());
+        }
     }
     Ok(())
 }
@@ -515,26 +521,18 @@ pub fn default_capture_bounds(s: &Session) -> Result<Rect> {
 
 fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
     let cmd = "edit.definePattern";
-    let r = match p.get("rect").and_then(Value::as_array) {
+    let (bounds, selection) = match p.get("rect").and_then(Value::as_array) {
         Some(a) if a.len() == 4 => {
             let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
-            Rect::new(v[0], v[1], v[2], v[3])
+            (Rect::new(v[0], v[1], v[2], v[3]), None)
         }
-        _ => {
-            if let Some(sel) = &doc.selection
-                && !sel.content_bounds().is_empty()
-                && !is_sharp_rect(sel)
-            {
-                return Err(bad(cmd, "Define Pattern requires no selection or a single sharp rectangular selection"));
-            }
-            doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds())
-        }
-    }
-    .intersect(&doc.bounds());
+        _ => (doc.selection.as_ref().map_or(doc.bounds(), Surface::content_bounds), doc.selection.as_ref()),
+    };
+    let r = bounds.intersect(&doc.bounds());
     if r.is_empty() {
         return Err(bad(cmd, "the area is empty"));
     }
-    if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
+    if r.width().max(r.height()) > MAX_DEFINE_EDGE {
         return Err(bad(cmd, "patterns are limited to 8000 × 8000 px"));
     }
     // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
@@ -542,6 +540,11 @@ fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
     let sample = doc.pixel_format().sample;
     if u64::from(r.width()) * u64::from(r.height()) > max_px {
         return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
+    }
+    if let Some(sel) = selection
+        && !is_sharp_rect(sel, bounds)
+    {
+        return Err(bad(cmd, "Define Pattern requires no selection or a single sharp rectangular selection"));
     }
     Ok(r)
 }
@@ -637,7 +640,7 @@ pub(crate) fn insert_fill_layer(
     let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
     ensure_in_doc(doc, pat);
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
-    let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
     origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
