@@ -34,10 +34,11 @@ fn bad(msg: impl Into<String>) -> EngineError {
 }
 
 /// Layers a transform moves as a whole, even with a selection: groups, and the kinds that keep the
-/// transform instead of pixels (type, shapes, smart objects). Only pixel layers move just the
+/// transform instead of pixels (type, shapes, smart objects), and generative layers, which move
+/// every variation as a smart object moves its source (#17243). Only pixel layers move just the
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)) || layer.generative.is_some()
 }
 
 /// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
@@ -615,12 +616,17 @@ fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homo
             }
             _ => {
                 if let Some(surf) = l.surface() {
-                    // With a selection only the lifted pixels are warped (`split_selected`).
-                    let src = match sel {
+                    // With a selection only the lifted pixels are warped (`split_selected`), unless
+                    // the layer moves whole (a generative layer).
+                    let src = match sel.filter(|_| !moves_whole(l)) {
                         Some(sel) => surf.content_bounds().intersect(&sel.content_bounds()),
                         None => surf.content_bounds(),
                     };
                     check_budget(src, h, &format!("layer \"{}\"", l.name), surf.format())?;
+                }
+                // A generative layer's other variations are warped with it.
+                for v in l.generative.iter().flat_map(|g| &g.variations) {
+                    check_budget(v.content_bounds(), h, &format!("layer \"{}\"", l.name), v.format())?;
                 }
             }
         }
@@ -714,7 +720,7 @@ fn apply_transform(
         return Ok(());
     }
     // With a selection only the selected pixels move, and so only the same region of a linked
-    // mask (#205). Groups, type, shapes and smart objects move whole.
+    // mask (#205). Groups, type, shapes, smart objects and generative layers move whole.
     let mask_sel = doc_sel.filter(|_| !moves_whole(l));
     // The masks (and so a fill's frame) move, but a fill layer's cached render isn't warped:
     // drop it, the fill re-renders from its model (as `transform_layer_geometry` does).
@@ -777,10 +783,18 @@ fn apply_transform(
             }
         }
         _ => {
+            // A generative layer moves whole, every variation warped as its pixels are, so the
+            // variation picked afterwards shows the same transform (#17243).
+            if let Some(g) = l.generative.as_mut() {
+                for v in &mut std::sync::Arc::make_mut(g).variations {
+                    *v = warp_whole(v, h, interp, ctl)?;
+                }
+            }
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
                 let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
-                *surf = match doc_sel {
+                // `mask_sel`: the selection, unless the layer moves whole (a generative layer).
+                *surf = match mask_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
                     Some(sel) => {
@@ -790,14 +804,7 @@ fn apply_transform(
                         rest.prune();
                         rest
                     }
-                    None => {
-                        let src = surf.content_bounds();
-                        match interp.canvas {
-                            Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
-                            None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
-                        }
-                        .ok_or(EngineError::Cancelled)?
-                    }
+                    None => warp_whole(surf, h, interp, ctl)?,
                 };
             }
         }
@@ -819,6 +826,18 @@ fn apply_transform(
         };
     }
     Ok(())
+}
+
+/// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
+fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
+    let format = surf.format();
+    let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+    let src = surf.content_bounds();
+    match interp.canvas {
+        Some(canvas) => warp_surface_in_canvas_with(surf, src, h, pixel_interp, canvas, ctl)?,
+        None => warp_surface_with(surf, src, h, pixel_interp, ctl)?,
+    }
+    .ok_or(EngineError::Cancelled)
 }
 
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
@@ -938,7 +957,6 @@ pub(crate) fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_f
 /// `Arc<Tile>` directly with `dst`, and opaque/transparent pixels on border tiles copy encoded
 /// bytes without a whole-region `f32` round trip.
 pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
-    use photocraft_color::{SampleType, read_sample};
     use photocraft_geom::TileCoord;
     use photocraft_raster::Tile;
     use rayon::prelude::*;
@@ -955,98 +973,9 @@ pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
         if top_tiles.is_empty() {
             return;
         }
-        let bpp = fmt.bytes_per_pixel();
-        let sb = fmt.sample.bytes();
-        let alpha_off = bpp - sb;
-        let dst_empty_default = dst.default_bytes().iter().all(|&b| b == 0);
         let dst_ref = &*dst;
-        let edits: Vec<(TileCoord, Arc<Tile>)> = top_tiles
-            .into_par_iter()
-            .filter_map(|(tc, top_tile)| {
-                let tb = top_tile.bytes();
-                let all_opaque = match fmt.sample {
-                    SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&u8::MAX)),
-                    SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[u8::MAX, u8::MAX])),
-                    SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) == 1.0),
-                };
-                if all_opaque {
-                    drop(tb);
-                    return Some((tc, top_tile));
-                }
-                let all_transparent = match fmt.sample {
-                    SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&0)),
-                    SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[0, 0])),
-                    SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) <= 0.0),
-                };
-                if all_transparent {
-                    return None;
-                }
-                if dst_ref.tile(tc).is_none() && dst_empty_default {
-                    let clean_zero = match fmt.sample {
-                        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) != Some(&0) || px.iter().all(|&b| b == 0)),
-                        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) != Some(&[0, 0]) || px.iter().all(|&b| b == 0)),
-                        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) > 0.0 || px.iter().all(|&b| b == 0)),
-                    };
-                    if clean_zero {
-                        drop(tb);
-                        return Some((tc, top_tile));
-                    }
-                }
-                let mut out_tile = match dst_ref.tile(tc) {
-                    Some(dt) => (**dt).clone(),
-                    None => dst_ref.try_default_tile().ok()?,
-                };
-                let mut tp = [0.0f32; 8];
-                let mut dp = [0.0f32; 8];
-                for (out_px, top_px) in out_tile.bytes_mut().chunks_exact_mut(bpp).zip(tb.chunks_exact(bpp)) {
-                    match fmt.sample {
-                        SampleType::U8 => {
-                            let ta_b = top_px[alpha_off];
-                            if ta_b == 0 {
-                                continue;
-                            }
-                            if ta_b == u8::MAX {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                        SampleType::U16 => {
-                            if top_px[alpha_off..bpp] == [0, 0] {
-                                continue;
-                            }
-                            if top_px[alpha_off..bpp] == [u8::MAX, u8::MAX] {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                        SampleType::F32 => {
-                            let ta = read_sample(top_px, SampleType::F32, a);
-                            if ta <= 0.0 {
-                                continue;
-                            }
-                            if ta == 1.0 {
-                                out_px.copy_from_slice(top_px);
-                                continue;
-                            }
-                        }
-                    }
-                    for c in 0..n {
-                        tp[c] = read_sample(top_px, fmt.sample, c);
-                        dp[c] = read_sample(out_px, fmt.sample, c);
-                    }
-                    let (ta, da) = (tp[a], dp[a]);
-                    let oa = ta + da * (1.0 - ta);
-                    if oa > 0.0 {
-                        for c in 0..a {
-                            dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
-                        }
-                    }
-                    dp[a] = oa;
-                    photocraft_raster::encode_pixel(&fmt, &dp[..n], out_px);
-                }
-                Some((tc, Arc::new(out_tile)))
-            })
-            .collect();
+        let edits: Vec<(TileCoord, Arc<Tile>)> =
+            top_tiles.into_par_iter().filter_map(|(tc, tile)| composite_tile(dst_ref, tc, tile, false).ok().flatten()).collect();
         dst.put_tiles(edits);
         return;
     }
@@ -1067,6 +996,135 @@ pub(crate) fn composite_over(dst: &mut Surface, top: &Surface) {
         dp[a] = oa;
     }
     dst.write_region(b, &d);
+}
+
+/// Composite one native-format tile. Checked callers propagate scratch and allocation failures.
+fn composite_tile(
+    dst_ref: &Surface,
+    tc: photocraft_geom::TileCoord,
+    top_tile: std::sync::Arc<photocraft_raster::Tile>,
+    checked: bool,
+) -> Result<Option<(photocraft_geom::TileCoord, std::sync::Arc<photocraft_raster::Tile>)>> {
+    use photocraft_color::{SampleType, read_sample};
+    use std::sync::Arc;
+    let fmt = dst_ref.format();
+    let n = fmt.channels();
+    let a = n - 1;
+    let bpp = fmt.bytes_per_pixel();
+    let alpha_off = bpp - fmt.sample.bytes();
+    let dst_empty_default = dst_ref.default_bytes().iter().all(|&b| b == 0);
+    let tb = if checked { top_tile.try_bytes().map_err(photocraft_raster::AllocationError::ScratchRead)? } else { top_tile.bytes() };
+    let all_opaque = match fmt.sample {
+        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&u8::MAX)),
+        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[u8::MAX, u8::MAX])),
+        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) == 1.0),
+    };
+    if all_opaque {
+        drop(tb);
+        return Ok(Some((tc, top_tile)));
+    }
+    let all_transparent = match fmt.sample {
+        SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) == Some(&0)),
+        SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) == Some(&[0, 0])),
+        SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) <= 0.0),
+    };
+    if all_transparent {
+        return Ok(None);
+    }
+    if dst_ref.tile(tc).is_none() && dst_empty_default {
+        let clean_zero = match fmt.sample {
+            SampleType::U8 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off) != Some(&0) || px.iter().all(|&b| b == 0)),
+            SampleType::U16 => tb.chunks_exact(bpp).all(|px| px.get(alpha_off..bpp) != Some(&[0, 0]) || px.iter().all(|&b| b == 0)),
+            SampleType::F32 => tb.chunks_exact(bpp).all(|px| read_sample(px, SampleType::F32, a) > 0.0 || px.iter().all(|&b| b == 0)),
+        };
+        if clean_zero {
+            drop(tb);
+            return Ok(Some((tc, top_tile)));
+        }
+    }
+    let mut out_tile = match dst_ref.tile(tc) {
+        Some(dt) => {
+            if checked {
+                dt.try_clone()?
+            } else {
+                (**dt).clone()
+            }
+        }
+        None => dst_ref.try_default_tile()?,
+    };
+    let mut tp = [0.0f32; 8];
+    let mut dp = [0.0f32; 8];
+    for (out_px, top_px) in out_tile.bytes_mut().chunks_exact_mut(bpp).zip(tb.chunks_exact(bpp)) {
+        match fmt.sample {
+            SampleType::U8 => {
+                let ta_b = top_px[alpha_off];
+                if ta_b == 0 {
+                    continue;
+                }
+                if ta_b == u8::MAX {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+            SampleType::U16 => {
+                if top_px[alpha_off..bpp] == [0, 0] {
+                    continue;
+                }
+                if top_px[alpha_off..bpp] == [u8::MAX, u8::MAX] {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+            SampleType::F32 => {
+                let ta = read_sample(top_px, SampleType::F32, a);
+                if ta <= 0.0 {
+                    continue;
+                }
+                if ta == 1.0 {
+                    out_px.copy_from_slice(top_px);
+                    continue;
+                }
+            }
+        }
+        for c in 0..n {
+            tp[c] = read_sample(top_px, fmt.sample, c);
+            dp[c] = read_sample(out_px, fmt.sample, c);
+        }
+        let (ta, da) = (tp[a], dp[a]);
+        let oa = ta + da * (1.0 - ta);
+        if oa > 0.0 {
+            for c in 0..a {
+                dp[c] = (tp[c] * ta + dp[c] * da * (1.0 - ta)) / oa;
+            }
+        }
+        dp[a] = oa;
+        photocraft_raster::encode_pixel(&fmt, &dp[..n], out_px);
+    }
+    Ok(Some((tc, Arc::new(out_tile))))
+}
+
+/// Checked sparse composite for edits that must reject a failed tile before installation.
+pub(crate) fn composite_over_checked(dst: &mut Surface, top: &Surface, ctl: &photocraft_raster::Interrupt) -> Result<()> {
+    use rayon::prelude::*;
+    let cancelled = || if ctl.cancelled() { Err(EngineError::Cancelled) } else { Ok(()) };
+    cancelled()?;
+    let fmt = dst.format();
+    if !fmt.alpha || fmt.channels() == 0 || top.format() != fmt || top.default_pixel().last().is_some_and(|&a| a != 0.0) {
+        return Err(EngineError::Other("incompatible warp surfaces".into()));
+    }
+    let dst_ref = &*dst;
+    let mut tiles = crate::allocation::capacity(top.tile_count(), "compositing warped tiles")?;
+    tiles.extend(top.tiles().map(|(&tc, tile)| (tc, tile.clone())));
+    let edits: Result<Vec<_>> = tiles
+        .into_par_iter()
+        .map(|(tc, tile)| {
+            cancelled()?;
+            composite_tile(dst_ref, tc, tile, true)
+        })
+        .collect();
+    cancelled()?;
+    dst.put_tiles(edits?.into_iter().flatten());
+    Ok(())
 }
 
 /// The relative form (`scaleX`, `scaleY` in percent, `rotate` in degrees clockwise, `dx`, `dy`

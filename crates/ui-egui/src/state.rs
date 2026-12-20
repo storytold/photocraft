@@ -31,7 +31,7 @@ pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsert
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
-    SampleAllLayers, SelectionOverlayColor, ToolOptions,
+    SampleAllLayers, SelectionOverlayColor, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
@@ -73,12 +73,21 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// A gradient fill layer's bar for that layer.
+    GradientFill { doc: u64, layer: u64 },
     /// The Type tool's bar for one text layer being edited.
     Text { doc: u64, layer: u64 },
     /// The image layer Quick Actions bar for one pixel layer or smart object.
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// A targeted layer mask's bar for that layer (#16753).
+    Mask { doc: u64, layer: u64 },
+    /// The bar for the layer Remove Background has just masked (#19674).
+    Cutout { doc: u64, layer: u64 },
+    /// The selection's bar for one selection, by its bounds on the canvas `[x0, y0, x1, y1]`: a changed selection is
+    /// a new context (#16752).
+    Selection { doc: u64, bounds: [i32; 4] },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -443,6 +452,10 @@ pub struct UiState {
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
+    /// The layer-change marker after a Type Mask gave the original layer selection back.
+    /// A later explicit layer choice must still end the edit (#12078).
+    #[serde(skip)]
+    pub type_mask_layer_changes: Option<u64>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -504,12 +517,24 @@ pub struct UiState {
     /// its screen position (points).
     #[serde(default)]
     pub brush_picker: Option<[f32; 2]>,
+    /// The gradient preset picker a right-click on the canvas opens with the Gradient tool (#12013): its screen
+    /// position (points) while it is open. Not restored at launch.
+    #[serde(skip)]
+    pub gradient_picker: Option<[f32; 2]>,
+    /// The gradient fill task bar's colour/opacity stop toggle (#19546): on, the bar's stop circle and the canvas's
+    /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
+    #[serde(skip)]
+    pub gradient_opacity_stops: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
+    /// The tool preset picker's size, in points, the last time it was shown (#19786), for `ui.inspect`. The picker
+    /// saves the size the user leaves it at itself; this is only its report.
+    #[serde(skip)]
+    pub tool_preset_picker_size: Option<egui::Vec2>,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -558,6 +583,9 @@ pub struct UiState {
     /// Selected row in the Paths panel ("work" or a saved path name).
     #[serde(default)]
     pub selected_path: Option<String>,
+    /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
+    #[serde(default)]
+    pub selected_path_saved: bool,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -573,6 +601,10 @@ pub struct UiState {
     /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
     #[serde(skip)]
     pub layer_filter: LayerFilter,
+    /// The active document's filter switch is off (#18186): the panel lists every layer and the filter keeps its
+    /// criteria. Kept per document with `layer_filter`; not saved.
+    #[serde(skip)]
+    pub layer_filter_off: bool,
     /// The other open documents' Layers panel filters (`crate::layer_filter_ui::per_document`).
     #[serde(skip)]
     pub layer_filters: crate::layer_filter_ui::per_document::DocumentFilters,
@@ -631,6 +663,8 @@ pub struct UiState {
     pub extras: Extras,
     #[serde(skip)]
     pub(crate) document_snap: DocumentSnap,
+    #[serde(skip)]
+    pub(crate) document_show: crate::view_cmds::DocumentShow,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -755,7 +789,7 @@ fn brushes_list() -> Tracked<PresetState<BrushKey>> {
 
 /// A saved Brushes panel state: groups opened or closed under a built-in group's old name keep
 /// that state under its new name (#17654).
-fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+pub(crate) fn brushes_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
     let mut state = <PresetState<BrushKey> as serde::Deserialize>::deserialize(d)?;
     state.toggled = std::mem::take(&mut state.toggled)
         .into_iter()
@@ -786,6 +820,7 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             text_edit_return_tool: None,
+            type_mask_layer_changes: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
@@ -801,6 +836,9 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
+            gradient_picker: None,
+            gradient_opacity_stops: false,
+            tool_preset_picker_size: None,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
@@ -812,6 +850,7 @@ impl Default for UiState {
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
+            document_show: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
@@ -830,6 +869,7 @@ impl Default for UiState {
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
+            layer_filter_off: false,
             layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
             pen: None,
@@ -842,6 +882,7 @@ impl Default for UiState {
             direct_selection: Default::default(),
             type_path_geometry_cache: Default::default(),
             selected_path: None,
+            selected_path_saved: false,
             hidden_work_path: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
@@ -995,7 +1036,7 @@ mod tests {
         assert!(!Tool::RedEye.is_brushlike());
         assert_eq!(Tool::from_name("patternStamp"), Some(Tool::PatternStamp));
         assert_eq!(Tool::from_name("Pattern Stamp Tool"), Some(Tool::PatternStamp));
-        assert_eq!(Tool::ALL.len(), 71);
+        assert_eq!(Tool::ALL.len(), 72);
     }
 
     fn vector_tool_names_parse() {

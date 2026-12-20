@@ -55,7 +55,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(engine_commands(app)),
+        "engine.commands" => Reply::from_result(engine_commands(app, &req.params)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -69,7 +69,16 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     })
 }
 
-fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+/// `engine.commands {filter?}`: the command list, only the rows matching `filter` when one is given, as headless `serve` (#26174).
+fn engine_commands(app: &mut PhotocraftApp, p: &Value) -> std::result::Result<Value, String> {
+    let mut commands = shell_commands(app)?;
+    if let (Some(filter), Some(rows)) = (str_param(p, "filter"), commands.as_array_mut()) {
+        rows.retain(|row| photocraft_engine::commands::list_entry_matches(row, filter));
+    }
+    Ok(commands)
+}
+
+fn shell_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
     let mut commands = app.run("command.list", json!({}))?;
     // Free Transform opens an editor session, so its current availability comes from the shell.
     let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
@@ -108,6 +117,10 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
                 });
                 if let Some(color) = color {
                     item["color"] = json!(color);
+                }
+                // The dash a row draws in place of its check (#18536): `checked` stays true, `mixed` tells it apart.
+                if row.kind == craft::menu::ItemKind::Mixed {
+                    item["mixed"] = json!(true);
                 }
                 item
             })
@@ -189,9 +202,35 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             "ok": false, "error": "command is unavailable while a modal dialog is open", "errorCode": "command_disabled", "reason": reason,
         }));
     }
+    // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
+    // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
+    // goes on to its own checks, and with no document open the command's own no-document reply stands.
+    if req.method == "ui.menu.invoke"
+        && params.as_object().is_none_or(serde_json::Map::is_empty)
+        && app.session.active().is_some()
+        && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
+        && !crate::menus::is_enabled(app, id)
+    {
+        let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
+    }
     // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
     // control-channel click before it changes a saved flag: the menu's own availability check (#19605).
     if req.method == "ui.menu.invoke" && id.starts_with("view.snapTo.") && (app.session.active().is_none() || !crate::menus::is_enabled(app, id)) {
+        return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
+    }
+    // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
+    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
+    let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
+    if req.method == "ui.menu.invoke"
+        && id.starts_with("type.openType.")
+        && !targeted
+        && photocraft_engine::commands::find(id).is_some()
+        && !crate::menus::is_enabled(app, id)
+    {
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
@@ -199,6 +238,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             code: AutomationErrorCode::CommandDisabled,
             message: "Zoom Out is unavailable at the document's minimum zoom".into(),
         });
+    }
+    if id.starts_with("view.show.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
+        return err(format!("command `{id}` is not available right now"));
     }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
@@ -447,8 +489,8 @@ impl UiSet {
         // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
         // without its smart object refuses the whole request (#13157).
         if panels.filter_mask_target == Some(true)
-            && let Some(filter) = &tools.layer_filter
-            && !crate::layer_filter_ui::keeps_active(app, filter)
+            && let Some((filter, off)) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter, *off)
         {
             return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
         }
@@ -474,8 +516,8 @@ impl UiSet {
         self.tools.select_frame_target(app)?;
         // Then the layer filter, whose deselection an automation policy can refuse: a refusal puts the filter back
         // and refuses the request before any other field changes (#10877).
-        if let Some(filter) = self.tools.layer_filter.take() {
-            crate::layer_filter_ui::apply(app, filter)?;
+        if let Some((filter, off)) = self.tools.layer_filter.take() {
+            crate::layer_filter_ui::set(app, filter, off)?;
         }
         if !self.workspace.is_empty() {
             crate::panel_docking::apply(app, std::mem::take(&mut self.workspace))?;
@@ -519,9 +561,11 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    rotate_all_windows: Option<bool>,
     object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
-    layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
+    /// The filter and whether its switch is off (#18186).
+    layer_filter: Option<(craft::layers::ui::filter::LayerFilter, bool)>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
@@ -551,6 +595,7 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            rotate_all_windows: bool_field(p, "rotateAllWindows")?,
             // Object Selection's Show all objects toggle (#18430).
             object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
@@ -558,7 +603,9 @@ impl ToolSet {
             // The active document's filter (#10877): without a document there is none to set.
             layer_filter: match p.get("layerFilter") {
                 Some(_) if app.session.active().is_none() => return Err("layerFilter needs an open document".into()),
-                Some(v) => Some(crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?),
+                Some(v) => {
+                    Some((crate::layer_filter_ui::patched(&app.ui.layer_filter, v)?, crate::layer_filter_ui::switch_patched(app.ui.layer_filter_off, v)?))
+                }
                 None => None,
             },
             pen_mode: pen_mode_param(p)?,
@@ -629,6 +676,9 @@ impl ToolSet {
         }
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
+        }
+        if let Some(on) = self.rotate_all_windows {
+            app.ui.tool_options.rotate_all_windows = on;
         }
         if let Some(on) = self.object_show_all_objects {
             app.ui.tool_options.object_show_all_objects = on;
@@ -1226,6 +1276,7 @@ impl BrushSet {
         }
         if let Some(v) = self.brushes_view {
             app.ui.brushes_panel.view = v;
+            crate::brush_panel::brushes::persist_view(app);
         }
         self.apply_picker(app);
         if let Some(size) = self.size {
@@ -1440,16 +1491,49 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             Err(e) => err(e),
         });
     }
+    if req.method == "ui.key" && pastes_typed_text(app, ctx, &req.params) {
+        // No clipboard text could be read here: ask the window for it, as `shortcuts::clipboard_keys` does for a real
+        // ⌘V press while typing; it arrives as a Paste event next frame and goes in at the caret. Queued as a key, the
+        // press would reach the focused editor as a paste with no text, which pastes nothing (#18254).
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste);
+        return Some(ok(json!({"text": true, "pending": true})));
+    }
+    let alt_tap = if req.method == "ui.key" { alt_tap(&req.params) } else { None };
+    let params = match alt_tap {
+        Some(Ok(params)) => params,
+        Some(Err(error)) => return Some(err(error)),
+        None => req.params.clone(),
+    };
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
-    let queued = craft::automation::synthetic::input_method(&req.method, &req.params, &host, egui::ViewportId::ROOT, &map)?;
+    let queued = craft::automation::synthetic::input_method(&req.method, &params, &host, egui::ViewportId::ROOT, &map)?;
     Some(match queued {
         Ok(()) => {
             app.input_queued_for = Some(app.input_target());
             Reply::AfterInput
         }
         Err(e) => err(e),
+    })
+}
+
+/// `ui.key {key: "AltLeft"}` (or `AltRight`): the documented lone Alt tap, which puts the keyboard on the in-window menu
+/// bar (#26189). Synthetic keys name no modifier key, so the tap goes in as F10, which the bar takes the same way. Only a
+/// bare tap: Alt held with another key is that key's `alt` flag. `None` for any other key.
+fn alt_tap(params: &Value) -> Option<Result<Value, String>> {
+    let key = params.get("key").and_then(Value::as_str)?;
+    if !(key.eq_ignore_ascii_case("AltLeft") || key.eq_ignore_ascii_case("AltRight")) {
+        return None;
+    }
+    let bare = params.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(name, value)| name == "key" || value.is_null() || *value == json!(false) || value.as_object().is_some_and(serde_json::Map::is_empty))
+    });
+    Some(if bare {
+        Ok(json!({"key": "F10"}))
+    } else {
+        Err(format!("`{key}` is a lone Alt tap and takes no other field; to hold Alt with a key or click, set `alt: true` on it"))
     })
 }
 
@@ -1477,6 +1561,16 @@ fn is_paste_chord(params: &Value) -> bool {
     v && (command || (ctrl && !cfg!(target_os = "macos"))) && !shift && !alt && released
 }
 
+/// Whether `ui.key` `params` is a ⌘V (Ctrl+V off the Mac) press, without ⇧ or ⌥ and not held, while a text field or
+/// the type editor has the keys: the press a text field pastes the clipboard text on. Only with no injected input still
+/// queued, so the paste cannot overtake keys sent before it.
+fn pastes_typed_text(app: &PhotocraftApp, ctx: &egui::Context, params: &Value) -> bool {
+    let Ok(press) = craft::automation::synthetic::KeyPress::from_params(params) else { return false };
+    let command = press.mods.cmd || (press.mods.ctrl && !cfg!(target_os = "macos"));
+    let typing = ctx.text_edit_focused() || app.ui.text_edit.is_some();
+    press.key == Key::V && command && !press.mods.alt && !press.mods.shift && !press.hold && typing && WindowHost::of(ctx).injected_idle()
+}
+
 /// What one `ui.pointer` event does.
 #[derive(Clone, Copy, PartialEq)]
 enum PointerKind {
@@ -1498,7 +1592,7 @@ struct PointerStep {
     y: f64,
     pressure: f32,
     tilt: [f32; 2],
-    rotation: f32,
+    rotation: Option<f32>,
     /// Seconds the pointer rests at this point after the event (or as the whole `wait` event).
     wait: f64,
 }
@@ -1658,9 +1752,8 @@ fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods
 
 /// The simulated pen's reading of one step: pressure, and tilt and rotation in radians.
 fn pen_sample(step: &PointerStep) -> PointerSample {
-    let mut sample = PointerSample::new(step.pressure);
+    let mut sample = PointerSample::new(step.pressure).with_rotation(step.rotation.map(f32::to_radians));
     sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
     sample
 }
 
@@ -1701,7 +1794,7 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
-    let rotation = degrees("rotation", (0.0, 360.0))?;
+    let rotation = num("rotation", Some((0.0, 360.0)))?.map(|value| value as f32);
     let wait = num("wait", Some((0.0, POINTER_WAIT_MAX)))?.unwrap_or(0.0);
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation, wait })
 }
@@ -1724,6 +1817,11 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             None => control_error(EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message: "missing `path`".into() }),
         },
         "app.save" => app_save(app, p),
+        // The agent settings the window applies now, saved or not: `mcp` checks them against its roots (#26173).
+        "agents.settings" => match serde_json::to_value(&app.session.prefs().integrations.agents) {
+            Ok(settings) => ok(settings),
+            Err(e) => control_error(EngineError::Other(format!("agent settings: {e}"))),
+        },
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1822,5 +1920,34 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
         }
         Ok(None) => None, // a regular file: the bytes path reads the zip form
         Err(error) => Some(control_error(error)),
+    }
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
+
+    #[test]
+    fn simulated_pointer_wait_keeps_rotation_availability_and_duration() {
+        for (rotation, expected) in [(Value::Null, Some(false)), (json!(0.0), Some(true)), (json!(90.0), Some(true))] {
+            let step = parse_pointer_event(0, &json!({"kind":"wait", "wait":0.25, "pressure":0.6, "rotation":rotation})).unwrap();
+            assert!(matches!(step.kind, PointerKind::Wait));
+            assert_eq!(step.wait, 0.25);
+            assert_eq!(pen_sample(&step).rotation_available, expected);
+        }
     }
 }

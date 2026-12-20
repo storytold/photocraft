@@ -418,9 +418,18 @@ fn a_large_solid_layer_follows_the_pointer() {
     app.session.execute("file.new", json!({"width": 12000, "height": 12000, "depth": 16})).unwrap();
     app.sync_views();
     app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session.execute("select.all", json!({})).unwrap();
-    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    app.session.execute("select.deselect", json!({})).unwrap();
+    // Seed the shared solid tiles before exercising the real drag.
+    app.session
+        .edit("paint", |doc, active| {
+            let bounds = doc.bounds();
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+            let first = surface.tile(photocraft_geom::TileCoord::new(0, 0)).unwrap();
+            let second = surface.tile(photocraft_geom::TileCoord::new(1, 0)).unwrap();
+            assert!(std::sync::Arc::ptr_eq(first, second), "interior tiles share their pixels");
+            Ok(())
+        })
+        .unwrap();
     app.ui.tool = Tool::Move;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
@@ -486,6 +495,8 @@ fn selected_pixels(depth: u32) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) 
     app.ui.tool_options.move_auto_select = true;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     let id = app.session.active().unwrap().active_layer.unwrap();
     (app, id)
 }
@@ -651,6 +662,26 @@ fn two_boards() -> (Box<PhotocraftApp>, photocraft_doc::LayerId, photocraft_doc:
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, red, a, b)
+}
+
+#[test]
+fn auto_select_click_between_artboards_clears_the_layer_but_a_drag_still_selects() {
+    let (mut app, red, _, _) = two_boards();
+    let gap = [110.0, 40.0];
+    let steps = app.session.active().unwrap().history.past_len();
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Auto-Select off");
+    app.ui.tool_options.move_auto_select = true;
+    drag(&mut app, gap, gap, egui::Modifiers::SHIFT);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "Shift keeps the selection");
+    drag(&mut app, gap, gap, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert!(st.selected_layers().is_empty() && st.active_layer.is_none());
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert_eq!(st.history.past_len(), steps);
+
+    drag(&mut app, gap, [15.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![red], "the marquee picks the square");
 }
 
 /// #10218: a layer dragged with the Move tool from one artboard onto another joins that board
@@ -1064,6 +1095,88 @@ fn a_snapshot_is_cut_at_the_canvas() {
     assert_eq!(r, canvas);
     assert_eq!(uv, [egui::pos2(0.5, 0.0), egui::pos2(0.75, 0.0), egui::pos2(0.75, 0.5), egui::pos2(0.5, 0.5)]);
     assert!(super::snapshot_quad(Rect::new(60, 0, 80, 20), canvas).is_none(), "off the canvas");
+}
+
+/// The band layer of [`banded`] put on an artboard over the canvas's left half, `boards` more
+/// boards beside it on the right half (each with a layer of its own), the band selected again.
+fn band_on_left_board(app: &mut PhotocraftApp, boards: usize) {
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("boards", move |doc, _| {
+            let path = doc.path_of(band).unwrap();
+            let layer = doc.layers.remove(path[0]);
+            let mut left = photocraft_doc::Layer::group("Left", vec![layer]);
+            if let photocraft_doc::LayerContent::Group(g) = &mut left.content {
+                g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 2048, 4096)));
+            }
+            doc.layers.push(left);
+            for n in 0..boards {
+                let y = 4096 * n as i32 / boards as i32;
+                let mut right = photocraft_doc::Layer::group("Right", vec![photocraft_doc::Layer::raster("On the right", doc.pixel_format())]);
+                if let photocraft_doc::LayerContent::Group(g) = &mut right.content {
+                    g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(2048, y, 4096, 4096 * (n as i32 + 1) / boards as i32)));
+                }
+                doc.layers.push(right);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+}
+
+/// A costly drag of a layer on an artboard shows its snapshot only on that board: the board
+/// stays put and clips the layer, as the document and a live drag do, so nothing of it shows
+/// between the boards or over the board beside it (#13078).
+// Native only: the web build keeps the outline (no thread to render a snapshot on).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_costly_drag_snapshot_stays_on_the_board_holding_the_layer() {
+    let mut app = banded();
+    band_on_left_board(&mut app, 1);
+    // Pressed on the band on the board (Auto-Select picks what lies under the pointer).
+    let m = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 1000.0, y: 64.0, pressure: 1.0 }, m);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 1100.0, y: 94.0, pressure: 1.0 }, m);
+    let _ = super::display_doc(&mut app, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.move_preview.as_mut().and_then(|p| p.snapshot.as_mut()).expect("a snapshot").rx = Some(rx);
+    let px = photocraft_raster::scratch::take(1, [1.0, 0.0, 0.0, 1.0]);
+    tx.send(photocraft_compose::Buffer { rect: Rect::new(0, 0, 1, 1), px }).unwrap();
+    let ctx = egui::Context::default();
+    let xf = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0)), Point::new(2048.0, 2048.0), 0.1);
+    let shapes = super::snapshot_shapes(&mut app, &ctx, &xf, 0);
+    ctx.tex_manager().write().take_delta().clear();
+    let xs: Vec<f32> = shapes
+        .iter()
+        .flat_map(|s| match s {
+            egui::Shape::Mesh(m) => m.vertices.iter().map(|v| v.pos.x).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(!xs.is_empty(), "the snapshot is drawn");
+    let edge = xf.to_screen(Point::new(2048.0, 0.0)).x;
+    let start = xf.to_screen(Point::new(100.0, 0.0)).x;
+    assert!(xs.iter().all(|&x| x <= edge + 0.01), "nothing past the board's right edge: {xs:?}, edge {edge}");
+    assert!(xs.iter().any(|&x| x < start + 0.01) && xs.iter().any(|&x| x > edge - 0.01), "the band spans the board up to its edge: {xs:?}");
+}
+
+/// Layers on two different boards are cut by different edges, which one picture can't follow:
+/// such a costly drag keeps its outline. A board dragged itself is not cut by where it was.
+#[test]
+fn a_snapshot_is_cut_by_one_board_or_none() {
+    let mut app = banded();
+    band_on_left_board(&mut app, 2);
+    let doc = app.session.active().unwrap().doc.clone();
+    let canvas = doc.bounds();
+    let boards = doc.artboards().into_iter().map(|(id, _, _)| id).collect::<Vec<_>>();
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    let right = doc.layer(boards[1]).and_then(|l| l.children()).map(|c| c[0].id).unwrap();
+    let other = doc.layer(boards[2]).and_then(|l| l.children()).map(|c| c[0].id).unwrap();
+    assert_eq!(super::snapshot_clip(&doc, &[band], canvas), Some(Rect::new(0, 0, 2048, 4096)), "the left board");
+    assert_eq!(super::snapshot_clip(&doc, &[band, right], canvas), None, "two boards");
+    assert_eq!(super::snapshot_clip(&doc, &[right, other], canvas), None, "two boards on the right");
+    assert_eq!(super::snapshot_clip(&doc, &[boards[0], band], canvas), Some(canvas), "the board moves with the layer");
+    assert_eq!(super::snapshot_clip(&doc, &[boards[0], boards[1]], canvas), Some(canvas), "boards moving themselves");
 }
 
 /// View › Pattern Preview: dragging a block off the right edge shows it coming in on the left,

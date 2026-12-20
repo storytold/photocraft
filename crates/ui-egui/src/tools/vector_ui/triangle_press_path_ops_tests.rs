@@ -129,10 +129,7 @@ fn history_len(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
 
-/// The drag left exactly one History step, under `label`. A new shape layer takes the tool's own
-/// name; an addition to an existing layer takes the engine's "Add Shape", which `shape.create`
-/// decides for every tool but the Line (#12890 pins it), so this issue's "one History step" is what
-/// the tests pin here.
+/// The drag left exactly one History step, under `label`.
 fn one_step(app: &PhotocraftApp, before: usize, label: &str) {
     let st = app.session.active().unwrap();
     assert_eq!(st.history.past_len(), before + 1, "one History step");
@@ -156,7 +153,7 @@ fn shift_at_the_press_adds_a_combine_component_to_the_active_triangle() {
     assert!(near(box_of(&a), box_of(&inscribed_equilateral((450.0, 450.0, 550.0, 550.0))), 2.0), "the inscribed equilateral, got {:?}", box_of(&a));
     let s = sides(&a);
     assert!((s[2] - s[0]).abs() < 1.0, "and equilateral: {s:?}");
-    one_step(&app, before, "Add Shape");
+    one_step(&app, before, "Triangle Tool");
     assert_eq!(covered(&path, 500, 500), 1.0, "the layer renders the added component");
     assert_eq!(covered(&path, 500, 350), 1.0, "and keeps the first component");
 }
@@ -175,7 +172,7 @@ fn alt_at_the_press_adds_a_subtract_component_drawn_from_the_centre() {
     // ⌥ makes the press the box's centre, so the box reaches as far below and left of the press as
     // the pointer lies above and right of it: (450, 250) ± (100, 100).
     assert!(near(box_of(&a), (350.0, 150.0, 550.0, 350.0), 2.0), "drawn from the press as the centre, got {:?}", box_of(&a));
-    one_step(&app, before, "Add Shape");
+    one_step(&app, before, "Triangle Tool");
     assert_eq!(covered(&path, 500, 340), 0.0, "the subtracted area leaves no pixels");
     assert_eq!(covered(&path, 560, 390), 1.0, "the first component outside it still draws");
 }
@@ -196,7 +193,7 @@ fn shift_and_alt_at_the_press_add_an_intersect_component_equilateral_and_centred
     assert!(near(box_of(&a), box_of(&inscribed_equilateral((350.0, 150.0, 550.0, 350.0))), 2.0), "the centred inscribed equilateral, got {:?}", box_of(&a));
     let s = sides(&a);
     assert!((s[2] - s[0]).abs() < 1.0, "and equilateral: {s:?}");
-    one_step(&app, before, "Add Shape");
+    one_step(&app, before, "Triangle Tool");
 }
 
 #[test]
@@ -315,7 +312,7 @@ fn the_press_modifiers_the_host_hands_over_decide_the_operation() {
         let path = shape_named(&app, "Triangle 1");
         assert_eq!(path.subpaths.len(), 2, "{want:?}: a second component");
         assert_eq!(path.subpaths[1].op, want, "{want:?}");
-        one_step(&app, before, "Add Shape");
+        one_step(&app, before, "Triangle Tool");
     }
 }
 
@@ -379,7 +376,7 @@ fn shift_at_the_press_with_the_modifier_released_before_the_release_still_combin
     assert!(near(box_of(&a), (450.0, 450.0, 550.0, 550.0), 2.0), "the shape takes the dragged box, got {:?}", box_of(&a));
     let s = sides(&a);
     assert!((s[2] - s[0]).abs() > 5.0, "and is not equilateral: {s:?}");
-    one_step(&app, before, "Add Shape");
+    one_step(&app, before, "Triangle Tool");
 }
 
 #[test]
@@ -431,20 +428,20 @@ fn a_press_holding_shift_with_the_rectangle_tool_still_makes_a_new_layer() {
 }
 
 #[test]
-fn a_press_holding_shift_with_the_ellipse_tool_still_makes_a_new_layer() {
-    // Same for the open Ellipse row (#13227): Shift at the press still starts a new layer, and the
-    // shape is the constrained circle it always was.
+fn a_plain_press_with_the_ellipse_tool_still_makes_a_new_layer() {
+    // #13227 adds modifier operations for Ellipse. A plain press must still start a new layer,
+    // keeping this separate-tool geometry and History control.
     let mut app = app();
     app.ui.tool = Tool::EllipseShape;
     drag(&mut app, [300.0, 200.0], [500.0, 300.0], Modifiers::NONE, Modifiers::NONE);
     let (before, layers) = (history_len(&app), shape_layers(&app));
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(shape_layers(&app), layers + 1, "a new shape layer, not a component of the active one");
     let paths = shape_paths(&app);
     assert_eq!(paths.iter().map(|p| p.subpaths.len()).collect::<Vec<_>>(), vec![1, 1], "each layer keeps one component");
-    // One of the two layers is the second drag: an ellipse filling the 100 x 100 box ⇧ asks for.
+    // One of the two layers is the second drag: an ellipse filling its plain 100 x 100 box.
     let squared = paths.iter().any(|p| near(box_of(&anchors(&p.subpaths[0])), (450.0, 450.0, 550.0, 550.0), 2.0));
-    assert!(squared, "Shift still squares the drag: {:?}", paths.iter().map(|p| box_of(&anchors(&p.subpaths[0]))).collect::<Vec<_>>());
+    assert!(squared, "the plain ellipse still fills the drag: {:?}", paths.iter().map(|p| box_of(&anchors(&p.subpaths[0]))).collect::<Vec<_>>());
     one_step(&app, before, "Ellipse Tool");
 }
 
@@ -464,4 +461,19 @@ fn a_press_holding_shift_with_two_shape_layers_selected_makes_a_new_layer() {
     let layers = shape_layers(&app);
     drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
     assert_eq!(shape_layers(&app), layers + 1, "two shape layers selected: a new shape layer");
+}
+
+#[test]
+fn rectangle_options_bar_addition_keeps_add_shape_history() {
+    let mut app = app();
+    base_triangle(&mut app);
+    app.ui.tool = Tool::Rectangle;
+    app.ui.tool_options.shape_path_op = "combine".into();
+    let (before, layers) = (history_len(&app), shape_layers(&app));
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    assert_eq!(shape_layers(&app), layers);
+    let path = shape_named(&app, "Triangle 1");
+    assert_eq!(path.subpaths.len(), 2);
+    assert_eq!(path.subpaths[1].op, PathOp::Combine);
+    one_step(&app, before, "Add Shape");
 }

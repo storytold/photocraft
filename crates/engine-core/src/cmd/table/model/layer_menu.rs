@@ -36,18 +36,28 @@ fn creation() -> Vec<CommandSpec> {
             "Group…",
             ["Layer", "New"],
             None,
-            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
+            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the active layer, never under the Background)} (above the top selected layer for non-group siblings, otherwise above the active layer, also when it is an open group; inside the group when the active layer is in one; above a clipping stack instead of splitting it)"##,
             crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
-                let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
+                let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::NewGroup };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_group_selection_anchor(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
-                    let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
+                    let name = opts.name.clone().unwrap_or_else(|| doc.next_numbered_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
                     opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
-                    let id = crate::layer_place::insert_new(doc, *active, group, place);
+                    // An expanded group (not an artboard) takes New Layer inside it, but a new group goes directly above it.
+                    let anchor = top.or(*active);
+                    let open_group =
+                        anchor.and_then(|a| doc.layer(a)).is_some_and(|l| l.artboard().is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded));
+                    let place = if open_group && matches!(place, crate::layer_place::Place::Auto | crate::layer_place::Place::NewGroup) {
+                        crate::layer_place::Place::Above
+                    } else {
+                        place
+                    };
+                    let id = crate::layer_place::insert_new(doc, anchor, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
                     *active = Some(id);
                     Ok(id)
@@ -422,16 +432,20 @@ fn adjustments() -> Vec<CommandSpec> {
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                 Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
-                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
+                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.layer_label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
-            let warnings = s.edit(&label, |doc, _| {
+            let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
                 if matches!(adj, Adjustment::Unsupported { .. }) {
                     return Err(EngineError::Other("this adjustment can't be edited (kept as imported)".into()));
+                }
+                if matches!(adj, Adjustment::RawDevelop { .. }) {
+                    // A layer kept through a mode conversion is shown, not edited, where its filter is refused.
+                    crate::lens_cmds::raw_mode_of(mode).map_err(EngineError::Other)?;
                 }
                 let kind = adjustment_kind(adj);
                 // No params resets to the defaults; otherwise params merge over the current values.
@@ -442,8 +456,17 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };
-                Ok(crate::adjust_params::warnings(kind, p))
+                // Properties sends only changed keys. Other edits and new-layer overrides
+                // must leave the session's last checkbox choice alone.
+                let preserve = match adj {
+                    Adjustment::PhotoFilter { .. } => p.get("preserveLuminosity").and_then(Value::as_bool),
+                    _ => None,
+                };
+                Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(preserve) = photo_filter_preserve {
+                s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
+            }
             Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
     )]
@@ -469,6 +492,15 @@ fn placement() -> Vec<CommandSpec> {
             r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board)"##,
             has_layer,
             crate::layer_multi_cmds::translate
+        ),
+        cmd!(
+            "layer.setPosition",
+            "Set Layer Position",
+            [],
+            None,
+            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied, and a shape layer partly off the canvas is measured by its whole extent, as Align does, while the reply gives its render clipped to the canvas, as layer.list does; one Move step through layer.translate, so linked layers follow, a position lock (even when the layer is already there), a hidden layer or several targeted colour channels refuse it and an empty layer is an error; on a document with artboards canvas growth can shift the document's origin, so the reply's bounds are the final ones and may differ from x, y)"##,
+            has_layer,
+            crate::layer_multi_cmds::set_position
         ),
     ]
 }
@@ -497,10 +529,19 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         // write, which invalidates the document's layer index.
         let targets = ids.iter().map(|&id| doc.path_of(id).map(|path| (id, path)).ok_or(EngineError::NoLayer(id))).collect::<Result<Vec<_>>>()?;
         let background = doc.background().map(|layer| layer.id);
+        let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
+            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
+                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
+            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
+                // As `background_to_layer`: the transparent Exact Index layer's Prevent
+                // Auto-Nesting lock is an Indexed-only Background trait and goes with them.
+                if index_layer {
+                    l.locks.artboard = false;
+                }
             }
             apply_props(l, p, opacity, fill)?;
         }

@@ -60,16 +60,17 @@ fn batch_structured_names_keep_image_format_and_refuse_unsupported_save_routing(
     let path = result["files"][0].as_str().unwrap();
     assert!(path.ends_with("a.jpg"));
     assert!(std::fs::read(path).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "typed extension must not change the encoded image format");
-    for (steps, override_save) in [(json!([]), true), (json!([["file.saveAs", {}]]), false)] {
-        assert!(
-            s.execute(
-                "file.automate.batch",
-                json!({"steps":steps,"input":[input.clone()],"output":output,
-            "namingComponents":[{"component":"name"}],"overrideSaveAs":override_save})
-            )
-            .is_err()
-        );
-    }
+    // Override on with no Save step now plays the action and saves nothing (#23111), so it is no
+    // longer a refusal; batch_override_no_save_tests.rs covers that behaviour. A recorded Save
+    // without Override Save As is still a refusal.
+    assert!(
+        s.execute(
+            "file.automate.batch",
+            json!({"steps":[["file.saveAs", {}]],"input":[input.clone()],"output":output,
+        "namingComponents":[{"component":"name"}],"overrideSaveAs":false})
+        )
+        .is_err()
+    );
     let saved = s
         .execute(
             "file.automate.batch",
@@ -3132,6 +3133,121 @@ fn batch_save_points_answer_to_the_authorization_gate() {
     assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
     assert_eq!(r["errors"].as_array().unwrap().len(), 1, "{r}");
     assert!(!std::path::Path::new(&join(&out, "a.png")).exists());
+
+    // Open documents: the save point is asked too before the output is written.
+    s.execute("file.new", json!({"name": "Open", "width": 8, "height": 8})).unwrap();
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [["file.save", {}]], "output": out, "format": "png"})).unwrap();
+    assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "Open.png")).exists());
+}
+
+/// An action automation wrote keeps automation's gate when the user batches it, from a folder or
+/// over the open documents, as when the user plays it (#11578). The user's own action does not.
+#[test]
+fn batch_keeps_automations_gate_on_actions_automation_wrote() {
+    use crate::actions_cmds::{Action, ActionStep};
+    /// The automation policy this stands in for: Invert is refused.
+    fn deny_invert(id: &str, _: &Value) -> Result<()> {
+        if id == "image.adjustments.invert" { Err(EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+    }
+    let dir = tmp("batch-kept-gate");
+    let input = png(&dir, "red.png", 8, 8, "#ff0000");
+    let invert = || vec![ActionStep::new("image.adjustments.invert", json!({}))];
+    let mut s = crate::session();
+    s.automation_gate = Some(deny_invert);
+    let mut planted = Action::new("Planted", invert());
+    planted.automation = true;
+    s.actions_mut().list.push(planted).unwrap();
+    s.actions_mut().list.push(Action::new("Mine", invert())).unwrap();
+
+    // Folder source: the planted action's step is refused in every scratch session.
+    let out = join(&dir, "planted");
+    let r = s.execute("file.automate.batch", json!({"action": "Planted", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "red.png")).exists());
+    assert!(s.authorize.is_none());
+    // The user's own action runs with the user's access.
+    let out = join(&dir, "mine");
+    let r = s.execute("file.automate.batch", json!({"action": "Mine", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let saved = photocraft_io::import("red.png", &std::fs::read(join(&out, "red.png")).unwrap()).unwrap().document;
+    assert_eq!(photocraft_compose::render(&saved, Rect::new(1, 1, 2, 2)).px[0], [0.0, 1.0, 1.0, 1.0]);
+
+    // The user's own action that plays the planted one: the scratch session knows automation's
+    // gate, so the planted steps keep it there too and the image is not inverted.
+    s.actions_mut().list.push(Action::new("Wrapper", vec![ActionStep::new("actions.play", json!({"action": "Planted"}))])).unwrap();
+    let out = join(&dir, "wrapper");
+    let r = s.execute("file.automate.batch", json!({"action": "Wrapper", "input": [input], "output": out, "format": "png"})).unwrap();
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(!std::path::Path::new(&join(&out, "red.png")).exists());
+
+    // Open documents: the steps run in the session itself, under the kept gate, which is removed after.
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let r = s.execute("file.automate.batch", json!({"action": "Planted", "source": "open"})).unwrap();
+    assert!(r["errors"][0]["error"].as_str().unwrap().contains("disabled"), "{r}");
+    assert!(s.authorize.is_none(), "the kept gate is removed after the Batch");
+    let r = s.execute("file.automate.batch", json!({"action": "Mine", "source": "open"})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+}
+
+/// Folder Batch redirects the sole recorded PDF Save As to its output folder, keeps its PDF
+/// options, and still honors an explicit Batch File Type choice.
+#[test]
+fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_override() {
+    let dir = tmp("batch-recorded-pdf-save-as");
+    let input = join(&dir, "in");
+    std::fs::create_dir_all(&input).unwrap();
+    let source = join(&input, "source.psd");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    s.execute("channel.newSpot", json!({"name": "Underbase", "color": "#ffffff"})).unwrap();
+    s.execute("file.saveACopy", json!({"path": source})).unwrap();
+    s.actions_mut()
+        .list
+        .push(crate::actions_cmds::Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf", "pdfSpotPlates": false}))]))
+        .unwrap();
+
+    // This is the parameter set submitted by a fresh Batch form with its untouched Action-derived PDF default.
+    let output = join(&dir, "batch-pdf");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "pdf",
+                "pdfSpotPlates": false, "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.pdf")]));
+    let batch_bytes = std::fs::read(join(&output, "source.pdf")).unwrap();
+    assert!(batch_bytes.starts_with(b"%PDF-"), "the extension must contain PDF bytes");
+    let batch_doc =
+        photocraft_io::import_with_options("source.pdf", &batch_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() }).unwrap().document;
+    assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
+    let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
+    assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");
+
+    // An explicitly selected Batch File Type continues to override the Action's format.
+    let output = join(&dir, "batch-explicit-png");
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "action": "Export PDF", "input": input, "output": output, "format": "png",
+                "overrideSaveAs": true,
+            }),
+        )
+        .unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    assert_eq!(result["files"], json!([join(&output, "source.png")]));
+    let png_bytes = std::fs::read(join(&output, "source.png")).unwrap();
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let png_doc = photocraft_io::import("source.png", &png_bytes).unwrap().document;
+    assert_eq!((png_doc.size.width, png_doc.size.height), (8, 6));
 }
 
 #[test]
@@ -3240,7 +3356,7 @@ fn named_batch_limits_nesting_and_keeps_the_callers_state() {
         }
         s.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
         s.recording.playing = 16;
-        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}")).collect();
+        s.recording.playback_stack = (0..16).map(|i| format!("Parent{i}").into()).collect();
         let before = (s.actions().clone(), s.recording.clone());
         let error = s.execute("file.automate.batch", params.clone()).unwrap_err();
         assert!(error.to_string().contains("nesting exceeds 16"), "{error}");
@@ -4434,6 +4550,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4462,6 +4579,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4489,6 +4607,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             hard_limit: 9 * gb,
             available_ram: Some(12 * gb),
             confirm_damage: true,
+            smart_object: false,
         })
         .unwrap();
 
@@ -4517,6 +4636,7 @@ fn pending_preflights_cap_fails_closed() {
                 hard_limit: 2000,
                 available_ram: Some(4000),
                 confirm_damage: true,
+                smart_object: false,
             })
             .is_ok()
         );
@@ -4532,6 +4652,7 @@ fn pending_preflights_cap_fails_closed() {
             hard_limit: 2000,
             available_ram: Some(4000),
             confirm_damage: true,
+            smart_object: false,
         })
         .is_err()
     );
@@ -4550,6 +4671,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         hard_limit: 2000,
         available_ram: Some(4000),
         confirm_damage: true,
+        smart_object: false,
     }
 }
 

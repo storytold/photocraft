@@ -21,7 +21,7 @@
 //! the control channel. The Pen path being drawn is not in the document: its edits go to the pen
 //! draft through `vector_ui::replace_draft`.
 
-use craft::draw::ui::pen::{BezierTool, EditPath, KnotRef, PathSelection, PathTool};
+use craft::draw::ui::pen::{BezierTool, EditPath, EditSubpath, KnotRef, PathSelection, PathTool};
 use craft::keymap::Mods;
 use photocraft_doc::vector::Path;
 use photocraft_doc::{LayerContent, LayerId, Locks};
@@ -61,7 +61,8 @@ impl PathRef {
             PathRef::TypePath(id) => json!({"name": "layer", "layer": id, "typePath": true}),
             PathRef::Saved(i) => {
                 let name = app.session.active().and_then(|st| st.doc.paths.get(i)).map(|p| p.name.clone()).unwrap_or_default();
-                json!({"name": name})
+                // A bare "layer" is the active layer's path to the engine (#21546).
+                if name == "layer" { json!({"name": name, "saved": true}) } else { json!({"name": name}) }
             }
             // Never sent: edits to the Pen path being drawn don't go through the engine.
             PathRef::Pen => json!({}),
@@ -156,6 +157,8 @@ pub(crate) struct Owner {
     revision: u64,
     layer: Option<photocraft_doc::LayerId>,
     selected_path: Option<String>,
+    /// The target is a saved path, which can share its name with the layer's own path.
+    saved: bool,
     vector_mask: bool,
     tool: Tool,
     validation: std::cell::RefCell<SelectionValidation>,
@@ -164,8 +167,8 @@ pub(crate) struct Owner {
 impl PartialEq for Owner {
     fn eq(&self, other: &Self) -> bool {
         self.source.ptr_eq(&other.source)
-            && (self.document, self.revision, self.layer, &self.selected_path, self.vector_mask, self.tool)
-                == (other.document, other.revision, other.layer, &other.selected_path, other.vector_mask, other.tool)
+            && (self.document, self.revision, self.layer, &self.selected_path, self.saved, self.vector_mask, self.tool)
+                == (other.document, other.revision, other.layer, &other.selected_path, other.saved, other.vector_mask, other.tool)
     }
 }
 
@@ -178,6 +181,7 @@ impl Owner {
             revision: st.revision,
             layer: st.active_layer,
             selected_path: app.ui.selected_path.clone(),
+            saved: app.ui.selected_path_saved,
             vector_mask: app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask,
             tool: app.ui.tool,
             validation: Default::default(),
@@ -199,6 +203,7 @@ impl Owner {
                 && st.active_layer == self.layer
                 && (app.ui.vector_mask_target || st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::VectorMask) == self.vector_mask
         }) && app.ui.selected_path == self.selected_path
+            && app.ui.selected_path_saved == self.saved
     }
 
     fn valid(&self, app: &PhotocraftApp) -> bool {
@@ -343,6 +348,19 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     {
         return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
     }
+    // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
+    // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
+    // was a press off the path, which ended it; under Direct Selection it did nothing). An anchor picked on the draft
+    // stays selected, and so does Direct Selection's own selection of another path.
+    let own = still_valid(app, ds) && ds.target.is_some();
+    if bezier == BezierTool::Direct
+        && (app.ui.tool != Tool::DirectSelection || !own)
+        && let Some(pen) = drafted(app)
+        && ds.target != Some(PathRef::Pen)
+    {
+        let last = pen.draft.knots.len() - 1;
+        return PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, last)], None);
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
@@ -387,12 +405,22 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         _ => active_paths(app).into_iter().take(1).collect(),
     };
     front.retain(|(r, _)| (draft_shown || *r != PathRef::Pen) && writable(app, r));
+    let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());
     for (r, path) in front.into_iter().rev() {
-        let edit = match (r, drafted(app)) {
+        let mut edit = match (r, drafted(app)) {
             (PathRef::Pen, Some(pen)) => EditPath::new(r.key(), vec![pen.draft.clone()]).copies(false),
             _ => crate::vector_ui::edit_path(&path, r.key()),
         };
+        // The draft stands for the subpath it carries on or writes as it is drawn: that subpath shows once, as the
+        // draft, so a drag of the draft does not leave the subpath's old outline beside it. An empty subpath keeps
+        // the indices of the others, which the path's edits name.
+        if let Some((target, index)) = stood_for
+            && target == r
+            && let Some(sub) = edit.subpaths.get_mut(index)
+        {
+            *sub = EditSubpath::default();
+        }
         paths.push(edit);
         refs.push(r);
     }
@@ -412,6 +440,19 @@ pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
         return true;
     }
     false
+}
+
+/// The path and subpath of the active document that the Pen path being drawn stands for: the one it carries on
+/// (#6593), or the live Work Path's or shape layer's subpath it writes as it is drawn (#12890, #12909).
+fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
+    let r = drafted(app)?.resumes.as_ref()?;
+    let st = app.session.active().filter(|st| st.doc.id.0 == r.doc)?;
+    let target = match (r.layer, r.path.as_str()) {
+        (Some(id), _) => PathRef::Layer(id),
+        (None, "work") => PathRef::Work,
+        (None, name) => PathRef::Saved(st.doc.paths.iter().position(|p| p.name == name)?),
+    };
+    Some((target, r.index))
 }
 
 /// The Pen path being drawn, when it is on the active document and has an anchor.
@@ -526,6 +567,9 @@ mod tests;
 
 #[cfg(test)]
 mod nudge_history_tests;
+
+#[cfg(test)]
+mod enter_key_tests;
 
 #[cfg(test)]
 mod convert_point_history_tests;

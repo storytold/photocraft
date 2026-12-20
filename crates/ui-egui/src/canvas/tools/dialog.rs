@@ -1,5 +1,5 @@
 //! The dialog family: the canvas tool that runs while a hosted dialog arms a pick on the canvas (an eyedropper,
-//! a Curves point, a shadow or gradient drag, the filter locator, the Pattern Fill phase drag).
+//! a Curves point, a shadow, gradient or Pattern Overlay drag, the filter locator, the Pattern Fill phase drag).
 //!
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
@@ -10,10 +10,12 @@ use craft::behavior::value::CancelReason;
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use craft::ui::runtime::sampler::{self, CanvasGesture};
 
 use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
+use crate::dialogs::match_font_ui;
 use crate::pattern_fill_ui::{self, PhaseDrag};
 use crate::state::Tool;
 
@@ -45,6 +47,12 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
+    // Fill has no control of its own that takes the press, so the host lets it through the dialog's modal layer, which
+    // keeps this canvas's view open (`params::open_with` gives every parameter dialog the canvas).
+    if pick == DialogPick::FillForeground {
+        let ctx = scope.with_app(|app| app.ctx().clone());
+        sampler::pass_tool_gesture(&ctx, host.canvas_id(), CanvasGesture::PRIMARY);
+    }
     // The document's own canvas samples its pasteboard, in the main area or a floating window; a New Window for
     // Document view does not.
     let sample_pasteboard = pick == DialogPick::Color && scope.with_app(|app| host.is_primary(app));
@@ -63,7 +71,15 @@ pub(crate) fn end_if_disarmed(app: &crate::PhotocraftApp, state: &mut DialogTool
 
 /// Whether the pick samples a colour from the image, so the precise cursor (Caps Lock) shows a crosshair.
 fn samples(pick: DialogPick) -> bool {
-    matches!(pick, DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper | DialogPick::ColorRange)
+    matches!(
+        pick,
+        DialogPick::TonePicker(_)
+            | DialogPick::WhiteBalance
+            | DialogPick::Color
+            | DialogPick::ParamDropper
+            | DialogPick::FillForeground
+            | DialogPick::ColorRange
+    )
 }
 
 struct DialogTool<'a> {
@@ -102,16 +118,21 @@ impl CanvasTool for DialogTool<'_> {
                 DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
                 DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
+                // A drag after the press was not measured, so the press is the whole gesture.
+                DialogPick::FillForeground => (canvas_input::pick_fill_foreground(app, at, mods), true),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).
                 DialogPick::Locator => (canvas_input::locate(app, at), true),
                 DialogPick::ShadowDrag => (canvas_input::drag_shadow(app, at, [0.0, 0.0]), false),
                 DialogPick::GradientDrag => (canvas_input::drag_gradient(app, at, [0.0, 0.0]), false),
                 DialogPick::SatinDrag => (canvas_input::drag_satin(app, true, [0.0, 0.0]), false),
+                DialogPick::PatternOverlayDrag => (canvas_input::drag_pattern(app, true, [0.0, 0.0]), false),
                 DialogPick::PatternPhase => {
                     state.phase = pattern_fill_ui::press(app, at);
                     (state.phase.is_some(), false)
                 }
+                // Every press is the box's while Match Font is open: the window is modal.
+                DialogPick::MatchFontBox => (match_font_ui::press(app, at, match_font_ui::reach(cx, pointer.pos)), false),
             }
         });
         if !took {
@@ -153,6 +174,10 @@ impl CanvasTool for DialogTool<'_> {
             DialogPick::SatinDrag => {
                 canvas_input::drag_satin(app, false, total);
             }
+            DialogPick::MatchFontBox => match_font_ui::drag(app, at),
+            DialogPick::PatternOverlayDrag => {
+                canvas_input::drag_pattern(app, false, total);
+            }
             DialogPick::PatternPhase => {
                 // `false`: a pick change, an unlink or an outside phase change ended the gesture.
                 if let Some(mut drag) = state.phase.take()
@@ -178,8 +203,16 @@ impl CanvasTool for DialogTool<'_> {
             {
                 canvas_input::drag_satin(app, false, [at[0] - start[0], at[1] - start[1]]);
             }
+            if pick == DialogPick::PatternOverlayDrag
+                && let Some(start) = press
+            {
+                canvas_input::drag_pattern(app, false, [at[0] - start[0], at[1] - start[1]]);
+            }
             if let Some(drag) = state.phase.take() {
                 pattern_fill_ui::release(app, drag, at);
+            }
+            if pick == DialogPick::MatchFontBox {
+                match_font_ui::release(app, at);
             }
             canvas_input::release(app, pick);
         });
@@ -188,6 +221,9 @@ impl CanvasTool for DialogTool<'_> {
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        if self.pick == DialogPick::MatchFontBox {
+            self.scope.with_app(match_font_ui::cancel_drag);
+        }
         *self.state = DialogTools::default();
     }
 
@@ -195,17 +231,36 @@ impl CanvasTool for DialogTool<'_> {
         false
     }
 
-    /// The drags that move content (the pattern's phase, a shadow's or Satin's offset, a gradient's offset) follow every move from
-    /// the press, so a move of a pixel or two moves it, as production's dialog drags; none of them reads a click.
+    /// The drags that move content (a Pattern Fill's or Pattern Overlay's phase, a shadow's or Satin's offset, a
+    /// gradient's offset) follow every move from the press, so a move of a pixel or two moves it, as production's dialog
+    /// drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
-        self.state.press.is_some() && matches!(self.pick, DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
+        self.state.press.is_some()
+            && matches!(
+                self.pick,
+                DialogPick::PatternPhase
+                    | DialogPick::ShadowDrag
+                    | DialogPick::SatinDrag
+                    | DialogPick::GradientDrag
+                    | DialogPick::MatchFontBox
+                    | DialogPick::PatternOverlayDrag
+            )
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    /// Match Font's box and the veil around it.
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if self.pick == DialogPick::MatchFontBox {
+            self.scope.with_app(|app| match_font_ui::paint(app, draw, cx));
+        }
+    }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if cx.precise() && samples(self.pick) {
             return Cursor::Painted(PaintedCursor::Crosshair);
+        }
+        if self.pick == DialogPick::MatchFontBox {
+            let at = cx.pointer.as_ref().map(|pointer| (doc_point(pointer, cx), match_font_ui::reach(cx, pointer.pos)));
+            return self.scope.with_app(|app| match_font_ui::cursor(app, at.map(|(at, _)| at), at.map_or(0.0, |(_, reach)| reach)));
         }
         self.scope.with_app(|app| canvas_input::cursor(app, self.pick))
     }

@@ -148,7 +148,7 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, None)
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
 /// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
@@ -161,7 +161,19 @@ pub fn warp_surface_in_canvas(
     interp: Interp,
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, Some(canvas))
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
+}
+
+/// [`warp_surface_in_canvas`] keeping only the destination pixels inside `clip`.
+pub fn warp_surface_in_canvas_clipped(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: Some(canvas) })
 }
 
 /// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
@@ -174,7 +186,7 @@ pub fn warp_surface_in_canvas_with(
     canvas: Rect,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, None, Some(canvas))?;
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: Some(canvas) })?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -186,7 +198,7 @@ pub fn warp_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, None, None)?;
+    let out = warp(src, src_rect, h, interp, None, ctl, WarpMode::Transform { canvas: None })?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -194,7 +206,7 @@ pub fn warp_surface_with(
 /// `clip` even when part of the source lies at or beyond the map's horizon (a Perspective Crop of a
 /// layer that reaches far past the crop quad), which would make the full warped extent unbounded.
 pub fn warp_surface_clipped(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None, None)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Transform { canvas: None })
 }
 
 /// Perspective Crop's clipped warp. Bilinear reductions average the source pixels covered by each
@@ -206,7 +218,7 @@ pub fn warp_surface_clipped_for_crop(
     interp: Interp,
     clip: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), None)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: None })
 }
 
 /// Crop-only Image Size methods. Existing direct samplers (including crop Bilinear reduction)
@@ -256,7 +268,7 @@ fn crop_method_warp(
             _ => method,
         }
     };
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(method), canvas)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method, canvas })
 }
 
 /// Crop warp retaining the legacy canvas-edge Bicubic pre-reduction.
@@ -268,7 +280,7 @@ pub fn warp_surface_clipped_for_crop_in_canvas(
     clip: Rect,
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), Some(canvas))
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, WarpMode::Crop { method: Resample::Bilinear, canvas: Some(canvas) })
 }
 
 /// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad: finite, strictly convex with every
@@ -381,7 +393,7 @@ pub fn quad_to_rect(q: &[[f64; 2]; 4], w: f64, h: f64) -> Option<Homography> {
 /// infinity (the result is then empty). Use [`warp_output_size`] to price the full result before
 /// admitting a transform: clipping these bounds must not hide an excessive scale.
 pub fn warp_output_bounds(src_rect: Rect, h: &Homography) -> Option<Rect> {
-    corner_bounds(&warp_corners(src_rect, h)?)
+    corner_bounds(&warp_corners(src_rect, h)?, 1)
 }
 
 /// Unclipped output dimensions, including the same filter support as [`warp_output_bounds`].
@@ -426,17 +438,57 @@ fn warp_corners(src_rect: Rect, h: &Homography) -> Option<[(f64, f64); 4]> {
     )
 }
 
-/// The pixel rectangle over the warped `corners` plus a pixel for filter support, each side
+/// The pixel rectangle over the warped corners, with the requested filter support, each side
 /// clamped to [`WARP_REACH`]; `None` when a corner is not finite.
-fn corner_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+fn corner_bounds(corners: &[(f64, f64); 4], support: i32) -> Option<Rect> {
     if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
         return None;
     }
     let lim = f64::from(WARP_REACH);
-    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - 1;
-    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
-    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + 1;
+    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).floor().max(-lim) as i32 - support;
+    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
+    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).ceil().min(lim) as i32 + support;
+    Some(Rect::new(bx0, by0, bx1, by1))
+}
+
+/// The destination rectangle of a smooth rotation, skew, distort or perspective: columns from the
+/// rounded leftmost to the rounded rightmost corner, rows from the row holding the top corner to
+/// the row holding the bottom one. A sliver past the rounded column edge is dropped and the
+/// coverage of a corner never spills into the next column or row: the reference application's
+/// bounds for these transforms (measured for rotations, skews, a distort and a perspective, #17885).
+/// A result too narrow to round to a column keeps the columns it touches.
+fn rotated_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    // A quarter turn's sine and cosine leave its corners a hair off whole pixels: that adds no row.
+    const HAIR: f64 = 1e-6;
+    let lim = f64::from(WARP_REACH);
+    let side = |v: f64| v.clamp(-lim, lim) as i32;
+    let span = |axis: fn(&(f64, f64)) -> f64| {
+        let lo = corners.iter().map(axis).fold(f64::MAX, f64::min);
+        let hi = corners.iter().map(axis).fold(f64::MIN, f64::max);
+        (lo, hi, side((lo + HAIR).floor()), side((hi - HAIR).ceil()))
+    };
+    let (x_lo, x_hi, touched_x0, touched_x1) = span(|c| c.0);
+    let (_, _, y0, y1) = span(|c| c.1);
+    let (x0, x1) = (side(x_lo.round()), side(x_hi.round()));
+    Some(if x0 < x1 { Rect::new(x0, y0, x1, y1) } else { Rect::new(touched_x0, y0, touched_x1, y1) })
+}
+
+/// The pixel rectangle between the rounded corner extents, each side clamped to [`WARP_REACH`];
+/// `None` when a corner is not finite. An ordinary axis-aligned Free Transform scale uses these
+/// bounds with hard, opaque edge pixels (#25183).
+fn rounded_bounds(corners: &[(f64, f64); 4]) -> Option<Rect> {
+    if !corners.iter().all(|c| c.0.is_finite() && c.1.is_finite()) {
+        return None;
+    }
+    let lim = f64::from(WARP_REACH);
+    let bx0 = corners.iter().map(|c| c.0).fold(f64::MAX, f64::min).round().clamp(-lim, lim) as i32;
+    let by0 = corners.iter().map(|c| c.1).fold(f64::MAX, f64::min).round().clamp(-lim, lim) as i32;
+    let bx1 = corners.iter().map(|c| c.0).fold(f64::MIN, f64::max).round().clamp(-lim, lim) as i32;
+    let by1 = corners.iter().map(|c| c.1).fold(f64::MIN, f64::max).round().clamp(-lim, lim) as i32;
     Some(Rect::new(bx0, by0, bx1, by1))
 }
 
@@ -609,6 +661,18 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
     Ok(())
 }
 
+/// Which entry point [`warp`] serves.
+#[derive(Clone, Copy)]
+enum WarpMode {
+    /// Free Transform and the other ordinary warps: Bilinear samples directly and the Bicubic
+    /// pre-reduction fades into transparency outside the layer. With the content's `canvas`
+    /// (a smart object's source), the pre-reduction repeats the canvas edge instead (#16932).
+    Transform { canvas: Option<Rect> },
+    /// Perspective Crop with its Image Size `method`. With the document's `canvas`, the Bicubic
+    /// pre-reduction repeats the canvas edge (#18072).
+    Crop { method: Resample, canvas: Option<Rect> },
+}
+
 /// Price a crop Keys footprint before visiting source pixels. The caller shares this
 /// source-visit budget across its destination tile, including deeply reduced sparse inputs.
 fn sample_crop_keys(
@@ -751,7 +815,6 @@ fn crop_keys_overlap(keys: CropKeys, position: [f64; 2], scale: [f64; 2], conten
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
-#[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
     src: &Surface,
     src_rect: Rect,
@@ -759,9 +822,12 @@ fn warp(
     interp: Interp,
     clip: Option<Rect>,
     ctl: &Interrupt,
-    crop_method: Option<Resample>,
-    canvas: Option<Rect>,
+    mode: WarpMode,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
+    let (crop_method, canvas) = match mode {
+        WarpMode::Transform { canvas } => (None, canvas),
+        WarpMode::Crop { method, canvas } => (Some(method), canvas),
+    };
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
     let sx = (h.0[0] / h.0[8]).abs();
     let sy = (h.0[4] / h.0[8]).abs();
@@ -782,6 +848,35 @@ fn warp(
     if src_rect.is_empty() || clip.is_some_and(|c| c.is_empty()) {
         return Ok(out);
     }
+    // An ordinary 8-bit axis-aligned scale has hard, opaque edges at its rounded corner extents
+    // rather than soft fractional edge coverage (#25183), measured for reductions. Keep other depths,
+    // enlargements (not measured), pure
+    // translations, Nearest, canvas-aware warps (Smart Objects / Convert to Layers) and
+    // Perspective Crop's own samplers on their existing paths.
+    let hard_scale_edges = fmt.sample == photocraft_color::SampleType::U8
+        && canvas.is_none()
+        && crop_method.is_none()
+        && !crop_bilinear
+        && crop_keys.is_none()
+        && interp != Interp::Nearest
+        && h.0[8] != 0.0
+        && h.0[1] == 0.0
+        && h.0[3] == 0.0
+        && h.0[6] == 0.0
+        && h.0[7] == 0.0
+        && h.0[0].is_finite()
+        && h.0[4].is_finite()
+        && h.0[8].is_finite()
+        && sx > 0.0
+        && sy > 0.0
+        && sx <= 1.0
+        && sy <= 1.0
+        && (sx != 1.0 || sy != 1.0);
+    // The given box's corners: a turned or distorted result keeps the columns between them, rounded
+    // (#17885), and a hard-edged scale its rounded extents (#25183), wherever a pre-reduction below
+    // moves its own rectangle's edges.
+    let given = [(src_rect.x0, src_rect.y0), (src_rect.x1, src_rect.y0), (src_rect.x1, src_rect.y1), (src_rect.x0, src_rect.y1)]
+        .map(|(x, y)| h.apply(x as f64, y as f64));
     let mut h = *h;
     let mut src_rect = src_rect;
     // Pre-reduce for large downscales (bicubic alone aliases below ~50%). With a clip, the scale
@@ -799,10 +894,10 @@ fn warp(
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
     if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
-        // With the document's canvas, the pre-reduction repeats its edge instead of mixing in the
-        // default pixel, so a quad that touches the canvas keeps its edge colour and opacity (#18072);
-        // without one (a layer on its own) the outside stays transparent as before.
-        reduced = match canvas {
+        // With the document's canvas, or an axis-aligned scale with hard edges (#25183), the
+        // pre-reduction repeats the edge instead of mixing in the default pixel, so an opaque edge
+        // keeps its colour and opacity (#18072); other warps keep transparent outside as before.
+        reduced = match canvas.or_else(|| hard_scale_edges.then_some(src_rect)) {
             Some(c) => crate::resample::resize_surface_in_canvas(src, f, f, Resample::Bicubic, c),
             None => resize_surface(src, f, f, Resample::Bicubic),
         };
@@ -830,7 +925,28 @@ fn warp(
     let clip_side = clip_w.and_then(|cw| [1.0, -1.0].into_iter().find(|&s| cw.iter().all(|&w| s * w > 0.0)));
     let front =
         side.is_none().then(|| clip_side.unwrap_or_else(|| h.front_side([src_rect.x0 as f64, src_rect.y0 as f64, src_rect.x1 as f64, src_rect.y1 as f64])));
-    let bounds = corner_bounds(&corners);
+    // An ordinary axis-aligned enlargement antialiases only destination cells that intersect
+    // the scaled rectangle. Evaluating the zero-coverage boundary in inverse coordinates can
+    // round it slightly above zero, leaving colour after the stored alpha rounds back to zero.
+    let exact_scale_support = !hard_scale_edges
+        && clip.is_none()
+        && canvas.is_none()
+        && crop_method.is_none()
+        && interp != Interp::Nearest
+        && h.0[1] == 0.0
+        && h.0[3] == 0.0
+        && h.0[6] == 0.0
+        && h.0[7] == 0.0
+        && h.0[0] / h.0[8] >= 1.0
+        && h.0[4] / h.0[8] >= 1.0
+        && (sx > 1.0 || sy > 1.0);
+    let axis_aligned = h.0[1] == 0.0 && h.0[3] == 0.0 && h.0[6] == 0.0 && h.0[7] == 0.0;
+    let bounds = if hard_scale_edges { rounded_bounds(&given) } else { corner_bounds(&corners, i32::from(!exact_scale_support)) };
+    // The pixels a smooth turn, skew, distort or perspective keeps. The tiles still cover `bounds`:
+    // the filter footprint is estimated per tile, so the kept pixels have the values they had.
+    // Like `bounds`, the corners only bound the result while the whole source is in front of the horizon.
+    let keep =
+        (side.is_some() && canvas.is_none() && crop_method.is_none() && interp != Interp::Nearest && !axis_aligned).then(|| rotated_bounds(&given)).flatten();
     let dst = match (clip, bounds) {
         // The warped corners only bound the result while the whole source is in front of the horizon.
         (Some(c), Some(b)) if side.is_some() => b.intersect(&c),
@@ -854,6 +970,8 @@ fn warp(
     let total = tiles.len().max(1);
     let keys_rect = canvas.map_or(src_rect, |c| c.union(&src_rect));
     let edge = if crop_keys.is_some() { keys_rect } else { src_rect };
+    // Pixels behind the horizon, and those a smooth turn or distort drops past its bounds, stay empty.
+    let skipped = |x: i32, y: i32| keep.is_some_and(|k| !k.contains(x, y)) || front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0);
     let work = |t: &Rect| -> Result<Option<(Rect, Vec<f32>)>, photocraft_raster::AllocationError> {
         if ctl.cancelled() {
             return Ok(None);
@@ -954,7 +1072,7 @@ fn warp(
         let mut acc = [0.0f64; 8];
         for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
-                if front.is_some_and(|s| s * inv.w(x as f64 + 0.5, y as f64 + 0.5) <= 0.0) {
+                if skipped(x, y) {
                     continue;
                 }
                 let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
@@ -1015,8 +1133,9 @@ fn warp(
                         }
                     }
                 }
-                if interp != Interp::Nearest && crop.is_none() {
+                if interp != Interp::Nearest && crop.is_none() && !hard_scale_edges {
                     // Planned crop reductions already include coverage in their intersection weights.
+                    // Axis-aligned scales use hard edges at their rounded destination bounds (#25183).
                     // Canvas-aware Keys weights include interior transparency, so their coverage uses
                     // only the outer edge. Other direct samplers retain their content-edge coverage.
                     let (uc, vc) = (u + 0.5, v + 0.5);
@@ -1082,7 +1201,11 @@ mod tests;
 mod perspective_bilinear_reduction_tests;
 
 #[cfg(test)]
+mod perspective_crop_deep_keys_tests;
+
+#[cfg(test)]
 mod perspective_free_size_scale_tests;
 
 #[cfg(test)]
-mod perspective_crop_deep_keys_tests;
+#[path = "transform_bounds_tests.rs"]
+mod transform_bounds_tests;

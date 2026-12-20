@@ -66,7 +66,7 @@ fn targeted_alpha_channel_stays_targeted_across_conversions() {
     s.execute("image.mode.multichannel", json!({})).unwrap();
     // The alpha channel now follows the three inks.
     assert_eq!(view(&s).target, ChannelTarget::Alpha(3));
-    assert_eq!(view(&s).alpha_visible, [false, false, false, true]);
+    assert_eq!(view(&s).alpha_visible, [true, true, true, true], "every ink's eye comes on (#19850); the alpha channel keeps its eye");
     let cyan = doc(&s).channels[0].surface.pixel(4, 3)[0];
     s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
     assert_eq!(doc(&s).channels[0].surface.pixel(4, 3)[0], cyan, "the fill must not touch the Cyan plate");
