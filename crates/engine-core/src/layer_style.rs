@@ -1168,6 +1168,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.replace";
     crate::commands::check_f32_values(CMD, p)?;
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     let entries = p.get("effects").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `effects`: [{kind, params, fx?}]"))?;
     if entries.len() > MAX_EFFECTS {
         return Err(bad(CMD, format!("at most {MAX_EFFECTS} effects")));
@@ -1328,6 +1329,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
     let id = crate::commands::layer_param(s, p)?;
+    check_not_lock_all(s, id)?;
     s.edit(&label, |doc, _| {
         if let Some(pat) = &pattern {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
@@ -1403,6 +1405,29 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     d.active_layer.filter(|id| d.doc.layer(*id).is_some()).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// The effect entries of Layer › Layer Style and `layer.layerStyle.replace`: an active layer without
+/// Lock All of its own (#25704). The partial locks (transparency, pixels, position) still take an
+/// effect, and a Lock All inherited from a group keeps today's behaviour (not measured).
+fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    match d.active_layer.and_then(|id| d.doc.layer(id)) {
+        Some(l) if l.locks.all => Err(locked_message(l)),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an effect edit of the layer `id` when that layer has Lock All on (#25704).
+fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
+}
+
+fn locked_message(l: &photocraft_doc::Layer) -> String {
+    format!("Could not complete your request because the layer \"{}\" is locked", l.name)
+}
+
 macro_rules! style_cmd {
     ($kind:literal, $label:literal, $params:literal) => {
         CommandSpec {
@@ -1411,7 +1436,7 @@ macro_rules! style_cmd {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: $params,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: |s, p| set_effect(s, p, $kind),
             journal: true,
         }
@@ -1477,7 +1502,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"layer":id,"blendingOptions":{…layer.layerStyle.blendingOptions params…}?,"globalLight":{"angle":deg?,"altitude":deg?}?,"effects":[{"kind":"dropShadow|innerShadow|outerGlow|innerGlow|stroke|colorOverlay|gradientOverlay|patternOverlay|satin|bevelEmboss","params":{…layer.layerStyle.<kind> params…},"fx":<effect snapshot carried through the Layer Style dialog, optional>}],"effectsVisible":bool? (the list's master switch, the Layers panel's "Effects" eye, as a recorded Set of the layer's effects sets it; absent: the layer's switch is kept)} (replaces the layer's whole effect list and applies optional blending and light settings in one history state; an entry with `fx` edits that effect with the params present, one without builds from params)"##,
-            enabled: has_layer,
+            enabled: has_unlocked_layer,
             run: replace_effects,
             journal: true,
         },
@@ -1598,6 +1623,9 @@ mod drop_shadow_defaults_tests;
 
 #[cfg(test)]
 mod bevel_factory_defaults_tests;
+
+#[cfg(test)]
+mod lock_all_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?
