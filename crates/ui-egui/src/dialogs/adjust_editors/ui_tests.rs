@@ -33,7 +33,10 @@ mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes).
 fn refused_layer(mode: &str, kind: &str) -> bool {
-    matches!((mode, kind), ("gray", "photoFilter" | "colorBalance"))
+    matches!(
+        (mode, kind),
+        ("gray", "photoFilter" | "colorBalance" | "channelMixer") | ("lab", "channelMixer")
+    )
 }
 
 const ALL_KINDS: [&str; 16] = [
