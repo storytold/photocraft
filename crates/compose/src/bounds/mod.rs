@@ -189,7 +189,6 @@ pub fn nonzero_bounds(s: &Surface, within: Rect) -> Option<Rect> {
     Some(out)
 }
 
-
 /// Pixel scans and spill reads must not hold the cache lock used by input handling.
 fn tile_bounds(
     cache: &Mutex<Cache>,
@@ -317,7 +316,6 @@ mod tests {
             assert_eq!(half_opaque_bounds(&s), None, "{fmt:?}");
         }
     }
-
 
     #[test]
     fn nonzero_bounds_find_shown_pixels_in_whole_and_cut_tiles() {
