@@ -197,9 +197,12 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 }
                 _ => (0.0, 0.0, 0.0, 0.0, false),
             };
+            // Vibrance and Saturation given to the command are whole numbers, as in the reference application: a
+            // fraction rounds half away from zero after the clamp (#26738). A value not given keeps the stored one.
+            let whole = |key: &str, x: f32| if r.get(key).is_some() { x.round() } else { x };
             Adjustment::Vibrance {
-                vibrance: r.num("vibrance", v, -100.0, 100.0)?,
-                saturation: r.num("saturation", s, -100.0, 100.0)?,
+                vibrance: whole("vibrance", r.num("vibrance", v, -100.0, 100.0)?),
+                saturation: whole("saturation", r.num("saturation", s, -100.0, 100.0)?),
                 temperature: r.num("temperature", tp, -100.0, 100.0)?,
                 tint: r.num("tint", tn, -100.0, 100.0)?,
                 use_legacy: r.boolean("useLegacy", legacy)?,

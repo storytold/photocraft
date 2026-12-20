@@ -434,3 +434,5 @@ mod menu_sets_tests;
 
 #[cfg(test)]
 mod guide_color_at_creation_tests;
+#[cfg(test)]
+mod vibrance_params_rounding_tests;
