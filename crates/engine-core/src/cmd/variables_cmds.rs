@@ -130,6 +130,31 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     Ok(())
 }
 
+/// The reference's alert for a variable name that starts or continues with a character it refuses (#26717).
+pub const INVALID_NAME: &str = "Variable names must begin with a letter, underscore(_), or colon (:). Names cannot contain spaces or special characters, except for period (.), hyphen (-), underscore(_), and colon (:).";
+/// The reference's alert for an empty variable name (#26717).
+pub const EMPTY_NAME: &str = "Variable names cannot be empty.";
+/// The most characters a variable name keeps; a longer one is cut (#26717).
+pub const MAX_NAME_CHARS: usize = 255;
+
+/// The reference's alert for a variable name a variable of another type already has (#26717).
+pub fn different_type(name: &str) -> String {
+    format!("The variable name \u{201c}{name}\u{201d} is already in use by a variable of a different type. Please choose a different name.")
+}
+
+/// `name` as the reference stores it, or the alert that refuses it (#26717): it must start with a
+/// letter (any script), an underscore or a colon, and hold only letters, digits, period, hyphen,
+/// underscore and colon. A valid name longer than [`MAX_NAME_CHARS`] characters is cut to them.
+pub fn checked_name(name: &str) -> std::result::Result<String, &'static str> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return Err(EMPTY_NAME) };
+    let starts = first.is_alphabetic() || matches!(first, '_' | ':');
+    if !starts || !chars.all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ':')) {
+        return Err(INVALID_NAME);
+    }
+    Ok(name.chars().take(MAX_NAME_CHARS).collect())
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -143,10 +168,14 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::NoLayer(layer));
         }
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
-        if defs.iter().any(|e: &VariableDef| e.name == name) {
+        let name = checked_name(name).map_err(|why| bad("image.variables.define", why))?;
+        if let Some(other) = defs.iter().find(|e: &&VariableDef| e.name == name) {
+            if std::mem::discriminant(&other.kind) != std::mem::discriminant(&kind) {
+                return Err(bad("image.variables.define", different_type(&name)));
+            }
             return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
         }
-        defs.push(VariableDef { name: name.to_string(), layer, kind });
+        defs.push(VariableDef { name, layer, kind });
     }
     set_vars(s, |v| v.defs = defs)?;
     list(s)
@@ -1131,6 +1160,8 @@ mod export_file_name_chars_tests;
 mod import_history_tests;
 #[cfg(test)]
 mod import_visibility_tests;
+#[cfg(test)]
+mod name_rules_tests;
 #[cfg(test)]
 mod tests;
 

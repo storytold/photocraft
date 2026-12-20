@@ -193,6 +193,25 @@ impl VariablesState {
         json!({"dataSets": self.data_sets})
     }
 
+    /// The reference's alert for the first variable name it would refuse, `None` when every name
+    /// is valid (#26717): the same rules `image.variables.define` applies, so OK can stop the
+    /// dialog before the engine refuses its definitions.
+    pub fn name_problem(&self) -> Option<String> {
+        use photocraft_engine::variables_cmds::{checked_name, different_type};
+        let mut seen: Vec<(String, &str)> = Vec::with_capacity(self.defs.len());
+        for def in &self.defs {
+            let name = match checked_name(&def.name) {
+                Ok(name) => name,
+                Err(why) => return Some(why.to_string()),
+            };
+            if seen.iter().any(|(other, ty)| *other == name && *ty != def.ty) {
+                return Some(different_type(&name));
+            }
+            seen.push((name, &def.ty));
+        }
+        None
+    }
+
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
@@ -232,11 +251,14 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// A name alert the dialog raised (on OK, or on leaving the Define page or changing a variable's
+    /// layer with a name the reference refuses); [`take`] shows it over the dialog (#26717).
+    alert: Option<String>,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, alert: None }
     }
 }
 
@@ -271,12 +293,15 @@ impl DisplayOrder<usize> for Pages {
 
 impl ItemSource<usize> for Pages {}
 
-fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
+/// Edits the definitions; returns the name alert a layer change raised (#26717): a variable keeps
+/// its layer while its name is one the reference refuses.
+fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) -> Option<String> {
     Text::new(label(tl!("Variables bind a layer's visibility, text or pixels to a named data slot."))).show(ui);
     let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
+    let mut alert = None;
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -285,7 +310,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                 Row::new().show(ui, |ui, _| {
                     TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
-                        def.layer = *layer;
+                        match photocraft_engine::variables_cmds::checked_name(&def.name) {
+                            Ok(_) => def.layer = *layer,
+                            Err(why) => alert = Some(why.to_string()),
+                        }
                     }
                     if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
                         def.ty.clone_from(ty);
@@ -310,6 +338,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         let layer = layers.first().map_or(0, |l| l.0);
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
+    alert
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
@@ -380,12 +409,13 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening } = self;
+        let VariablesDialog { state, layers, apply, opening, alert } = self;
         let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
         let mut asked = None;
+        let mut raised = None;
         let shown = form.show(ui, |ui, _form, state| {
             let mut page = if state.page == Page::Define { 0 } else { 1 };
             let strip = TabStrip::new(label(tl!("Variables")))
@@ -399,11 +429,20 @@ impl StackDialog for VariablesDialog {
                     page = key.min(1);
                 }
             }
-            state.page = if page == 0 { Page::Define } else { Page::DataSets };
+            let wanted = if page == 0 { Page::Define } else { Page::DataSets };
+            // Leaving the Define page checks the names first; a refused one keeps the page (#26717).
+            if state.page == Page::Define
+                && wanted != Page::Define
+                && let Some(problem) = state.name_problem()
+            {
+                raised = Some(problem);
+            } else {
+                state.page = wanted;
+            }
             if layers.is_empty() {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
             } else if state.page == Page::Define {
-                define_page(ui, layers, state);
+                raised = raised.take().or(define_page(ui, layers, state));
             } else {
                 asked = data_sets_page(ui, state);
             }
@@ -412,7 +451,15 @@ impl StackDialog for VariablesDialog {
         if asked.is_some() {
             *apply = asked;
         }
+        if raised.is_some() {
+            *alert = raised;
+        }
         match (shown.accepted, shown.closed) {
+            // OK with a name the reference refuses stays open on its alert (#26717).
+            (Some(accepted), _) if accepted.name_problem().is_some() => {
+                *alert = accepted.name_problem();
+                None
+            }
             (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
@@ -420,6 +467,10 @@ impl StackDialog for VariablesDialog {
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
+        if let Some(problem) = self.state.name_problem() {
+            self.alert = Some(problem);
+            return None;
+        }
         Some(VariablesAnswer { state: self.state.clone() })
     }
 
@@ -483,6 +534,10 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
 /// runs only the request the dialog filed since the last call, and an answer is taken once.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    // A name alert the dialog raised, titled "Variables" with OK, over the still-open dialog (#26717).
+    if let Some(message) = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.alert.take()) {
+        crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Variables"), message));
+    }
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
         match save(app, &state, Some(index)) {
@@ -503,3 +558,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         app.ui.status = error;
     }
 }
+
+#[cfg(test)]
+#[path = "variables_name_alert_tests.rs"]
+mod name_alert_tests;
