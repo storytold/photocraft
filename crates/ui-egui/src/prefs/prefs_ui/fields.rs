@@ -850,12 +850,33 @@ const WORKSPACE_HELP: [(&str, &str); 6] = [
 /// A rule's help is the control's translated hover text and accessible description. Rows the app
 /// draws itself (such as Pressure Curve) put their tips on their own controls.
 fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
-    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice())] {
+    for (section, rows) in [("tools", TOOLS_HELP.as_slice()), ("workspace", WORKSPACE_HELP.as_slice()), ("interface", INTERFACE_HELP.as_slice())] {
         for (key, text) in rows {
             tweak(rules, &format!("{section}.{key}"), |r| r.help(*text));
         }
     }
 }
+
+/// The English hover text of the Interface rows the window draws, by key (#25954).
+const INTERFACE_HELP: [(&str, &str); 17] = [
+    ("canvasColor", "The colour around the document in the standard screen mode."),
+    ("canvasCustomColor", "The colour Custom uses for the area around the document."),
+    ("canvasBorder", "How the edge of the document is marked against the area around it."),
+    ("language", "The language of menus, panels and dialogs; Auto follows the system."),
+    ("uiFontSize", "The size of the text in menus, panels and dialogs."),
+    ("uiScale", "Makes the whole interface larger or smaller."),
+    ("showCanvasDots", "Draws a faint dot pattern on the area around the document; off, it is one flat colour."),
+    ("showHomeRecentFiles", "Lists recently opened files on the Home screen; File › Open Recent keeps them either way."),
+    ("showChannelsInColor", "Shows each colour channel in its own colour in the Channels panel instead of in grey."),
+    ("dynamicColorSliders", "Colour sliders preview the colours each position would give."),
+    ("showMenuColors", "Shows the colours given to menu items with Edit › Menus."),
+    ("clipThumbnailsToLayerBounds", "Layer thumbnails frame the layer's own pixels instead of the whole canvas."),
+    ("showBoundingBoxWhenDraggingLayer", "While dragging a layer with the Move tool, shows only its outline until you let go."),
+    ("systemTitleBar", "Uses the system's title bar and window buttons instead of PhotoCraft's own."),
+    ("showFileNameInTitle", "Shows the active document's file name in the window title."),
+    ("notificationAutoHide", "Notices in the corner of the window close by themselves unless the pointer rests on them."),
+    ("notificationDurationSeconds", "How long a notice stays on screen before it closes by itself."),
+];
 
 /// The group of the Type page's reference rows (#17392).
 const TYPE_OPTIONS_GROUP: &str = "Type Options";
@@ -1086,3 +1107,7 @@ mod gamut_opacity_field_tests;
 #[cfg(test)]
 #[path = "transparency_grid_colors_menu_tests.rs"]
 mod transparency_grid_colors_menu_tests;
+
+#[cfg(test)]
+#[path = "interface_tooltips_tests.rs"]
+mod interface_tooltips_tests;
