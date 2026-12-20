@@ -116,3 +116,29 @@ fn inside_and_outside_keep_todays_band_on_a_partly_transparent_edge() {
         assert_eq!(at(&s, x, 20), [200, 30, 30, 255], "{location}: full strength at ({x}, 20)");
     }
 }
+
+/// A soft edge (alpha falling off over several pixels, as a soft brush or a blur leaves it) was
+/// not measured: it keeps today's stroke. Only an edge whose layer pixels within the band's reach
+/// share one partial alpha is weighted.
+#[test]
+fn a_soft_edge_keeps_todays_stroke() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        surf.fill_rect(photocraft_geom::Rect::new(20, 0, 60, 40), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        // A ramp from 1/8 to 7/8 alpha over x 13..20.
+        for x in 13..20 {
+            let a = (x - 12) as f32 / 8.0;
+            surf.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, 40), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, a]));
+        }
+        Ok(())
+    })
+    .unwrap();
+    stroke(&mut s);
+    // x 13..=19 as Stroke gave them before #26654.
+    let want = [[226, 16, 16, 60], [200, 30, 30, 255], [200, 30, 30, 255], [200, 30, 30, 255], [200, 30, 30, 255], [238, 9, 9, 207], [247, 4, 4, 227]];
+    let got: Vec<_> = (13..20).map(|x| at(&s, x, 20)).collect();
+    assert_eq!(got, want);
+}

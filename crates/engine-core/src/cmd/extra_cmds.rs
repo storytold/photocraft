@@ -243,16 +243,28 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
             .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
             .collect();
         // With no selection the edge is the layer's alpha, and the reference strokes it at the
-        // strength of that alpha: a 50 % edge gets a 50 % Center stroke (#26654). Each band pixel
-        // takes the most opaque layer pixel within the band's reach, so an opaque layer,
-        // anti-aliased edges included, keeps a full-strength stroke. Inside and Outside were not
-        // measured and keep the full-strength band; so does a layer with no partly transparent
-        // pixel, which skips the weights.
+        // strength of that alpha: a uniformly 50 % edge gets a 50 % Center stroke (#26654). A band
+        // pixel is weighted only where the layer pixels within the band's reach share one partial
+        // alpha (that alpha is the weight). Where they differ, as across an opaque shape's
+        // anti-aliased edge, a soft brush's falloff or a 50 % area meeting an opaque one, the band
+        // keeps today's full strength: those were not measured. Inside and Outside were not
+        // measured either, and a layer with no partly transparent pixel skips the weights.
         let center = !matches!(location.as_str(), "inside" | "outside");
         let partial = from_layer && center && edge.iter().any(|a| *a > 0.0 && *a < 1.0);
         let band = if partial {
-            let weight = max_within(&edge, w, h, out_px.max(in_px) + 1);
-            band.iter().zip(&weight).map(|(b, a)| b * a.clamp(0.0, 1.0)).collect()
+            let reach = out_px.max(in_px) + 1;
+            let most = max_within(&edge, w, h, reach);
+            // 1 − the least non-zero alpha within reach (0 where there is none).
+            let clear: Vec<f32> = edge.iter().map(|a| if *a > 0.0 { 1.0 - a.min(1.0) } else { 0.0 }).collect();
+            let least = max_within(&clear, w, h, reach);
+            band.iter()
+                .zip(most.iter().zip(&least))
+                .map(|(b, (hi, clear))| {
+                    let (hi, lo) = (hi.clamp(0.0, 1.0), 1.0 - clear);
+                    // One level of 8-bit rounding counts as the same alpha.
+                    if hi > 0.0 && hi < 1.0 && hi - lo <= 1.5 / 255.0 { b * hi } else { *b }
+                })
+                .collect()
         } else {
             band
         };
