@@ -114,9 +114,12 @@ fn a_lock_all_click_the_automation_gate_refuses_keeps_the_type_session() {
 #[test]
 fn a_lock_all_click_the_command_policy_refuses_keeps_the_type_session() {
     let mut h = app();
-    h.state_mut().services.automation_command = Some(Box::new(|id: &str, _: &serde_json::Value| {
-        if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
-    }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(
+            |id: &str, _: &serde_json::Value| {
+                if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
+            },
+        ));
     craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
     let id = typing_hi(&mut h);
     control_click(&mut h, json!({"label": "Lock all"}));
