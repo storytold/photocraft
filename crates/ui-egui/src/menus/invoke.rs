@@ -1,5 +1,6 @@
 use craft::keymap::CommandRef;
 use craft::menu::{LANGUAGE_COMMAND, LanguageChoice, THEME_COMMAND, ThemeChoice};
+use craft::theme::ModeChoice;
 // PLAN: assumed facade paths `craft::keymap::CommandRef` and `craft::ui::dialog::DialogId`.
 use craft::ui::dialog::DialogId;
 use photocraft_engine::error::AutomationErrorCode;
@@ -1352,11 +1353,17 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
     }
 }
 
-/// Appearance › Sync with System, a theme in a mode, or the next mode.
+/// Appearance › Sync with System, Light or Dark, a theme in a mode, the next mode, Import Theme… or Appearance
+/// Settings….
 fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     match ThemeChoice::from_command(&CommandRef::with_params(THEME_COMMAND, params.clone())) {
-        Some(ThemeChoice::System) => {
-            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": "auto"}))?;
+        Some(ThemeChoice::Mode(mode)) => {
+            let value = match mode {
+                ModeChoice::System => "auto",
+                ModeChoice::Light => "light",
+                ModeChoice::Dark => "dark",
+            };
+            app.run("prefs.set", json!({"path": "interface.appearanceMode", "value": value}))?;
             crate::prefs_ui::sync_appearance(app, ctx);
             Ok(Value::Null)
         }
@@ -1367,6 +1374,11 @@ fn theme_command(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value) -
         Some(ThemeChoice::NextMode) => {
             crate::prefs_ui::cycle_appearance(app, ctx);
             Ok(Value::Null)
+        }
+        // The menu greys the row; a script that runs it hears why.
+        Some(ThemeChoice::Import) => Err("PhotoCraft can't import theme files yet".into()),
+        Some(ThemeChoice::Settings) => {
+            crate::prefs_ui::invoke(app, ctx, "edit.preferences.interface", &json!({})).unwrap_or_else(|| Err("no Interface preferences".into()))
         }
         _ => Err(format!("unknown theme parameters {params}")),
     }
