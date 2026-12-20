@@ -127,3 +127,26 @@ fn shift_tab_hides_and_restores_the_crop_task_bar_with_the_dock() {
         assert!(h.state().canvas_tools.crop.tool.frame().is_some(), "Shift+Tab keeps the crop frame");
     }
 }
+
+fn any_task_bar_shown(h: &AppHarness) -> bool {
+    h.query_all_by_role_and_label(Role::Group, "Contextual Task Bar").next().is_some()
+}
+
+/// The image-layer bar is the canvas's fallback when no other bar draws, so it must hide with the dock too, or
+/// Shift+Tab swaps the selection bar for it (#20125).
+#[test]
+fn shift_tab_hides_every_task_bar_over_a_selection_on_a_pixel_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+    let mut h = app_harness(app);
+    invoke(&mut h, "view.screenMode.standard");
+    assert!(dock_shown(&h) && any_task_bar_shown(&h), "the fixture shows the dock and a task bar");
+
+    for shown in [false, true] {
+        shift_tab(&mut h);
+        assert_eq!(dock_shown(&h), shown);
+        assert_eq!(any_task_bar_shown(&h), shown, "no task bar takes the hidden one's place");
+        assert_eq!(crate::tools::place_action_bar::eligible(h.state()), shown, "ui.inspect reports the image bar hidden with the dock");
+    }
+}

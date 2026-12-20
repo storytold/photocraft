@@ -53,6 +53,10 @@ fn wanted(app: &PhotocraftApp) -> bool {
     if app.dialog_open() {
         return false;
     }
+    // Tab and Shift+Tab take the image bar down with the chrome and the dock, as the other task bars.
+    if crate::view_cmds::chrome_hiding(app) {
+        return false;
+    }
     if app.ui.transform.is_some() {
         return false;
     }
@@ -124,7 +128,7 @@ fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocra
 /// Draws the image Quick Actions contextual task bar below the canvas bottom edge.
 /// Called from the active-document canvas overlay (`canvas::document_display`).
 pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    if !wanted(app) {
+    if !wanted(app) || crate::view_cmds::chrome_hiding_in(app, ui) {
         return;
     }
     let Some(st) = app.session.active() else { return };
