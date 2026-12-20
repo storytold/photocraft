@@ -482,6 +482,14 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         crate::dialogs::take_results(app, ctx);
         return ok(Value::Null);
     }
+    // Layer Style's `selected`, `p:blendingOptions` and `p:<effect id>` edit its draft beside the framework's fields (#26501).
+    if let Some(result) = crate::layer_style::control_fields::set(app, id, field, &value) {
+        if let Err(e) = result {
+            return err(e);
+        }
+        crate::dialogs::take_results(app, ctx);
+        return ok(Value::Null);
+    }
     for (field, value) in map_request(app, id, field, value) {
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
