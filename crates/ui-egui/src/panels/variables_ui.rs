@@ -25,8 +25,13 @@ use craft::ui::text::TextField;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use crate::PhotocraftApp;
+
+#[cfg(test)]
+#[path = "variables_default_names_tests.rs"]
+mod default_names_tests;
 
 /// The page of the dialog that shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +59,11 @@ fn visibility() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct VarDef {
     /// The variable's name.
+    #[serde(default)]
     pub name: String,
+    /// Only untouched suggestions in this draft follow a change of type.
+    #[serde(skip)]
+    suggested: bool,
     /// The bound layer's id.
     #[serde(default)]
     pub layer: u64,
@@ -70,6 +79,46 @@ pub struct VarDef {
     /// Whether the pixel replacement clips to the layer.
     #[serde(default)]
     pub clip: bool,
+}
+
+impl VarDef {
+    fn new(layer: u64) -> Self {
+        Self { name: String::new(), suggested: true, layer, ty: visibility(), method: fit(), align: center(), clip: false }
+    }
+
+    fn set_type(&mut self, ty: &str) {
+        if self.ty != ty {
+            self.ty = ty.into();
+            if self.suggested {
+                self.name.clear();
+            }
+        }
+    }
+}
+
+/// Reserve even names later in the list before numbering the new or retyped rows.
+fn fill_default_names(defs: &mut [VarDef]) {
+    let needs_name = |d: &VarDef| d.suggested && d.name.is_empty();
+    if !defs.iter().any(needs_name) {
+        return;
+    }
+    let used: HashSet<_> = defs.iter().map(|d| d.name.clone()).collect();
+    let (mut visibility, mut pixel, mut text) = (1usize, 1usize, 1usize);
+    for def in defs.iter_mut().filter(|d| needs_name(d)) {
+        let (prefix, next) = match def.ty.as_str() {
+            "pixelReplacement" => ("PixelVariable", &mut pixel),
+            "textReplacement" => ("TextVariable", &mut text),
+            _ => ("VisibilityVariable", &mut visibility),
+        };
+        loop {
+            let name = format!("{prefix}{next}");
+            *next += 1;
+            if !used.contains(&name) {
+                def.name = name;
+                break;
+            }
+        }
+    }
 }
 
 /// A data set's value for one variable: a flag for visibility, text for the rest.
@@ -156,7 +205,7 @@ impl VariablesState {
                     photocraft_doc::VarKind::TextReplacement => ("textReplacement", "fit", "center", false),
                     photocraft_doc::VarKind::PixelReplacement { method, align, clip } => ("pixelReplacement", method_name(method), align_name(align), *clip),
                 };
-                VarDef { name: d.name.clone(), layer: d.layer.0, ty: ty.into(), method: method.into(), align: align.into(), clip }
+                VarDef { name: d.name.clone(), suggested: false, layer: d.layer.0, ty: ty.into(), method: method.into(), align: align.into(), clip }
             })
             .collect();
         let data_sets = v
@@ -283,12 +332,14 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             |env| env.id_salt = Some(egui::Id::unique(i)),
             |ui| {
                 Row::new().show(ui, |ui, _| {
-                    TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
+                    if TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui).value().is_some() {
+                        def.suggested = false;
+                    }
                     if let Some(layer) = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui).value() {
                         def.layer = *layer;
                     }
                     if let Some(ty) = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui).value() {
-                        def.ty.clone_from(ty);
+                        def.set_type(ty);
                     }
                     if def.ty == "pixelReplacement"
                         && let Some(method) = Select::new(label(tl!("Method")), Bind::given(def.method.clone()), &method_entries).show(ui).value()
@@ -306,10 +357,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
         state.defs.remove(i);
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
-        let n = state.defs.len() + 1;
         let layer = layers.first().map_or(0, |l| l.0);
-        state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
+        state.defs.push(VarDef::new(layer));
     }
+    fill_default_names(&mut state.defs);
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
@@ -430,7 +481,15 @@ impl StackDialog for VariablesDialog {
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
-            "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
+            "defs" => {
+                let mut defs = Vec::<VarDef>::deserialize(&value).map_err(bad)?;
+                for (i, def) in defs.iter_mut().enumerate() {
+                    // Omitting the name requests a suggestion. An explicit name, even "", is an edit.
+                    def.suggested = value[i].get("name").is_none();
+                }
+                fill_default_names(&mut defs);
+                self.state.defs = defs;
+            }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
