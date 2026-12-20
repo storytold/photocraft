@@ -604,3 +604,23 @@ fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
     let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
     assert!(err.to_string().contains("tiles"), "{err}");
 }
+
+#[test]
+fn whole_tile_vibrance_preserves_clear_pixels_holes_and_snapshots() {
+    let adj = Adjustment::Vibrance { vibrance: 40.0, saturation: 20.0, temperature: 0.0, tint: 0.0, use_legacy: true };
+    let mut source = layer(PixelFormat::RGBA8);
+    let hidden = Rect::new(-3, -1, 0, 0);
+    source.write_interleaved(hidden, &[213, 47, 88, 0, 81, 81, 81, 0, 23, 42, 51, 0]);
+    let clear = source.solid_tile(&[0.0; 4]);
+    let coord = Rect::new(-512, -256, -511, -255).tiles().next().unwrap();
+    source.put_tiles([(coord, clear)]);
+    let reference = one_pass(&source, &adj, None, ColorMode::Rgb);
+    let mut result = source.clone();
+    adjust_surface(&mut result, &adj, None, ColorMode::Rgb).unwrap();
+    assert_eq!(source.tile_count(), result.tile_count());
+    assert_eq!(source.content_bounds(), result.content_bounds());
+    for (coord, tile) in result.tiles() {
+        assert_eq!(&*tile.bytes(), &*reference.tile(*coord).unwrap().bytes());
+    }
+    assert_eq!(source.read_region(hidden), result.read_region(hidden));
+}

@@ -87,6 +87,7 @@ impl fmt::Display for RowWriteError {
 
 impl std::error::Error for RowWriteError {}
 pub mod memory;
+mod rgba8_map;
 mod scratch_file;
 pub mod spill;
 pub mod stage_file;
