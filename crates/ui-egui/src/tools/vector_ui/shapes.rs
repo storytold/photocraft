@@ -286,7 +286,7 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
-/// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Polygon,
+/// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
@@ -381,7 +381,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     };
     p["historyName"] = json!(history);
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
-    // at the press ask for that operation for Line, Polygon, Triangle and Ellipse in Shape mode: the other
+    // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
     // Shape tools' rows in the same epic are open, and Path and Pixels mode keep the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
@@ -406,6 +406,13 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
                 p["path"] = photocraft_engine::vector_cmds::path_json(&one);
             }
         }
+        // A Rectangle press changes the path operation, not the existing layer's Align Edges.
+        if kind == ShapeKind::Rectangle
+            && press_path_op(app, kind, press).is_some()
+            && let Some(params) = p.as_object_mut()
+        {
+            params.remove("useAlignedRendering");
+        }
         // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
         // the Add Shape label.
         if triangle_press_op(app, kind, press).is_some() {
@@ -421,7 +428,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// In Shape mode, the shared route uses the Line, Polygon, Triangle or Ellipse press operation first,
+/// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
 /// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
@@ -470,14 +477,13 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
     }
 }
 
-/// The Line and Polygon tools' ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode with one shape layer selected:
-/// the drag joins that layer as a Combine, Subtract or Intersect component, as in the reference
-/// application (#13320). The same keys still constrain and draw from the centre while held. Not
-/// measured, so None (the options bar's operation, as before; the Triangle, Ellipse and Custom Shape
-/// tools pick theirs through [`triangle_press_op`], [`ellipse_press_op`] and [`custom_press_path_op`]): another shape tool, Path mode, a
+/// Line, Rectangle and Polygon press modifiers choose a Combine, Subtract or Intersect component in
+/// Shape mode with one shape layer selected (#13246, #13335, #13320). Live modifiers still constrain
+/// geometry or draw from the centre. Triangle, Ellipse and Custom Shape have separate press handlers.
+/// This handler defers to the options bar for other tools, unmeasured modes, a
 /// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
 fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    if !matches!(kind, ShapeKind::Line | ShapeKind::Polygon) || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
+    if !matches!(kind, ShapeKind::Line | ShapeKind::Rectangle | ShapeKind::Polygon) || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
         return None;
     }
     let st = app.session.active()?;

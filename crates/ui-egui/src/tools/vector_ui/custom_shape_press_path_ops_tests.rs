@@ -245,12 +245,12 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
     let layers = count(&app);
     finish_drag_pressed(
         &mut app,
-        ShapeKind::Rectangle,
-        &ShapeGeometry::Rect { rect: Rect::new(450.0, 450.0, 550.0, 550.0), radii: [0.0; 4] },
+        ShapeKind::Star,
+        &ShapeGeometry::Polygon { rect: Rect::new(450.0, 450.0, 550.0, 550.0), sides: 5, star_ratio: 0.5 },
         Mods::NONE,
         Mods::SHIFT,
     );
-    assert_eq!(count(&app), layers + 1, "other Shape tools do not inherit this press override");
+    assert_eq!(count(&app), layers + 1, "Star does not inherit the Custom Shape press override");
 }
 
 #[test]
