@@ -229,7 +229,9 @@ pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: imp
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
-/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal.
+/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal. A run where
+/// an output would replace another input is refused before anything is written
+/// ([`refuse_outputs_over_inputs`]).
 pub(crate) fn process_files(
     s: &Session,
     inputs: &[String],
@@ -238,9 +240,76 @@ pub(crate) fn process_files(
     save: SaveOpts,
     suffix: &str,
     f: &dyn Fn(&mut Session) -> Result<()>,
-) -> Value {
+) -> Result<Value> {
     let inputs: Vec<BatchInput> = inputs.iter().map(|path| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
-    process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false))
+    refuse_outputs_over_inputs(&inputs, output, format, suffix)?;
+    Ok(process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false)))
+}
+
+/// Where [`process_tree`] writes `input` with `TreeNaming::Suffix(suffix)`.
+fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) -> String {
+    let BatchInput { path, rel_dir } = input;
+    let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
+    join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path)))
+}
+
+/// Err, naming both files, when an input's output is another input of the run: inputs are read one
+/// at a time, so writing it would replace a source before it is read (or one already read with a
+/// different image). An output that is its own input is the in-place case and stays allowed. Only
+/// an output that exists can be an input. It is compared with every input by file identity (a link
+/// or another name for the same file counts; a hard link does not), and with inputs of its file
+/// name (any case) by [`same_resolved_destination`](super::paths::same_resolved_destination) as well. The inputs' identities are read
+/// once, and only when some output exists.
+fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
+    use std::collections::HashMap;
+    let name = |path: &str| file_name(path).to_lowercase();
+    // The inputs by file name (any case), so each existing output looks up its namesakes only.
+    let mut by_names: HashMap<String, Vec<usize>> = HashMap::new();
+    for (j, input) in inputs.iter().enumerate() {
+        by_names.entry(name(&input.path)).or_default().push(j);
+    }
+    let mut identities: Option<HashMap<FileIdentity, Vec<usize>>> = None;
+    for (i, input) in inputs.iter().enumerate() {
+        let out = planned_output(input, output, format, suffix);
+        if !std::path::Path::new(&out).exists() {
+            continue;
+        }
+        let identities = identities.get_or_insert_with(|| {
+            let mut map: HashMap<FileIdentity, Vec<usize>> = HashMap::new();
+            for (j, input) in inputs.iter().enumerate() {
+                if let Some(id) = file_identity(&input.path) {
+                    map.entry(id).or_default().push(j);
+                }
+            }
+            map
+        });
+        let by_identity = file_identity(&out).and_then(|id| identities.get(&id)).and_then(|js| js.iter().copied().find(|j| *j != i));
+        let out_name = name(&out);
+        let by_name = || {
+            let namesakes = by_names.get(&out_name).map_or(&[][..], Vec::as_slice);
+            namesakes.iter().copied().find(|&j| j != i && inputs.get(j).is_some_and(|other| super::paths::same_resolved_destination(&other.path, &out)))
+        };
+        if let Some(other) = by_identity.or_else(by_name).and_then(|j| inputs.get(j)) {
+            return Err(EngineError::Other(format!(
+                "the output of {} would replace the source file {} ({out}) before it is read; choose a different output folder (nothing was written)",
+                input.path, other.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What names one existing file whatever path reaches it ([`file_identity`]).
+type FileIdentity = std::path::PathBuf;
+
+/// The path `path` resolves to once links are followed, kept as the platform's path: lossy text
+/// would merge names that differ only in bytes that are not UTF-8, and lowercasing would merge two
+/// files in a case-sensitive Windows folder. Another case of an input's name on a case-insensitive
+/// volume is caught by the file-name check in [`refuse_outputs_over_inputs`]. Two hard links of one
+/// file differ: a save replaces the output's name and leaves the other link as it was, so no source
+/// is lost. `None` when the file can't be resolved.
+fn file_identity(path: &str) -> Option<FileIdentity> {
+    std::fs::canonicalize(path).ok()
 }
 
 pub(super) enum TreeNaming<'a> {
@@ -265,10 +334,7 @@ pub(super) fn process_tree(
         TreeNaming::Suffix(suffix) => (suffix, false),
         TreeNaming::Unique => ("", true),
     };
-    let outputs = inputs.iter().map(|BatchInput { path, rel_dir }| {
-        let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-        (path.as_str(), join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path))))
-    });
+    let outputs = inputs.iter().map(|input| (input.path.as_str(), planned_output(input, output, format, suffix)));
     process_outputs(s, outputs, save, unique, f)
 }
 
@@ -1268,6 +1334,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let automation_gate = s.automation_gate;
     // Select Subject and Remove Background use the app's model in a scratch session too.
     let subject_model = s.subject_model();
+    // The hook carries the caller's interface language: the job runs on a worker thread.
+    let package_folder_name = s.package_folder_name.clone();
     let raw_ppi = raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
     // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
@@ -1457,6 +1525,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 scratch.authorize = authorize;
                 scratch.automation_gate = automation_gate;
                 scratch.set_subject_model(subject_model.clone());
+                scratch.package_folder_name = package_folder_name.clone();
                 *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();

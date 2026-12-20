@@ -32,8 +32,9 @@ mod vibrance_use_legacy_ui_tests;
 mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes).
-fn refused_layer(mode: &str, kind: &str) -> bool {
-    matches!((mode, kind), ("gray", "photoFilter" | "colorBalance"))
+fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
+    matches!((mode, kind), ("gray", "photoFilter" | "colorBalance" | "channelMixer") | ("lab", "channelMixer"))
+        || (kind == "invert" && mode == "rgb" && depth == 32)
 }
 
 const ALL_KINDS: [&str; 16] = [
@@ -198,7 +199,7 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
             let steps_before_add = s.active().unwrap().history.past_len();
-            if refused_layer(mode, kind) {
+            if refused_layer(mode, depth, kind) {
                 assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
                 assert_eq!(s.active().unwrap().history.past_len(), steps_before_add, "{kind} {mode}: refusal adds no history step");
                 continue;
@@ -273,7 +274,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
             if let Some(previous) = created.take() {
                 s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
             }
-            if refused_layer(mode, kind) {
+            if refused_layer(mode, depth, kind) {
                 let steps = s.active().unwrap().history.past_len();
                 assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{kind} {mode}: refusal adds no history step");

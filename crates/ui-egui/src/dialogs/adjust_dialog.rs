@@ -43,6 +43,8 @@ const PREFIX: &str = "image.adjustments.";
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
     exposure: Option<ExposureForm>,
+    /// Alt+P toggles the shared form's Preview, announced as Exposure's (#25745): Levels.
+    alt_p_preview: bool,
 }
 
 struct ExposureForm {
@@ -131,6 +133,12 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        if self.alt_p_preview && stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+            let preview = !self.inner.is_previewing();
+            let _ = self.inner.set_json_field(ui.ctx(), "preview", Value::Bool(preview));
+            let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
+            announce(ui.ctx(), announcement, Politeness::Polite);
+        }
         let Some(form) = &mut self.exposure else { return self.inner.show(ui, stack) };
         let mut preview = self.inner.is_previewing();
         if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
@@ -770,6 +778,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         reported_clipping: Arc::new(Mutex::new(None)),
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
         white_balance: None,
+        curve_field_levels: app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth)),
     }
 }
 
@@ -879,7 +888,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
     let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -1227,12 +1236,14 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     {
         shared.stale = stale;
     }
-    // The preset the gear's Delete row acts on can change while the dialog is open — another
-    // dialog's gear, the control channel, the CLI: what the editor reads follows the session.
+    // The preset the gear's Delete row acts on, and the document's depth the Input and Output fields count in, can
+    // change while the dialog is open — another dialog's gear, the control channel, the CLI: what the editor reads
+    // follows the session.
     if open.kind == "curves"
         && let Ok(mut shared) = open.setup.lock()
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
+        shared.curve_field_levels = app.session.active().and_then(|st| adjust_editors::curve_field_levels(st.doc.depth));
     }
     if open.unresolved {
         if resolved.is_err() {
