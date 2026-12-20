@@ -1782,7 +1782,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     // A fractional length ends in a partly covered pixel, not a whole one (#25871).
     let end = bar_x + px;
     let bar = Rect::new(bar_x as i32, bar_y as i32, end.floor() as i32, (bar_y + bar_h) as i32);
-    let tail = (end.fract() > 1e-6).then(|| (Rect::new(bar.x1, bar.y0, bar.x1 + 1, bar.y1), end.fract() as f32));
+    // Only when that coverage is stored as a nonzero alpha in the document's sample type: otherwise the column would be
+    // invisible and `barRect` would report a bar one transparent column wider than the one drawn.
+    let tail = stores_alpha(fmt_sample(&d), end.fract()).then(|| (Rect::new(bar.x1, bar.y0, bar.x1 + 1, bar.y1), end.fract() as f32));
     let bar_rect = [bar.x0, bar.y0, tail.map_or(bar.x1, |(r, _)| r.x1), bar.y1];
     let label = format!("{} {}", trim_num(length), sc.units);
     compound(s, "Place Measurement Scale Marker", |s| {
@@ -1847,6 +1849,21 @@ fn by_resolution(dpi: f64, at: [f64; 3]) -> f64 {
     let i = usize::from(dpi > DPI[1]);
     let t = (dpi - DPI[i]) / (DPI[i + 1] - DPI[i]);
     at[i] + (at[i + 1] - at[i]) * t
+}
+
+/// The sample type the marker's pixels are stored in.
+fn fmt_sample(d: &Document) -> SampleType {
+    d.pixel_format().sample
+}
+
+/// Whether coverage `v` is stored as a nonzero alpha: `write_sample` rounds to nearest in 8 and 16 bits and keeps every
+/// fraction in 32-bit float (#25871).
+fn stores_alpha(sample: SampleType, v: f64) -> bool {
+    match sample {
+        SampleType::U8 => v * 255.0 + 0.5 >= 1.0,
+        SampleType::U16 => v * 65535.0 + 0.5 >= 1.0,
+        SampleType::F32 => v > 0.0,
+    }
 }
 
 fn trim_num(v: f64) -> String {

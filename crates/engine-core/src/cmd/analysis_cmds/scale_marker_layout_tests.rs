@@ -85,3 +85,19 @@ fn a_fractional_length_ends_in_a_partly_covered_pixel() {
     assert!((0.3..0.7).contains(&alpha(22)), "the last pixel is about half: {}", alpha(22));
     assert!(alpha(23) < 0.01, "nothing past the end: {}", alpha(23));
 }
+
+/// CodeRabbit: a fraction that stores as alpha 0 leaves no tail, and `barRect` ends where the visible bar does; the
+/// same fraction in 16 bits is visible and kept.
+#[test]
+fn a_fraction_that_stores_as_no_alpha_leaves_no_tail() {
+    let end = |depth: u32| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 300, "resolution": 72, "depth": depth, "background": "white"})).unwrap();
+        s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 1000, "logicalLength": 1000, "units": "px"})).unwrap();
+        // 10.001 px from x = 20: the last column covers 0.001, under half of an 8-bit step (0.00196).
+        let r = s.execute("image.analysis.placeScaleMarker", json!({"length": 10.001, "displayText": false, "color": "black"})).unwrap();
+        r["barRect"][2].as_i64().unwrap()
+    };
+    assert_eq!(end(8), 30, "8-bit: the bar ends at x = 30");
+    assert_eq!(end(16), 31, "16-bit: the 0.001 tail is stored as alpha, so the bar reaches x = 31");
+}
