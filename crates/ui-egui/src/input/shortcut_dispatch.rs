@@ -1048,7 +1048,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
-    app.ui.tool = picked;
+    crate::tool_memory::set_tool_and_sync_stroke(app, picked);
     crate::tool_memory::ended_by_tool(app);
     crate::spring_tools::pressed(app, letter, before, plain, at);
     if app.ui.spring.is_none() {

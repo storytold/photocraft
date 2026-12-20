@@ -228,3 +228,17 @@ fn a_plain_w_from_outside_the_group_keeps_selecting_what_it_selected_before() {
     tap(&mut h, Key::W, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::ObjectSelection, "fresh W selects the first tool in the flyout");
 }
+
+#[test]
+fn shift_u_restores_the_rectangle_stroke_when_cycling_from_custom_shape() {
+    let mut h = app();
+    let stroke = 4.0;
+    crate::tool_memory::select(h.state_mut(), Tool::Rectangle);
+    h.state_mut().ui.tool_options.stroke_width = stroke;
+    crate::tool_memory::select(h.state_mut(), Tool::CustomShape);
+    assert_ne!(h.state().ui.tool_options.stroke_width, stroke, "the Custom Shape has its own stroke");
+
+    quick_shift_press(&mut h, Key::U);
+    assert_eq!(h.state().ui.tool, Tool::Rectangle);
+    assert_eq!(h.state().ui.tool_options.stroke_width, stroke, "the Rectangle stroke is active on the key's dispatch frame");
+}
