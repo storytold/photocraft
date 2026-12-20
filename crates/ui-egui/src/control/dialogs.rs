@@ -360,7 +360,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
-        return crate::dialogs::new_layer_ui::step_command(&key, fields_of(app, id));
+        // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.
+        let fields = fields_of(app, id);
+        let values = serde_json::from_value::<craft::ui::patterns::form_dialogs::DialogFields>(fields.clone()).map_or(fields, |f| crate::dialogs::new_layer_ui::params(&f));
+        return crate::dialogs::new_layer_ui::step_command(&key, values);
     }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
         let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));

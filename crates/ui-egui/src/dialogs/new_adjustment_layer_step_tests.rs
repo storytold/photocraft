@@ -202,8 +202,10 @@ fn automation_judges_the_step_as_the_command_it_runs() {
     menu(&mut app, BRIGHTNESS);
     let id = top(&app);
     set(&mut app, id, "color", json!("green")).unwrap();
+    set(&mut app, id, "opacity", json!(50)).unwrap();
     let (command, params) = crate::control::dialogs::hosted_command(&app, id).expect("the step stands for a command");
     assert_eq!(command, BRIGHTNESS);
     assert_eq!(params.get("layerColor"), Some(&json!("green")));
+    assert_eq!(params.get("opacity"), Some(&json!(0.5)), "{params}");
     assert!(params.get("color").is_none() && params.get("fillNeutral").is_none(), "{params}");
 }
