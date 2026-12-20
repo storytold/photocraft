@@ -3,7 +3,7 @@ use super::open::{import_at_raw_ppi, raw_open_resolution};
 use super::paths::list_file_paths;
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
 use super::processing::parse_steps;
-use super::save::{SaveOpts, encode, save_doc, save_doc_as};
+use super::save::{SaveOpts, encode, encode_with_interrupt, save_doc, save_doc_as};
 use super::{Arc, Document, EngineError, Result, Session, Value, batch_naming, json, str_param};
 use crate::actions_cmds::ActionsExt;
 use crate::color_cmds::ColorExt;
@@ -579,7 +579,9 @@ fn save_unique_output(out: &str, _bytes: &[u8]) -> Result<PublishedOutput> {
 /// Encode before the Batch write checkpoint. Esc accepted during an action or encode therefore
 /// leaves the current destination untouched; the worker owns the write once the checkpoint passes.
 fn save_batch_doc(doc: &Document, out: &str, format: &str, save: SaveOpts, ctx: &crate::jobs::JobCtx) -> Result<Vec<String>> {
-    let (bytes, warnings) = encode(doc, format, save)?;
+    let cancelled = || ctx.cancelled() || ctx.batch_interrupt_requested();
+    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
+    let (bytes, warnings) = encode_with_interrupt(doc, format, save, &ctl)?;
     ctx.batch_before_write()?;
     write_file(out, &bytes)?;
     Ok(warnings)
@@ -1057,7 +1059,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // The caller selects the source; calledActions supplies only its internal namespace.
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
-        called_name = Some(action.name.clone());
+        called_name = Some(crate::actions_record::PlaybackFrame::of(index, &action));
         kept = crate::actions_cmds::kept_gate(s, &action);
         let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
         if p.get("calledActions").is_some_and(|value| !value.is_null()) {
@@ -1069,8 +1071,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .action_history
         .as_ref()
         .map(|group| group.name.clone())
-        .or_else(|| s.recording.playback_stack.first().cloned())
-        .or_else(|| called_name.clone())
+        .or_else(|| s.recording.playback_stack.first().map(|frame| frame.name.clone()))
+        .or_else(|| called_name.as_ref().map(|frame| frame.name.clone()))
         .or_else(|| p.get("action").and_then(Value::as_str).map(str::to_string))
         .or_else(|| p.get("action").and_then(|action| action.get("name")).and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| "Batch".into());
@@ -1955,6 +1957,66 @@ fn preserve_exr(bytes: &[u8]) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod output_encoding_tests {
+    use super::*;
+    use crate::jobs::JobCtx;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{Layer, LayerContent};
+    use photocraft_geom::Size;
+    use photocraft_raster::{Interrupt, Surface};
+
+    fn layered_document() -> Document {
+        let mut doc = Document::new("Batch output", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let format = doc.pixel_format();
+        let area = doc.bounds();
+        for (name, value) in [("Lower", 64), ("Upper", 192)] {
+            let pixels = vec![value; area.width() as usize * area.height() as usize * format.bytes_per_pixel()];
+            doc.layers.push(Layer::new(name, LayerContent::Raster(Surface::from_interleaved(format, area, &pixels))));
+        }
+        doc
+    }
+
+    #[test]
+    fn batch_encoder_observes_esc_between_psd_layers() {
+        let doc = layered_document();
+        let ctx = JobCtx::new();
+        let cancel = || ctx.batch_interrupt_requested();
+        let progress = |fraction: f32| {
+            if fraction > 0.0 && fraction < 1.0 {
+                ctx.request_batch_interrupt();
+            }
+        };
+        let result = encode_with_interrupt(&doc, "psd", SaveOpts::default(), &Interrupt::new(&cancel, &progress));
+        assert!(matches!(result, Err(EngineError::Cancelled)));
+        assert!(ctx.batch_take_interrupt());
+        assert!(!ctx.cancelled());
+    }
+
+    #[test]
+    fn batch_save_checks_pending_interrupt_before_encoding_or_writing() {
+        let doc = layered_document();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.psd");
+        let path = output.to_str().unwrap();
+        let save = SaveOpts::default();
+        // Without a pending stop, the format error arrives before the final write checkpoint.
+        let format = "not-a-supported-output-format";
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &JobCtx::new()), Err(EngineError::Other(_))));
+
+        let esc = JobCtx::new();
+        assert!(esc.request_batch_interrupt());
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &esc), Err(EngineError::Cancelled)));
+        assert!(esc.batch_take_interrupt());
+        assert!(!esc.cancelled());
+
+        let job = JobCtx::new();
+        job.cancel();
+        assert!(matches!(save_batch_doc(&doc, path, format, save, &job), Err(EngineError::Cancelled)));
+        assert!(!output.exists());
+    }
 }
 
 #[cfg(test)]

@@ -174,6 +174,29 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
 }
 
 #[test]
+fn profile_menus_draw_a_separator_before_the_installed_profiles() {
+    // #9851: the installed profiles follow the built-ins with a line between the two groups, so a long menu shows
+    // where they start.
+    let row = |options: &[(&str, &str)]| {
+        let options = options.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect();
+        Param::new("profile", Label::from("Profile"), ParamKind::choice(options, Some("srgb".to_owned())))
+    };
+    let built_ins = [("srgb", "sRGB"), ("display-p3", "Display P3")];
+    let both = [built_ins[0], built_ins[1], ("/profiles/matte-paper.icc", "Matte Paper"), ("/profiles/press.icc", "Press")];
+    let separated = rows::separate_installed("edit.convertToProfile", row(&both));
+    assert_ne!(separated, row(&both), "a separator joins the menu");
+    assert_eq!(separated, row(&both).separated_at(built_ins.len()), "it sits before the first installed profile");
+    // A refresh that runs again keeps one separator in the same place.
+    assert_eq!(rows::separate_installed("edit.convertToProfile", separated.clone()), separated);
+    // Built-ins alone, and menus that list no installed profiles, stay as they were.
+    assert_eq!(rows::separate_installed("view.proofSetup", row(&built_ins)), row(&built_ins));
+    assert_eq!(rows::separate_installed("filter.blur.gaussianBlur", row(&both)), row(&both));
+    // Color Settings' profile menus get the line when they are built, as after a refresh.
+    let working = |p: Param| Param::new("workingRgb", Label::from("RGB"), p.kind);
+    assert_eq!(rows::separate_installed("edit.colorSettings", working(row(&both))), working(row(&both)).separated_at(built_ins.len()));
+}
+
+#[test]
 fn load_selects_a_working_space_only_when_photoshop_would() {
     assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
     assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
@@ -662,6 +685,7 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui_kittest::kittest::NodeT;
 
     let mut app = new_app();
+    app.use_en_us_number_region_in_raw_ui();
     app.background_jobs = false;
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     let command = "filter.sharpen.unsharpMask";
@@ -1975,6 +1999,30 @@ fn artboard_from_layers_opens_at_the_selected_layers_size() {
     assert_eq!((boards[0].1, boards[0].2.rect), ("Artboard 1", photocraft_geom::Rect::new(10, 5, 30, 35)));
 }
 
+#[test]
+fn replace_color_only_a_plain_sample_changes_the_foreground_even_after_cancel() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let original = app.session.tools.foreground;
+    let before = history(&app);
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
+    assert_eq!(app.session.tools.foreground, original);
+    for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, modifier));
+        assert_eq!(app.session.tools.foreground, original);
+    }
+    assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
+    let picked = app.session.tools.foreground;
+    assert_ne!(picked, original);
+    assert_eq!(fields_of(&app, id).color("color"), Some([picked[0], picked[1], picked[2]]));
+    cancel(&mut app, id);
+    assert_eq!(app.session.tools.foreground, picked);
+    assert_eq!(history(&app), before);
+}
+
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
 /// eyedropper samples the merged image into the dialog.
 #[test]
@@ -2004,6 +2052,46 @@ fn color_eyedropper_sample(app: &mut PhotocraftApp, x: f64, y: f64, mods: egui::
     // The host applies the sampled colour on the next pass, as the frame after the press does.
     passes(app, 1);
     consumed
+}
+
+#[test]
+fn replace_color_reopens_neutral_and_resets_to_the_confirmed_fuzziness() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    let first = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, 2.0, 2.0, egui::Modifiers::NONE));
+    set(&mut app, first, "localized", json!(true));
+    for (key, n) in [("fuzziness", 77), ("hue", 30), ("saturation", -20), ("lightness", 10)] {
+        set(&mut app, first, key, json!(n));
+    }
+    assert!(ok(&mut app, first));
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let mut h = harness(app, egui::vec2(900.0, 800.0));
+    let id = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    h.run_steps(3);
+    let opening = fields_of(h.state(), id);
+    assert_eq!(opening.bool("localized"), Some(true));
+    assert_eq!(opening.int("fuzziness"), Some(77));
+    assert_eq!(opening.color("color"), Some([0.0, 0.0, 1.0]));
+    for key in ["hue", "saturation", "lightness"] {
+        assert_eq!(opening.int(key), Some(0), "{key}");
+        set(h.state_mut(), id, key, json!(15));
+    }
+    set(h.state_mut(), id, "fuzziness", json!(120));
+    h.get_by_label("Cancel").click_modifiers(egui::Modifiers::ALT);
+    h.run_steps(3);
+    let reset = fields_of(h.state(), id);
+    assert_eq!(reset.bool("localized"), Some(false));
+    for key in ["fuzziness", "hue", "saturation", "lightness", "color"] {
+        assert_eq!(reset.get(key), opening.get(key), "{key}");
+    }
+    set(h.state_mut(), id, "fuzziness", json!(120));
+    cancel(h.state_mut(), id);
+    let again = open(h.state_mut(), REPLACE_COLOR).unwrap();
+    h.run_steps(3);
+    assert_eq!(fields_of(h.state(), again).int("fuzziness"), opening.int("fuzziness"));
+    assert_eq!(fields_of(h.state(), again).bool("localized"), Some(true));
 }
 
 /// The app's samples follow the framework's Alt reset: after it, the next samples carry an

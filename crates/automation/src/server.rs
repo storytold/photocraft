@@ -765,7 +765,16 @@ impl PhotocraftMcp {
     }
 
     fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
-        let message = if matches!(&*self.backend, Backend::Live(_)) {
+        let message = if let Backend::Live(live) = &*self.backend
+            && live.confined()
+        {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless: the open window keeps \
+                 agents to folders outside this session's automation roots. Save any headless work you want to keep before \
+                 restarting. Choose agent folders inside the roots (Preferences › AI Integrations), or give roots that hold \
+                 them, then restart this MCP session."
+            )
+        } else if matches!(&*self.backend, Backend::Live(_)) {
             format!(
                 "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
                  Save any headless work you want to keep before restarting. \
@@ -882,7 +891,7 @@ impl PhotocraftMcp {
             return to_result(r);
         }
         match &*self.backend {
-            Backend::Live(live) => match live.window_folders().await {
+            Backend::Live(live) => match live.agent_folders().await {
                 Ok(folders) => Ok(ok_json(&craft::control::agents::folders_answer(&folders))),
                 Err(e) => Ok(fail(e)),
             },
@@ -1684,7 +1693,7 @@ mod tests {
     async fn a_wait_dropped_before_its_job_starts_cancels_the_job() {
         let mcp = PhotocraftMcp::headless();
         mcp.headless_op(|h| {
-            h.command_run("file.new", json!({"width": 6000, "height": 6000}))?;
+            h.command_run("file.new", json!({"width": 4096, "height": 4096}))?;
             h.command_run("filter.noise.addNoise", json!({"amount": 50}))
         })
         .await
@@ -1693,15 +1702,22 @@ mod tests {
         let before = mcp.headless_op(|h| h.inspect(None)).await.unwrap().unwrap();
         let Backend::Headless(session) = &*mcp.backend else { panic!("headless") };
         let (session, (locked, is_locked)) = (session.clone(), std::sync::mpsc::channel());
+        let (release, released) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _held = session.lock().unwrap();
             locked.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            released.recv().unwrap();
         });
         is_locked.recv().unwrap();
         let mut waiter = Waiter::new(None);
-        let waited = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 1000}), &mut waiter, (0, 1));
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), waited).await.is_err(), "the start waits for the lock");
+        // Poll the start once to queue its blocking task, then drop the future while the lock
+        // is still held. The blur uses an admissible radius, as in the wire tests (#14716).
+        tokio::select! {
+            biased;
+            _ = mcp.headless_wait("filter.blur.gaussianBlur".into(), json!({"radius": 4}), &mut waiter, (0, 1)) => panic!("the start waits for the lock"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
         holder.join().unwrap();
         let t = std::time::Instant::now();
         loop {

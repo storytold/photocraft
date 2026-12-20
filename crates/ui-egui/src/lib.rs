@@ -334,6 +334,10 @@ pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<phot
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
+    /// The scratch disk message the status bar last showed (see `app::show_scratch_status`).
+    shown_scratch_error: Option<String>,
+    /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
+    blocked_scratch_status: Option<String>,
     pub services: Services,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
@@ -454,6 +458,9 @@ pub struct PhotocraftApp {
     /// screenshots, and the screenshot queue (`app/control.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<craft::automation::ControlChannel>,
+    /// A waited automation request for View Full Screen, taken by its notice when that command opens it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) full_screen_wait_reply: Option<std::sync::mpsc::Sender<ControlResponse>>,
     /// Live (uncommitted) adjustment edit shown on canvas while a slider is dragged.
     pub live_adjust: Option<(photocraft_doc::LayerId, Value)>,
     /// Lets GPU tests use small fixtures while exercising large-document preview decisions.
@@ -554,6 +561,8 @@ pub struct PhotocraftApp {
     pub(crate) layer_style_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId)>,
     /// The open Layer Style dialog's loaded instances, each with the snapshot it was loaded with.
     pub(crate) layer_style_loaded: Vec<(craft::imaging::layer_style::EffectId, String)>,
+    /// The layer's name the open Layer Style dialog's Name field started with: OK renames only when the field differs.
+    pub(crate) layer_style_opened_name: String,
     pub(crate) select_mask_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId, std::sync::Arc<select_mask_ui::PcSelectMaskSource>)>,
     /// The Guide Layout dialog's document.
     pub(crate) guide_layout_doc: Option<(craft::ui::dialog::DialogId, DocId)>,
@@ -626,7 +635,7 @@ pub struct PhotocraftApp {
     transform_preparing: Option<crate::transform_tool::Preparing>,
     /// The smart-filter notice of a Free Transform that a held press opened (the Move tool's transform controls, the
     /// Frame tool): shown once the button is let go, so the modal does not open in the middle of the drag (#17909).
-    held_notice: Option<&'static str>,
+    held_notice: Option<crate::transform_tool::HeldNotice>,
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
@@ -885,11 +894,15 @@ mod brush_picker_escape_preset_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
 #[cfg(test)]
+mod brush_picker_fit_tests;
+#[cfg(test)]
 mod brush_picker_invalid_entry_tests;
 #[cfg(test)]
 mod brush_picker_search_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
+#[cfg(test)]
+mod burn_airbrush_bar_tests;
 #[cfg(test)]
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
@@ -1019,6 +1032,98 @@ pub(crate) mod testing {
                 events.push(event);
             }
             input.events = events;
+        }
+    }
+
+    /// Makes the pointer a test hands `ctx` behave as the system's does under a pointer hold (a label or icon scrub,
+    /// `craft::ui::runtime::pointer_hold`). A `CursorPosition` a frame sends while the primary button is down puts the
+    /// pointer back there: the next frame reports it there, and the hand's later moves start from it. A locked pointer
+    /// (`CursorGrab::Locked`) reports the hand's moves as raw `MouseMoved` motion. The hold reads its travel that way on
+    /// Windows (put back, folded), X11 (put back, reported) and macOS and Wayland (locked). Kittest obeys no viewport
+    /// command, so without this every scripted position of a scrub counts as travel from the press point again.
+    pub(crate) fn emulate_system_pointer(ctx: &egui::Context) {
+        ctx.add_plugin(SystemPointer::default());
+    }
+
+    /// The system pointer of each viewport.
+    #[derive(Default)]
+    struct SystemPointer(std::collections::HashMap<egui::ViewportId, Pointer>);
+
+    #[derive(Default)]
+    struct Pointer {
+        /// The primary button is down.
+        down: bool,
+        /// Where the test last put the hand.
+        hand: Option<egui::Pos2>,
+        /// How far the system pointer is from the hand: the put-backs of the running press.
+        offset: egui::Vec2,
+        /// Where the last frame put the pointer back; the next frame's input reports it there first.
+        put_back: Option<egui::Pos2>,
+        /// The pointer is locked: the system reports motion, not positions.
+        locked: bool,
+    }
+
+    impl egui::Plugin for SystemPointer {
+        fn debug_name(&self) -> &'static str {
+            "photocraft.testing.system_pointer"
+        }
+
+        fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+            let zoom = ctx.zoom_factor();
+            let pointer = self.0.entry(input.viewport_id).or_default();
+            let mut events = Vec::with_capacity(input.events.len() + 1);
+            if let Some(at) = pointer.put_back.take() {
+                if let Some(hand) = pointer.hand {
+                    pointer.offset = at - hand;
+                }
+                events.push(egui::Event::PointerMoved(at));
+            }
+            for event in std::mem::take(&mut input.events) {
+                match event {
+                    egui::Event::PointerMoved(hand) => {
+                        if pointer.locked
+                            && let Some(last) = pointer.hand
+                        {
+                            events.push(egui::Event::MouseMoved((hand - last) * zoom));
+                        }
+                        pointer.hand = Some(hand);
+                        events.push(egui::Event::PointerMoved(hand + pointer.offset));
+                    }
+                    egui::Event::PointerButton { pos, button, pressed, modifiers } => {
+                        pointer.hand = Some(pos);
+                        events.push(egui::Event::PointerButton { pos: pos + pointer.offset, button, pressed, modifiers });
+                        if button == egui::PointerButton::Primary {
+                            pointer.down = pressed;
+                            if !pressed {
+                                // The hold shows the pointer back at the press point itself; the test's next
+                                // positions are the hand's again.
+                                pointer.offset = egui::Vec2::ZERO;
+                            }
+                        }
+                    }
+                    // A window that loses focus ends the press without a release: the put-backs end with it.
+                    egui::Event::WindowFocused(false) => {
+                        pointer.down = false;
+                        pointer.offset = egui::Vec2::ZERO;
+                        events.push(egui::Event::WindowFocused(false));
+                    }
+                    other => events.push(other),
+                }
+            }
+            input.events = events;
+        }
+
+        fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+            for (viewport, out) in &output.viewport_output {
+                let pointer = self.0.entry(*viewport).or_default();
+                for command in &out.commands {
+                    match command {
+                        egui::ViewportCommand::CursorPosition(at) if pointer.down => pointer.put_back = Some(*at),
+                        egui::ViewportCommand::CursorGrab(grab) => pointer.locked = *grab == egui::CursorGrab::Locked,
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -1218,6 +1323,8 @@ mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_group_tile_tests;
+#[cfg(test)]
 mod layers_hidden_eye_box_tests;
 #[cfg(test)]
 mod layers_lock_icon_tests;
@@ -1280,6 +1387,8 @@ mod doc_tracked_trials;
 mod drag_settle_trials;
 #[cfg(test)]
 mod layer_thumb_bounds_tests;
+#[cfg(test)]
+mod layers_settle_trials;
 #[cfg(test)]
 mod mask_thumb_refresh_tests;
 #[cfg(test)]
@@ -1463,6 +1572,8 @@ mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod layers_to_files_labels_tests;
 #[cfg(test)]
+mod layers_to_files_layout_tests;
+#[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
 mod select_mask_wheel_zoom_tests;
@@ -1586,3 +1697,6 @@ mod view_menu_no_document_tests;
 
 #[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
+
+#[cfg(test)]
+mod save_copy_extension_case_tests;

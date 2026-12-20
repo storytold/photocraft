@@ -59,7 +59,7 @@ fn number(key: &str, label: &str, range: (f64, f64), default: f64, decimals: u32
 }
 
 fn define_custom_shape(_: &PhotocraftApp) -> Vec<Param> {
-    vec![plain("name", "Name:", ParamKind::text(""))]
+    vec![plain("name", "Name:", ParamKind::text("Shape 1")).select_on_focus()]
 }
 
 /// Photoshop's Make Selection dialog: Rendering (Feather Radius, Anti-aliased) and Operation.
@@ -133,8 +133,8 @@ pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, sa
 
 /// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
 /// of the path `name` only.
-pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize]) {
-    open_with(app, command, name, Some(subpaths), false);
+pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
+    open_with(app, command, name, Some(subpaths), saved);
 }
 
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
@@ -171,14 +171,14 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
-        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields))
+        ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
 }
 
-/// The title of the dialog of `command`: the name of its menu row.
+/// The dialog title, including the dedicated naming form used by Define Custom Shape.
 fn title(command: &str) -> &'static str {
     match command {
-        "edit.defineCustomShape" => "Define Custom Shape",
+        "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" => "Fill Path",
         "path.stroke" => "Stroke Path",
@@ -328,7 +328,8 @@ pub(crate) fn make_selection(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     let name = if pending_layer { Some("layer".to_string()) } else { crate::vector_ui::active_path_name(app) }
         .ok_or_else(|| "No path is available for this action".to_string())?;
-    open(app, "path.toSelection", &name);
+    let saved = !pending_layer && crate::vector_ui::active_path_is_saved(app);
+    open_target(app, "path.toSelection", &name, saved);
     Ok(())
 }
 

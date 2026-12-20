@@ -126,8 +126,8 @@ pub fn greyed_layer_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
     }
 }
 
-/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278): Grayscale 8 and 32 and
-/// Lab 16. RGB 32 and Lab 8 are left to their own issue.
+/// The blend modes New Group / New Group from Layers grey for `mode` at `depth` (#18278, #25804): Grayscale 8 and 32,
+/// Lab 8 and 16, and RGB 32.
 /// Pass Through is never greyed. Separate from [`greyed_modes`] so Fill / Stroke / Fade stay as measured.
 pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [BlendMode] {
     use BlendMode::*;
@@ -153,7 +153,10 @@ pub fn group_greyed_modes(mode: ColorMode, depth: SampleType) -> &'static [Blend
             HardMix,
             Exclusion,
         ],
-        (ColorMode::Lab, SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Lab, SampleType::U8 | SampleType::U16) => &[Darken, ColorBurn, Lighten, ColorDodge, Difference, Exclusion, Subtract, Divide],
+        (ColorMode::Rgb, SampleType::F32) => {
+            &[ColorBurn, LinearBurn, Screen, ColorDodge, Overlay, SoftLight, HardLight, VividLight, LinearLight, PinLight, HardMix, Exclusion]
+        }
         _ => &[],
     }
 }

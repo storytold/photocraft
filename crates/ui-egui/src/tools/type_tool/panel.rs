@@ -1,17 +1,22 @@
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::display::Text;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
+use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
-use super::defaults::{apply_defaults, formatting_params, target, target_text};
+use super::defaults::{apply, apply_defaults, formatting_params, target, target_text};
+use super::editing::edit_home;
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -189,6 +194,47 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
     let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    if standalone_panel {
+        list_buttons(app, ui);
+    }
+}
+
+/// The Paragraph panel's list buttons under a heading at the panel's foot (#26175): Bulleted list and Numbered list,
+/// one pressed when every targeted paragraph has that kind of list ([`values::paragraph_panel_list`]). A click on the
+/// pressed one ends the list, on the other one makes every targeted paragraph that kind of list, replacing the other
+/// kind, as in the reference application. Without a type target it sets the list of new type.
+fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let shown = values::paragraph_panel_list(app);
+    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    let buttons =
+        [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
+    let mut picked = None;
+    Row::new().show(ui, |ui, _| {
+        for (kind, name, icon, list) in buttons {
+            let on = shown == Some(kind);
+            let out = ToggleButton::new(name, Bind::given(on)).icon(IconId::new(icon)).icon_only().tooltip(name).show(ui);
+            if out.events.committed().is_some() {
+                picked = Some(if on { "none" } else { list });
+            }
+        }
+    });
+    let Some(list) = picked else { return };
+    // An edit of another document (switched to this frame, not yet committed) is not this document's target.
+    if app.ui.text_edit.as_ref().is_some_and(|ed| edit_home(app, ed) != app.session.active_index()) {
+        return;
+    }
+    // A bare caret lists only its own paragraph, the one the buttons show; with no range the command would take the
+    // whole text.
+    match app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
+        Some(ed) => {
+            let p = json!({"layer": ed.layer, "range": [ed.caret, ed.caret], "list": list, "coalesce": ed.session});
+            if let Err(e) = app.run("type.setStyle", p) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        None => apply(app, json!({ "list": list }), None),
+    }
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
