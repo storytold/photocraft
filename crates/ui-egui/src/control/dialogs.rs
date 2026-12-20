@@ -362,7 +362,8 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
         // The values it runs with: opacity as a fraction, the mode normalized, the name trimmed.
         let fields = fields_of(app, id);
-        let values = serde_json::from_value::<craft::ui::patterns::form_dialogs::DialogFields>(fields.clone()).map_or(fields, |f| crate::dialogs::new_layer_ui::params(&f));
+        let values = serde_json::from_value::<craft::ui::patterns::form_dialogs::DialogFields>(fields.clone())
+            .map_or(fields, |f| crate::dialogs::new_layer_ui::params(&f));
         return crate::dialogs::new_layer_ui::step_command(&key, values);
     }
     (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
