@@ -235,6 +235,23 @@ fn a_gradient_method_the_page_does_not_offer_is_refused() {
     assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
 }
 
+/// A pattern is named by text: any other value is refused before the effect's check box turns.
+#[test]
+fn a_pattern_that_is_not_text_is_refused() {
+    let mut app = app_with_layer(32);
+    let dialog = open(&mut app, "stroke");
+    let before = fields(&mut app, &dialog);
+    let fx = effect(&before, "stroke")["id"].as_str().unwrap().to_string();
+    let page = format!("p:{fx}");
+    for value in [json!({"on": false, "pattern": false}), json!({"pattern": 3}), json!({"pattern": null})] {
+        let reply = set(&mut app, &dialog, &page, value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
+    // Empty text stays valid: the list's first pattern.
+    assert_eq!(set(&mut app, &dialog, &page, json!({"pattern": ""}))["ok"], true);
+}
+
 #[test]
 fn a_contour_the_page_cannot_name_is_refused() {
     let mut app = app_with_layer(32);

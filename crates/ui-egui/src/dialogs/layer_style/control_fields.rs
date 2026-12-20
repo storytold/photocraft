@@ -154,6 +154,8 @@ fn check(spec: &EffectSpec, modes: &[Entry<String>], held: &StyleParams, key: &s
         }
         // [`gradient`] checks the colour and transparency stops as one gradient.
         FieldKind::Gradient => Ok(v.clone()),
+        // A pattern by its id or name; empty picks the list's first pattern.
+        FieldKind::Pattern => ok(v.is_string(), format!("`{key}` takes a pattern's name or id")),
         FieldKind::Contour { .. } => ok(contour::from_param(v).is_some(), format!("`{key}` takes a contour preset's name or a curve")),
         FieldKind::Group | FieldKind::Heading => Err(Some(format!("`{key}` is a group title, not a value"))),
         _ => Ok(v.clone()),
