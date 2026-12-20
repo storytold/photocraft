@@ -2391,6 +2391,8 @@ impl Session {
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
         }
+        // A PDF password never reaches the journal, recorded actions or scripts.
+        let params = crate::actions_record::without_secrets(id, params);
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
         let ran_with = params.clone();

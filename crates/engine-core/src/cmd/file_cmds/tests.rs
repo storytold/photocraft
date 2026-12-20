@@ -5117,6 +5117,23 @@ fn bad_pdf_options_are_refused_before_opening_or_placing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The password a PDF opened or placed with stays out of the journal, which recorded actions and
+/// scripts are saved from; the other Import PDF answers are kept.
+#[test]
+fn pdf_password_is_not_journaled() {
+    let dir = tmp("pdf-password-journal");
+    let pdf = pdf_file(&dir, "doc.pdf");
+    let mut s = session(100, 100, 8);
+    for cmd in ["file.openAs", "file.placeEmbedded"] {
+        s.execute(cmd, json!({"path": pdf, "page": 1, "password": "hunter2"})).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        let (id, params) = s.journal.last().expect("the step is journaled");
+        assert_eq!(id, cmd);
+        assert!(params.get("password").is_none(), "{cmd} journaled the password: {params}");
+        assert!(params.get("page").is_some(), "{cmd} kept its other answers: {params}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A PDF option given as `null` counts as absent, as `tgaBits` does: it neither errors nor
 /// replaces the default.
 #[test]
