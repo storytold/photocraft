@@ -428,20 +428,20 @@ fn a_press_holding_shift_with_the_rectangle_tool_still_makes_a_new_layer() {
 }
 
 #[test]
-fn a_press_holding_shift_with_the_ellipse_tool_still_makes_a_new_layer() {
-    // Same for the open Ellipse row (#13227): Shift at the press still starts a new layer, and the
-    // shape is the constrained circle it always was.
+fn a_plain_press_with_the_ellipse_tool_still_makes_a_new_layer() {
+    // #13227 adds modifier operations for Ellipse. A plain press must still start a new layer,
+    // keeping this separate-tool geometry and History control.
     let mut app = app();
     app.ui.tool = Tool::EllipseShape;
     drag(&mut app, [300.0, 200.0], [500.0, 300.0], Modifiers::NONE, Modifiers::NONE);
     let (before, layers) = (history_len(&app), shape_layers(&app));
-    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::SHIFT);
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::NONE, Modifiers::NONE);
     assert_eq!(shape_layers(&app), layers + 1, "a new shape layer, not a component of the active one");
     let paths = shape_paths(&app);
     assert_eq!(paths.iter().map(|p| p.subpaths.len()).collect::<Vec<_>>(), vec![1, 1], "each layer keeps one component");
-    // One of the two layers is the second drag: an ellipse filling the 100 x 100 box ⇧ asks for.
+    // One of the two layers is the second drag: an ellipse filling its plain 100 x 100 box.
     let squared = paths.iter().any(|p| near(box_of(&anchors(&p.subpaths[0])), (450.0, 450.0, 550.0, 550.0), 2.0));
-    assert!(squared, "Shift still squares the drag: {:?}", paths.iter().map(|p| box_of(&anchors(&p.subpaths[0]))).collect::<Vec<_>>());
+    assert!(squared, "the plain ellipse still fills the drag: {:?}", paths.iter().map(|p| box_of(&anchors(&p.subpaths[0]))).collect::<Vec<_>>());
     one_step(&app, before, "Ellipse Tool");
 }
 

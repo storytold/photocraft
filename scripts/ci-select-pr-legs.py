@@ -104,6 +104,8 @@ def resolve_diff_base(base, gpu_select, cwd=None):
 
 
 def _gpu_cli(flag, base):
+    if base.startswith('-'):
+        raise ValueError(f"diff base {base!r} looks like an option")
     cmd = [sys.executable, str(Path(__file__).with_name('ci-windows-gpu-tests.py'))]
     if flag:
         cmd.append(flag)
@@ -138,7 +140,7 @@ def main(argv):
         windows_gpu = _gpu_cli('', diff_base)
         linux_skip = _gpu_cli('--skip-linux', diff_base).split()
         windows_skip = _gpu_cli('--skip-neutral', diff_base)
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
         print(f"::warning::ci-windows-gpu-tests.py failed ({exc}); failing open to every job")
         emit(all_legs())
         return 0

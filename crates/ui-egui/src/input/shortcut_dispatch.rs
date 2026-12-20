@@ -348,8 +348,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     // Recorded actions run on their own key (the user's assignment is an override).
-    for action in app.session.actions().list.actions() {
-        let id = crate::actions::shortcut_id(&action.name);
+    let list = app.session.actions().list.actions();
+    for (row, action) in list.iter().enumerate() {
+        let Some(id) = crate::actions::shortcut_id(list, row) else { continue };
         push_row(&mut rows, &mut index, app_row(&id, &action.name).with_path(vec!["Actions".into(), action.name.clone()]));
     }
 
@@ -1042,7 +1043,9 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
     }
     let before = app.ui.tool;
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
-    if before != picked {
+    // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
+    if picked != before {
+        app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
     app.ui.tool = picked;
@@ -1158,10 +1161,12 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
     let id = command.id.as_str();
-    let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
+    let action =
+        id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
-    let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
+    let missing = action.is_some_and(|row| row.is_none());
+    let action = action.flatten();
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste.
@@ -1181,10 +1186,10 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         Outcome::Ran
     } else {
         let reported = std::cell::Cell::new(false);
-        let r = if let Some(name) = action {
+        let r = if let Some(row) = action {
             // Use the normal command path: synthetic input and every nested action
-            // step must still pass the automation authorizer.
-            crate::menus::invoke(app, ctx, "actions.play", json!({"action": name})).and_then(|v| {
+            // step must still pass the automation authorizer. The key plays its own action's row.
+            crate::menus::invoke(app, ctx, "actions.play", json!({"action": row})).and_then(|v| {
                 crate::actions::report_play(app, &v);
                 if v.get("failed").is_some_and(|f| f.is_object()) {
                     reported.set(true);

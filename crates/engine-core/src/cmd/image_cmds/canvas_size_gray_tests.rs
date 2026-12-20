@@ -49,10 +49,9 @@ fn background_value(s: &Session, x: i32, y: i32) -> [f32; 4] {
     s.active().unwrap().doc.background().unwrap().surface().unwrap().rgba(x, y)
 }
 
-/// An Indexed Color document was not measured and keeps today's behaviour: Gray takes the
-/// background colour there, as an unknown value does.
+/// The dialog sends named Gray, which should extend Indexed Color just like explicit mid gray (#25481).
 #[test]
-fn gray_in_an_indexed_document_keeps_the_background_colour() {
+fn indexed_gray_matches_mid_gray_regardless_of_the_background_swatch() {
     let grown = |color: &str| {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
@@ -61,8 +60,10 @@ fn gray_in_an_indexed_document_keeps_the_background_colour() {
         s.execute("image.canvasSize", GROW(color)).unwrap();
         background_value(&s, 450, 350)
     };
-    assert_eq!(grown("gray"), grown("background"), "Gray fills with the background colour");
-    assert_ne!(grown("gray"), grown("white"), "the test tells the two apart");
+    let gray = grown("gray");
+    assert_eq!(gray, grown("#808080"));
+    assert_ne!(gray, grown("background"));
+    assert_ne!(gray, grown("white"));
 }
 
 #[test]
