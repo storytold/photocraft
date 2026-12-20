@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-mod artboard_from_layers_preset;
+pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
@@ -2112,6 +2112,9 @@ pub(super) fn finish(
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    // The shared form memory must retain the last successful interactive Batch output until
+    // this run finishes. A recorded step editor must never change it.
+    let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2144,6 +2147,10 @@ pub(super) fn finish(
         && let Some(doc) = opened_on
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
+    }
+    // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
+    if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {
+        crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
     }
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
@@ -2187,6 +2194,22 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
+            let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
+            if token.is_some() || pending || !batch_output_completed(reply) {
+                restore_batch_output(ctx, before);
+            }
+            if token.is_none()
+                && pending
+                && let Some(output) = result.fields.get("output").cloned()
+            {
+                if let Some(id) = crate::jobs_ui::pending_job(reply) {
+                    app.jobs.batch_folder_jobs.push((id, output));
+                } else if app.session.opened_batch_question().is_some() {
+                    app.jobs.opened_batch_folder = Some(output);
+                }
+            }
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -2195,6 +2218,42 @@ pub(super) fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+const BATCH_COMMAND: &str = "file.automate.batch";
+
+/// The Output Folder the interactive Batch form remembered, if any.
+fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    saved_value::<Option<DialogFields>>(ctx, &key)?.get("output").cloned()
+}
+
+/// Whether this Batch report can replace the last successful interactive Output Folder.
+pub(crate) fn batch_output_completed(reply: &Value) -> bool {
+    // Logging errors can still return a terminal report. Keep the prior folder when nothing was
+    // written and every attempted input failed; mixed results still produced output.
+    let all_failed = reply.get("files").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        && reply.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty());
+    !all_failed
+        && reply.get("pending").and_then(Value::as_bool) != Some(true)
+        && reply.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && reply.get("stopped").is_none_or(Value::is_null)
+        && reply.get("errorLogError").is_none_or(Value::is_null)
+}
+
+/// Updates just the interactive Output Folder, leaving other form options alone.
+pub(crate) fn restore_batch_output(ctx: &egui::Context, before: Option<FieldValue>) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(BATCH_COMMAND));
+    let Some(mut fields) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    match before {
+        Some(output) => fields.set("output", output),
+        None => {
+            fields.remove("output");
+        }
+    }
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(fields));
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
@@ -2758,3 +2817,11 @@ mod color_settings_preview_tests;
 #[cfg(test)]
 #[path = "match_color_use_selection_state_tests.rs"]
 mod match_color_use_selection_state_tests;
+
+#[cfg(test)]
+#[test]
+fn batch_folder_completion_distinguishes_clean_no_output_from_logged_failures() {
+    use serde_json::json;
+    assert!(batch_output_completed(&json!({"files": [], "errors": []})), "a Batch action can succeed without a save");
+    assert!(!batch_output_completed(&json!({"files": [], "errors": [{"message": "failed"}]})));
+}
