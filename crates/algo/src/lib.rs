@@ -1271,6 +1271,16 @@ pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channel
     working_bytes(params, area.intersect(&extent), bounds, channels)
 }
 
+/// Like [`working_bytes_in`], with the pixel format available to distinguish
+/// RGBA stripes from four colour channels without alpha.
+pub fn working_bytes_for_surface(params: &FilterParams, area: Rect, bounds: Rect, surface: &Surface, extent: Rect) -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(bytes) = sharpen::prepared::working_bytes(surface, params, area.intersect(&extent), extent) {
+        return bytes;
+    }
+    working_bytes_in(params, area, bounds, surface.channels(), extent)
+}
+
 /// Conservative transient allocation estimate for filter admission. Output tiles remain in
 /// the paged store; whole-image kernels must admit their float input before reading it.
 pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
@@ -1552,8 +1562,10 @@ fn apply_tiled_with_impl(
     let (step_x, step_y) = (tile, tile);
     #[cfg(not(target_arch = "wasm32"))]
     let sharpen = extent.filter(|_| checked_sharpen).and_then(|extent| {
-        let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
-        sharpen::prepared::Prepared::new(surface, area, extent, params, preview_scale, exact_auto_tiles, ctl)
+        if !prepare_fast_paths || tile != auto_tile(params, bounds) {
+            return None;
+        }
+        sharpen::prepared::Prepared::new(surface, area, extent, params, preview_scale, selection, ctl)
     });
     #[cfg(not(target_arch = "wasm32"))]
     let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |plan| plan.tile_size(tile));
