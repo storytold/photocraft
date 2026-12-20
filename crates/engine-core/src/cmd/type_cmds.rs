@@ -994,7 +994,11 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
         Ok((r, damage))
     })?;
     if let Some(n) = named {
-        note_typed_name(s, id, &n);
+        // The Type tool's commit names its provisional layer after the text (#12047): that name is
+        // the text's, not one the user typed, so the layer keeps following its text.
+        if !provisional {
+            note_typed_name(s, id, &n);
+        }
         if let Some(d) = s.active_mut() {
             d.provisional_names.remove(&id);
         }
@@ -1097,7 +1101,8 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 /// Whether a type layer still has the name it got from its text, so the name follows edits to
 /// the text. A layer renamed to anything else keeps its name (#483). A duplicate's name ("Title
 /// copy", "Title copy 2") still comes from its text, so the copy is renamed after its new text
-/// as Photoshop does, unless the user typed that name (`typed`, #9023). The Type tool's new layer
+/// as Photoshop does, unless the user typed that name (`typed`, #9023). A name the user gave is
+/// theirs even when it reads like the text's ("teh cat" given with the text "teh cat"). The Type tool's new layer
 /// starts under the document's generic "Layer N" name instead, which is *not* an automatic name:
 /// it keeps it while its text is still being edited (`DocState::provisional_names`, also when the
 /// text reads "Layer 1"), and takes the name of the text only when the commit sends `type.edit`
@@ -1109,7 +1114,7 @@ pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
     // name the previous rule gave counts too (#12047).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
-    l.name == auto || l.name == previous || (typed != Some(l.name.as_str()) && (is_copy_of(&auto) || is_copy_of(&previous)))
+    typed != Some(l.name.as_str()) && (l.name == auto || l.name == previous || is_copy_of(&auto) || is_copy_of(&previous))
 }
 
 /// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,

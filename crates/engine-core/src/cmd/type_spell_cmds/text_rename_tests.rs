@@ -80,6 +80,22 @@ fn a_name_the_user_gave_stays_after_every_text_change() {
     }
 }
 
+/// A name given at creation that reads like the text ("teh cat" for the text "teh cat") is still the
+/// user's: no text change renames it, `type.edit` included.
+#[test]
+fn a_given_name_equal_to_the_text_stays_after_every_text_change() {
+    for k in 0..=edits(0).len() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 300, "height": 200, "background": "white"})).unwrap();
+        let id = s.execute("type.create", json!({"x": 20, "y": 40, "text": "teh cat", "size": 20, "name": "teh cat"})).unwrap()["layer"].as_u64().unwrap();
+        let mut calls = edits(id);
+        calls.push(("type.edit", json!({"layer": id, "text": "the cat"})));
+        let (cmd, params) = calls.swap_remove(k);
+        s.execute(cmd, params.clone()).unwrap();
+        assert_eq!(name(&s, id), "teh cat", "{cmd} {params}");
+    }
+}
+
 #[test]
 fn the_type_tools_provisional_name_stays_while_its_text_is_edited() {
     let mut s = crate::session();
