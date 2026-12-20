@@ -166,7 +166,8 @@ fn a_recorded_action_named_panel_menus_stays_in_application_menus() {
     h.state_mut().session.actions_mut().list.new_action("Panel Menus", None).expect("named action");
     h.run_steps(2);
     let keymap = super::shortcuts::dialog_keymap(h.state());
-    let id = crate::actions::shortcut_id("Panel Menus");
+    let list = h.state().session.actions().list.actions();
+    let id = crate::actions::shortcut_id(list, list.len() - 1).expect("function-key id of the named action");
     let action = keymap.catalog().iter().find(|row| row.command.id == id).expect("named action row");
     assert_eq!(category_of(action), MENU_AREA);
 }
