@@ -36,7 +36,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
         ("gray", "photoFilter" | "colorBalance" | "channelMixer") | ("lab", "channelMixer")
-    )
+    ) || (kind == "invert" && mode == "rgb" && depth == 32)
 }
 
 const ALL_KINDS: [&str; 16] = [

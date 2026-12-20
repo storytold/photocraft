@@ -84,7 +84,14 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
-    let mut params = if matches!(adj, Adjustment::ColorLookup { .. }) {
+    let mut params = if kind == "gradientMap"
+        && mode == ColorMode::Rgb
+        && app.session.active().is_some_and(|s| s.doc.depth == photocraft_doc::SampleType::U8)
+        && !app.session.tools.mask_targeted
+    {
+        json!({"source": adjust_params::gradient_map_default_source(adjust_params::gradient_map_swatches(&app.session.tools)),
+            "reverse": false, "dither": false})
+    } else if matches!(adj, Adjustment::ColorLookup { .. }) {
         // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
         // kind's params hold no LUT, so its defaults alone would keep the one loaded.
         json!({"lut": "none", "interpolation": "tetrahedral", "dither": true})
