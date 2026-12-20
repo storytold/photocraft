@@ -288,3 +288,6 @@ mod advanced_tests;
 
 #[cfg(test)]
 mod exposure_dark_toe_tests;
+
+#[cfg(test)]
+mod color_lookup_layer_cmyk_lab_tests;
