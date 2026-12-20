@@ -185,8 +185,12 @@ impl PhotocraftApp {
             PickKind::Save => "save",
         };
         let saving = request.kind == PickKind::Save;
+        // A limited pick hands a refusal to `then` (#26449): the web refuses a file over the limit
+        // before reading it, and the caller says so as it does for a read that refuses it.
+        let limited = max.is_some();
         let then: Then = Box::new(move |app, picked| match picked {
             Picked::Cancelled | Picked::Downloaded(_) => Err(CANCELLED.into()),
+            Picked::Unavailable(why) | Picked::Failed(why) if limited => then(app, Picked::Failed(why)),
             Picked::Unavailable(why) | Picked::Failed(why) => Err(why),
             Picked::Paths(paths) => {
                 // A lossy copy of a name that isn't valid Unicode would name another file (#6601).
@@ -541,6 +545,9 @@ impl PhotocraftApp {
         }
         let read = move |picked| -> Result<(String, Vec<u8>), String> {
             let (name, bytes) = match picked {
+                // The web's picker refuses a larger file before reading it (#26449): the caller
+                // hears it as from a read, so its own alert shows it.
+                Picked::Unavailable(why) | Picked::Failed(why) => return Err(why),
                 Picked::Paths(paths) => {
                     let path = path_string(paths.first().ok_or(CANCELLED)?);
                     let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
@@ -828,9 +835,10 @@ impl PhotocraftApp {
     }
 }
 
-/// Why a file named `name` is refused by a read limited to `max` bytes, on the desktop and the web alike.
+/// Why a file named `name` is refused by a read limited to `max` bytes, on the desktop and the web
+/// alike: the words [`photocraft_format::read_file_limited`] gives, after the file's name.
 pub fn too_large(name: &str, max: u64) -> String {
-    format!("{name}: the file is larger than {max} bytes")
+    format!("{name}: {}", photocraft_format::read::too_large(max))
 }
 
 /// The web dialog request for `request`, with the largest file the caller reads (`max`).
