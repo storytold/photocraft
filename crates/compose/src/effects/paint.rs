@@ -112,8 +112,8 @@ fn softer_edge_floor(size: f32) -> f32 {
 /// - Precise: a fixed coverage, [`PRECISE_FULL_COVERAGE`]. The falloff is linear in distance, so
 ///   at Spread 0 the band fades over its last `0.24 · (size + 1)` px: about one soft pixel at
 ///   Size 4, two to three at Size 10, as Photoshop's flat-contour band.
-/// - Softer from the Edge with Spread 0 and a contour that paints above 0 at coverage 0 (the
-///   flat one, #15006): a fixed coverage too, [`SOFTER_FULL_COVERAGE`], over the coverage past
+/// - Softer from the Edge with Spread 0 and a flat contour, one that paints the same level above
+///   0 at every coverage (#15006): a coverage set by the Size, [`softer_flat_full_coverage`], over the coverage past
 ///   [`softer_edge_floor`] (the even-width tent's last tap, which paints nothing, as for the
 ///   Linear contour in [`softer_edge_lut`]). The `u` of `max(edge, u)` is taken past the floor as
 ///   well; `contour(u)` is still read at the unshifted coverage. A straight edge then fades over
@@ -175,10 +175,32 @@ const PRECISE_FULL_COVERAGE: f32 = 0.12;
 /// `255 x5, 213, 127, 64, 21`. The tent's coverage past the floor at those pixels over 0.12 gives
 /// each within 1 level (Size 4's 133: `(5/64 − 1/64) / 0.12`). Without the floor the even Sizes
 /// light their last tap (Size 4 about 33 levels at 4 px out) and lift every soft pixel. Larger
-/// Sizes are measured too (#15001) and deviate from this knee: Size 20's soft pixels paint up to
-/// about 15 levels high (239 for 224), Size 30's about 6. Other Ranges and Spreads are unmeasured.
-/// From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
+/// Sizes take their own knee ([`softer_flat_full_coverage`]). Other Ranges and Spreads are
+/// unmeasured. From Size 1 up to 3 the knee and the floor differ ([`softer_flat_knee`]).
 const SOFTER_FULL_COVERAGE: f32 = 0.12;
+
+/// The flat-contour Softer knee past the floor for `size` (#15001): [`SOFTER_FULL_COVERAGE`] up to
+/// Size 10, then linear between the knees the reference application's straight-edge rows give at
+/// Sizes 20 and 30, held above 30 (unmeasured there, as between the measured Sizes). Measured with
+/// Range 50 %, Spread 0 and the flat contour, read outwards from the shape: Size 20 from 19 px out
+/// `5, 15, 30, 50, 75, 105, 139, 179, 224, 255` (a knee of 0.128), Size 30 from 29 px out
+/// `2, 7, 14, 23, 34, 48, 64, 83, 103, 126, 152, 179, 209, 241, 255` (0.1234). With the fixed 0.12
+/// Size 20's soft pixels painted up to about 15 levels high (239 for 224) and Size 30's about 6.
+fn softer_flat_full_coverage(size: f32) -> f32 {
+    let [(s0, k0), (s1, k1), (s2, k2)] = SOFTER_KNEES;
+    if size.is_nan() || size <= s0 {
+        SOFTER_FULL_COVERAGE
+    } else if size <= s1 {
+        k0 + (k1 - k0) * (size - s0) / (s1 - s0)
+    } else if size <= s2 {
+        k1 + (k2 - k1) * (size - s1) / (s2 - s1)
+    } else {
+        k2
+    }
+}
+
+/// The (Size, knee) points of [`softer_flat_full_coverage`], largest last.
+const SOFTER_KNEES: [(f32, f32); 3] = [(10.0, SOFTER_FULL_COVERAGE), (20.0, 0.128), (30.0, 0.1234)];
 
 /// [`softer_flat_edge`]'s reach edge: the coverage past the floor at which it paints in full, and
 /// the floor. [`SOFTER_FULL_COVERAGE`] past [`softer_edge_floor`], except from Size 1 up to 3. From
@@ -195,7 +217,7 @@ fn softer_flat_knee(size: f32) -> (f32, f32) {
         return (SOFTER_FULL_COVERAGE.min(softer_full_coverage(size) - floor), floor);
     }
     if !(2.0..3.0).contains(&size) {
-        return (SOFTER_FULL_COVERAGE, floor);
+        return (softer_flat_full_coverage(size), floor);
     }
     let cap = SOFTER_FULL_COVERAGE.min(softer_full_coverage(2.0) - softer_edge_floor(2.0));
     let t = size - 2.0;
@@ -244,11 +266,18 @@ fn glow_edge(g: &Glow, lut: &[f32]) -> (f32, usize) {
 }
 
 /// Whether an outer glow takes the measured Softer flat-contour edge (#15006): Softer from the
-/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a contour
-/// that paints above 0 at coverage 0 (`lut`'s first entry), as the measured flat ones do. A
-/// contour that starts at 0 (Gaussian, Cone, a straight line) keeps [`softer_full_coverage`].
+/// Edge with Spread 0, the case [`softer_edge_lut`] covers for the Linear contour, with a flat
+/// contour: one that paints the same level above 0 at every coverage (`lut`'s smallest and largest
+/// entries equal within a small tolerance), whatever the level (100 %, 50 %, 99 %). Every other
+/// contour keeps [`softer_full_coverage`], those that start at 0 (Gaussian, Cone, a straight line)
+/// and those that start high but fall or rise steeply (Cone - Inverted, Rolling Slope -
+/// Descending), whose bright outer band the measured fade would cut.
 fn softer_flat_edge(g: &Glow, lut: &[f32]) -> bool {
-    g.technique == GlowTechnique::Softer && g.source == GlowSource::Edge && g.spread == 0.0 && lut.first().is_some_and(|c| *c > 0.0)
+    if g.technique != GlowTechnique::Softer || g.source != GlowSource::Edge || g.spread != 0.0 {
+        return false;
+    }
+    let (lo, hi) = lut.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), c| (lo.min(*c), hi.max(*c)));
+    lo > 0.0 && hi - lo <= 0.001
 }
 
 /// The coverage the Softer blur of width `bw` (the tent `blur` runs, of radius `R` taps) gives
