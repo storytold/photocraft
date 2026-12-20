@@ -23,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS, TransparencyAndGamut};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -34,6 +34,9 @@ use crate::color_picker_ui::PickWindow;
 /// The document the window edits between passes. The custom rows borrow the app, so each pass attaches `PrefsCustom`
 /// for its own duration and takes it off again before the app is used mutably.
 type Doc = SettingsDocument<PrefPages, ()>;
+
+/// The dialog preference that keeps "Don't show again" for the "Do not append copy" warning.
+const NO_COPY_WARNING_PREF: &str = "fileHandling.doNotAppendCopy.warning";
 
 // ------------------------------------------------------------------ menu routing
 
@@ -148,6 +151,8 @@ pub(crate) struct PrefsDialog {
     pick: Option<ColorRequest>,
     /// A typed value a custom row could not keep, until `take` opens its alert.
     range_alert: Option<RangeNotice>,
+    /// "Do not append copy" was ticked in a pass, until `take` opens its warning.
+    no_copy_ticked: bool,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
 }
@@ -207,6 +212,7 @@ impl StackDialog for PrefsDialog {
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<PrefsAnswer>> {
         let doc = self.doc.take()?;
         let overlay_before = draft_overlay_key(doc.draft());
+        let no_copy_before = no_copy(doc.draft());
         let mut with_custom = doc.custom(self.custom.clone());
         // Relabeling the document covers its rows, but the framework draws its footer/title from Env.
         // Scope those words to the draft as well, without changing the main window's language.
@@ -226,6 +232,8 @@ impl StackDialog for PrefsDialog {
         if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
             ui.ctx().request_repaint();
         }
+        // Only a tick in the window warns: `prefs.set` and a rebase change the draft outside a pass.
+        self.no_copy_ticked |= !no_copy_before && no_copy(with_custom.draft());
         self.doc = Some(with_custom.custom(()));
         if let Some(request) = out.pick_color.or_else(|| self.custom.take_pending_color()) {
             self.pick = Some(request);
@@ -297,13 +305,24 @@ pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
 }
 
-/// The grid and slice values a memoized canvas shows while Preferences is open.
+/// The open draft of the canvas checkerboard. Gamut warnings use the saved settings.
+pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<TransparencyAndGamut> {
+    app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
+}
+
+/// The grid, slice and transparency values a memoized canvas shows while Preferences is open.
 pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
     app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
 }
 
+/// Whether the draft has "Do not append copy" ticked.
+fn no_copy(draft: &SettingsDraft) -> bool {
+    draft.get::<bool>("fileHandling.doNotAppendCopy") == Some(true)
+}
+
 fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
     let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
+    let checker = draft.get::<TransparencyAndGamut>("transparencyAndGamut").map(|t| (t.grid_size.name(), t.colors()));
     Some(craft::ui::contract::MemoKey::of(&(
         g.grid_color,
         g.grid_style.name(),
@@ -312,6 +331,7 @@ fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
         g.subdivisions,
         g.slice_color,
         g.show_slice_numbers,
+        checker,
     )))
 }
 
@@ -342,7 +362,18 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let custom = PrefsCustom::new(app, false);
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
-    let dialog = PrefsDialog { doc: Some(doc), state, saved_rev, labels: host.lang(), words, custom, pick: None, range_alert: None, edits: Vec::new() };
+    let dialog = PrefsDialog {
+        doc: Some(doc),
+        state,
+        saved_rev,
+        labels: host.lang(),
+        words,
+        custom,
+        pick: None,
+        range_alert: None,
+        no_copy_ticked: false,
+        edits: Vec::new(),
+    };
     app.framework.dialogs.open(dialog);
 }
 
@@ -427,10 +458,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         _ => (Vec::new(), None),
     };
     let mut picked = None;
+    let mut no_copy_warning = None;
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         batches.append(&mut dialog.edits);
         picked = dialog.pick.take();
         range_alert = dialog.range_alert.take().or(range_alert);
+        no_copy_warning = std::mem::take(&mut dialog.no_copy_ticked).then(|| dialog.id());
     } else {
         crate::color_picker_ui::cancel_window_picker(app, ctx, PickWindow::Preferences);
     }
@@ -441,6 +474,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let alert =
             if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
         let _ = crate::dialogs::alerts::show(app, alert);
+    }
+    // Without " copy", Save a Copy proposes the original's own name, so ticking the box warns once over the window
+    // (#25907). The box stays ticked whatever the answer.
+    if let Some(window) = no_copy_warning {
+        let message = tl!(
+            "Save a Copy will no longer add \"copy\" to the file name. A copy saved in the same folder as its original can then replace the original file, and the work in it is lost."
+        );
+        let _ = crate::dialogs::alerts::preferences_warning_once(app, message, NO_COPY_WARNING_PREF, window);
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
@@ -465,6 +506,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 #[path = "../reset_warning_dialogs_tests.rs"]
 mod reset_warning_dialogs_tests;
+
+#[cfg(test)]
+#[path = "no_copy_warning_tests.rs"]
+mod no_copy_warning_tests;
 
 /// Applies the open window's draft as its Apply button does and keeps the window open. `Err` when it is closed, a
 /// colour picker it opened is still open, or the engine refuses a value.
@@ -536,6 +581,10 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+#[cfg(test)]
+#[path = "transparency_live_preview_tests.rs"]
+mod transparency_live_preview_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {

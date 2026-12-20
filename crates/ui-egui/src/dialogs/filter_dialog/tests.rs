@@ -174,6 +174,29 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
 }
 
 #[test]
+fn profile_menus_draw_a_separator_before_the_installed_profiles() {
+    // #9851: the installed profiles follow the built-ins with a line between the two groups, so a long menu shows
+    // where they start.
+    let row = |options: &[(&str, &str)]| {
+        let options = options.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect();
+        Param::new("profile", Label::from("Profile"), ParamKind::choice(options, Some("srgb".to_owned())))
+    };
+    let built_ins = [("srgb", "sRGB"), ("display-p3", "Display P3")];
+    let both = [built_ins[0], built_ins[1], ("/profiles/matte-paper.icc", "Matte Paper"), ("/profiles/press.icc", "Press")];
+    let separated = rows::separate_installed("edit.convertToProfile", row(&both));
+    assert_ne!(separated, row(&both), "a separator joins the menu");
+    assert_eq!(separated, row(&both).separated_at(built_ins.len()), "it sits before the first installed profile");
+    // A refresh that runs again keeps one separator in the same place.
+    assert_eq!(rows::separate_installed("edit.convertToProfile", separated.clone()), separated);
+    // Built-ins alone, and menus that list no installed profiles, stay as they were.
+    assert_eq!(rows::separate_installed("view.proofSetup", row(&built_ins)), row(&built_ins));
+    assert_eq!(rows::separate_installed("filter.blur.gaussianBlur", row(&both)), row(&both));
+    // Color Settings' profile menus get the line when they are built, as after a refresh.
+    let working = |p: Param| Param::new("workingRgb", Label::from("RGB"), p.kind);
+    assert_eq!(rows::separate_installed("edit.colorSettings", working(row(&both))), working(row(&both)).separated_at(built_ins.len()));
+}
+
+#[test]
 fn load_selects_a_working_space_only_when_photoshop_would() {
     assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
     assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
@@ -1974,6 +1997,30 @@ fn artboard_from_layers_opens_at_the_selected_layers_size() {
     let boards = doc.artboards();
     assert_eq!(boards.len(), 1);
     assert_eq!((boards[0].1, boards[0].2.rect), ("Artboard 1", photocraft_geom::Rect::new(10, 5, 30, 35)));
+}
+
+#[test]
+fn replace_color_only_a_plain_sample_changes_the_foreground_even_after_cancel() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+    let original = app.session.tools.foreground;
+    let before = history(&app);
+    let id = open(&mut app, REPLACE_COLOR).unwrap();
+    passes(&mut app, 2);
+    assert!(color_eyedropper_sample(&mut app, -1.0, 4.0, egui::Modifiers::NONE));
+    assert_eq!(app.session.tools.foreground, original);
+    for modifier in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+        assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, modifier));
+        assert_eq!(app.session.tools.foreground, original);
+    }
+    assert!(color_eyedropper_sample(&mut app, 4.0, 4.0, egui::Modifiers::NONE));
+    let picked = app.session.tools.foreground;
+    assert_ne!(picked, original);
+    assert_eq!(fields_of(&app, id).color("color"), Some([picked[0], picked[1], picked[2]]));
+    cancel(&mut app, id);
+    assert_eq!(app.session.tools.foreground, picked);
+    assert_eq!(history(&app), before);
 }
 
 /// #4143: Replace Color shows the From colour (defaulting to the foreground) and its canvas
