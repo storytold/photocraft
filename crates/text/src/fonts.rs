@@ -197,6 +197,8 @@ pub struct FaceInfo {
     pub font_axes: Vec<FontAxis>,
     /// The named instances of a variable face, in font order.
     pub instances: Vec<NamedInstance>,
+    /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]).
+    pub instance_postscript_names: Vec<String>,
 }
 
 /// Result of a PostScript-name lookup.
@@ -796,6 +798,7 @@ impl FontDb {
                     axes: f.axes().iter().map(|a| (a.tag.to_string(), a.min, a.default, a.max)).collect(),
                     font_axes: blob.as_ref().map_or_else(Vec::new, |b| read_axes(b.as_ref(), f.index())),
                     instances: blob.as_ref().map_or_else(Vec::new, |b| read_named_instances(b.as_ref(), f.index())),
+                    instance_postscript_names: font.as_ref().map_or_else(Vec::new, instance_postscript_names),
                 }
             })
             .collect();
@@ -1102,6 +1105,30 @@ fn sanitize_font_blob(blob: Blob<u8>) -> Option<Blob<u8>> {
             Some(Blob::new(Arc::new(bytes)))
         }
     }
+}
+
+/// The PostScript name of each named instance of `font`, in font order: the instance's own, or,
+/// without one, the name Technical Note #5902 derives: the variations prefix (name 25, else
+/// the typographic or legacy family name) and the subfamily name, each kept to ASCII letters and
+/// digits, joined by a hyphen ("Inter-ExtraLight"). [`FontDb::select_named_face`] finds the
+/// instance again by that name.
+fn instance_postscript_names(font: &skrifa::FontRef<'_>) -> Vec<String> {
+    let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    let prefix = name(StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)
+        .or_else(|| name(StringId::TYPOGRAPHIC_FAMILY_NAME))
+        .or_else(|| name(StringId::FAMILY_NAME))
+        .map(|p| plain(&p))
+        .unwrap_or_default();
+    font.named_instances()
+        .iter()
+        .map(|instance| {
+            instance
+                .postscript_name_id()
+                .and_then(name)
+                .unwrap_or_else(|| format!("{prefix}-{}", plain(&name(instance.subfamily_name_id()).unwrap_or_default())))
+        })
+        .collect()
 }
 
 /// Make a collection expose only the requested face without rewriting any font tables.

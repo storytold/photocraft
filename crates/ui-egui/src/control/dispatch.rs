@@ -204,8 +204,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     }
     // A bare click on a row `ui.menu.list` reports greyed does nothing in the menu, so it refuses here with the reason
     // instead of opening a dialog whose OK can only fail (#26187). A request with params is a call for that command and
-    // goes on to its own checks, and with no document open the command's own no-document reply stands.
-    if req.method == "ui.menu.invoke"
+    // goes on to its own checks, and with no document open the command's own no-document reply stands. `engine.execute`
+    // of a menu-only id (Free Transform, which opens a box) runs it as that menu click, so it refuses the same (#26504).
+    if (req.method == "ui.menu.invoke" || photocraft_engine::commands::find(id).is_none())
         && params.as_object().is_none_or(serde_json::Map::is_empty)
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
@@ -580,7 +581,7 @@ impl ToolSet {
         let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
             use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
-            gradient_blend: gradient_blend_param(p)?,
+            gradient_blend: gradient_blend_param(app, p)?,
             shape_stroke: shape_stroke_param(app, p)?,
             frame_shape: frame_shape_param(p)?,
             frame_sides: frame_sides_param(p)?,
@@ -809,13 +810,17 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
     Ok((style, size))
 }
 
-fn gradient_blend_param(p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
+/// The Gradient tool's Mode: a mode its list greys for the document or target is refused, as the list can't pick it (#26504).
+fn gradient_blend_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
     let Some(value) = p.get("gradientBlendMode") else { return Ok(None) };
     let Some(name) = value.as_str() else { return Err("gradientBlendMode must be a blend mode name".into()) };
-    photocraft_engine::commands::parse_blend(name)
+    let mode = photocraft_engine::commands::parse_blend(name)
         .filter(|m| photocraft_color::BlendMode::LAYER_MODES.contains(m))
-        .map(Some)
-        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))
+        .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))?;
+    if crate::gradient_ui::mode_greyed(app, mode) {
+        return Err(format!("gradient blend mode `{name}` is not available for this document or target"));
+    }
+    Ok(Some(mode))
 }
 
 fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Option<photocraft_doc::ShapeStroke>>, String> {

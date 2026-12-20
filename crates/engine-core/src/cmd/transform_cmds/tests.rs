@@ -937,9 +937,11 @@ fn transform_targets_fail_gracefully() {
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "mask"})).is_err(), "no mask");
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": {"channel": 9}})).is_err());
     assert!(s.execute("edit.transform", json!({"matrix": m, "target": "quickMask"})).is_err());
-    // Unknown target shapes fall back to the pixels.
-    s.execute("edit.transform", json!({"matrix": m, "target": 7})).unwrap();
-    s.execute("edit.transform", json!({"matrix": m, "target": {"channel": "x"}})).unwrap();
+    // Unknown target shapes are parameter errors, not the pixels (#26493).
+    for target in [json!(7), json!({"channel": "x"})] {
+        let err = s.execute("edit.transform", json!({"matrix": m, "target": target})).unwrap_err();
+        assert_eq!(err.automation_code(), crate::error::AutomationErrorCode::InvalidParameters, "{err}");
+    }
     // Selections that miss the mask entirely transform nothing, without panicking.
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], false);
     s.execute("select.rect", json!({"x": 80, "y": 80, "width": 5, "height": 5})).unwrap();

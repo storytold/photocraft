@@ -68,6 +68,7 @@ fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
         axes: Vec::new(),
         font_axes: Vec::new(),
         instances: Vec::new(),
+        instance_postscript_names: Vec::new(),
     };
 
     keep_family_face(&mut style, Some(face));
