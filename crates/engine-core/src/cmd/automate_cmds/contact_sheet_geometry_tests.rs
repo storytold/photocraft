@@ -31,9 +31,14 @@ fn sheet(dir: &str, extra: Value) -> Document {
     (*s.documents()[idx].doc).clone()
 }
 
+/// An image's pixel bounds, or (`text`) the bounds of its caption, a text layer: its laid-out line box moved by its transform.
 fn bounds(d: &Document, name: &str, text: bool) -> Rect {
     let l = d.layers.iter().find(|l| l.name == name && matches!(l.content, LayerContent::Text(_)) == text).unwrap();
-    l.surface().unwrap().content_bounds()
+    let LayerContent::Text(t) = &l.content else { return l.surface().unwrap().content_bounds() };
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let b = engine.layout(t, d.resolution_dpi).bounds().unwrap();
+    let (ox, oy) = (t.transform.m[4], t.transform.m[5]);
+    Rect::new((ox + b[0]).floor() as i32, (oy + b[1]).floor() as i32, (ox + b[2]).ceil() as i32, (oy + b[3]).ceil() as i32)
 }
 
 fn assert_near(d: &Document, expected: &[(&str, [i32; 4])]) {
