@@ -991,7 +991,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
-            let snap = self.snap_at(d, d.last, cx);
+            // The snap follows where the drag ends, as the live outline and the release do (a ⇧ press on a selected
+            // component ends where it started, so nothing pulls).
+            let snap = self.snap_at(d, path_selection_end(d, d.last), cx);
             if let Some(d) = &mut self.tool.drag {
                 d.snap = snap;
             }
