@@ -695,6 +695,24 @@ fn every_size_change_scales_the_dual_tip_and_keeps_its_proportion() {
     s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]]})).unwrap();
 }
 
+/// The size range check has no floor for the dual tip: a 1000 px brush with a 5 px dual tip shrunk
+/// to 1 px (0.005 px dual tip) is accepted and grows back to 5 px, while a typed 0 or negative dual
+/// size is still refused (#26499, #4809).
+#[test]
+fn a_tiny_scaled_dual_tip_is_accepted_and_grows_back() {
+    let mut s = session(32, 32);
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000, "dualBrush": {"enabled": true, "size": 5}}})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1}})).unwrap();
+    assert_eq!(s.tools.brush.size, 1.0);
+    assert!(s.tools.brush.dual_brush.size < 0.01, "scaled below the old floor: {}", s.tools.brush.dual_brush.size);
+    s.execute("paint.stroke", json!({"points": [[4, 16], [28, 16]], "size": 1})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 1000}})).unwrap();
+    assert!((s.tools.brush.dual_brush.size - 5.0).abs() < 1e-3, "back to 5 px: {}", s.tools.brush.dual_brush.size);
+    for typed in [0.0, -3.0] {
+        assert!(s.execute("tools.setBrush", json!({"brush": {"dualBrush": {"size": typed}}})).is_err(), "{typed}");
+    }
+}
+
 /// Picking a preset that captured its size sets both diameters from the preset: the dual tip is
 /// not scaled on top of that.
 #[test]
@@ -1674,6 +1692,8 @@ fn restored_brush_settings_are_clamped_or_rejected() {
     assert_eq!(round, b, "a remembered brush reads back as it was");
     let low = restored_settings(&s, &json!({"spacing": 0.0})).unwrap();
     assert!(low.spacing > 0.0, "a spacing remembered below its range reads back at the minimum");
+    let dual = restored_settings(&s, &json!({"dualBrush": {"enabled": true, "spacing": 0.0, "size": 0.0}})).unwrap();
+    assert!(dual.dual_brush.enabled && dual.dual_brush.spacing > 0.0 && dual.dual_brush.size > 0.0, "a dual tip remembered below its range reads back lifted");
     for bad in [json!({"spacing": 99999}), json!({"size": 1e30}), json!({"size": "big"}), json!(null), json!([1]), json!("brush")] {
         assert!(restored_settings(&s, &bad).is_none(), "{bad}");
     }

@@ -16,9 +16,6 @@ pub const MIN_BRUSH_SIZE: f32 = 0.5;
 pub const MIN_SPACING: f32 = 0.01;
 const MAX_SPACING: f32 = 10.0;
 
-/// Smallest dual tip diameter, as the preset importer clamps it.
-const MIN_DUAL_SIZE: f32 = 0.01;
-
 /// Rejects brush sizes, spacing and Scatter amounts outside their documented ranges, before a brush is
 /// stored or painted with.
 pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
@@ -26,8 +23,11 @@ pub fn validate_brush(brush: &BrushSettings, cmd: &str) -> Result<()> {
     if !(MIN_BRUSH_SIZE..=max).contains(&brush.size) {
         return Err(bad(cmd, format!("brush size must be between {MIN_BRUSH_SIZE} and {max} px")));
     }
-    if brush.dual_brush.enabled && !(MIN_DUAL_SIZE..=max).contains(&brush.dual_brush.size) {
-        return Err(bad(cmd, format!("dual brush size must be between {MIN_DUAL_SIZE} and {max} px")));
+    // The dual tip has no lower floor: resizing the main tip scales it proportionally, so a 1000 px
+    // brush with a 5 px dual tip shrunk to 1 px has a 0.005 px one (#4809); rendering bounds it.
+    let dual = brush.dual_brush.size;
+    if brush.dual_brush.enabled && !(dual > 0.0 && dual <= max) {
+        return Err(bad(cmd, format!("dual brush size must be between 0 (exclusive) and {max} px")));
     }
     // Spacing is a fraction of the tip: 1..1000 %. A huge value left dabs thousands of pixels apart.
     if !(MIN_SPACING..=MAX_SPACING).contains(&brush.spacing) {
