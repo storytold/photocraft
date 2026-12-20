@@ -47,6 +47,10 @@ fn window_paragraph_opens_the_same_group_with_paragraph_in_front() {
 fn a_relaunch_on_the_remembered_workspace_keeps_the_pair_together() {
     let remembered = crate::dock::snapshot(&app());
     let mut relaunched = app();
-    super::load_at_launch(&mut relaunched, &remembered);
+    relaunched.session.prefs.remember(|prefs| {
+        prefs.workspace.remember_workspace_changes = true;
+        prefs.panel_layout = remembered;
+    });
+    crate::dock::restore(&mut relaunched);
     opens_the_pair(&mut relaunched, "character", "paragraph");
 }
