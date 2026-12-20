@@ -2,9 +2,12 @@
 //! so no aligned layer is cut off and the new area is transparent; without align, or when nothing
 //! moves, the canvas keeps the largest file's size.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::*;
+use photocraft_doc::{Document, Layer, LayerContent};
+use photocraft_engine::cmd::file_cmds::save_doc;
+use photocraft_engine::{EngineError, Session};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
 
 const W: i32 = 160;
 const H: i32 = 120;
@@ -12,7 +15,7 @@ const H: i32 = 120;
 /// A textured W x H picture saved as `<dir>/<name>`, its texture drawn `(dx, dy)` further right
 /// and down (the same scene, moved).
 fn picture(dir: &std::path::Path, name: &str, dx: i32, dy: i32) -> String {
-    let mut s = Session::new();
+    let mut s = photocraft_engine::session();
     s.execute("file.new", json!({"width": W, "height": H, "background": "#606060"})).unwrap();
     s.edit("texture", |doc, active| {
         let surf = doc.layer_mut(active.ok_or(EngineError::NoDocument)?).and_then(Layer::surface_mut).ok_or(EngineError::NoDocument)?;
@@ -39,7 +42,7 @@ fn assert_grown(doc: &Document) {
 }
 
 fn load(params: Value) -> Session {
-    let mut s = Session::new();
+    let mut s = photocraft_engine::session();
     s.execute("file.scripts.loadFilesIntoStack", params).unwrap();
     s
 }
@@ -80,6 +83,6 @@ fn the_smart_object_covers_the_grown_canvas() {
     assert_grown(doc);
     let LayerContent::Smart(so) = &doc.layers[0].content else { panic!("not a smart object") };
     let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
-    let contents = crate::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let contents = photocraft_engine::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
     assert_eq!(contents.size, doc.size);
 }
