@@ -482,6 +482,13 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         crate::dialogs::take_results(app, ctx);
         return ok(Value::Null);
     }
+    // Preferences takes no value `prefs.set` would refuse: its OK could not save it (#26500).
+    if field == "values"
+        && key_of(app, id).as_deref() == Some("preferences")
+        && let Err(e) = crate::prefs_ui::check_values(app, &value)
+    {
+        return err(e);
+    }
     for (field, value) in map_request(app, id, field, value) {
         if let Err(e) = app.framework.dialogs.set_json_field(ctx, id, &field, value) {
             return err(e);
@@ -513,6 +520,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Err(error) = authorize(&command, &params)
     {
         return super::control_error(error);
+    }
+    // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
+    // and the window stays open with it, instead of an OK that saved nothing (#26500).
+    if key_of(app, id).as_deref() == Some("preferences")
+        && let Err(e) = crate::prefs_ui::apply_window(app)
+    {
+        return err(e);
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);

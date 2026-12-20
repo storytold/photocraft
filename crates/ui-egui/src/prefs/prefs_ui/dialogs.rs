@@ -496,10 +496,15 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
         ctx.request_repaint();
     }
-    if let Err(error) = write_all(app, batches)
-        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
-    {
-        dialog.state.error = Some(error);
+    if let Err(error) = write_all(app, batches) {
+        match app.framework.dialogs.get_mut::<PrefsDialog>() {
+            Some(dialog) => dialog.state.error = Some(error),
+            // OK closed the window: nothing was saved, and the status line says why.
+            None => {
+                app.ui.status = crate::i18n::fmt(tl!("Preferences weren't saved: {error}"), &[("error", &error)]);
+                app.ui.status_error = true;
+            }
+        }
     }
 }
 
@@ -525,6 +530,34 @@ pub fn apply_window(app: &mut PhotocraftApp) -> Result<Value, String> {
         dialog.state.error = Some(error.clone());
     }
     result
+}
+
+/// Checks the `values` a control client hands the open window (`ui.dialog.set`) before the draft takes them: each key
+/// they change, as Apply would write it, gets the check `prefs.set` gives the value, with its message, and the last
+/// enabled scratch disk stays enabled, as on the page. `Err` leaves the draft as it was (#26500).
+pub(crate) fn check_values(app: &PhotocraftApp, values: &Value) -> Result<(), String> {
+    let Some(shown) = app.framework.dialogs.get::<PrefsDialog>().and_then(StackDialog::json_fields) else { return Err("Preferences is not open".into()) };
+    let shown = &shown["values"];
+    let mut edits = Vec::new();
+    for (page, keys) in values.as_object().into_iter().flatten() {
+        for (key, value) in keys.as_object().into_iter().flatten() {
+            if shown.get(page).and_then(|keys| keys.get(key)) != Some(value) {
+                edits.push((format!("{page}.{key}"), Some(value.clone())));
+            }
+        }
+    }
+    let (writes, _) = PrefPages::edits_to_values(edits);
+    for (path, value) in writes.as_object().into_iter().flatten() {
+        photocraft_engine::prefs::check_value(path, value)?;
+    }
+    if let Some(disks) = writes.get(super::custom_rows::SCRATCH_DISKS).and_then(Value::as_array) {
+        let enabled = |disks: &[Value]| disks.iter().any(|disk| disk.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+        let before = shown.pointer("/scratchDisks/disks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if enabled(before) && !enabled(disks) {
+            return Err(format!("`{}` must keep one disk enabled", super::custom_rows::SCRATCH_DISKS));
+        }
+    }
+    Ok(())
 }
 
 /// Sets a row of the open window's draft as the user editing it would (type and range checks included).
