@@ -276,12 +276,13 @@ pub(crate) fn mean_pivot_command(app: &PhotocraftApp, idx: usize, target: LayerI
 }
 
 /// What the full-size mean-luma pivot of legacy Brightness/Contrast depends on (#14346): the
-/// document and its revision (every pixel, layer and selection edit moves it), the scratch read
-/// generation (a recovered tile read changes pixels without one), the layer, the Channels panel's
-/// target and the params as the command gets them, without the Brightness and Contrast values.
+/// open document instance (saved copies can share an id), its revision (every pixel, layer and
+/// selection edit moves it), the scratch read generation (a recovered tile read can change pixels
+/// without an edit), the layer, the Channels panel's target and the command parameters other than
+/// Brightness and Contrast.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MeanPivotKey {
-    doc: DocId,
+    doc: crate::view_cmds::DocInstance,
     revision: u64,
     scratch: u64,
     layer: LayerId,
@@ -306,7 +307,7 @@ pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer
         o.remove("contrast");
     }
     let key = MeanPivotKey {
-        doc: st.doc.id,
+        doc: crate::view_cmds::doc_instance(app, st.doc.id)?,
         revision: st.revision,
         scratch: crate::scratch_reads::generation(),
         layer,

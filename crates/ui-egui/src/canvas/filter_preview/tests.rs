@@ -938,6 +938,28 @@ fn the_full_size_legacy_pivot_is_reused_until_its_source_changes() {
     assert_eq!(level(mean_pivot_at_full_size(&mut app, 1, white, &legacy_bc(0, 40))), Some(255.0), "another document is measured again");
 }
 
+#[test]
+fn a_reopened_copy_with_the_same_ids_and_revision_gets_its_own_legacy_pivot() {
+    use crate::dialogs::adjust_preview::mean_pivot_at_full_size;
+    let (mut app, layer) = legacy_halves(40.0, 200.0);
+    let mut copy = (*app.session.active().unwrap().doc).clone();
+    // Admit both copies as newly opened documents so neither carries the fixture edit's revision.
+    drop(app.session.close(0));
+    app.session.add_document(copy.clone(), None);
+    let revision = app.session.active().unwrap().revision;
+    let params = legacy_bc(0, 40);
+    let level = |app: &mut PhotocraftApp| mean_pivot_at_full_size(app, 0, layer, &params).map(|p| (p * 255.0).round());
+    assert_eq!(level(&mut app), Some(120.0));
+
+    drop(app.session.close(0));
+    copy.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 100, 100), &[0.0, 0.0, 0.0, 1.0]);
+    let id = copy.id;
+    app.session.add_document(copy, None);
+    let reopened = app.session.active().unwrap();
+    assert_eq!((reopened.doc.id, reopened.active_layer, reopened.revision), (id, Some(layer), revision));
+    assert_eq!(level(&mut app), Some(100.0), "the black and gray halves replace the previous pair");
+}
+
 /// #14346: legacy Brightness/Contrast previewed on a reduced proxy with the pivot measured at full size
 /// gives OK's levels, brightness meeting negative and positive contrast in the same order.
 #[test]
