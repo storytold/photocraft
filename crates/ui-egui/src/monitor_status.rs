@@ -196,13 +196,27 @@ fn profile_summary(st: &photocraft_engine::display_color::MonitorStatus) -> Stri
     }
 }
 
-/// An engine reason in the interface language. One that names the display is looked up by its
-/// template, not the sentence with the name in it, which no catalog holds (CodeRabbit on #23519).
+/// An engine reason in the interface language. One with a name or an error in it (the engine's
+/// `resolved_monitor`) is looked up by its template, not the sentence with the name in it, which no
+/// catalog holds; the name and the error stay as they are (CodeRabbit on #23519).
 fn reason_text(reason: &str, display: Option<&str>) -> String {
-    match display {
-        Some(name) if reason.strip_suffix(" has no ICC profile") == Some(name) => crate::i18n::fmt(tl!("{display} has no ICC profile"), &[("display", name)]),
-        _ => tl!(reason).to_string(),
+    if let Some(name) = display
+        && reason.strip_suffix(" has no ICC profile") == Some(name)
+    {
+        return crate::i18n::fmt(tl!("{display} has no ICC profile"), &[("display", name)]);
     }
+    if let Some(error) = reason.strip_prefix("the display profile can't be read: ") {
+        return crate::i18n::fmt(tl!("the display profile can't be read: {error}"), &[("error", error)]);
+    }
+    if let Some(rest) = reason.strip_prefix('`') {
+        if let Some((profile, error)) = rest.split_once("` can't be used as a display profile: ") {
+            return crate::i18n::fmt(tl!("`{profile}` can't be used as a display profile: {error}"), &[("profile", profile), ("error", error)]);
+        }
+        if let Some((profile, space)) = rest.strip_suffix(" profile, not RGB").and_then(|r| r.split_once("` is a ")) {
+            return crate::i18n::fmt(tl!("`{profile}` is a {space} profile, not RGB"), &[("profile", profile), ("space", space)]);
+        }
+    }
+    tl!(reason).to_string()
 }
 
 /// When the last re-read failed and an earlier reading is shown: why.
@@ -644,10 +658,18 @@ mod tests {
     /// interface language.
     #[test]
     fn monitor_reasons_are_translated() {
-        const CATALOG: &str = "\t{display} has no ICC profile\t{display} nemá profil ICC\n\tthe platform reported no displays\tsystém nehlásí žádné displeje\n\tprevious reading kept; the last re-read failed: {reason}\tponecháno předchozí čtení; poslední čtení selhalo: {reason}\n";
+        const CATALOG: &str = "\tthe display profile can't be read: {error}\tprofil displeje nelze přečíst: {error}\n\t`{profile}` is a {space} profile, not RGB\t`{profile}` je profil {space}, ne RGB\n\t`{profile}` can't be used as a display profile: {error}\t`{profile}` nelze použít jako profil displeje: {error}\n\t{display} has no ICC profile\t{display} nemá profil ICC\n\tthe platform reported no displays\tsystém nehlásí žádné displeje\n\tprevious reading kept; the last re-read failed: {reason}\tponecháno předchozí čtení; poslední čtení selhalo: {reason}\n";
         let cs = || crate::i18n::fixture_lang("cs", CATALOG);
+        let reason_text_cs = |reason: &str| crate::i18n::with_language(cs(), || reason_text(reason, None));
         assert_eq!(crate::i18n::with_language(cs(), || reason_text("DP-4 has no ICC profile", Some("DP-4"))), "DP-4 nemá profil ICC");
         assert_eq!(crate::i18n::with_language(cs(), || reason_text("osascript failed", Some("DP-4"))), "osascript failed");
+        // The engine's reasons with a profile or an error in them.
+        let read = reason_text_cs("the display profile can't be read: bad tag table");
+        assert_eq!(read, "profil displeje nelze přečíst: bad tag table");
+        assert_eq!(reason_text_cs("`Generic CMYK` is a Cmyk profile, not RGB"), "`Generic CMYK` je profil Cmyk, ne RGB");
+        assert_eq!(reason_text_cs("`Odd` can't be used as a display profile: no TRC"), "`Odd` nelze použít jako profil displeje: no TRC");
+        // A sentence that only looks like one keeps its words.
+        assert_eq!(reason_text_cs("`Odd` is a profile"), "`Odd` is a profile");
         let mut app = app();
         app.session.color_mut().set_displays(Ok(displays(None)));
         app.session.color_mut().set_displays(Ok(Vec::new()));
