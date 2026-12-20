@@ -618,7 +618,6 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::switch_answer,
     crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
-    subject_model_prompt::answer,
     full_screen_notice::answer,
     video_transform_prompt::answer,
     crate::tools::type_tool::missing_font_alert::answer,
@@ -1166,7 +1165,6 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
-pub mod subject_model_prompt;
 pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
