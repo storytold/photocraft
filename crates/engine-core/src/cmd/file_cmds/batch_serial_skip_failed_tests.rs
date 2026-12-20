@@ -262,3 +262,43 @@ fn the_error_log_may_take_a_refused_inputs_name() {
     assert_eq!(result["errors"].as_array().unwrap().len(), 2);
     assert_eq!(result["errorLog"], json!(log));
 }
+
+/// `prefix` followed by a unit the platform's file names allow but UTF-8 can't hold.
+#[cfg(any(target_os = "linux", windows))]
+fn not_utf8(prefix: &str) -> std::ffi::OsString {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec([prefix.as_bytes(), b"\xff"].concat())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&prefix.encode_utf16().chain([0xD800]).collect::<Vec<_>>())
+    }
+}
+
+/// An input whose path isn't valid UTF-8 sits in the run between the others but has no planned
+/// name: the input after it still takes the number a corrupt input before it gave up.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn an_unrepresentable_input_does_not_shift_the_next_inputs_renumbering() {
+    let dir = tmp("unrepresentable");
+    let input = join(&dir, "in");
+    let unrepresentable = std::path::Path::new(&input).join(not_utf8("bad-"));
+    std::fs::create_dir_all(&unrepresentable).unwrap();
+    std::fs::create_dir_all(join(&input, "z")).unwrap();
+    write_png(&join(&input, "a.png"));
+    std::fs::write(join(&input, "b.png"), b"not an image").unwrap();
+    std::fs::copy(join(&input, "a.png"), unrepresentable.join("a.png")).unwrap();
+    write_png(&join(&input, "z/good.png"));
+    let p = json!({
+        "input": input, "output": join(&dir, "out"), "steps": [], "format": "same", "startingSerial": 5,
+        "includeSubfolders": true, "flatOutput": true,
+        "namingComponents": [{"component":"serial3"}, {"component":"extension"}, {"text":"_x"}]
+    });
+    let result = crate::session().execute("file.automate.batch", p).unwrap();
+    let names: Vec<_> = result["files"].as_array().unwrap().iter().map(|f| file_name(f.as_str().unwrap()).to_string()).collect();
+    assert_eq!(names, ["005png_x", "006png_x"], "{result}");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 2, "{result}");
+}
