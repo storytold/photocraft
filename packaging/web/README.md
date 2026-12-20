@@ -43,8 +43,8 @@ database, GPU passthrough, or document volume is needed on the host.
 
 The first build downloads Rust dependencies and Trunk's Wasm tools and can take several
 minutes. Subsequent builds reuse Cargo caches. The builder supports Linux amd64 and arm64;
-the default Rust image is the release in `rust-toolchain.toml` when the `Dockerfile` was last
-updated, and Trunk is pinned to the release workflow's
+the default Rust image is pinned in the `Dockerfile`. It tracks the Rust minor version in
+`rust-toolchain.toml` but may use a different patch release from CI. Trunk is pinned to the release workflow's
 `TRUNK_VERSION`. `TRUNK_VERSION` and the base images (`RUST_IMAGE`, `NGINX_IMAGE`, `BUSYBOX_IMAGE`,
 each a full image reference) can be overridden with `--build-arg`. To stamp the About dialog with the commit and date instead of "dev build", pass
 `--build-arg PHOTOCRAFT_BUILD_SHA=$(git rev-parse HEAD) --build-arg PHOTOCRAFT_BUILD_DATE=$(date -u +%F)`.
