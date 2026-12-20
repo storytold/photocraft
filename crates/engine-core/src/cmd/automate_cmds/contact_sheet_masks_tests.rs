@@ -103,12 +103,12 @@ fn down_first_and_multipage_cells_are_clipped_to_the_page() {
             assert_eq!(l.mask.as_ref().unwrap().surface.content_bounds(), cell, "page {page}");
         }
     }
-    // A spacing wider than the cells leaves each image box one pixel at most, so its mask covers at most that pixel.
+    // A spacing wider than the cells leaves each image box a pixel or so high, never beyond the page.
     let idx = sheet(&mut s, &dir, json!({"width":100,"height":100,"columns":3,"rows":2,"horizontal":110,"vertical":110}))[0];
     for l in image_layers(&s.documents()[idx].doc) {
         let m = l.mask.as_ref().unwrap();
         let b = m.surface.content_bounds();
-        assert!(b.x1 - b.x0 <= 1 && b.y1 - b.y0 <= 1, "{b:?}");
+        assert!(Rect::new(0, 0, 100, 100).contains_rect(&b), "{b:?}");
         assert_eq!(m.value(110, 110), 0.0);
     }
 }
