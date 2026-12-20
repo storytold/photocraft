@@ -109,3 +109,21 @@ fn the_type_tools_provisional_name_stays_while_its_text_is_edited() {
         s.execute("edit.undo", json!({})).unwrap();
     }
 }
+
+/// A rename the user undid is no longer theirs: once the text reaches that name and the layer is named after it, the
+/// name keeps following later text edits, through `type.edit` and the other text changes alike.
+#[test]
+fn an_undone_rename_does_not_stop_the_name_following_the_text() {
+    for k in 0..=edits(0).len() {
+        let (mut s, ids) = session_with(&["teh cat"]);
+        let id = ids[0];
+        s.execute("layer.renameLayer", json!({"layer": id, "name": "teh dog"})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(name(&s, id), "teh cat");
+        s.execute("type.edit", json!({"layer": id, "text": "teh dog"})).unwrap();
+        assert_eq!(name(&s, id), "teh dog", "the name follows the text");
+        let (cmd, params) = edits(id).into_iter().nth(k).unwrap_or(("type.edit", json!({"layer": id, "text": "the dog"})));
+        s.execute(cmd, params.clone()).unwrap();
+        assert_eq!(name(&s, id), "the dog", "{cmd} {params}: the name keeps following the text");
+    }
+}
