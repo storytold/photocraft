@@ -1725,10 +1725,30 @@ pub(crate) fn refresh_match_color_sources(session: &photocraft_engine::Session, 
     fields.insert("__sourceDocuments".into(), json!(ids));
     fields.insert("__sourceLayers".into(), json!(layers));
     // Each document's active layer, by index: choosing it as Source selects that layer (#25773).
-    let mut active: Vec<Value> = documents.iter().map(|st| json!(st.active_layer.map(|l| l.0))).collect();
+    // Only a layer the engine can sample on its own: a group, adjustment or filter layer renders fully transparent and
+    // makes Match Color refuse ("no opaque pixels"), so such a document starts on Merged instead.
+    let mut active: Vec<Value> =
+        documents.iter().map(|st| json!(st.active_layer.filter(|id| st.doc.layer(*id).is_some_and(|l| samples_on_its_own(&st.doc, l))).map(|l| l.0))).collect();
     active.resize(ids.len(), Value::Null);
     fields.insert("__sourceActive".into(), json!(active));
     fields.insert("__sourceState".into(), state);
+}
+
+/// Whether Match Color can sample `layer` alone: it has pixels of its own (not a group, adjustment or filter layer), and
+/// it is shown, or is the hidden plain pixel layer the engine renders anyway (`stats_pixels`).
+fn samples_on_its_own(doc: &Document, layer: &photocraft_doc::Layer) -> bool {
+    use photocraft_doc::LayerContent;
+    match layer.content {
+        LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Filter(_) => false,
+        LayerContent::Raster(_) => {
+            layer.visible
+                || (layer.mask.is_none()
+                    && layer.vector_mask.is_none()
+                    && layer.effects.items.is_empty()
+                    && doc.path_of(layer.id).is_some_and(|path| path.split_last().is_some_and(|(_, parents)| doc.shown_at(parents))))
+        }
+        _ => layer.visible,
+    }
 }
 
 /// Assign Profile offers only the profiles the document's colour mode can take (#4951): the

@@ -145,3 +145,28 @@ fn the_open_dialog_refuses_a_document_that_is_not_rgb_as_the_source() {
     set(&mut app, id, "source", json!(rgb16));
     assert_eq!(field(&app, id, "source"), json!(rgb16));
 }
+
+/// autocraft-bot: a source whose active layer renders fully transparent (a group here) starts on Merged, not on a layer
+/// the engine refuses ("the source has no opaque pixels"); a plain pixel layer still starts on itself.
+#[test]
+fn a_source_whose_active_layer_cannot_be_sampled_starts_on_merged() {
+    let doc = |name: &str| Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut session = photocraft_engine::Session::new();
+    let mut folder_doc = doc("folder");
+    let folder = Layer::group("folder", vec![]);
+    let folder_id = folder.id;
+    folder_doc.layers.push(folder);
+    session.add_document(folder_doc, None);
+    session.select_layer(folder_id).unwrap();
+    session.add_document(doc("plain"), None);
+    session.add_document(doc("target"), None);
+    let mut app = PhotocraftApp::new(session, Default::default());
+    let id = crate::filter_dialog::open(&mut app, MATCH_COLOR).unwrap();
+    let folder = index_of(&app, "folder").to_string();
+    set(&mut app, id, "source", json!(folder));
+    assert!(field(&app, id, "sourceLayer").is_null(), "a group as the active layer leaves Layer on Merged");
+    let plain = index_of(&app, "plain");
+    let active = app.session.documents()[plain].active_layer.unwrap();
+    set(&mut app, id, "source", json!(plain.to_string()));
+    assert_eq!(field(&app, id, "sourceLayer"), json!(active.0), "a pixel layer still starts on itself");
+}
