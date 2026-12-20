@@ -80,43 +80,138 @@ fn bitmaps(g: &[f32]) -> (Vec<bool>, Vec<bool>) {
     (g.iter().map(|v| *v > med).collect(), g.iter().map(|v| (v - med).abs() > 4.0 / 255.0).collect())
 }
 
+/// Share of the compared pixels (both outside the noise band) whose bitmaps disagree when `img`
+/// is shifted by `(ox, oy)` onto `reference`. A rate and not a count: a shift shrinks the overlap,
+/// and a count would favour it.
+fn mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool], &[bool]), (ox, oy): (i32, i32)) -> f64 {
+    let (mut err, mut seen) = (0u64, 0u64);
+    for y in 0..h as i32 {
+        let sy = y - oy;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        for x in 0..w as i32 {
+            let sx = x - ox;
+            if sx < 0 || sx >= w as i32 {
+                continue;
+            }
+            seen += 1;
+            let (a, b) = ((y as usize) * w + x as usize, (sy as usize) * w + sx as usize);
+            if (tr[a] != ti[b]) && er[a] && ei[b] {
+                err += 1;
+            }
+        }
+    }
+    err as f64 / seen.max(1) as f64
+}
+
+/// A shift may add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
+const MAX_ADDED_SHARE_INV: u64 = 4;
+
+/// Tiles per side of the grid a found shift is judged on.
+const GATE_TILES: usize = 8;
+
+/// The share of a tile's unshifted mismatch a shift must remove for the tile to count as explained by it:
+/// the majority. A real shift removes nearly all of it (a frame shifted 1 to 2 px: the rate falls to 0 from
+/// 0.04 to 0.08).
+const MIN_EXPLAINED: f64 = 0.5;
+
+/// The mismatch rate and its compared pixels of each tile of the grid, as [`mismatch`] counts them, for `img`
+/// shifted by `(ox, oy)` onto `reference`.
+fn tile_mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool], &[bool]), (ox, oy): (i32, i32)) -> Vec<(u64, u64)> {
+    let (tw, th) = (w.div_ceil(GATE_TILES), h.div_ceil(GATE_TILES));
+    let mut tiles = vec![(0u64, 0u64); GATE_TILES * GATE_TILES];
+    for y in 0..h as i32 {
+        let sy = y - oy;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        for x in 0..w as i32 {
+            let sx = x - ox;
+            if sx < 0 || sx >= w as i32 {
+                continue;
+            }
+            let tile = &mut tiles[(y as usize / th).min(GATE_TILES - 1) * GATE_TILES + (x as usize / tw).min(GATE_TILES - 1)];
+            tile.1 += 1;
+            let (a, b) = ((y as usize) * w + x as usize, (sy as usize) * w + sx as usize);
+            if (tr[a] != ti[b]) && er[a] && ei[b] {
+                tile.0 += 1;
+            }
+        }
+    }
+    tiles
+}
+
+/// Whether most of the frame, tile by tile, is explained by the shift `found`: of the tiles that disagree
+/// without a shift, more than half must lose at least [`MIN_EXPLAINED`] of their mismatch. A real shift
+/// disagrees everywhere there is texture and removes it everywhere; a ghost disagrees in the few tiles it
+/// covers and no shift removes that, and a spurious shift that scores a little better on the ghost's edge
+/// removes nothing from the rest of the frame, where the frames agree already (#15236), and a shift that
+/// disagrees with the tiles that agreed before it is no alignment either. Judging by tiles, not by
+/// the mismatch as a whole, keeps a real shift when something also moved: the mass of the ghost's mismatch
+/// can't outvote the rest of the frame.
+fn explained_by(w: usize, h: usize, r: (&[bool], &[bool]), i: (&[bool], &[bool]), found: (i32, i32)) -> bool {
+    let (none, shifted) = (tile_mismatch(w, h, r, i, (0, 0)), tile_mismatch(w, h, r, i, found));
+    // A tile disagrees when 2 % of its compared pixels do.
+    let (mut disagree, mut explained) = (0usize, 0usize);
+    // Mismatches the shift removes from the tiles that disagree, and adds to the tiles that agreed without it.
+    let (mut removed, mut added) = (0u64, 0u64);
+    for ((err0, seen0), (err, seen)) in none.into_iter().zip(shifted) {
+        if seen0 == 0 || seen == 0 {
+            continue;
+        }
+        if err0 * 50 < seen0 {
+            added += err.saturating_sub(err0);
+            continue;
+        }
+        disagree += 1;
+        removed += err0.saturating_sub(err);
+        if (err as f64 / seen as f64) <= (1.0 - MIN_EXPLAINED) * (err0 as f64 / seen0 as f64) {
+            explained += 1;
+        }
+    }
+    // A moving object can explain every tile that disagrees while the shift misaligns the static rest of the
+    // frame: what it adds there must stay small beside what it removes.
+    explained >= 2 && explained * 2 > disagree && added * MAX_ADDED_SHARE_INV <= removed
+}
+
 /// Translation `(dx, dy)` that aligns grey image `img` to `reference` (Ward's MTB), searching
-/// up to `2^levels` px.
+/// up to `2^levels` px. A shift that most of the frame doesn't confirm ([`explained_by`]) is not
+/// taken: where something moved between the frames (a ghost), the mismatch left by the moved part
+/// can score a spurious shift slightly better, and it would misalign the whole frame (#15236).
 pub fn mtb_offset(w: usize, h: usize, reference: &[f32], img: &[f32], levels: usize) -> (i32, i32) {
+    let found = mtb_search(w, h, reference, img, levels);
+    if found == (0, 0) || w < 16 || h < 16 {
+        return found;
+    }
+    let (r, i) = (bitmaps(reference), bitmaps(img));
+    let (r, i) = ((r.0.as_slice(), r.1.as_slice()), (i.0.as_slice(), i.1.as_slice()));
+    if explained_by(w, h, r, i, found) { found } else { (0, 0) }
+}
+
+fn mtb_search(w: usize, h: usize, reference: &[f32], img: &[f32], levels: usize) -> (i32, i32) {
     if levels == 0 || w < 16 || h < 16 {
         return (0, 0);
     }
     let (cur_x, cur_y) = {
         let (sw, sh, sr) = shrink(w, h, reference);
         let (_, _, si) = shrink(w, h, img);
-        let (x, y) = mtb_offset(sw, sh, &sr, &si, levels - 1);
+        let (x, y) = mtb_search(sw, sh, &sr, &si, levels - 1);
         (x * 2, y * 2)
     };
     let (tr, er) = bitmaps(reference);
     let (ti, ei) = bitmaps(img);
-    let mut best = (u64::MAX, 0, 0);
+    let mut best = (f64::MAX, 0, 0);
     for dy in -1..=1 {
         for dx in -1..=1 {
             let (ox, oy) = (cur_x + dx, cur_y + dy);
-            let mut err = 0u64;
-            for y in 0..h as i32 {
-                let sy = y - oy;
-                if sy < 0 || sy >= h as i32 {
-                    continue;
-                }
-                for x in 0..w as i32 {
-                    let sx = x - ox;
-                    if sx < 0 || sx >= w as i32 {
-                        continue;
-                    }
-                    let (a, b) = ((y as usize) * w + x as usize, (sy as usize) * w + sx as usize);
-                    if (tr[a] != ti[b]) && er[a] && ei[b] {
-                        err += 1;
-                    }
-                }
-            }
-            if err < best.0 {
-                best = (err, ox, oy);
+            let rate = mismatch(w, h, (&tr, &er), (&ti, &ei), (ox, oy));
+            // A tie keeps the candidate nearest the offset found so far: content that doesn't vary
+            // along an axis scores the same at every shift there, and would otherwise drift a pixel
+            // per level, also when the other axis moves.
+            let nearest = |x: i32, y: i32| x.abs() + y.abs();
+            if rate < best.0 || (rate == best.0 && nearest(dx, dy) < nearest(best.1 - cur_x, best.2 - cur_y)) {
+                best = (rate, ox, oy);
             }
         }
     }
@@ -340,18 +435,22 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             }
         }
     }
-    // Scale per channel so the base exposure's well-exposed pixels map to their linear values.
-    for c in 0..3 {
-        let mut r: Vec<f64> = (0..w * h)
-            .step_by(37)
-            .filter_map(|i| {
-                let v = imgs[base][i][c];
-                ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
-            })
-            .collect();
-        r.sort_by(f64::total_cmp);
-        let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
-        for q in px.iter_mut() {
+    // One gain for all channels, so the base exposure's well-exposed values map to their linear
+    // values on average. A gain per channel would re-balance the colour wherever the camera's
+    // response is not the sRGB curve: each channel's median then sits at a different code value
+    // (a blue sky has dark red, mid green and bright blue values) and greys pick up a cast (#18562).
+    let mut r: Vec<f64> = (0..w * h)
+        .step_by(37)
+        .flat_map(|i| (0..3).map(move |c| (i, c)))
+        .filter_map(|(i, c)| {
+            let v = imgs[base][i][c];
+            ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
+        })
+        .collect();
+    r.sort_by(f64::total_cmp);
+    let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
+    for q in px.iter_mut() {
+        for c in 0..3 {
             q[c] = (q[c] as f64 * k) as f32;
         }
     }
@@ -395,7 +494,7 @@ pub fn tone_map(px: &mut [[f32; 4]], w: usize, h: usize, method: &ToneMethod) {
         }
         ToneMethod::ExposureGamma { exposure, gamma } => {
             let k = 2f32.powf(*exposure);
-            let g = gamma.clamp(0.1, 10.0);
+            let g = gamma.clamp(0.01, 10.0);
             for q in px.iter_mut() {
                 for c in 0..3 {
                     q[c] = linear_to_srgb((q[c] * k).clamp(0.0, 1.0)).powf(1.0 / g);
@@ -633,6 +732,17 @@ mod tests {
     }
 
     #[test]
+    fn exposure_gamma_honours_gammas_below_a_tenth() {
+        // The command advertises Gamma down to 0.01; a lower gamma must not collapse to 0.1.
+        let map = |gamma: f32| {
+            let mut px = vec![[0.5f32, 0.5, 0.5, 1.0]];
+            tone_map(&mut px, 1, 1, &ToneMethod::ExposureGamma { exposure: 0.0, gamma });
+            px[0][0]
+        };
+        assert!(map(0.05) < map(0.1) && map(0.01) < map(0.05), "{} {} {}", map(0.01), map(0.05), map(0.1));
+    }
+
+    #[test]
     fn tone_mapping_methods_produce_display_range() {
         let (w, h) = (96usize, 32usize);
         let sc = scene(w, h);
@@ -656,5 +766,13 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "hdr_mtb_tests.rs"]
+mod hdr_mtb_tests;
+
+#[cfg(test)]
 #[path = "hdr_ghost_clipped_tests.rs"]
 mod hdr_ghost_clipped_tests;
+
+#[cfg(test)]
+#[path = "hdr_colour_cast_tests.rs"]
+mod hdr_colour_cast_tests;

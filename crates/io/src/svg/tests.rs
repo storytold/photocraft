@@ -536,7 +536,8 @@ fn text_in_missing_fonts_falls_back_to_an_installed_one() {
 fn text_in_a_font_on_disk_is_set_from_memory() {
     fn inter_on_disk() -> Arc<usvg::fontdb::Database> {
         let mut db = usvg::fontdb::Database::new();
-        let _ = db.load_font_file(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let _ = db.load_font_file(std::path::Path::new(&manifest_dir).join("../../assets/fonts/Inter-Regular.ttf"));
         Arc::new(db)
     }
     assert!(inter_on_disk().faces().all(|f| matches!(f.source, usvg::fontdb::Source::File(_))));
@@ -862,11 +863,18 @@ fn rgba8_renders_at_its_own_size_within_the_pixel_limit() {
     assert_eq!((w, h, px.len()), (40, 20, 40 * 20 * 4));
     assert_eq!(px[..4], [255, 0, 0, 255], "the rectangle");
     assert_eq!(px[(10 * 40 + 30) * 4..][..4], [0, 0, 0, 0], "transparent beside it");
-    for (side_w, side_h) in [(10_000u32, 5_000u32), (20_000, 20_000), (20_000, 2_000)] {
+    // Keep one render at the production limit. The same scale and rounding logic can
+    // check the other aspect ratios without allocating another two full-size pixmaps.
+    const SMALL_PIXEL_LIMIT: u64 = 240_000;
+    for (side_w, side_h, limit) in [(10_000, 5_000, SMALL_PIXEL_LIMIT), (20_000, 20_000, MAX_RASTER_PIXELS), (20_000, 2_000, SMALL_PIXEL_LIMIT)] {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side_w}\" height=\"{side_h}\"/>");
-        let (w, h, px) = rasterize_rgba8(svg.as_bytes()).unwrap();
+        let (w, h, px) = if limit == MAX_RASTER_PIXELS {
+            rasterize_rgba8(svg.as_bytes()).unwrap()
+        } else {
+            rasterize_rgba8_with_pixel_limit(svg.as_bytes(), limit).unwrap()
+        };
         let pixels = u64::from(w) * u64::from(h);
-        assert!(pixels <= MAX_RASTER_PIXELS && pixels > MAX_RASTER_PIXELS / 2, "{side_w} × {side_h} became {w} × {h}");
+        assert!(pixels <= limit && pixels > limit / 2, "{side_w} × {side_h} became {w} × {h}");
         assert!(w <= MAX_SIDE && h <= MAX_SIDE, "{w} × {h}");
         let (aspect, want) = (f64::from(w) / f64::from(h), f64::from(side_w) / f64::from(side_h));
         assert!((aspect / want - 1.0).abs() < 0.01, "{w} × {h} keeps {side_w} × {side_h}");
@@ -1387,6 +1395,36 @@ fn only_stored_previews_refuse_unreadable_embedded_images() {
     let svg = image_svg(&embedded_image("image/bmp", b"BM\0\0\0\0"));
     assert!(import_svg_bounded_with_work("edit", svg.as_bytes(), MAX_RASTER_PIXELS).is_ok());
     assert!(import_svg_preview_with_work("preview", svg.as_bytes(), MAX_RASTER_PIXELS).is_err());
+}
+
+/// A drawing app's SVG 1.1 export declares its namespaces as entities in an internal subset;
+/// such a file opens, as a drawing and as an embedded image.
+#[test]
+fn a_subset_of_namespace_entities_still_opens() {
+    let svg = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+        <!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [\n\
+        \t<!ENTITY ns_extend \"http://ns.example.com/Extensibility/1.0/\">\n\
+        \t<!ENTITY ns_ai \"http://ns.example.com/Drawing/10.0/\">\n\
+        \t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n\
+        \t<!ENTITY ns_xlink \"http://www.w3.org/1999/xlink\">\n\
+        ]>\n\
+        <svg version=\"1.1\" xmlns=\"&ns_svg;\" xmlns:xlink=\"&ns_xlink;\" xmlns:x=\"&ns_extend;\" xmlns:i=\"&ns_ai;\" \
+        width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\" fill=\"red\"/></svg>";
+    assert!(import_svg("export", svg.as_bytes()).is_ok());
+    let embedded = image_svg(&embedded_image("image/svg+xml", svg.as_bytes()));
+    assert!(import_svg_preview_with_work("export", embedded.as_bytes(), MAX_RASTER_PIXELS).is_ok());
+}
+
+/// usvg parses with DTDs on: an internal subset's entities would expand into markup the depth
+/// check never counted, for both the top-level drawing and embedded SVG images.
+#[test]
+fn internal_dtd_subsets_are_refused_before_parsing() {
+    let deep = format!("<!DOCTYPE svg [<!ENTITY g \"{}{}\">]>", "<g>".repeat(8), "</g>".repeat(8));
+    let svg = format!("{deep}<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\">&g;</svg>");
+    let error = import_svg("dtd", svg.as_bytes()).unwrap_err().to_string();
+    assert!(error.contains("entity holding markup"), "{error}");
+    let embedded = image_svg(&embedded_image("image/svg+xml", svg.as_bytes()));
+    assert!(import_svg_preview_with_work("dtd", embedded.as_bytes(), MAX_RASTER_PIXELS).is_err());
 }
 
 fn drawing(w: u32, h: u32, body: &str) -> String {

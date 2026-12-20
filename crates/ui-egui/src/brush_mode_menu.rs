@@ -102,8 +102,9 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Gradient and Paint Bucket, the Blur, Sharpen and
-/// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
+/// Behind for the Paint Bucket, the Blur, Sharpen and Smudge modes, the Spot Healing modes and
+/// the Healing Brush's source have no setting here. The Gradient's list has no Behind either;
+/// `context_items` adds it on ordinary RGB 8-bit layers.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
@@ -143,7 +144,7 @@ fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
 
 /// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
 pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
-    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(|i| shown_label(app, i)).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.
@@ -337,7 +338,7 @@ pub(crate) fn threshold_label(app: &PhotocraftApp) -> bool {
 
 /// A row's label as the menu shows it: Normal reads Threshold for the Brush and Pencil in an
 /// Indexed or Bitmap document.
-fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
+pub(crate) fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
     if item == Item::Blend(BlendMode::Normal) && matches!(app.ui.tool, Tool::Brush | Tool::Pencil) && threshold_label(app) {
         return Some("Threshold");
     }
@@ -379,7 +380,9 @@ pub(crate) fn stored(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
-        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        // Outside ordinary RGB 8-bit layers the menu has no Behind row for the Gradient, so no row
+        // is checked rather than Normal (#12011). On those layers `context_items` adds Behind and
+        // `checked` leaves every row unchecked.
         Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if crate::panels::options_bar::fill::bucket_background_normal(app) => Item::Blend(BlendMode::Normal),
@@ -440,7 +443,9 @@ pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option
     Some(("tools.setBrush", json!({ "brush": brush })))
 }
 
-/// The row of the open menu whose English label is `label`, if it can be chosen now.
+/// The row of the open menu whose English label is `label`, if it can be chosen now. The label is the one the
+/// menu shows, so Threshold names the Normal row of the Brush and Pencil in an Indexed or Bitmap document (#13167);
+/// Normal still picks it.
 pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     if !app.ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::BrushMode { .. }) && m.tool == app.ui.tool) {
         return Err("no Shift+right-click menu is open".into());
@@ -448,7 +453,7 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     let tool = app.ui.tool;
     let item = context_items(tool, gradient_context_layer(app, tool).is_some())
         .into_iter()
-        .find(|i| i.label() == Some(label))
+        .find(|i| shown_label(app, *i) == Some(label) || i.label() == Some(label))
         .ok_or_else(|| format!("the menu has no row `{label}`"))?;
     if !context_enabled(app, item) {
         return Err(format!("`{label}` is unavailable"));
@@ -525,10 +530,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         .into_iter()
         .map(|item| match item.label() {
             Some(label) => {
-                // The id stays the English label; the Brush and Pencil show Normal as Threshold in
-                // an Indexed or Bitmap document (#11815).
+                // The id is the English label as shown, so `ui.context.choose` takes what the menu reads: the
+                // Brush and Pencil show Normal as Threshold in an Indexed or Bitmap document (#11815, #13167).
                 let shown = shown_label(app, item).unwrap_or(label);
-                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
+                Entry::new(shown.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
             }
             None => Entry::separator(),
         })

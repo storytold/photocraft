@@ -9,7 +9,8 @@ use std::sync::Arc;
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
 use photocraft_doc::text::{ParagraphRun, TextRun};
 use photocraft_doc::variables::Value as VarValue;
-use photocraft_doc::{DataSet, DataValue, Document, LayerContent, LayerId, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
+use photocraft_doc::{DataSet, DataValue, Document, Layer, LayerContent, LayerId, PixelAlign, PixelMethod, SmartSource, VarKind, VariableDef, Variables};
+use photocraft_geom::{Affine, Rect};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -176,7 +177,7 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Apply one data set's values to the document (visibility, text, pixels). A history step.
-fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<()> {
+fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
     for dv in &set.values {
         let Some(def) = vars.def(&dv.variable) else { continue };
         match (&def.kind, &dv.value) {
@@ -205,7 +206,7 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<(
                 }
             }
             (VarKind::PixelReplacement { method, align, clip }, VarValue::Pixels(path)) => {
-                replace_pixels(doc, def.layer, path, *method, *align, *clip)?;
+                replace_pixels(doc, def.layer, path, *method, *align, *clip, ctx)?;
             }
             _ => {} // value type doesn't match the variable kind: skip
         }
@@ -213,8 +214,9 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet) -> Result<(
     Ok(())
 }
 
-/// Replace a pixel layer's content with an image file, scaled (method) and aligned.
-fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool) -> Result<()> {
+/// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
+/// aligned.
+fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
     let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
@@ -243,7 +245,6 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         PixelMethod::Conform => (tw / iw, th / ih),
         PixelMethod::AsIs => (1.0, 1.0),
     };
-    let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
     let (sw, sh) = (iw * sx, ih * sy);
     // Aligned placement within the target rect.
     let fx = match align {
@@ -258,12 +259,57 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
     };
     let dx = (target.x0 as f64 + (tw - sw) * fx).round() as i32;
     let dy = (target.y0 as f64 + (th - sh) * fy).round() as i32;
-    let placed = translate_surface(&scaled, dx, dy);
-    let placed = if clip { photocraft_algo::resample::crop_surface(&placed, target) } else { placed };
-    if let Some(l) = doc.layer_mut(layer)
-        && let LayerContent::Raster(sfc) = &mut l.content
-    {
-        *sfc = placed;
+    // The resized copy is needed for a pixel layer, and for a smart object only when clipping may
+    // cut it: an unclipped smart object embeds the file and its transform without resampling.
+    let raster = matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    let placed = (raster || clip).then(|| {
+        let scaled = if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 { resize_surface(&img, sx, sy, Resample::Bicubic) } else { img };
+        translate_surface(&scaled, dx, dy)
+    });
+    let clipped = placed.as_ref().filter(|_| clip).map(|p| photocraft_algo::resample::crop_surface(p, target));
+    match doc.layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Raster(_)) => {
+            if let Some(l) = doc.layer_mut(layer)
+                && let LayerContent::Raster(sfc) = &mut l.content
+                && let Some(done) = clipped.or(placed)
+            {
+                *sfc = done;
+            }
+        }
+        // A smart object was left as it was, silently (#18043). It gets the image as its contents,
+        // landing where the pixels would on a pixel layer: the file itself, scaled and moved into
+        // place, so it keeps its full resolution; when clipping cuts the image, the clipped pixels.
+        Some(LayerContent::Smart(_)) => {
+            let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+            // The file is kept only when the whole image lands inside the bounds: rendered from the
+            // file, its edges blur by a pixel even where its resized copy is transparent.
+            let image = Rect::new(dx, dy, dx.saturating_add(sw.ceil() as i32), dy.saturating_add(sh.ceil() as i32));
+            match clipped.filter(|_| !target.contains_rect(&image)) {
+                None => {
+                    let source = SmartSource::Embedded { file_name: name, bytes: Arc::new(bytes) };
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine { m: [sx, 0.0, 0.0, sy, f64::from(dx), f64::from(dy)] }, ctx)?;
+                }
+                Some(cut) => {
+                    // The clipped pixels in a document of their own bounds, placed back where they
+                    // were. Clipping that left nothing visible gives empty contents the size of the
+                    // layer's bounds, as the pixel layer is left empty.
+                    let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem).to_string();
+                    let visible = cut.content_bounds();
+                    let bounds = if visible.is_empty() { target } else { visible };
+                    let mut contents = Document::new(format!("{stem}.pcraft"), bounds.size(), doc.mode, doc.depth);
+                    contents.resolution_dpi = doc.resolution_dpi;
+                    contents.icc_profile = doc.icc_profile.clone();
+                    if !visible.is_empty() {
+                        let pixels = translate_surface(&photocraft_algo::resample::crop_surface(&cut, visible), -visible.x0, -visible.y0);
+                        contents.layers.push(Layer::new(stem, LayerContent::Raster(pixels)));
+                    }
+                    let bytes = crate::smart_cmds::encode_source(&contents)?;
+                    let source = SmartSource::Embedded { file_name: contents.name, bytes: Arc::new(bytes) };
+                    crate::smart_cmds::replace_placed_contents(doc, layer, source, Affine::translate(f64::from(bounds.x0), f64::from(bounds.y0)), ctx)?;
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -293,7 +339,8 @@ fn apply_data_set(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit(label, |_, _| Ok(()))?;
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
     }
-    match s.edit(label, |doc, _| apply_to_doc(doc, &vars, &set)) {
+    let ctx = s.inline_edit_ctx();
+    match s.edit(label, |doc, _| apply_to_doc(doc, &vars, &set, &ctx)) {
         // A missing replacement file applies nothing of the set (the edit is dropped whole), but
         // the attempt is still a history state that changes nothing, as for a locked layer (#14500).
         Err(EngineError::Other(m)) if m.starts_with(DATA_SET_FILE_MISSING) => {
@@ -321,7 +368,7 @@ pub fn data_set_preview(s: &Session, index: usize) -> Result<Document> {
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
     }
     let mut doc = (*st.doc).clone();
-    apply_to_doc(&mut doc, &st.doc.variables, &set)?;
+    apply_to_doc(&mut doc, &st.doc.variables, &set, &s.inline_edit_ctx())?;
     Ok(doc)
 }
 
@@ -359,40 +406,206 @@ fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
     }
 }
 
-/// Import data sets from a CSV: the header row holds variable names, each later row is a data set.
-/// A value is a boolean (true/false) for a Visibility variable, a path for a Pixel Replacement
-/// variable, else text. The first column may be a data-set name (header empty or `DataSet`).
+/// Import data sets from a CSV or tab-separated file: the header row holds variable names, each
+/// later row is a data set. A value is a boolean (true/false) for a Visibility variable, a path for
+/// a Pixel Replacement variable, else text. Sets are named "Data Set N" (N = the set's place in the
+/// document's list after the import), or after their first column with `useFirstColumnForNames`.
 fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.import.variableDataSets", "need `path`"))?;
-    let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
+    let bytes = std::fs::read(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
+    let text = decode_data_sets(&bytes, p)?;
     import_data_sets_text(s, &text, p)
+}
+
+/// A boolean parameter that is `default` when absent; any other type is an error (#13927).
+fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
+    }
+}
+
+/// The `encoding` ids `file.import.variableDataSets` takes, in the order of the Import Data Set
+/// dialog's Encoding menu (#13935).
+pub const DATA_SET_ENCODINGS: [&str; 6] = ["auto", "latin1", "macRoman", "utf8", "utf16", "cjk"];
+
+/// Decode a data set file's bytes with the command's `encoding` param (default `auto`). The
+/// engine, the menu's picked file and automation all decode through this, so the same bytes and
+/// encoding give the same text, or the same refusal, on every path (#13935).
+///
+/// `auto` keeps reading valid UTF-8 (with or without a byte order mark) as UTF-8, as before, and
+/// reads anything else as ISO Latin 1, as the reference application reads a Latin-1 file. A file
+/// that starts with a little-endian UTF-16 byte order mark is read as UTF-16.
+pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
+    const CMD: &str = "file.import.variableDataSets";
+    let encoding = match p.get("encoding") {
+        None => "auto",
+        Some(Value::String(e)) => e.as_str(),
+        Some(_) => return Err(bad(CMD, "`encoding` must be a string")),
+    };
+    let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).map(str::to_owned);
+    let latin1 = |bytes: &[u8]| bytes.iter().map(|&b| char::from(b)).collect::<String>();
+    let utf16 = |bytes: &[u8]| {
+        let bytes = bytes.strip_prefix(b"\xFF\xFE").unwrap_or(bytes);
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(bad(CMD, "the data set file is not valid UTF-16: it has an odd number of bytes"));
+        }
+        char::decode_utf16(pairs.iter().map(|&pair| u16::from_le_bytes(pair)))
+            .collect::<std::result::Result<String, _>>()
+            .map_err(|e| bad(CMD, format!("the data set file is not valid UTF-16: {e}")))
+    };
+    match encoding {
+        // A little-endian UTF-16 byte order mark is never valid UTF-8, and read as Latin 1 it
+        // would give a header that names no variable, so `auto` reads such a file as UTF-16.
+        "auto" if bytes.starts_with(b"\xFF\xFE") => utf16(bytes),
+        "auto" => Ok(utf8(bytes).unwrap_or_else(|_| latin1(bytes))),
+        "latin1" => Ok(latin1(bytes)),
+        "macRoman" => encoding_rs::MACINTOSH
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.into_owned())
+            .ok_or_else(|| bad(CMD, "the data set file is not valid Mac OS Roman")),
+        "utf8" => utf8(bytes).map_err(|e| bad(CMD, format!("the data set file is not valid UTF-8: {e}"))),
+        "utf16" => utf16(bytes),
+        "cjk" => Err(bad(CMD, "the Native (CJK) data set encoding is not supported yet")),
+        other => Err(bad(CMD, format!("unknown `encoding` `{other}`; expected one of {}", DATA_SET_ENCODINGS.join(", ")))),
+    }
 }
 
 /// The body of `file.import.variableDataSets` over CSV text already read: automation reads the
 /// file beneath its read root and hands the text over (#3216).
+///
+/// The delimiter is the `delimiter` parameter; without it a tab in the header line means
+/// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
+/// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
+/// (default false) names each set after its first column, which still feeds its variable; a name
+/// the document already has falls back to "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(b',');
+    let replace = bool_param(p, "replace", true)?;
+    let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
+    let sets = read_data_sets(&vars, text, p)?;
+    let n = sets.len();
+    // Appending nothing changes nothing, so it adds no history state.
+    if replace || n > 0 {
+        s.edit("Import Data Sets", |doc, _| {
+            if replace {
+                doc.variables.data_sets = sets;
+            } else {
+                doc.variables.data_sets.extend(sets);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(json!({"imported": n}))
+}
+
+/// What is wrong with `text` as a data file for the active document, if anything: the check
+/// [`import_data_sets_text`] makes, without importing. The menu uses it to word its alert (#13923).
+pub fn data_sets_problem(s: &Session, text: &str, p: &Value) -> Option<ImportProblem> {
+    let vars = &s.active()?.doc.variables;
+    match read_data_sets(vars, text, p) {
+        Err(ReadError::Problem(problem)) => Some(problem),
+        _ => None,
+    }
+}
+
+/// A failed read of a data file: a file that does not fit, or a bad parameter.
+enum ReadError {
+    Problem(ImportProblem),
+    Engine(EngineError),
+}
+
+impl From<ReadError> for EngineError {
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Problem(p) => EngineError::Other(format!("{DATA_SET_PARSE_FAILED} {p}")),
+            ReadError::Engine(e) => e,
+        }
+    }
+}
+
+impl From<ImportProblem> for ReadError {
+    fn from(p: ImportProblem) -> Self {
+        Self::Problem(p)
+    }
+}
+
+impl From<EngineError> for ReadError {
+    fn from(e: EngineError) -> Self {
+        Self::Engine(e)
+    }
+}
+
+/// Whether a first header cell that is no variable labels the column of set names, as `DataSet`
+/// (any case, spaces ignored) or nothing does.
+fn labels_name_column(cell: &str) -> bool {
+    let squeezed: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.is_empty() || squeezed.eq_ignore_ascii_case("dataset")
+}
+
+/// The data sets `text` holds, checked against `vars` as a whole before anything is built on
+/// them: a file that does not fit is refused and nothing of it is used (#13923).
+fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
+    let replace = bool_param(p, "replace", true)?;
+    let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
     // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
-    let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
-    let header: Vec<String> = records.next().map(|h| split_csv(h, delim)).unwrap_or_default();
-    if header.is_empty() {
-        return Err(bad("file.import.variableDataSets", "empty CSV"));
+    let mut records = csv_records(text);
+    let Some(header_line) = records.by_ref().find(|r| !r.trim().is_empty()) else {
+        return Err(ImportProblem::EmptyFile.into());
+    };
+    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    // A line of only whitespace is blank, but one that holds a delimiter is a row of empty values (a
+    // tab is whitespace too), which the row checks refuse.
+    let records = records.filter(|r| !r.trim().is_empty() || r.as_bytes().contains(&delim));
+    let header = split_csv(header_line, delim);
+    // A first column that is no variable only holds the sets' names when its header labels it as
+    // such (`DataSet`, or nothing), as before; one that is a variable feeds it. Every other name
+    // in the first line is a variable, one column each.
+    let first_is_variable = header.first().is_some_and(|h| vars.def(h).is_some());
+    let name_only = !first_is_variable && header.first().is_some_and(|h| labels_name_column(h));
+    let start = usize::from(name_only);
+    let named = header.get(start..).unwrap_or(&[]);
+    if named.len() > vars.defs.len() {
+        return Err(ImportProblem::TooManyNames.into());
     }
-    let named = header[0].trim().is_empty() || header[0].eq_ignore_ascii_case("dataset");
+    if named.len() < vars.defs.len() {
+        return Err(ImportProblem::TooFewNames.into());
+    }
+    for name in named {
+        // Names match case-sensitively.
+        if vars.def(name).is_none() {
+            return Err(ImportProblem::UnknownName(name.clone()).into());
+        }
+    }
+    // Each variable has exactly one column: a name written twice leaves another variable without one.
+    let mut seen = std::collections::HashSet::new();
+    if let Some(name) = named.iter().find(|name| !seen.insert(name.as_str())) {
+        return Err(ImportProblem::DuplicateName(name.clone()).into());
+    }
+    let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
+    // The names an appended set cannot reuse are the document's own; a repeat within the file stays as it is.
+    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
-        let name = if named {
-            cells.first().cloned().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| format!("Data Set {}", row + 1))
+        let place = row + 1;
+        if cells.len() > header.len() {
+            return Err(ImportProblem::ExtraValues(place).into());
+        }
+        if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
+            return Err(ImportProblem::MissingValue(place).into());
+        }
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = || format!("Data Set {}", kept.len() + row + 1);
+        let name = if first_column_names {
+            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(c.as_str())).cloned().unwrap_or_else(numbered)
         } else {
-            format!("Data Set {}", row + 1)
+            numbered()
         };
-        let start = if named { 1 } else { 0 };
         let mut values = Vec::new();
-        for (ci, var) in header.iter().enumerate().skip(start) {
-            let Some(cell) = cells.get(ci) else { continue };
+        for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };
             let value = match def.kind {
                 VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
@@ -403,12 +616,59 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
         }
         sets.push(DataSet { name, values });
     }
-    let n = sets.len();
-    s.edit("Import Data Sets", |doc, _| {
-        doc.variables.data_sets = sets;
-        Ok(())
-    })?;
-    Ok(json!({"imported": n}))
+    Ok(sets)
+}
+
+/// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
+/// shows the whole message as an alert.
+pub const DATA_SET_PARSE_FAILED: &str = "Could not parse the file contents as a data set.";
+
+/// Why a data file does not fit the document's variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportProblem {
+    /// The file has no line with text, so there is no first line of names.
+    EmptyFile,
+    /// The first line has more names than the document has variables.
+    TooManyNames,
+    /// The first line has fewer names than the document has variables.
+    TooFewNames,
+    /// A name in the first line is not a variable of the document.
+    UnknownName(String),
+    /// A variable's name appears more than once in the first line, so another variable has no column.
+    DuplicateName(String),
+    /// A data set (a data row, counted from 1, the first line not counted) lacks a value or has an empty one.
+    MissingValue(usize),
+    /// A data set (data row) has more values than the first line has names.
+    ExtraValues(usize),
+}
+
+impl ImportProblem {
+    /// The English message with `{name}` / `{set}` placeholders, and what fills them, so the UI
+    /// can translate the template and fill it in.
+    pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
+        match self {
+            Self::EmptyFile => ("The file is empty: it has no first line of variable names.", vec![]),
+            Self::TooManyNames => ("There were too many variable names in the first line of the text file.", vec![]),
+            Self::TooFewNames => ("There were not enough variable names in the first line of the text file.", vec![]),
+            Self::UnknownName(name) => ("The name '{name}' is not a variable in the current document.", vec![("name", name.clone())]),
+            Self::DuplicateName(name) => ("'{name}' appears more than once in the first line.", vec![("name", name.clone())]),
+            Self::MissingValue(set) => ("Data set {set} was incomplete.", vec![("set", set.to_string())]),
+            Self::ExtraValues(set) => ("Too many values were listed for data set {set}.", vec![("set", set.to_string())]),
+        }
+    }
+}
+
+impl std::fmt::Display for ImportProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (mut text, args) = {
+            let (t, a) = self.template();
+            (t.to_owned(), a)
+        };
+        for (key, value) in args {
+            text = text.replace(&format!("{{{key}}}"), &value);
+        }
+        f.write_str(&text)
+    }
 }
 
 /// Split logical CSV records without changing line endings inside quoted fields.
@@ -572,6 +832,18 @@ pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u
 /// [`export_data_sets_with`] that also says which sets a missing replacement image left out or
 /// stopped at (`missingImage`, #13767). `start` resumes a batch at that 0-based position: the
 /// sets before it are not written, and `{index}` keeps counting from the first set.
+/// The Data Sets as Files `compatibility` flags (#13763), shaped as Batch's: an object of `windows`, `macintosh` and
+/// `unix` booleans. Only Unix changes the names (spaces become hyphens); Windows and Mac OS are accepted and change
+/// nothing measured. Returns whether Unix is on.
+fn unix_compatible(p: &Value) -> Result<bool> {
+    let Some(value) = p.get("compatibility").filter(|v| !v.is_null()) else { return Ok(false) };
+    let flags = value.as_object().ok_or_else(|| bad("file.export.dataSetsAsFiles", "`compatibility` must be an object"))?;
+    if flags.iter().any(|(key, value)| !["windows", "macintosh", "unix"].contains(&key.as_str()) || !value.is_boolean()) {
+        return Err(bad("file.export.dataSetsAsFiles", "`compatibility` accepts only windows, macintosh and unix booleans"));
+    }
+    Ok(flags.get("unix").and_then(Value::as_bool).unwrap_or(false))
+}
+
 pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
     let missing = match p.get("missingImage") {
         None | Some(Value::Null) => MissingImage::Error,
@@ -588,6 +860,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
             v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("file.export.dataSetsAsFiles", "`start` must be a whole number from 0"))?
         }
     };
+    let unix = unix_compatible(p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let original = st.doc.clone();
     let vars = original.variables.clone();
@@ -698,6 +971,8 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
                 ("{document}", doc_stem.as_str()),
             ],
         );
+        // Unix compatibility writes every space of the name as a hyphen (#13763).
+        let stem = if unix { stem.replace(' ', "-") } else { stem };
         // Each folder the template makes is checked too: `{document}/{name}` of `nul.psd` would
         // otherwise write into the `nul` device.
         let name: String = format!("{stem}.{extension}")
@@ -719,7 +994,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     let mut report = DataSetsExportReport::default();
     for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
         let mut doc = (*original).clone();
-        match apply_to_doc(&mut doc, &vars, set) {
+        match apply_to_doc(&mut doc, &vars, set, &s.inline_edit_ctx()) {
             Ok(()) => {}
             // Only a replacement file that does not exist: one that can't be read or decoded is
             // still an error in every mode.
@@ -825,7 +1100,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?} → {imported}: CSV header = variable names, each row a data set (first column may be the data-set name)",
+            "{path, delimiter?, encoding?:auto|latin1|macRoman|utf8|utf16|cjk=auto, replace?:true, useFirstColumnForNames?:false} → {imported}: auto reads valid UTF-8 as UTF-8, a file with a UTF-16 little-endian byte order mark as UTF-16 and anything else as ISO Latin 1; utf8 and utf16 (little-endian) skip a byte order mark and refuse invalid text; cjk is not supported yet. CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\")",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),
@@ -833,7 +1108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
@@ -867,6 +1142,21 @@ mod import_trim_tests;
 mod import_enabled_tests;
 
 #[cfg(test)]
+mod import_validation_tests;
+
+#[cfg(test)]
+mod import_tab_tests;
+
+#[cfg(test)]
+mod import_first_column_tests;
+
+#[cfg(test)]
+mod import_append_tests;
+
+#[cfg(test)]
+mod import_encoding_tests;
+
+#[cfg(test)]
 mod locked_text_layer_tests;
 
 #[cfg(test)]
@@ -874,3 +1164,6 @@ mod missing_file_tests;
 
 #[cfg(test)]
 mod apply_history_name_tests;
+
+#[cfg(test)]
+mod smart_object_pixels_tests;

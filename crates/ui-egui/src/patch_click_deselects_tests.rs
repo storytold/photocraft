@@ -15,6 +15,8 @@ fn app() -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 200, "height": 120, "background": "white"})).unwrap();
     app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 30, "mode": "replace"})).unwrap();
     app.ui.tool = Tool::Patch;
+    // The selection's contextual task bar (#16752) hangs under the selection and would take the presses below.
+    app.ui.panels.context_task_bar = false;
     app
 }
 

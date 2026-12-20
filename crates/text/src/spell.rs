@@ -9,9 +9,10 @@
 //! possessive `'s` is ignored, typographic apostrophes count as `'`, and tokens containing digits
 //! are skipped.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 static WORDS_GZ: &[u8] = include_bytes!("../../../assets/dict/en_US-scowl-50.txt.gz");
 
@@ -116,19 +117,27 @@ pub struct LocalizedMisspelling {
     pub suggestions: Vec<String>,
 }
 
+/// Words a check leaves out besides the dictionary's own rules. Spell check as you type (#8204)
+/// skips both; Check Spelling skips neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Skip {
+    /// Words of two or more letters that are all capitals: acronyms and headlines.
+    pub all_caps: bool,
+    /// Words inside a URL or an e-mail address.
+    pub urls: bool,
+}
+
 /// Checks whole words using the language of their first character. Style boundaries never
 /// split a word; normalized character runs and returned ranges both use UTF-8 byte offsets.
 pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize) -> Vec<LocalizedMisspelling> {
-    let runs = layer.char_runs();
-    let mut run = 0;
-    let mut end = runs[0].len;
+    misspellings_for_layer_with(layer, user, max, Skip::default())
+}
+
+/// [`misspellings_for_layer`] without the words `skip` leaves out.
+pub fn misspellings_for_layer_with(layer: &photocraft_doc::TextLayer, user: &HashSet<String>, max: usize, skip: Skip) -> Vec<LocalizedMisspelling> {
     let mut out = Vec::new();
-    for (a, b) in words(&layer.text) {
-        while a >= end && run + 1 < runs.len() {
-            run += 1;
-            end += runs[run].len;
-        }
-        let Some(language) = Language::from_tag(runs[run].style.language.as_deref()) else { continue };
+    for (a, b, tag) in examined_words(layer, skip) {
+        let Some(language) = Language::from_tag(tag.as_deref()) else { continue };
         let word = &layer.text[a..b];
         let dictionary = language.dictionary();
         if !dictionary.check(word, user) {
@@ -142,14 +151,221 @@ pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<
     out
 }
 
+/// The language tags of `layer`'s words that no bundled dictionary checks, each once, in text
+/// order. Their words are never reported as misspelled. Only words a check with `skip` would
+/// examine count: numbers, and the words `skip` leaves out, do not name their language. An empty
+/// tag names no language and is not listed.
+pub fn unchecked_languages(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<String> {
+    unchecked_languages_within(layer, skip, 0..layer.text.len())
+}
+
+/// [`unchecked_languages`] for the words that overlap the byte range `within` only, the same
+/// words a check limited to that range reports misspellings for.
+pub fn unchecked_languages_within(layer: &photocraft_doc::TextLayer, skip: Skip, within: std::ops::Range<usize>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (a, b, tag) in examined_words(layer, skip) {
+        if b <= within.start || a >= within.end {
+            continue;
+        }
+        if Language::from_tag(tag.as_deref()).is_none()
+            && let Some(tag) = tag
+            && !tag.trim().is_empty()
+            && !out.contains(&tag)
+        {
+            out.push(tag);
+        }
+    }
+    out
+}
+
+/// The words of `layer` (byte ranges) with the language tag of the run their first character is in,
+/// less the words a check examines nowhere: those `skip` leaves out and those every dictionary
+/// accepts (digits, no letters).
+fn examined_words(layer: &photocraft_doc::TextLayer, skip: Skip) -> Vec<(usize, usize, Option<String>)> {
+    let links = if skip.urls { link_spans(&layer.text) } else { Vec::new() };
+    // Words and link spans are both in text order, so one cursor over the links serves every word.
+    let mut link = 0;
+    let mut out = Vec::new();
+    for (a, b, tag) in words_with_language(layer) {
+        let word = &layer.text[a..b];
+        while link < links.len() && links[link].1 < b {
+            link += 1;
+        }
+        let in_link = links.get(link).is_some_and(|&(s, e)| s <= a && b <= e);
+        if in_link || (skip.all_caps && all_caps(word)) || is_exempt(stem(&normalize(word))) {
+            continue;
+        }
+        out.push((a, b, tag));
+    }
+    out
+}
+
+/// The words of `layer` (byte ranges) with the language tag of the run their first character is in.
+fn words_with_language(layer: &photocraft_doc::TextLayer) -> Vec<(usize, usize, Option<String>)> {
+    let runs = layer.char_runs();
+    let mut run = 0;
+    let mut end = runs.first().map_or(usize::MAX, |r| r.len);
+    let mut out = Vec::new();
+    for (a, b) in words(&layer.text) {
+        while a >= end && run + 1 < runs.len() {
+            run += 1;
+            end += runs[run].len;
+        }
+        out.push((a, b, runs.get(run).and_then(|r| r.style.language.clone())));
+    }
+    out
+}
+
+/// Whether every letter of `word` is a capital, with at least two letters ("NASA", "SALE", not "I").
+fn all_caps(word: &str) -> bool {
+    let mut letters = 0;
+    for c in word.chars().filter(|c| c.is_alphabetic()) {
+        if !c.is_uppercase() {
+            return false;
+        }
+        letters += 1;
+    }
+    letters >= 2
+}
+
+/// Byte ranges of the URLs and e-mail addresses in `text`, in text order: in each whitespace-separated
+/// token, the parts [`links_in`] finds.
+fn link_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                out.extend(links_in(&text[s..i]).into_iter().map(|(a, b)| (s + a, s + b)));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    out
+}
+
+/// The opening brackets and quotes a link may sit in.
+const OPENERS: [char; 7] = ['(', '[', '<', '"', '\'', '\u{201C}', '\u{2018}'];
+
+/// The byte ranges of the links in `token`, in order: the token after its opening brackets and quotes
+/// when it starts with a URL scheme (`https://`, `mailto:`) or `www.`, up to the bracket or quote that
+/// closes the innermost of them (so the `teh` of `<https://example.org>,teh` is still a word), and then
+/// the links in what follows that (so the address of `<https://example.org>,name@example.org` is left
+/// out too); otherwise every e-mail address in it (a local part, an `@` and a dotted domain), without
+/// the words joined to them by other punctuation, so the `teh` of `teh,name@example.org` is still a word
+/// of its own and both addresses of `a@example.org,b@example.org` are left out.
+fn links_in(token: &str) -> Vec<(usize, usize)> {
+    let t = token.trim_start_matches(OPENERS);
+    let lead = token.len() - t.len();
+    let lower = t.to_ascii_lowercase();
+    let url = lower.starts_with("www.")
+        || lower.starts_with("mailto:")
+        || lower.split_once("://").is_some_and(|(scheme, rest)| {
+            !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) && !rest.is_empty()
+        });
+    if url {
+        let opener = token[..lead].chars().next_back();
+        let end = lead + url_len(t, opener);
+        // The rest after the closing bracket or quote and the prose punctuation that follows it.
+        let rest = &token[end..];
+        let next = end + rest.len() - rest.trim_start_matches(|c: char| !c.is_alphanumeric() && !OPENERS.contains(&c)).len();
+        let mut out = vec![(lead, end)];
+        out.extend(links_in(&token[next..]).into_iter().map(|(a, b)| (next + a, next + b)));
+        return out;
+    }
+    // The characters an unquoted local part may hold (RFC 5322 `atext` and dots); comma, colon,
+    // brackets and quotes stay outside, as prose separators.
+    let local_char = |c: char| c.is_alphanumeric() || ".!#$%&'*+-/=?^_`{|}~".contains(c);
+    let domain_char = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-');
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (at, _) in token.match_indices('@') {
+        let before = &token[..at];
+        let local = before.len() - before.trim_end_matches(local_char).len();
+        let after = &token[at + 1..];
+        let domain = after.len() - after.trim_start_matches(domain_char).len();
+        let host = after[..domain].trim_end_matches(['.', '-']);
+        let dotted = host.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty());
+        if local == 0 || !dotted {
+            continue;
+        }
+        let (a, b) = (at - local, at + 1 + host.len());
+        // `x@a.org@b.org`: the second address starts inside the first, so the two are one span.
+        match out.last_mut() {
+            Some(last) if a < last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The length in bytes of the URL that starts `rest`: up to the bracket or quote that closes `opener`
+/// (bracket pairs nested inside the URL, as in `(https://example.org/a_(b))`, are kept), or all of
+/// `rest` when nothing opened it or nothing closes it.
+fn url_len(rest: &str, opener: Option<char>) -> usize {
+    let Some(open) = opener else {
+        return rest.len();
+    };
+    let close = match open {
+        '(' => ')',
+        '[' => ']',
+        '<' => '>',
+        '\u{201C}' => '\u{201D}',
+        '\u{2018}' => '\u{2019}',
+        _ => open,
+    };
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        if c == close && depth == 0 {
+            return i;
+        }
+        if c == close {
+            depth -= 1;
+        } else if c == open && open != close {
+            depth += 1;
+        }
+    }
+    rest.len()
+}
+
 /// A word list with frequency levels.
 pub struct Dictionary {
-    /// Word (as listed) → SCOWL level.
-    words: HashMap<String, u8>,
-    /// Lowercase form → listed forms (for case-insensitive lookups and suggestions).
-    by_lower: HashMap<String, Vec<String>>,
-    /// Lowercase words grouped by char length, for suggestions.
-    by_len: Vec<Vec<(String, Vec<char>, u8)>>,
+    word_count: usize,
+    /// One lowercase key shared with the suggestion buckets.
+    by_lower: HashMap<Arc<str>, WordForms>,
+    by_len: Vec<SuggestionBucket>,
+}
+
+struct WordForm {
+    /// `None` reuses the lowercase key as the literal spelling.
+    literal: Option<Box<str>>,
+    rank: u8,
+}
+
+impl WordForm {
+    fn spelling<'a>(&'a self, lower: &'a str) -> &'a str {
+        self.literal.as_deref().unwrap_or(lower)
+    }
+}
+
+struct WordForms {
+    /// Most keys have one spelling. Allocate the variant list only when needed.
+    first: WordForm,
+    additional: Vec<WordForm>,
+}
+
+impl WordForms {
+    fn iter(&self) -> impl Iterator<Item = &WordForm> {
+        std::iter::once(&self.first).chain(&self.additional)
+    }
+}
+
+#[derive(Default)]
+struct SuggestionBucket {
+    words: Vec<(Arc<str>, u8)>,
+    /// All words here have the same character count. Decode only the lengths requested by a
+    /// suggestion, into one allocation for the whole bucket.
+    chars: OnceLock<Vec<char>>,
 }
 
 /// A misspelled word in a string.
@@ -174,34 +390,15 @@ impl Dictionary {
 
     /// German's `priority<TAB>surface form` format keeps literal `#` and whitespace in forms.
     fn from_ranked_literals(list: &str) -> Dictionary {
-        let mut words = HashMap::new();
-        let mut by_lower: HashMap<String, Vec<String>> = HashMap::new();
-        for line in list.lines() {
-            let Some((priority, word)) = line.split_once('\t') else { continue };
+        Self::from_ranked_words(list.lines().filter_map(|line| {
+            let (priority, word) = line.split_once('\t')?;
             let level = match priority {
                 "10" => 10,
                 "50" => 50,
-                _ => continue,
+                _ => return None,
             };
-            if word.is_empty() || words.contains_key(word) {
-                continue;
-            }
-            words.insert(word.to_string(), level);
-            by_lower.entry(word.to_lowercase()).or_default().push(word.to_string());
-        }
-        let mut by_len: Vec<Vec<(String, Vec<char>, u8)>> = Vec::new();
-        for (lw, forms) in &by_lower {
-            let n = lw.chars().count();
-            if by_len.len() <= n {
-                by_len.resize(n + 1, Vec::new());
-            }
-            let lvl = forms.iter().filter_map(|f| words.get(f)).min().copied().unwrap_or(50);
-            by_len[n].push((lw.clone(), lw.chars().collect(), lvl));
-        }
-        for v in &mut by_len {
-            v.sort();
-        }
-        Dictionary { words, by_lower, by_len }
+            Some((word, level))
+        }))
     }
 
     /// The bundled English dictionary (decoded once).
@@ -216,62 +413,81 @@ impl Dictionary {
 
     /// Builds a dictionary from one word per line; `#NN` lines set the level of the words after.
     pub fn from_list(list: &str) -> Dictionary {
-        let mut words = HashMap::new();
-        let mut by_lower: HashMap<String, Vec<String>> = HashMap::new();
         let mut level = 50u8;
-        for line in list.lines() {
+        Self::from_ranked_words(list.lines().filter_map(|line| {
             let w = line.trim();
             if let Some(l) = w.strip_prefix('#') {
                 level = l.parse().unwrap_or(level);
+                return None;
+            }
+            Some((w, level))
+        }))
+    }
+
+    fn from_ranked_words<'a>(words: impl Iterator<Item = (&'a str, u8)>) -> Dictionary {
+        let mut word_count = 0;
+        let mut by_lower = HashMap::<Arc<str>, WordForms>::new();
+        for (word, rank) in words {
+            if word.is_empty() {
                 continue;
             }
-            if w.is_empty() || words.contains_key(w) {
-                continue;
+            let lower = word.to_lowercase();
+            let literal = (word != lower.as_str()).then(|| word.into());
+            let form = WordForm { literal, rank };
+            match by_lower.entry(Arc::from(lower)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(WordForms { first: form, additional: Vec::new() });
+                }
+                Entry::Occupied(mut entry) => {
+                    let forms = entry.get_mut();
+                    if forms.iter().any(|listed| listed.literal == form.literal) {
+                        continue;
+                    }
+                    forms.additional.push(form);
+                }
             }
-            words.insert(w.to_string(), level);
-            by_lower.entry(w.to_lowercase()).or_default().push(w.to_string());
+            word_count += 1;
         }
-        let mut by_len: Vec<Vec<(String, Vec<char>, u8)>> = Vec::new();
-        for (lw, forms) in &by_lower {
-            let n = lw.chars().count();
-            if by_len.len() <= n {
-                by_len.resize(n + 1, Vec::new());
+        let mut by_len = Vec::<SuggestionBucket>::new();
+        for (lower, forms) in &by_lower {
+            let len = lower.chars().count();
+            if by_len.len() <= len {
+                by_len.resize_with(len + 1, SuggestionBucket::default);
             }
-            let lvl = forms.iter().filter_map(|f| words.get(f)).min().copied().unwrap_or(50);
-            by_len[n].push((lw.clone(), lw.chars().collect(), lvl));
+            let rank = forms.iter().map(|form| form.rank).min().unwrap_or(forms.first.rank);
+            by_len[len].words.push((Arc::clone(lower), rank));
         }
-        for v in &mut by_len {
-            v.sort();
-        }
-        Dictionary { words, by_lower, by_len }
+        Dictionary { word_count, by_lower, by_len }
     }
 
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.word_count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.word_count == 0
     }
 
     /// Whether `word` is spelled correctly (also accepting `user` words, compared without case).
     pub fn check(&self, word: &str, user: &HashSet<String>) -> bool {
         let w = normalize(word);
-        let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S")).filter(|b| !b.is_empty()).unwrap_or(&w);
-        let w = w.trim_matches('\'');
-        if w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic) {
+        let w = stem(&w);
+        if is_exempt(w) {
             return true;
         }
         let lower = w.to_lowercase();
-        if user.contains(&lower) || self.words.contains_key(w) {
+        if user.contains(&lower) {
             return true;
         }
-        let Some(forms) = self.by_lower.get(&lower) else {
+        let Some(forms) = self.by_lower.get(lower.as_str()) else {
             return false;
         };
+        if forms.iter().any(|form| form.spelling(&lower) == w) {
+            return true;
+        }
         let all_caps = w.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
         let first_cap = w.chars().next().is_some_and(char::is_uppercase) && w.chars().skip(1).all(|c| !c.is_uppercase());
-        forms.iter().any(|f| {
+        forms.iter().map(|form| form.spelling(&lower)).any(|f| {
             let f_lower = f.chars().all(|c| !c.is_uppercase());
             // "the" → "The"/"THE"; "Paris" → "PARIS"; "NASA" stays as listed (exact match above).
             all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == w)
@@ -281,6 +497,9 @@ impl Dictionary {
     /// Up to `max` suggestions for a misspelled word, nearest first (then most common), with the
     /// word's case pattern and possessive ending applied.
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
+        if max == 0 {
+            return Vec::new();
+        }
         let normalized = normalize(word);
         let (w, suffix) = normalized
             .strip_suffix("'s")
@@ -303,16 +522,22 @@ impl Dictionary {
         let mut found: Vec<(usize, bool, u8, &str)> = Vec::new();
         let mut rows = Rows::default();
         for len in n.saturating_sub(max_d)..=(n + max_d) {
-            let Some(bucket) = self.by_len.get(len) else {
+            let Some(bucket) = self.by_len.get(len).filter(|bucket| !bucket.words.is_empty()) else {
                 continue;
             };
-            for (cand, cc, lvl) in bucket {
+            let chars = bucket.chars.get_or_init(|| {
+                let mut chars = Vec::with_capacity(bucket.words.len() * len);
+                chars.extend(bucket.words.iter().flat_map(|(word, _)| word.chars()));
+                chars
+            });
+            for ((cand, rank), cc) in bucket.words.iter().zip(chars.chunks_exact(len)) {
+                let cand = cand.as_ref();
                 // The input's ending is restored below; do not append it to another possessive.
                 if !suffix.is_empty() && cand.ends_with("'s") {
                     continue;
                 }
                 if let Some(d) = distance(&lc, cc, max_d, &mut rows) {
-                    found.push((d, !anagram(cand), *lvl, cand));
+                    found.push((d, !anagram(cand), *rank, cand));
                 }
             }
         }
@@ -322,7 +547,7 @@ impl Dictionary {
         let mut out: Vec<String> = Vec::new();
         for (_, _, _, cand) in found {
             // Common (lowercase) forms before proper nouns: "brwon" → "brown", then "Brown".
-            let mut forms: Vec<&String> = self.by_lower.get(cand).into_iter().flatten().collect();
+            let mut forms: Vec<&str> = self.by_lower.get(cand).into_iter().flat_map(WordForms::iter).map(|form| form.spelling(cand)).collect();
             forms.sort_by_key(|f| f.chars().any(char::is_uppercase));
             for form in forms {
                 let mut s = if all_caps {
@@ -330,7 +555,7 @@ impl Dictionary {
                 } else if first_cap {
                     capitalize(form)
                 } else {
-                    form.clone()
+                    form.to_owned()
                 };
                 s.push_str(suffix);
                 if !out.contains(&s) && s != normalized {
@@ -358,6 +583,17 @@ impl Dictionary {
 /// Typographic apostrophes → `'`.
 fn normalize(w: &str) -> String {
     w.replace(['\u{2019}', '\u{2018}', '\u{02BC}'], "'")
+}
+
+/// `w` (already normalized) without a possessive ending and outer apostrophes: the form a check looks up.
+fn stem(w: &str) -> &str {
+    let w = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S")).filter(|b| !b.is_empty()).unwrap_or(w);
+    w.trim_matches('\'')
+}
+
+/// Whether a check accepts the stem `w` whatever the dictionary: empty, with digits or with no letters.
+fn is_exempt(w: &str) -> bool {
+    w.is_empty() || w.chars().any(|c| c.is_numeric()) || !w.chars().any(char::is_alphabetic)
 }
 
 fn capitalize(w: &str) -> String {

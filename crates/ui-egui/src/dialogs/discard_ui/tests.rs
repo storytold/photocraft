@@ -48,11 +48,11 @@ fn a_save_document_script_that_edits_the_document_keeps_the_prompt_up() {
         }];
     });
     let doc = doc_id(&app, 0);
-    assert!(!save(&mut app, &ctx, doc), "the script's layer was never written");
+    assert!(!save(&mut app, &ctx, doc, false).unwrap(), "the script's layer was never written");
     assert!(app.session.documents()[0].is_dirty());
     // Without the script the same save releases the prompt.
     app.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
-    assert!(save(&mut app, &ctx, doc));
+    assert!(save(&mut app, &ctx, doc, false).unwrap());
 }
 
 #[test]
@@ -721,12 +721,21 @@ fn window_close_commands(app: &mut PhotocraftApp) -> Vec<egui::ViewportCommand> 
     out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default()
 }
 
-/// One frame with the window's close button pressed; whether the guard cancelled the close.
+/// One frame with the window's close button pressed; whether the guard held the close. A held close cancels it and
+/// raises the window, so the prompt shows. On macOS a close that goes through is cancelled too, to hand it to the
+/// platform's own quit (`craft_quit`, chosen at build time, so a test can't pin it away), and does not raise the window.
 fn press_window_close(app: &mut PhotocraftApp) -> bool {
     let commands = &window_close_commands(app);
     let cancelled = commands.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose));
-    assert_eq!(commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), cancelled);
-    cancelled
+    let raised = commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus));
+    if cfg!(target_os = "macos") {
+        assert!(!raised || cancelled, "a window raised for a prompt is also kept open");
+        assert!(cancelled, "a macOS close is cancelled, to hand a close that goes through to the platform's quit");
+        raised
+    } else {
+        assert_eq!(raised, cancelled);
+        cancelled
+    }
 }
 
 #[test]
