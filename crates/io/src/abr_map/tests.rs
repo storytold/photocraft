@@ -320,7 +320,8 @@ fn v1_v2_spacing_is_clamped_to_its_range() {
     for version in [1, 2] {
         let imp = read_abr(&write_v12(version, &brushes, true).unwrap(), "Old").unwrap();
         assert_eq!(imp.presets.len(), 2);
-        assert!(imp.presets.iter().all(|p| p.brush.spacing <= 10.0), "{:?}", imp.presets.iter().map(|p| p.brush.spacing).collect::<Vec<_>>());
+        // Clamped to the 1000 % maximum, not reset to a default.
+        assert!(imp.presets.iter().all(|p| p.brush.spacing == 10.0), "{:?}", imp.presets.iter().map(|p| p.brush.spacing).collect::<Vec<_>>());
     }
 }
 
