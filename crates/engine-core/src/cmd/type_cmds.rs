@@ -1115,6 +1115,29 @@ pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Opt
     matches!(l.content, LayerContent::Text(_)) && given == Some(l.name.as_str()) && typed != Some(l.name.as_str())
 }
 
+/// Whether type layer `id` of the active document follows its text: an automatic name (or a restored
+/// provisional one), and not the Type tool's provisional "Layer N" while its first edit is still open.
+/// The same test `type.edit` makes before it changes the text.
+pub(crate) fn follows_text(s: &Session, id: LayerId) -> bool {
+    let Some(d) = s.active() else { return false };
+    let Some(l) = d.doc.layer(id) else { return false };
+    let typed = typed_name(s, id);
+    let given = d.provisional_given.get(&id).map(String::as_str);
+    !d.provisional_names.contains(&id) && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given, typed.as_deref()))
+}
+
+/// Runs `f` on type layer `l`'s text; when the layer `follows` its text (see [`follows_text`], decided
+/// before the edit) and the text changed, names it after the new text. Check Spelling, Find and Replace
+/// Text and glyph insertion rename an auto-named layer as `type.edit` does (#26495).
+pub(crate) fn edit_text_renaming(l: &mut Layer, follows: bool, f: impl FnOnce(&mut TextLayer)) {
+    let LayerContent::Text(t) = &mut l.content else { return };
+    let old = follows.then(|| t.text.clone());
+    f(t);
+    if old.is_some_and(|old| old != t.text) {
+        l.name = layer_name(&t.text);
+    }
+}
+
 /// The name the user last gave layer `id` in the active document, if any (see
 /// [`crate::DocState::typed_names`]).
 pub(crate) fn typed_name(s: &Session, id: LayerId) -> Option<String> {

@@ -19,7 +19,7 @@ use photocraft_text::spell::{self, Language, misspellings_for_layer_with, unchec
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::type_cmds::{check_text_unlocked, norm_text, refresh_at, replace_text};
+use crate::type_cmds::{check_text_unlocked, edit_text_renaming, follows_text, norm_text, refresh_at, replace_text};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -274,11 +274,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad(cmd, format!("the text at {start}..{end} is {:?}, not {w:?}", &t[a..b])));
     }
+    let follows = follows_text(s, id);
     s.edit("Spell Check", |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            replace_text(t, a, b, &to);
-            refresh_at(dpi, format, t);
+        if let Some(l) = doc.layer_mut(id) {
+            edit_text_renaming(l, follows, |t| {
+                replace_text(t, a, b, &to);
+                refresh_at(dpi, format, t);
+            });
         }
         Ok(())
     })?;
@@ -301,14 +304,17 @@ fn change_all(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     let count: usize = plan.iter().map(|(_, h)| h.len()).sum();
     if count > 0 {
+        let follows: Vec<bool> = plan.iter().map(|(id, _)| follows_text(s, *id)).collect();
         s.edit("Spell Check", |doc, _| {
             let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-            for (id, hits) in &plan {
-                if let Some(LayerContent::Text(t)) = doc.layer_mut(*id).map(|l| &mut l.content) {
-                    for (a, b) in hits.iter().rev() {
-                        replace_text(t, *a, *b, &to);
-                    }
-                    refresh_at(dpi, format, t);
+            for ((id, hits), follows) in plan.iter().zip(follows) {
+                if let Some(l) = doc.layer_mut(*id) {
+                    edit_text_renaming(l, follows, |t| {
+                        for (a, b) in hits.iter().rev() {
+                            replace_text(t, *a, *b, &to);
+                        }
+                        refresh_at(dpi, format, t);
+                    });
                 }
             }
             Ok(())
@@ -410,11 +416,14 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (a.min(n), b.min(n));
     let (ba, bb) = (byte_at(t, a), byte_at(t, b));
     let label = p.get("label").and_then(Value::as_str).unwrap_or("Insert Glyph").to_string();
+    let follows = follows_text(s, id);
     s.edit(&label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            replace_text(t, ba, bb, &new);
-            refresh_at(dpi, format, t);
+        if let Some(l) = doc.layer_mut(id) {
+            edit_text_renaming(l, follows, |t| {
+                replace_text(t, ba, bb, &new);
+                refresh_at(dpi, format, t);
+            });
         }
         Ok(())
     })?;
@@ -664,3 +673,7 @@ mod unsupported_language_tests;
 #[cfg(test)]
 #[path = "type_spell_as_you_type_tests.rs"]
 mod as_you_type_tests;
+
+#[cfg(test)]
+#[path = "type_spell_cmds/text_rename_tests.rs"]
+mod text_rename_tests;
