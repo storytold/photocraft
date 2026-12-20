@@ -170,6 +170,24 @@ fn home_recent_files_preference_defaults_on_persists_and_resets() {
 }
 
 #[test]
+fn project_links_preference_defaults_on_persists_and_resets() {
+    let mut s = crate::session();
+    assert!(s.prefs().interface.show_project_links);
+    s.execute("prefs.set", json!({"path": "interface.showProjectLinks", "value": false})).unwrap();
+    assert_eq!(s.execute("prefs.get", json!({"path": "interface.showProjectLinks"})).unwrap(), json!(false));
+    let mut restored = crate::session();
+    restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+    assert!(!restored.prefs().interface.show_project_links);
+    let mut legacy = crate::session();
+    legacy.load_prefs_json(r#"{"interface": {"language": "en"}}"#).unwrap();
+    assert!(legacy.prefs().interface.show_project_links);
+    assert!(s.execute("prefs.set", json!({"path": "interface.showProjectLinks", "value": 3})).is_err());
+    assert!(!s.prefs().interface.show_project_links);
+    s.execute("prefs.reset", json!({"path": "interface.showProjectLinks"})).unwrap();
+    assert!(s.prefs().interface.show_project_links);
+}
+
+#[test]
 fn appearance_defaults_and_legacy_theme_migrate() {
     let p = Preferences::default();
     // New users keep Photoshop's default; following the system is opt-in.

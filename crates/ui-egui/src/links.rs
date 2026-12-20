@@ -59,6 +59,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_links_preference_updates_menus_search_and_about() {
+        use craft::keymap::CommandRef;
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        let initial_about = crate::credits::about_info(&app);
+        for on in [true, false, true] {
+            app.run("prefs.set", json!({"path": "interface.showProjectLinks", "value": on})).unwrap();
+            for &(id, _) in COMMANDS {
+                assert_eq!(crate::menus::model(&mut app, &ctx).rows().iter().any(|row| row.command.id == id), on, "the already-built menu: {id}");
+                assert_eq!(crate::native_menu::laid_out(&mut app, &ctx).bar.find(&CommandRef::new(id)).is_some(), on, "native Help: {id}");
+                assert_eq!(crate::menus::help_entries(&mut app, &ctx).iter().any(|entry| entry.command().id == id), on, "command search: {id}");
+            }
+            let rows = crate::menus::menu_rows(&app);
+            for id in ["help.about", "help.systemInfo", "help.checkForUpdates"] {
+                assert!(rows.iter().any(|row| row.command.id == id), "{id} remains visible");
+            }
+            let about = crate::credits::about_info(&app);
+            assert_eq!(about.community.is_some(), on);
+            assert_eq!(!about.links.is_empty(), on);
+            assert_eq!(about.version, initial_about.version);
+            assert_eq!(about.blurb, initial_about.blurb);
+            if !on {
+                app.menu_show_all.full = Some("Help".into());
+                assert!(crate::menus::menu_rows(&app).iter().all(|row| url_for(&row.command.id).is_none()), "Show All cannot restore opted-out links");
+                app.menu_show_all.full = None;
+            }
+        }
+    }
+
+    #[test]
     fn links_open_through_the_platform_service() {
         // Issue #14: links (Help menu, Discord button, start-page links) must open in the browser.
         // They route through the `open_url` service rather than the unreliable `ctx.open_url`.

@@ -481,7 +481,9 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
-    rows.retain(|r| r.command.id != other);
+    // Hide project links before menu customization, so Show All Menu Items respects the Interface setting.
+    let show_project_links = app.session.prefs().interface.show_project_links;
+    rows.retain(|r| r.command.id != other && (show_project_links || crate::links::url_for(&r.command.id).is_none()));
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();

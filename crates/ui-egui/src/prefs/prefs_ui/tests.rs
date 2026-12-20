@@ -1670,6 +1670,24 @@ fn preferences_dialog_round_trip() {
     assert_eq!(pages["unitsAndRulers"]["rulers"], "inches");
 }
 
+#[test]
+fn project_links_preference_is_editable_in_interface_and_persists() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "interface", vec2(1400.0, 1200.0), |_| {});
+    h.get_by_role_and_label(Role::CheckBox, "Show Project and Community Links").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Show Project and Community Links").click();
+    h.run_steps(3);
+    assert!(h.state().session.prefs().interface.show_project_links, "the checkbox edits the draft");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    assert!(!h.state().session.prefs().interface.show_project_links);
+    assert_eq!(stored(&files)["interface"]["showProjectLinks"], json!(false));
+    assert!(!app_on(&files).session.prefs().interface.show_project_links);
+}
+
 /// #3665: the dialog keeps a command's further keys: they move like main keys, and menus show only the main key.
 #[test]
 fn shortcut_dialog_moves_and_keeps_alternate_keys() {
