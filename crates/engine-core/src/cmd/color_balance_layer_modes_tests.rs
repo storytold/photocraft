@@ -22,13 +22,19 @@ fn grayscale_indexed_bitmap_and_multichannel_refuse_the_layer_without_changing_a
     let mut multichannel = document("rgb", 8);
     multichannel.execute("image.mode.multichannel", json!({})).unwrap();
 
-    for mut s in [grayscale, bitmap, indexed, multichannel] {
+    let refused = [
+        (grayscale, "not available in Grayscale mode"),
+        (bitmap, "not available in Bitmap mode"),
+        (indexed, "not available in Indexed Color mode"),
+        (multichannel, "not available in Multichannel mode"),
+    ];
+    for (mut s, reason) in refused {
         let before = s.active().unwrap();
         let doc = before.doc.clone();
         let steps = before.history.past_len();
         assert!(!s.is_enabled(COMMAND), "{:?}", doc.mode);
         let result = s.execute(COMMAND, json!({"midtones": [12, 0, -7]}));
-        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, reason)) if !reason.is_empty()), "{:?}: {result:?}", doc.mode);
+        assert!(matches!(&result, Err(crate::EngineError::Disabled(_, why)) if why == reason), "{:?}: {result:?}", doc.mode);
         let after = s.active().unwrap();
         assert_eq!(after.doc, doc, "{:?}", doc.mode);
         assert_eq!(after.history.past_len(), steps, "{:?}", doc.mode);
