@@ -7,6 +7,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -132,4 +133,51 @@ fn arrow_keys_step_by_one_and_by_ten_with_shift_without_an_alert() {
     h.run_steps(4);
     assert_eq!(val(&h, id, "luminance"), 200.0);
     assert!(alerts(&h).is_empty(), "arrows never alert: {:?}", alerts(&h));
+}
+
+fn two_document_harness() -> H {
+    let doc = |name: &str| Document::with_background(name, Size::new(8, 8), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(doc("source"), None);
+    session.add_document(doc("target"), None);
+    let app = PhotocraftApp::new(session, crate::Services::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    h
+}
+
+fn amounts_of(h: &H, id: DialogId) -> [f64; 3] {
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open");
+    let f = dialog.fields();
+    ["luminance", "intensity", "fade"].map(|key| f.number(key).unwrap_or_else(|| panic!("{key} is a number")))
+}
+
+fn set_field(h: &mut H, id: DialogId, key: &str, value: serde_json::Value) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+}
+
+/// autocraft-bot: the three rows are custom ones, which the framework does not remember, so the dialog keeps them
+/// itself: a confirmed Match Color reopens with its amounts.
+#[test]
+fn the_amounts_of_the_last_confirmed_match_color_come_back() {
+    let mut h = two_document_harness();
+    let id = crate::filter_dialog::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert_eq!(amounts_of(&h, id), [100.0, 100.0, 0.0], "the first opening starts at the defaults");
+    set_field(&mut h, id, "source", json!("0"));
+    for (key, value) in [("luminance", 150), ("intensity", 80), ("fade", 25)] {
+        set_field(&mut h, id, key, json!(value));
+    }
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(8);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none(), "OK closed the dialog");
+    let again = crate::filter_dialog::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert_eq!(amounts_of(&h, again), [150.0, 80.0, 25.0], "Match Color reopens with the confirmed amounts");
 }

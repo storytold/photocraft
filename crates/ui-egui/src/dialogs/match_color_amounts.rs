@@ -8,7 +8,7 @@ use craft::behavior::NumberCodec;
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{Alert, DialogId};
 use craft::ui::form::SliderField;
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::RangeAlert;
 
@@ -23,6 +23,40 @@ pub(crate) fn read_typed(text: &str) -> Option<f64> {
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let value = digits.parse::<f64>().ok().filter(|v| v.is_finite())?;
     Some(if text.starts_with('-') { -value } else { value })
+}
+
+/// The three rows and their ranges, as the command's schema gives them.
+const AMOUNTS: [(&str, f64, f64); 3] = [("luminance", 1.0, 200.0), ("intensity", 1.0, 200.0), ("fade", 0.0, 100.0)];
+
+/// Keeps the three amounts of a confirmed Match Color for the next opening: their rows are custom ones, which the
+/// framework's memory does not save, so they go into the dialog's saved values beside the options it does, as Edit ›
+/// Fade's Opacity does.
+pub(crate) fn remember(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(COMMAND));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for (name, min, max) in AMOUNTS {
+        if let Some(v) = fields.number(name).filter(|v| v.is_finite()) {
+            saved.set(name, v.round().clamp(min, max));
+            changed = true;
+        }
+    }
+    if changed {
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+/// Sets the three amounts of the last confirmed Match Color in `fields`, each clamped and rounded to its row's range.
+pub(crate) fn restore(ctx: &egui::Context, fields: &mut DialogFields) {
+    use craft::ui::runtime::memory::{MemoryStage, SaveKey};
+    let key = SaveKey::named(super::params::memory_scope(COMMAND));
+    let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) else { return };
+    for (name, min, max) in AMOUNTS {
+        if let Some(v) = saved.number(name).filter(|v| v.is_finite()) {
+            fields.set(name, v.round().clamp(min, max));
+        }
+    }
 }
 
 /// Match Color's whole-number row in place of the schema's `p`, for Luminance, Color Intensity and Fade only.
