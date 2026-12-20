@@ -132,6 +132,27 @@ fn returning_to_visibility_keeps_the_rows_own_value_until_the_name_is_reused() {
 }
 
 #[test]
+fn moving_a_named_row_carries_its_values_through_type_changes_and_back() {
+    let mut state = VariablesState { defs: vec![VarDef::new(1)], data_sets: vec![DataSetRow::default()], ..Default::default() };
+    fill_default_names(&mut state.defs, &mut state.data_sets);
+    state.fill_values();
+    state.data_sets[0].values[0].value = Cell::Flag(false);
+    let original = state.data_sets_params();
+
+    for layer in [2, 1] {
+        state.defs[0].layer = layer;
+        fill_default_names(&mut state.defs, &mut state.data_sets);
+        assert_eq!(state.data_sets_params(), original);
+        for ty in ["textReplacement", "visibility"] {
+            state.defs[0].set_type(ty);
+            fill_default_names(&mut state.defs, &mut state.data_sets);
+        }
+        state.fill_values();
+        assert_eq!(state.data_sets_params(), original);
+    }
+}
+
+#[test]
 fn automation_can_supply_values_before_or_after_their_definitions() {
     let ctx = egui::Context::default();
     let defs = json!([{"layer": 1}]);

@@ -116,7 +116,7 @@ fn fill_default_names(defs: &mut [VarDef], data_sets: &mut [DataSetRow]) {
             }
         }
     }
-    bind_values(defs, data_sets);
+    bind_values(defs, data_sets, |name| !used.contains(name));
 }
 
 /// Values are keyed by name on disk. During editing, remember which binding supplied each cell,
@@ -129,14 +129,15 @@ enum CellOwner {
     Bound(u64, String),
 }
 
-fn bind_values(defs: &[VarDef], data_sets: &mut [DataSetRow]) {
+fn bind_values(defs: &[VarDef], data_sets: &mut [DataSetRow], newly_named: impl Fn(&str) -> bool) {
     let by_name: HashMap<_, _> = defs.iter().map(|def| (def.name.as_str(), def)).collect();
     for set in data_sets {
         set.values.retain_mut(|v| {
             let Some(def) = by_name.get(v.variable.as_str()) else { return true };
             let owner = CellOwner::Bound(def.layer, def.ty.clone());
-            // Explicit names and values supplied before their definitions are deliberate.
-            if def.suggested && v.owner != CellOwner::Supplied && v.owner != owner {
+            // Moving an already named row to another layer carries its values. Only a newly
+            // allocated suggestion can accidentally pick up another binding's old cell.
+            if newly_named(&v.variable) && v.owner != CellOwner::Supplied && v.owner != owner {
                 return false;
             }
             v.owner = owner;
@@ -254,7 +255,7 @@ impl VariablesState {
             })
             .collect();
         let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
-        bind_values(&state.defs, &mut state.data_sets);
+        bind_values(&state.defs, &mut state.data_sets, |_| false);
         state.clamp();
         state
     }
@@ -524,7 +525,7 @@ impl StackDialog for VariablesDialog {
             }
             "dataSets" => {
                 self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
-                bind_values(&self.state.defs, &mut self.state.data_sets);
+                bind_values(&self.state.defs, &mut self.state.data_sets, |_| false);
             }
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
