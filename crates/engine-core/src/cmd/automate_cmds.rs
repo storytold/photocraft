@@ -245,6 +245,10 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = &steps {
             check_known(&parse_steps(st, cmd)?, cmd)?;
         }
+        // The name is only a label: the same event running the same script or action is the same binding.
+        if ev.bindings.iter().any(|b| b.event == event && b.script == script && b.steps == steps) {
+            return Err(EngineError::Other("Error: Notifier already installed".into()));
+        }
         let name = a
             .get("name")
             .and_then(Value::as_str)
@@ -1464,3 +1468,7 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/duplicate_binding_tests.rs"]
+mod duplicate_binding_tests;
