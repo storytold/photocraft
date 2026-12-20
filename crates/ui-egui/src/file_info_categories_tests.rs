@@ -523,6 +523,13 @@ fn file_info_iptc_uses_one_accessible_draft_with_basic_and_commits_it_once() {
     set(&mut h, "author", json!("Initial creator"));
     set(&mut h, "category", json!("iptc"));
     h.get_by_role_and_label(Role::Heading, "IPTC Contact");
+    for name in ["IPTC Contact", "IPTC Image"] {
+        let group = h.get_by_role_and_label(Role::Group, name);
+        for label in ["City", "State/Province", "Country"] {
+            assert_eq!(group.query_all_by_role_and_label(Role::TextInput, label).count(), 1, "{label} in {name}");
+        }
+    }
+    h.get_by_role_and_label(Role::Group, "IPTC Contact").get_by_role_and_label(Role::MultilineTextInput, "E-Mail(s)");
     h.get_by_role_and_label(Role::TextInput, "Creator").focus();
     h.run_steps(2);
     assert_eq!(dialog(&mut h)["fields"]["author"], "Initial creator");
