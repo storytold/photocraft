@@ -4,6 +4,7 @@ use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::{ImportResult, raw::RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
+use crate::color_cmds::convert_profile_for_raw_open;
 use crate::prefs::RawColorSpace;
 
 /// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
@@ -134,10 +135,6 @@ pub(super) fn prepare(
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.
 pub const RAW_PROFILE_FALLBACK: &str = "The saved RAW color profile is unavailable. The image opened in Display P3.";
 
-fn convert_profile(s: &mut Session, profile: &str) -> Result<()> {
-    s.execute("edit.convertToProfile", json!({"profile": profile, "intent": "relative"})).map(|_| ())
-}
-
 /// Apply the RAW default through the ordinary conversion command. A disappeared, unreadable or
 /// unsupported installed profile falls back to the factory space, with a notice for the caller.
 pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<Option<&'static str>> {
@@ -149,13 +146,13 @@ pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<O
         // session does not acquire native profile reads through a saved preference.
         let available =
             s.authorize.is_none() && !crate::jobs::authorization_installed() && RawColorSpace::installed_rgb().iter().any(|profile| &profile.path == path);
-        if available && convert_profile(s, path).is_ok() {
+        if available && convert_profile_for_raw_open(s, path).is_ok() {
             return Ok(None);
         }
-        convert_profile(s, RawColorSpace::default().profile_id())?;
+        convert_profile_for_raw_open(s, RawColorSpace::default().profile_id())?;
         return Ok(Some(RAW_PROFILE_FALLBACK));
     }
-    convert_profile(s, space.profile_id())?;
+    convert_profile_for_raw_open(s, space.profile_id())?;
     Ok(None)
 }
 

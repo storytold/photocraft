@@ -424,6 +424,8 @@ pub struct ColorState {
     pub(crate) display: crate::display_color::DisplayCaches,
     /// View › 32-bit Preview Options per document.
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
+    // RAW opening uses the same command without taking ownership of the standalone dialog choices.
+    implicit_profile_conversion: bool,
 }
 
 /// When a profile file was last written and how long it is: enough to tell that the file behind a working-space
@@ -1789,6 +1791,15 @@ fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::L
     Ok(ids)
 }
 
+/// Apply a RAW opening profile through normal command admission and journaling, without changing
+/// the standalone Convert to Profile choices. The context is internal, not a command parameter.
+pub(super) fn convert_profile_for_raw_open(s: &mut Session, profile: &str) -> Result<()> {
+    let previous = std::mem::replace(&mut s.color_mut().implicit_profile_conversion, true);
+    let result = s.execute("edit.convertToProfile", json!({"profile": profile, "intent": "relative"}));
+    s.color_mut().implicit_profile_conversion = previous;
+    result.map(|_| ())
+}
+
 /// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
@@ -1908,6 +1919,9 @@ fn remember_profile_conversion(
     dither: Option<bool>,
     flatten: Option<bool>,
 ) {
+    if s.color().implicit_profile_conversion {
+        return;
+    }
     let profile = match destination {
         ColorSpace::Rgb => "working-rgb",
         ColorSpace::Cmyk => "working-cmyk",
