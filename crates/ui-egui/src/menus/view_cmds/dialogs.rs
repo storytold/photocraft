@@ -77,6 +77,7 @@ fn opened(id: DialogId) -> Value {
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
     let title = match id {
         DATA_SETS => Label::from(tl!("Export Data Sets as Files")),
+        "layer.new.artboard" => Label::from(tl!("New Artboard")),
         // The reference application's title (#13971).
         "file.export.layersToFiles" => Label::from(tl!("Export Layers To Files")),
         _ => crate::dialogs::filter_dialog::title_of(title),
@@ -116,6 +117,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         } else if key == "file.automate.fitImage" {
             // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
             dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if key == "layer.new.artboard" {
+            dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
         } else {
             dialog
         }
@@ -126,6 +129,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
 /// form's builder runs at each): a row takes one `visible_when` condition, so a row shown by two values is shown by a
 /// shell key that combines them.
 fn derive(id: &str, fields: &mut DialogFields) {
+    if id == "layer.new.artboard" {
+        crate::dialogs::filter_dialog::artboard_from_layers_preset::derive(fields);
+    }
     if id == crate::dialogs::lens_batch_ui::COMMAND {
         crate::dialogs::lens_batch_ui::derive(fields);
     }
@@ -619,21 +625,28 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             ])
         }
         "layer.new.artboard" => {
-            let (w, h, _) = doc?;
-            let mut presets = vec![(String::new(), Label::from(tl!("Custom")))];
-            presets.extend(photocraft_engine::artboard_cmds::PRESETS.iter().map(|p| (p.0.to_owned(), Label::from(crate::i18n::t(p.0).to_owned()))));
-            plain(vec![
-                Param::new("name", tl!("Name"), ParamKind::text("")),
-                choice("preset", tl!("Preset"), presets, ""),
-                Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, i64::from(w))),
-                Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, i64::from(h))),
+            doc?;
+            let st = app.session.active()?;
+            let (name, w, h) = photocraft_engine::artboard_cmds::new_artboard_dialog_defaults(&st.doc);
+            let mut fields = DialogFields::new();
+            fields.set("name", FieldValue::Text(name));
+            fields.set("preset", FieldValue::Text(String::new()));
+            fields.set("width", FieldValue::Number(w as f64));
+            fields.set("height", FieldValue::Number(h as f64));
+            let params = vec![
+                Param::new("name", tl!("Name"), ParamKind::text("")).select_on_focus().not_remembered(),
+                crate::dialogs::filter_dialog::artboard_from_layers_preset::row(Label::from(tl!("Preset"))).not_remembered(),
+                Param::new("width", tl!("Width"), ParamKind::int(Some(1), None, w)).not_remembered(),
+                Param::new("height", tl!("Height"), ParamKind::int(Some(1), None, h)).not_remembered(),
                 choice(
                     "background",
                     tl!("Background Contents"),
                     opts(&[("white", tl!("White")), ("black", tl!("Black")), ("transparent", tl!("Transparent"))]),
                     "white",
-                ),
-            ])
+                )
+                .not_remembered(),
+            ];
+            Some((params, fields))
         }
         "file.export.colorLookupTables" => {
             let (_, _, name) = doc?;
@@ -2830,6 +2843,9 @@ mod calculations_channel_list_tests;
 #[cfg(test)]
 #[path = "merge_hdr_local_controls_tests.rs"]
 mod merge_hdr_local_controls_tests;
+#[cfg(test)]
+#[path = "../../new_artboard_dialog_fields_tests.rs"]
+mod new_artboard_dialog_fields_tests;
 
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]
