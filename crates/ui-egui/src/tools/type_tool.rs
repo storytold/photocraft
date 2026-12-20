@@ -44,6 +44,7 @@ use defaults::apply;
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, formatting_targets, target, target_text};
+pub(crate) use editing::commit_before_locking;
 pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
@@ -155,6 +156,8 @@ mod font_similar_view_tests;
 mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
+#[cfg(test)]
+mod paragraph_panel_list_buttons_tests;
 
 #[cfg(test)]
 mod hit_nearest_layer_tests;

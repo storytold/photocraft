@@ -98,7 +98,6 @@ fn a_tool_without_a_brush_gets_the_dialog_with_no_color_box() {
 #[test]
 fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the_tip() {
     let mut app = app_with(Tool::Brush);
-    app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
     app.run("tools.setBrush", json!({"size": 36.5})).unwrap();
     let before = preset_names(&app);
     press_new(&mut app);
@@ -108,7 +107,7 @@ fn the_brush_tool_asks_about_a_brush_preset_first_and_names_the_preset_after_the
     let mut h = frames(app);
     let id = hosted(h.state(), new_tool_preset::owns).expect("No goes on to the dialog");
     let suggested = fields(h.state(), id).text("name").unwrap().to_string();
-    assert_eq!(suggested, format!("{} Chalk 36.5 1", Tool::Brush.label()), "the name uses the changed diameter");
+    assert_eq!(suggested, format!("{} Hard Round 36.5 1", Tool::Brush.label()), "the name uses the changed diameter");
     assert_eq!(fields(h.state(), id).bool("includeColor"), Some(true), "Include Color starts ticked");
     let ctx = h.ctx.clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();

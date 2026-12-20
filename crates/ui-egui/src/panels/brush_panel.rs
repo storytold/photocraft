@@ -131,7 +131,8 @@ pub const UNGROUPED: &str = photocraft_engine::brush_key_cmds::UNGROUPED;
 
 /// A fresh "Brush N" name.
 pub(crate) fn new_preset_name(presets: &[paint::BrushPreset]) -> String {
-    (1..).map(|n| format!("Brush {n}")).find(|n| !presets.iter().any(|p| &p.name == n)).unwrap_or_else(|| "Brush".into())
+    // The same case-insensitive lookup saving uses: "Brush 1" next to "brush 1" would replace it.
+    (1..).map(|n| format!("Brush {n}")).find(|n| paint::presets::find(presets, n).is_none()).unwrap_or_else(|| "Brush".into())
 }
 
 pub(crate) fn run_or_status(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -196,7 +197,7 @@ pub fn copy_texture_to_other_tools(app: &mut PhotocraftApp) {
 /// The rows of the Brush Settings panel menu that are the panel's own; the dock adds Close and
 /// the group rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
-#[command(prefix = "brushSettingsPanel", scope = "app")]
+#[command(prefix = "brushSettingsPanel")]
 pub(crate) enum BrushSettingsCommand {
     /// Open the New Brush Preset dialog.
     #[command(label = "New Brush Preset…")]
@@ -270,5 +271,7 @@ mod brushes_drop_group_tests;
 mod brushes_inline_rename_tests;
 #[cfg(test)]
 mod brushes_search_group_tests;
+#[cfg(test)]
+mod brushes_view_remembered_tests;
 #[cfg(test)]
 mod tests;

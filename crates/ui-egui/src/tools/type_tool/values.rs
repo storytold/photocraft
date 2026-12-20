@@ -17,7 +17,7 @@ use craft::text::ui::character::{
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
@@ -106,7 +106,13 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
+            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
+            // cover, as styling the whole text does (`type.setStyle`).
+            let paras = if a == 0 && b == t.text.len() && b > 0 {
+                t.paragraph_runs().into_iter().map(|r| r.style).collect()
+            } else {
+                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
+            };
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
@@ -277,6 +283,42 @@ fn several_type_layers(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
+/// [`shown_scale`] as the target would read with an open, changed Skew box over several layers applied: the
+/// length of the vertical axis of the box's map times the layer's transform. Two 60 pt type layers whose box is
+/// skewed by 23.26 degrees read 65.31 pt, as in the reference application (#25390). A Skew corner on type slides its
+/// whole edge, so a corner and an edge skew leave the same box and read alike. `None` with no such box, outside the
+/// Skew mode (Scale, Rotate and Free Transform boxes were not measured), for a target the box does not move, for one
+/// layer's box (not measured) and for a box that is not a parallelogram map of the layers' frame (warp, a placed
+/// object, a selection, mask, channel or path).
+fn shown_scale_in_box(app: &PhotocraftApp) -> Option<f32> {
+    let t = app.ui.transform.as_ref()?;
+    if t.session.current_mode() != craft::behavior::geometry::TransformMode::Skew {
+        return None;
+    }
+    if t.layers.len() < 2 || t.selection || t.target.is_some() || t.path.is_some() || t.placed.is_some() || t.session.warp().is_some() {
+        return None;
+    }
+    if t.untouched() {
+        return None;
+    }
+    let (id, _) = target(app)?;
+    if !t.layers.contains(&id) {
+        return None;
+    }
+    let layer = text_layer(&app.session.active()?.doc, LayerId(id))?;
+    let (r, [a, b, _, d]) = (t.session.rect(), t.session.quad());
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // The box's map, from the corners at the top left, top right and bottom left: where it sends a unit step across
+    // and a unit step down.
+    let (across, down) = (((b.x - a.x) / w, (b.y - a.y) / w), ((d.x - a.x) / h, (d.y - a.y) / h));
+    let [_, _, c, e, _, _] = layer.transform.m;
+    let k = (across.0 * c + down.0 * e).hypot(across.1 * c + down.1 * e) as f32;
+    (k.is_finite() && k > 1e-3).then_some(k)
+}
+
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
@@ -288,7 +330,9 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     let k = shown_scale(app);
-    v.size = v.size.map(|s| s * k);
+    // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
+    let size_k = shown_scale_in_box(app).unwrap_or(k);
+    v.size = v.size.map(|s| s * size_k);
     v.leading = v.leading.map(|l| match l {
         Leading::Fixed(p) => Leading::Fixed(p * k),
         other => other,
@@ -355,6 +399,35 @@ pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
         }
     }
     values
+}
+
+/// The kind of list a Paragraph panel list button stands for (#26175).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Bulleted,
+    Numbered,
+}
+
+/// The list the Paragraph panel shows pressed: the kind every targeted paragraph has, else none. Selected type layers
+/// show the bottommost one's paragraphs, as the reference application does (a bulleted bottom layer under an unlisted
+/// one shows Bulleted pressed, the other way round nothing); an edit shows the paragraphs its selection touches.
+pub(super) fn paragraph_panel_list(app: &PhotocraftApp) -> Option<ListKind> {
+    let (_, mut paras) = target_styles(app);
+    if app.ui.text_edit.is_none()
+        && let Some(st) = app.session.active()
+        // The normalized selection is already ordered from bottom to top.
+        && let Some(bottom) = st.selected_layers().iter().find_map(|&id| text_layer(&st.doc, id))
+    {
+        paras = bottom.paragraph_runs().into_iter().map(|r| r.style).collect();
+    }
+    let kind = |p: &ParagraphStyle| {
+        p.list.as_ref().map(|l| match l.marker {
+            ListMarker::Bullet { .. } => ListKind::Bulleted,
+            ListMarker::Numbered { .. } => ListKind::Numbered,
+        })
+    };
+    let first = kind(paras.first()?);
+    paras.iter().all(|p| kind(p) == first).then_some(first).flatten()
 }
 
 /// Any of the formatted text is point text (no box): justification has no line width to fill.

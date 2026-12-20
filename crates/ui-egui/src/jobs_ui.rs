@@ -877,11 +877,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
             let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             let group = v.get("group").and_then(Value::as_str).unwrap_or_default();
-            app.ui.status = crate::i18n::fmt(
+            let imported = crate::i18n::fmt(
                 &crate::i18n::trn(crate::i18n::current(), n, "Imported {n} brush from {group}", "Imported {n} brushes from {group}"),
                 &[("group", group)],
             );
+            app.ui.status = imported.clone();
             app.ui.status_error = false;
+            crate::notices::io_result_warnings(app, &v, &imported);
             // The import's result is in the Brushes panel.
             let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
         }
@@ -1177,7 +1179,7 @@ pub(crate) fn batch_preview(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool 
             .collect();
         egui::ColorImage::from_rgba_unmultiplied([thumb.width as usize, thumb.height as usize], &flat)
     };
-    Picture::new(name, id.0, &image).revision(Revision::new(preview.generation)).sizing(Sizing::Fill).show(ui);
+    Picture::new(name, id.0, image).revision(Revision::new(preview.generation)).sizing(Sizing::Fill).show(ui);
     true
 }
 

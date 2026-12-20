@@ -172,6 +172,13 @@ fn refuses_masks(id: &str) -> bool {
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
+    // A mask or channel named in the call must keep its existing path, even over hidden pixels.
+    if id == crate::adjust_cmds::BLACK_WHITE_ID
+        && let Some(r) = crate::adjust_cmds::black_white_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Hue/Saturation refuses a targeted layer mask (#14749).
     if id == crate::adjust_cmds::HUE_SATURATION_ID
         && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
