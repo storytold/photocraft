@@ -4,12 +4,13 @@
 //! Every edit goes through the draft as the dialog's own controls make it, so the preview, OK and the session's
 //! remembered settings see a scripted edit like a user's.
 
-use craft::imaging::layer_style::{BlendIf, BlendIfRange, Blending, EffectId, EffectKind, EffectSpec, FieldKind, Knockout};
+use craft::imaging::layer_style::{BlendIf, BlendIfRange, Blending, EffectId, EffectKind, EffectSpec, FieldKind, Knockout, StyleParams, StyleValue};
 use craft::imaging::ui::layer_style::HostedLayerStyle;
+use craft::ui::contract::Entry;
 use craft::ui::dialog::DialogId;
 use serde_json::{Map, Value};
 
-use super::{BLENDING, blending_options_modes, dialog_specs, style_params};
+use super::{BLENDING, blend_modes, blending_options_modes, contour, dialog_specs, gradient_field, point, style_params};
 use crate::{PhotocraftApp, color_picker_ui};
 
 /// The prefix of a page's parameter field: `p:blendingOptions`, `p:fx1`.
@@ -66,49 +67,120 @@ fn flag(key: &str, v: &Value) -> Result<bool, String> {
 }
 
 /// `p:<id>`: the parameters of effect instance `page` (`fx1`), with `on` for its check box. Each value is checked against
-/// the page's field (a slider's range, a choice's options, a colour); a key the page draws no field for is kept as the
-/// command grammar names it, as an imported value is.
+/// the field of the page the dialog draws (a slider's range, a choice's options, a colour, a blend mode the page lists);
+/// a key the page draws no field for is taken only when the instance holds it, as an imported value is.
 fn set_effect(app: &mut PhotocraftApp, id: DialogId, page: &str, value: &Value) -> Result<(), String> {
     let field = format!("{PARAMS}{page}");
     let values = object(&field, value)?;
-    let instance = EffectId::from_key(page).and_then(|fx| draft(app, id)?.style.effect(fx).map(|e| (fx, e.kind, e.on)));
-    let Some((fx, kind, on)) = instance else { return Err(format!("unknown field `{field}`: no effect instance `{page}`")) };
-    let spec = EffectSpec::photoshop(kind);
+    let instance = EffectId::from_key(page).and_then(|fx| draft(app, id)?.style.effect(fx).map(|e| (fx, e.kind, e.on, e.params.clone())));
+    let Some((fx, kind, on, held)) = instance else { return Err(format!("unknown field `{field}`: no effect instance `{page}`")) };
+    let Some((.., layer)) = app.layer_style_target else { return Err("the Layer Style dialog is closed".into()) };
+    let state = app.session.active();
+    let light = state.map_or(0.0, |st| st.doc.global_light.angle);
+    let modes = state.and_then(|st| st.doc.layer(layer)).map(blend_modes).unwrap_or_default();
+    // The page as the dialog draws it: PhotoCraft's ranges and rows over the base tables (#14893, #16766).
+    let spec = dialog_specs(app, light).into_iter().find(|spec| spec.kind == kind).unwrap_or_else(|| EffectSpec::photoshop(kind));
     let mut turn = None;
+    let mut params = Map::new();
     for (key, v) in values {
         match key.as_str() {
             "on" => turn = Some(flag(key, v)?),
             "fx" => return Err("`fx` is the effect the dialog loaded; it is read only".into()),
-            _ => check(&spec, key, v)?,
+            "enabled" => return Err(format!("`{field}` sets the effect's check box as `on`, not `enabled`")),
+            _ => {
+                let checked = check(&spec, &modes, &held, key, v).map_err(|refused| refused.unwrap_or_else(|| format!("`{field}` has no value `{key}`")))?;
+                params.insert(key.clone(), checked);
+            }
         }
     }
-    let params: Map<String, Value> = values.iter().filter(|(key, _)| *key != "on").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let typed = style_params(kind, &Value::Object(params), None);
+    gradient(&held, &mut params)?;
+    // The check box and Use Global Light before the rest, as a user ticks them before turning the dial: an angle in the
+    // same request moves the shared light only when the instance is lit after the request.
+    let mut typed: Vec<_> = style_params(kind, &Value::Object(params), None).0.into_iter().collect();
+    typed.sort_by_key(|(key, _)| key != "useGlobalLight");
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id) else { return Err("the Layer Style dialog is closed".into()) };
     let d = dialog.draft_mut();
-    for (key, v) in typed.0 {
-        d.set_param(fx, &key, v);
-    }
     if turn.is_some_and(|turn| turn != on) {
         d.toggle(fx);
+    }
+    for (key, v) in typed {
+        d.set_param(fx, &key, v);
     }
     Ok(())
 }
 
-/// Refuses a value the page's field `key` would never hold.
-fn check(spec: &EffectSpec, key: &str, v: &Value) -> Result<(), String> {
-    let Some(field) = spec.field(key) else { return Ok(()) };
+/// The value to store for `key` when the page's field (or, without one, the value the instance holds) takes `v`: a
+/// blend mode by the page's own name for it, anything else as it came. `Err(None)` for a key the page has no value for.
+fn check(spec: &EffectSpec, modes: &[Entry<String>], held: &StyleParams, key: &str, v: &Value) -> Result<Value, Option<String>> {
+    let Some(field) = spec.field(key) else {
+        let gradient = matches!(spec.field(gradient_field::KEY).map(|f| &f.kind), Some(FieldKind::Gradient));
+        let offset = spec.fields.iter().any(|f| matches!(&f.kind, FieldKind::GradientAngle { offset } if offset == key));
+        return match held.get(key) {
+            // The transparency half of the page's gradient; [`gradient`] checks the pair.
+            _ if key == gradient_field::OPACITY_KEY && gradient => Ok(v.clone()),
+            Some(StyleValue::Point(_)) => point_value(key, v),
+            _ if offset => point_value(key, v),
+            Some(_) => Ok(v.clone()),
+            None => Err(None),
+        };
+    };
+    let ok = |valid: bool, refused: String| if valid { Ok(v.clone()) } else { Err(Some(refused)) };
     match &field.kind {
-        FieldKind::Slider { min, max, .. } | FieldKind::AngleRange { min, max, .. } => number_in(key, v, *min, *max).map(drop),
-        FieldKind::Angle | FieldKind::GradientAngle { .. } => number_in(key, v, -180.0, 180.0).map(drop),
-        FieldKind::Check => flag(key, v).map(drop),
-        FieldKind::Color => v.as_str().and_then(color_picker_ui::parse_hex).map(drop).ok_or_else(|| format!("`{key}` takes a colour as \"#rrggbb\"")),
+        FieldKind::Slider { min, max, .. } | FieldKind::AngleRange { min, max, .. } => number_in(key, v, *min, *max).map(|_| v.clone()).map_err(Some),
+        FieldKind::Angle | FieldKind::GradientAngle { .. } => number_in(key, v, -180.0, 180.0).map(|_| v.clone()).map_err(Some),
+        FieldKind::Check => flag(key, v).map(|_| v.clone()).map_err(Some),
+        FieldKind::Color => ok(v.as_str().and_then(color_picker_ui::parse_hex).is_some(), format!("`{key}` takes a colour as \"#rrggbb\"")),
         FieldKind::Choice(options) | FieldKind::Radio(options) => {
-            let names = || options.iter().map(|o| o.value.as_ref()).collect::<Vec<_>>().join(", ");
-            v.as_str().filter(|s| options.iter().any(|o| o.value == *s)).map(drop).ok_or_else(|| format!("`{key}` takes one of {}", names()))
+            let names = options.iter().map(|o| o.value.as_ref()).collect::<Vec<_>>().join(", ");
+            ok(v.as_str().is_some_and(|s| options.iter().any(|o| o.value == *s)), format!("`{key}` takes one of {names}"))
         }
-        _ => Ok(()),
+        FieldKind::Blend => {
+            // The page's list, or the mode the instance holds already (an imported one the list shows as it is).
+            let own = match held.get(key) {
+                Some(StyleValue::Text(own)) => Some(own),
+                _ => None,
+            };
+            let named = v.as_str().and_then(|name| modes.iter().filter_map(|m| m.value()).chain(own).find(|mode| mode.eq_ignore_ascii_case(name)));
+            named.map(|mode| Value::String(mode.clone())).ok_or_else(|| Some(format!("`{key}` takes a blend mode the page lists, not {v}")))
+        }
+        // [`gradient`] checks the colour and transparency stops as one gradient.
+        FieldKind::Gradient => Ok(v.clone()),
+        FieldKind::Contour { .. } => ok(contour::from_param(v).is_some(), format!("`{key}` takes a contour preset's name or a curve")),
+        FieldKind::Group | FieldKind::Heading => Err(Some(format!("`{key}` is a group title, not a value"))),
+        _ => Ok(v.clone()),
     }
+}
+
+fn point_value(key: &str, v: &Value) -> Result<Value, Option<String>> {
+    point(v).map(|_| v.clone()).ok_or_else(|| Some(format!("`{key}` takes a point [x, y]")))
+}
+
+/// `stops` and `opacityStops` are the two halves of one gradient: a request with one of them keeps the other half the
+/// instance holds, and the pair is refused unless every entry is a stop, with two colour stops or more and no
+/// transparency stops or two or more.
+fn gradient(held: &StyleParams, params: &mut Map<String, Value>) -> Result<(), String> {
+    let (key, opacity_key) = (gradient_field::KEY, gradient_field::OPACITY_KEY);
+    let (stops, opacity) = (params.get(key).cloned(), params.get(opacity_key).cloned());
+    if stops.is_none() && opacity.is_none() {
+        return Ok(());
+    }
+    let current = match held.get(key) {
+        Some(StyleValue::Gradient(g)) => Some(gradient_field::stops_to_json(g)),
+        _ => None,
+    };
+    let refused =
+        || format!("`{key}` takes [[position, \"#rrggbb\"], …], two stops or more, and `{opacity_key}` [[position, opacity %], …], none or two or more");
+    let stops = stops.or_else(|| current.as_ref().map(|(stops, _)| stops.clone())).ok_or_else(refused)?;
+    let opacity = opacity.or_else(|| current.map(|(_, opacity)| opacity)).unwrap_or_else(|| Value::Array(Vec::new()));
+    let pair: Map<String, Value> = [(key.to_string(), stops.clone()), (opacity_key.to_string(), opacity.clone())].into_iter().collect();
+    let len = |v: &Value| v.as_array().map(Vec::len);
+    let whole = gradient_field::stops_from_json(&Value::Object(pair.clone()))
+        .is_some_and(|g| len(&stops) == Some(g.color.len()) && len(&opacity) == Some(g.opacity.len()));
+    if !whole {
+        return Err(refused());
+    }
+    params.extend(pair);
+    Ok(())
 }
 
 /// `p:blendingOptions`: the Blending Options page's values, by the names `layer.layerStyle.blendingOptions` takes

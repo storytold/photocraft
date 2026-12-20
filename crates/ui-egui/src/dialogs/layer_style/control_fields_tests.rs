@@ -140,3 +140,93 @@ fn a_page_picked_over_the_port_starts_from_the_remembered_stroke() {
         call(&mut app, "ui.dialog.cancel", json!({"dialog": dialog}));
     }
 }
+
+#[test]
+fn values_are_checked_against_the_page_the_dialog_draws() {
+    let mut app = app_with_layer(32);
+    let dialog = open(&mut app, "dropShadow");
+    let fx = effect(&fields(&mut app, &dialog), "dropShadow")["id"].as_str().unwrap().to_string();
+    // #14893: the dialog's Distance runs far past the base table's.
+    let far = 1000.0;
+    let reply = set(&mut app, &dialog, &format!("p:{fx}"), json!({"distance": far}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(effect(&fields(&mut app, &dialog), "dropShadow")["params"]["distance"].as_f64(), Some(far));
+
+    // The Stroke page's own rows (#16766) are checked too.
+    assert_eq!(set(&mut app, &dialog, "selected", json!("stroke"))["ok"], true);
+    let before = fields(&mut app, &dialog);
+    let stroke = effect(&before, "stroke")["id"].as_str().unwrap().to_string();
+    for value in [json!({"fillType": "bogus"}), json!({"scale": 100_000}), json!({"patternScale": 0})] {
+        let reply = set(&mut app, &dialog, &format!("p:{stroke}"), value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
+}
+
+#[test]
+fn use_global_light_turned_off_with_an_angle_keeps_the_shared_light() {
+    let mut app = app_with_layer(32);
+    let shared = app.session.active().unwrap().doc.global_light.angle;
+    let own = if (f64::from(shared) - 30.0).abs() < 1.0 { 60.0 } else { 30.0 };
+    let dialog = open(&mut app, "dropShadow");
+    let listed = effect(&fields(&mut app, &dialog), "dropShadow");
+    assert_eq!(listed["params"]["useGlobalLight"], true, "the shadow starts lit: {listed}");
+    let fx = listed["id"].as_str().unwrap().to_string();
+
+    let reply = set(&mut app, &dialog, &format!("p:{fx}"), json!({"useGlobalLight": false, "angle": own}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let listed = effect(&fields(&mut app, &dialog), "dropShadow");
+    assert_eq!(listed["params"]["angle"].as_f64(), Some(own), "{listed}");
+    confirm(&mut app, &dialog);
+    assert_eq!(app.session.active().unwrap().doc.global_light.angle, shared, "the instance's own angle did not move the shared light");
+}
+
+#[test]
+fn gradient_overlay_values_are_checked_and_each_half_of_the_gradient_keeps_the_other() {
+    let mut app = app_with_layer(32);
+    let dialog = open(&mut app, "gradientOverlay");
+    let before = fields(&mut app, &dialog);
+    let fx = effect(&before, "gradientOverlay")["id"].as_str().unwrap().to_string();
+    let page = format!("p:{fx}");
+    let refused = [
+        json!({"blend": "No Such Mode"}),
+        json!({"stops": 5}),
+        json!({"stops": [[0, "#000000"]]}),
+        json!({"opacityStops": [[0, 100]]}),
+        json!({"offset": "x"}),
+        json!({"sise": 5}),
+        json!({"enabled": false}),
+    ];
+    for value in refused {
+        let reply = set(&mut app, &dialog, &page, value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    assert_eq!(fields(&mut app, &dialog), before, "a refused request leaves the dialog as it was");
+
+    // Half opacity: exact in the f32 the stop holds.
+    let faded = json!([[0.0, 100.0], [1.0, 50.0]]);
+    assert_eq!(set(&mut app, &dialog, &page, json!({"opacityStops": faded, "blend": "multiply"}))["ok"], true);
+    let listed = effect(&fields(&mut app, &dialog), "gradientOverlay")["params"].clone();
+    assert_eq!(listed["opacityStops"], faded, "the transparency stops alone change the gradient: {listed}");
+    assert_eq!(listed["stops"], effect(&before, "gradientOverlay")["params"]["stops"], "and keep its colour stops");
+    assert_eq!(listed["blend"], "Multiply", "a blend mode is stored by the page's name for it");
+
+    let colours = json!([[0.0, "#ff0000"], [1.0, "#0000ff"]]);
+    assert_eq!(set(&mut app, &dialog, &page, json!({"stops": colours}))["ok"], true);
+    let listed = effect(&fields(&mut app, &dialog), "gradientOverlay")["params"].clone();
+    assert_eq!(listed["stops"], colours, "{listed}");
+    assert_eq!(listed["opacityStops"], faded, "the colour stops alone keep the transparency stops");
+}
+
+#[test]
+fn a_contour_the_page_cannot_name_is_refused() {
+    let mut app = app_with_layer(32);
+    let dialog = open(&mut app, "outerGlow");
+    let before = fields(&mut app, &dialog);
+    let fx = effect(&before, "outerGlow")["id"].as_str().unwrap().to_string();
+    for value in [json!({"contour": 7}), json!({"contour": "No Such Contour"}), json!({"jitter": 101})] {
+        let reply = set(&mut app, &dialog, &format!("p:{fx}"), value.clone());
+        assert_eq!(reply["ok"], false, "{value} is refused: {reply}");
+    }
+    assert_eq!(fields(&mut app, &dialog), before);
+}
