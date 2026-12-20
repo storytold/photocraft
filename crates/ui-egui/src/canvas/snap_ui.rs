@@ -356,7 +356,7 @@ pub(crate) fn move_snap_targets_from(
     let exclude = moving_set_for(app, Some(moving_pixels));
     let start = start.filter(|_| app.session.active_index() == Some(idx)).and_then(|rect| start_target(app, rect));
     let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
-    targets_from(app, idx, &exclude, options, start, equal_gaps, false)
+    targets_from(app, idx, &exclude, options, start, equal_gaps, Scope::default())
 }
 
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
@@ -373,7 +373,15 @@ fn targets_with_options(
     path_drag: bool,
 ) -> Arc<SnapTargets> {
     let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
-    targets_from(app, idx, exclude, options, start, equal_gaps, boards_only)
+    targets_from(app, idx, exclude, options, start, equal_gaps, Scope { boards_only, path_drag })
+}
+
+/// What a target set leaves out beyond the moving layers: all but the boards, and (a Path Selection outline snap) the
+/// locked layers, also once the release has ended the drag.
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    boards_only: bool,
+    path_drag: bool,
 }
 
 /// [`targets_with_options`] with the start box `start`.
@@ -384,7 +392,7 @@ fn targets_from(
     options: SnapOptions,
     start: Option<[f64; 4]>,
     equal_gaps: bool,
-    boards_only: bool,
+    Scope { boards_only, path_drag }: Scope,
 ) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
