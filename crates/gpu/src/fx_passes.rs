@@ -237,7 +237,7 @@ impl Compositor {
     /// region's own step (`fx::moved_by`), so the shape moved unchanged without reading a pixel.
     fn move_check(
         &self,
-        (doc, layer): (&Document, &photocraft_doc::Layer),
+        shape: &dyn Fn(Rect) -> Vec<f32>,
         key: FxKey,
         (old, region): (Rect, Rect),
         lineage: Option<&fx::Lineage>,
@@ -252,7 +252,7 @@ impl Compositor {
             return None;
         }
         stats.fx_checked += u64::from(region.width()) * u64::from(region.height());
-        Some(fx::shape(doc, layer, region))
+        Some(shape(region))
     }
 
     /// Record the passes of `prog` (maps of item `item` of `layer`) recomputing damage `d`.
