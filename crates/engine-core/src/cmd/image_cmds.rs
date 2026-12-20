@@ -21,6 +21,14 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    if active.doc.mode == ColorMode::Bitmap {
+        return Err("not available in Bitmap mode".into());
+    }
+    Ok(())
+}
+
 /// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
@@ -1843,7 +1851,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Trim…",
             ["Image"],
             r##"{"basedOn":"transparent|topLeft|bottomRight"="transparent","top":bool=true,"bottom":bool=true,"left":bool=true,"right":bool=true}"##,
-            has_doc,
+            trim_enabled,
             trim
         ),
         spec!(
@@ -1954,3 +1962,6 @@ mod crop_imported_shape_cache_tests;
 #[cfg(test)]
 #[path = "image_size_layer_edge_tests.rs"]
 mod image_size_layer_edge_tests;
+
+#[cfg(test)]
+mod trim_bitmap_tests;
