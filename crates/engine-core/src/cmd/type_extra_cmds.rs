@@ -212,10 +212,13 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
         let paragraphs = t.paragraph_runs();
         let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
         let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
+        // Where the box is sized from the text's bounds, the layouter also takes a positive first-line indent out of
+        // the first line (#26416). The bounds start no farther in than that line, so they hold a later paragraph's.
+        let first_indent = ps.first_line_indent_pt.max(0.0) * dpi / 72.0;
         if l.vertical {
             // Line space: u along the columns, v across them (first column centred on v = 0).
             let [u0, v0, u1, v1] = l.line_bounds().unwrap_or([0.0, -size_px / 2.0, size_px, size_px / 2.0]);
-            let height = (u1 - u0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+            let height = (u1 - u0).max(1.0) + indents + first_indent + (size_px * 0.5).max(4.0);
             let width = (v1 - v0).max(1.0) + size_px * 0.5;
             let y = match ps.align {
                 TextAlign::Center | TextAlign::JustifyCenter => -height / 2.0,
@@ -231,13 +234,15 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
         // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
         // where widening the shared frame leaves each paragraph at its original horizontal anchor.
-        let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
-            widest_indented_line(&l, &t.text, &paragraphs)
-        } else {
-            0.0
-        };
+        // `widest_indented_line` counts each line's own indents, the first-line one included.
+        let (full_width, first_indent) =
+            if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+                (widest_indented_line(&l, &t.text, &paragraphs), 0.0)
+            } else {
+                (0.0, first_indent)
+            };
         // Keep the existing width floor and some slack for typing.
-        let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+        let width = ((x1 - x0).max(1.0) + indents + first_indent).max(full_width) + (size_px * 0.5).max(4.0);
         let text_height = (y1 - y0).max(1.0);
         let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {

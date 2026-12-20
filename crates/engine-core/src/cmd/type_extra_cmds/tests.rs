@@ -183,6 +183,31 @@ fn point_to_paragraph_reserves_later_paragraph_indents() {
     }
 }
 
+/// #26416: a first-line indent is room the box needs too, in the alignments and the vertical type that size
+/// the box from the text's bounds, for the first paragraph and a later one.
+#[test]
+fn point_to_paragraph_leaves_room_for_a_first_line_indent() {
+    for (align, vertical) in [("justifyLeft", false), ("justifyAll", false), ("left", true)] {
+        for prefix in ["", "H\n"] {
+            let mut s = session(8);
+            let original = format!("{prefix}Ab cd");
+            let r = s.execute("type.create", json!({"x": 25, "y": 40, "text": original, "font": "Inter", "size": 24, "align": align})).unwrap();
+            let id = LayerId(r["layer"].as_u64().unwrap());
+            s.execute("type.setStyle", json!({"layer": id.0, "range": [prefix.len(), original.len()], "firstLineIndent": 36})).unwrap();
+            if vertical {
+                s.execute("type.orientation.vertical", json!({"layer": id.0})).unwrap();
+            }
+            let doc = &s.active().unwrap().doc;
+            let before: Vec<_> = layout(doc, text(&s, id)).lines.iter().map(|l| l.range.clone()).collect();
+            s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+            let after = layout(&s.active().unwrap().doc, text(&s, id));
+            let case = format!("{align}, vertical {vertical}, prefix {prefix:?}");
+            assert!(!after.overflows(&original), "text left out of the box: {case}");
+            assert_eq!(after.lines.iter().map(|l| l.range.clone()).collect::<Vec<_>>(), before, "lines re-wrapped: {case}");
+        }
+    }
+}
+
 #[test]
 fn point_to_paragraph_keeps_legacy_width_for_mixed_alignment() {
     use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
