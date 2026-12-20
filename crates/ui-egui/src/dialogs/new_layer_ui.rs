@@ -25,12 +25,17 @@ use crate::dialogs::params;
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
 
-/// The commands of Layer › New Adjustment Layer's entries; each is also the key of its New Layer step.
+/// The commands of Layer › New Adjustment Layer's entries.
 pub(crate) const ADJUSTMENT_PREFIX: &str = "layer.newAdjustmentLayer.";
+
+/// The key prefix of an adjustment layer's New Layer step: the step's key is this followed by the entry's command, so
+/// the command's own editor (Record Again on a recorded step opens it under the bare command id) stays with the
+/// generic command dialogs.
+const STEP_PREFIX: &str = "newAdjustmentLayerStep:";
 
 /// Whether the hosted dialog with `key` is this one: New Layer, or an adjustment layer's New Layer step.
 pub(crate) fn owns(key: &str) -> bool {
-    key == COMMAND || key.starts_with(ADJUSTMENT_PREFIX)
+    key == COMMAND || key.starts_with(STEP_PREFIX)
 }
 
 /// The label colour row of New Layer and New Group: "None" with a crossed chip, then each colour with its chip, as in
@@ -162,9 +167,15 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     }))
 }
 
-/// Whether `id` is a Layer › New Adjustment Layer entry run without params, which asks with the New Layer dialog first.
+/// Whether `id` is a Layer › New Adjustment Layer entry run without params (none, null or an empty object), which asks
+/// with the New Layer dialog first. Any other value, a scalar or an array included, goes to the engine, which refuses it.
 pub(crate) fn asks_adjustment_first(id: &str, params: &serde_json::Value) -> bool {
-    id.starts_with(ADJUSTMENT_PREFIX) && params.as_object().is_none_or(|o| o.is_empty())
+    id.starts_with(ADJUSTMENT_PREFIX)
+        && match params {
+            Value::Null => true,
+            Value::Object(fields) => fields.is_empty(),
+            _ => false,
+        }
 }
 
 /// Opens the New Layer step of the adjustment layer `command` makes (`layer.newAdjustmentLayer.<kind>`): Name (the
@@ -179,8 +190,9 @@ pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<
     let name = doc.next_layer_name(&base);
     let mode_row = layer_mode_param(doc);
     let opacity_row = new_layer_opacity_param(app.ctx());
-    let key = command.to_string();
-    Ok(params::open_param_unsaved(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+    let key = format!("{STEP_PREFIX}{command}");
+    let open_key = key.clone();
+    Ok(params::open_param_unsaved(app, &open_key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
         let rows = vec![
             Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
             color_param().access_key('C'),
@@ -194,12 +206,16 @@ pub(crate) fn open_adjustment(app: &mut PhotocraftApp, command: &str) -> Result<
 
 /// OK: makes the layer the values describe.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    if result.key.starts_with(ADJUSTMENT_PREFIX) {
+    if let Some(command) = result.key.strip_prefix(STEP_PREFIX) {
         let mut p = params(&result.fields);
         if let Some(fields) = p.as_object_mut() {
             fields.remove("fillNeutral");
+            // The command's layer colour tag is `layerColor`; `color` is the adjustment's own (Photo Filter's RGB).
+            if let Some(tag) = fields.remove("color") {
+                fields.insert("layerColor".into(), tag);
+            }
         }
-        let outcome = app.run(&result.key, p);
+        let outcome = app.run(command, p);
         super::alerts::report(app, outcome);
         return;
     }

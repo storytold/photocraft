@@ -31,10 +31,11 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`clipToPrevious` must be true or false".into()))?,
     };
-    // The colour tag reads like New Layer's, so the New Layer step's result replays headless (#25572).
-    let color = match p.get("color") {
+    // The layer's colour tag reads like New Layer's `color`, under its own key because Photo Filter's `color` is the
+    // filter's RGB; the New Layer step's result replays headless (#25572).
+    let color = match p.get("layerColor") {
         None | Some(Value::Null) => LabelColor::None,
-        Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`color` must be a layer color id, not {v}")))?,
+        Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`layerColor` must be a layer color id, not {v}")))?,
     };
     let label = format!("New {} Layer", adj.layer_label());
     let default_name = adj.layer_label().to_string();

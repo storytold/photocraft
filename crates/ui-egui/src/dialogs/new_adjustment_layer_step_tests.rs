@@ -8,6 +8,8 @@ use super::testing::{fields, set, top};
 use crate::PhotocraftApp;
 
 const BRIGHTNESS: &str = "layer.newAdjustmentLayer.brightnessContrast";
+/// The key of the New Layer step the entry opens: not the command's own id, which the command's editor keeps.
+const BRIGHTNESS_STEP: &str = "newAdjustmentLayerStep:layer.newAdjustmentLayer.brightnessContrast";
 
 /// An app with a white document and a pixel layer "Base" above the Background, targeted.
 fn app() -> Box<PhotocraftApp> {
@@ -40,7 +42,7 @@ fn active(app: &PhotocraftApp) -> &Layer {
 fn step_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.stack().top().is_some_and(|id| {
         use craft::ui::dialog::StackDialog as _;
-        app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some_and(|d| d.key() == Some(BRIGHTNESS))
+        app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some_and(|d| d.key() == Some(BRIGHTNESS_STEP))
     })
 }
 
@@ -108,7 +110,7 @@ fn the_layers_panel_button_and_explicit_parameters_make_the_layer_at_once() {
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(active(&app).name, "Brightness/Contrast 1");
 
-    crate::menus::invoke(&mut app, &ctx, BRIGHTNESS, json!({"name": "Direct", "color": "red"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, BRIGHTNESS, json!({"name": "Direct", "layerColor": "red"})).unwrap();
     assert!(!step_open(&app), "explicit parameters go straight to the engine");
     assert_eq!(layer_count(&app), layers + 2);
     assert_eq!((active(&app).name.as_str(), active(&app).label), ("Direct", LabelColor::Red));
@@ -118,8 +120,63 @@ fn the_layers_panel_button_and_explicit_parameters_make_the_layer_at_once() {
 fn the_command_takes_a_colour_tag_headless() {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("layer.newAdjustmentLayer.levels", json!({"color": "violet"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.levels", json!({"layerColor": "violet"})).unwrap();
     let st = s.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().label, LabelColor::Violet);
-    assert!(s.execute("layer.newAdjustmentLayer.levels", json!({"color": "plaid"})).is_err(), "an unknown colour is refused");
+    assert!(s.execute("layer.newAdjustmentLayer.levels", json!({"layerColor": "plaid"})).is_err(), "an unknown colour is refused");
+}
+
+/// Photo Filter's own `color` is the filter's RGB, so the layer's colour tag has its own key (autocraft-bot, CodeRabbit).
+#[test]
+fn photo_filter_keeps_its_own_colour_and_takes_the_layer_tag_separately() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    s.execute("layer.newAdjustmentLayer.photoFilter", json!({"color": "#ec8a00"})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert_eq!(layer.label, LabelColor::None, "an RGB `color` is the filter's, not a tag");
+    let LayerContent::Adjustment(photocraft_doc::Adjustment::PhotoFilter { color, .. }) = &layer.content else { panic!("a Photo Filter layer") };
+    assert!((color[0] - 236.0 / 255.0).abs() < 0.01, "{color:?}");
+
+    s.execute("layer.newAdjustmentLayer.photoFilter", json!({"color": "#ec8a00", "layerColor": "violet"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().label, LabelColor::Violet);
+}
+
+#[test]
+fn the_photo_filter_step_makes_the_layer_with_the_chosen_tag() {
+    const PHOTO_FILTER: &str = "layer.newAdjustmentLayer.photoFilter";
+    let mut app = app();
+    let layers = layer_count(&app);
+    menu(&mut app, PHOTO_FILTER);
+    let id = top(&app);
+    set(&mut app, id, "color", json!("green")).unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(layer_count(&app), layers + 1, "OK made the Photo Filter layer");
+    let layer = active(&app);
+    assert!(matches!(layer.content, LayerContent::Adjustment(photocraft_doc::Adjustment::PhotoFilter { .. })));
+    assert_eq!(layer.label, LabelColor::Green);
+}
+
+/// Record Again on a recorded New Adjustment Layer step opens the command's own editor under the bare command id; the
+/// New Layer step's dialogs have a key of their own, so the editor keeps its Record Again handling (autocraft-bot).
+#[test]
+fn the_step_does_not_take_over_the_commands_own_editor() {
+    assert!(!crate::new_layer_ui::owns(BRIGHTNESS), "the bare command id stays with the generic command dialogs");
+    assert!(crate::new_layer_ui::owns(BRIGHTNESS_STEP), "the step's own key is this family's");
+    assert!(crate::filter_dialog::owns(BRIGHTNESS), "the command's editor is the generic family's");
+}
+
+/// A request whose parameters are not an object is the engine's to refuse, not a request for the defaults (CodeRabbit).
+#[test]
+fn parameters_that_are_not_an_object_reach_the_engine_and_open_no_dialog() {
+    let mut app = app();
+    let (layers, history) = (layer_count(&app), history_len(&app));
+    let ctx = app.ctx().clone();
+    for bad in [json!(5), json!("red"), json!([1, 2])] {
+        assert!(crate::menus::invoke(&mut app, &ctx, BRIGHTNESS, bad.clone()).is_err(), "{bad}: refused");
+        assert!(!step_open(&app), "{bad}: no dialog");
+    }
+    assert_eq!((layer_count(&app), history_len(&app)), (layers, history));
 }
