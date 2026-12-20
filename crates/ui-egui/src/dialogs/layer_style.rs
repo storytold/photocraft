@@ -892,14 +892,24 @@ fn keep_bevel_emboss(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle) {
 fn keep_session_values(app: &PhotocraftApp, layer: LayerId, style: &LayerStyle, kind: EffectKind, key: &SaveKey) {
     let Some(layer) = app.session.active().and_then(|state| state.doc.layer(layer)) else { return };
     let light = style.global_light;
-    let last = style.effects.iter().zip(&layer.effects.items).rev().find_map(|(draft, applied)| {
-        if draft.kind != kind || !applied.enabled() {
+    let changed_values = |(draft, applied): (&EffectInstance, &Effect)| {
+        if !applied.enabled() {
             return None;
         }
         let values = values_of(applied, light);
         let original = fx_of(&draft.params).and_then(|fx| serde_json::from_value::<Effect>(fx).ok());
         original.is_none_or(|original| !original.enabled() || values_of(&original, light) != values).then_some(values)
-    });
+    };
+    // Canonical sorting changes the order between kinds but preserves it within each kind.
+    let last = style
+        .effects
+        .iter()
+        .filter(|draft| draft.kind == kind)
+        .zip(layer.effects.items.iter().filter(|applied| EffectKind::from_key(kind_of(applied)) == Some(kind)))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .find_map(changed_values);
     if let Some(values) = last {
         set_run_value(app.ctx(), key, Some(values));
     }
