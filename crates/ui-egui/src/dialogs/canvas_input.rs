@@ -442,17 +442,18 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
     let shown = super::adjust_preview::display_doc(app, idx).map(|(doc, _)| doc);
     let cpu = if shown.is_none() { cpu_preview(app) } else { None };
     let Some(st) = app.session.active() else { return false };
-    let (mut doc, mut at, mut size) = (shown.unwrap_or_else(|| st.doc.clone()), at, options.size.pixels());
+    let mut doc = shown.unwrap_or_else(|| st.doc.clone());
+    let size = options.size.pixels();
     // A preview the layer path can't show (Blend If, a mask target...) is the filter run on a copy of the document, at
-    // a reduced size for a large one: its pixels are the canvas's, at the reduced coordinates.
+    // a reduced size for a large one. Its pixels are the canvas's: the sample's box is worked out on the document, at
+    // the view's zoom, and mapped into the copy per axis (the copy is ceil(W / k) by ceil(H / k)).
+    let mut reduced = None;
     if let Some(result) = cpu {
-        let scale = f64::from(result.size.width) / f64::from(st.doc.size.width.max(1));
-        at = [at[0] * scale, at[1] * scale];
-        size = if size == 1 {
-            1
-        } else {
-            photocraft_engine::sample_cmds::SAMPLE_SIZES.iter().copied().filter(|s| f64::from(*s) <= f64::from(size) * scale + 0.5).max().unwrap_or(1)
-        };
+        if result.size != st.doc.size
+            && let Some(rect) = photocraft_engine::sample_cmds::sample_rect_at(at[0], at[1], size, Some(zoom), st.doc.bounds())
+        {
+            reduced = Some(preview_rect(rect, st.doc.size, result.size));
+        }
         doc = result;
     }
     // Current Layer is the active layer on its own, and the layer path's temporary adjustment sits above it as a
@@ -466,13 +467,29 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
         doc = std::sync::Arc::new(solo);
         which = photocraft_engine::sample_cmds::SampleLayers::All;
     }
-    let [r, g, b, a] = photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], size, Some(zoom), which);
+    let picked = match reduced {
+        Some(rect) => photocraft_engine::sample_cmds::average_over(&doc, st.active_layer, which, rect, |_, _| 1.0),
+        None => Some(photocraft_engine::sample_cmds::sample_color_at(&doc, st.active_layer, at[0], at[1], size, Some(zoom), which)),
+    };
+    let Some([r, g, b, a]) = picked else { return true };
     if a > 0.0
         && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
     {
         crate::notices::error(app, e);
     }
     true
+}
+
+/// `rect`, in pixels of a document of size `from`, in the pixels of a preview of size `to` made from it: each side
+/// rounded outward, so the box keeps every pixel it touched, and at least one pixel wide inside the preview.
+fn preview_rect(rect: photocraft_geom::Rect, from: photocraft_doc::Size, to: photocraft_doc::Size) -> photocraft_geom::Rect {
+    let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX).max(1);
+    let (sx, sy) = (f64::from(to.width) / f64::from(from.width.max(1)), f64::from(to.height) / f64::from(from.height.max(1)));
+    let x0 = ((f64::from(rect.x0) * sx).floor() as i32).clamp(0, side(to.width) - 1);
+    let y0 = ((f64::from(rect.y0) * sy).floor() as i32).clamp(0, side(to.height) - 1);
+    let x1 = ((f64::from(rect.x1) * sx).ceil() as i32).clamp(x0 + 1, side(to.width));
+    let y1 = ((f64::from(rect.y1) * sy).ceil() as i32).clamp(y0 + 1, side(to.height));
+    photocraft_geom::Rect::new(x0, y0, x1, y1)
 }
 
 /// The document the open adjustment dialog's CPU preview shows, when the dialog previews and that preview has
@@ -507,7 +524,10 @@ fn current_layer_with_preview(doc: &photocraft_doc::Document, active: photocraft
     let mut preview = preview.clone();
     preview.visible = true;
     let mut solo = doc.clone();
+    let id = layer.id;
     solo.layers = vec![layer, preview].into();
+    // As a Current Layer sample marks the layer it isolates: it stays inside its artboard.
+    solo.mark_from_artboard(doc, [id]);
     Some(solo)
 }
 

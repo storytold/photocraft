@@ -148,3 +148,24 @@ fn a_current_layer_pick_includes_the_previewed_adjustment() {
     let picked = foreground(&app);
     assert!(is_measured(picked), "Current Layer picks the previewed colour: {picked:?}");
 }
+
+/// CodeRabbit: a sample's box in a reduced CPU preview is mapped per axis (the preview is ceil(W / k) by ceil(H / k)),
+/// so a click at the bottom of an odd-width document stays inside the preview, and the box keeps its footprint.
+#[test]
+fn a_sample_box_maps_into_a_reduced_preview_per_axis() {
+    use photocraft_doc::Size;
+    use photocraft_geom::Rect;
+    let (document, preview) = (Size::new(3001, 2000), Size::new(1501, 1000));
+    // The bottom row of the document: the pixel at y = 1999 is row 999 of the preview, not row 1000.
+    let bottom = super::preview_rect(Rect::new(10, 1999, 11, 2000), document, preview);
+    assert_eq!((bottom.y0, bottom.y1), (999, 1000), "{bottom:?}");
+    // An Average box keeps every pixel it touches, and a one-pixel Point Sample stays one pixel wide at least.
+    let average = super::preview_rect(Rect::new(9, 9, 12, 12), document, preview);
+    // x: 9..12 is 4.5..6.002 of the 1501 wide preview (a sliver into pixel 6); y: 9..12 is exactly 4.5..6 of 1000.
+    assert_eq!((average.x0, average.y0, average.x1, average.y1), (4, 4, 7, 6));
+    let point = super::preview_rect(Rect::new(3000, 0, 3001, 1), document, preview);
+    assert_eq!((point.x0, point.x1), (1500, 1501), "{point:?}");
+    // A preview at the document's own size maps every box to itself.
+    let same = super::preview_rect(Rect::new(3, 4, 6, 8), document, document);
+    assert_eq!((same.x0, same.y0, same.x1, same.y1), (3, 4, 6, 8));
+}
