@@ -654,8 +654,8 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
         PanelToggle::CloneSource => ("clone-source-toggle", "cloneSource", "window.panel.cloneSource"),
     };
     let clone_source = matches!(panel, PanelToggle::CloneSource);
-    // An icon-only dock keeps Clone Source in the layout after its flyout closes.
-    let shown = if clone_source { crate::panel_docking::is_checked(app, id) } else { crate::panel_docking::is_shown(app, id) };
+    // Match Window for background tabs, minimized groups, and icon-only flyouts.
+    let shown = if clone_source { crate::panel_docking::window_menu_checked(app, id) } else { crate::panel_docking::is_shown(app, id) };
     let mut toggled = Vec::new();
     let props = ToggleProps { clone_source, shown, toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);

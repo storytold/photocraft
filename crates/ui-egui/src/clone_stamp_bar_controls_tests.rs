@@ -147,3 +147,43 @@ fn closing_docked_clone_source_invalidates_the_memoized_options_bar() {
         }
     }
 }
+
+#[test]
+fn clone_source_tab_check_matches_window_and_can_restore_a_minimized_group() {
+    const ID: &str = "cloneSource";
+    const TOGGLE: &str = "Toggle the Clone Source panel";
+    let mut h = bar();
+    let ctx = h.ctx.clone();
+    for (command, params) in [
+        ("window.panel.cloneSource", json!({"show": true})),
+        ("window.panel.move", json!({"panel": ID, "anchor": "layers"})),
+        ("window.panel.layers", json!({"show": true})),
+    ] {
+        crate::menus::invoke(h.state_mut(), &ctx, command, params).unwrap();
+    }
+    h.run_steps(3);
+    assert!(crate::panel_docking::is_shown(h.state(), ID), "Clone Source stays in the group");
+    assert!(!crate::panel_docking::is_front(h.state(), ID), "Layers is in front");
+    let toggled = |h: &Harness<'static, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::Button, TOGGLE).accesskit_node().toggled();
+    assert!(!crate::panel_docking::window_menu_checked(h.state(), ID));
+    assert_eq!(toggled(&h), Some(Toggled::False), "the toolbar and Window menu both leave a background tab unchecked");
+
+    let before = crate::panels::region_versions::options_bar(h.state());
+    let layout_before = crate::panels::region_versions::options_bar_layout(h.state());
+    h.get_by_role_and_label(Role::Button, TOGGLE).click();
+    h.run_steps(3);
+    assert!(crate::panel_docking::is_front(h.state(), ID), "the implicit toggle activates the background tab");
+    assert_eq!(toggled(&h), Some(Toggled::True));
+    assert_ne!(crate::panels::region_versions::options_bar(h.state()), before);
+    assert_ne!(crate::panels::region_versions::options_bar_layout(h.state()), layout_before);
+
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.minimize", json!({"panel": ID, "minimized": true})).unwrap();
+    h.run_steps(3);
+    assert!(!crate::panel_docking::is_front(h.state(), ID), "the group is minimized");
+    assert!(crate::panel_docking::window_menu_checked(h.state(), ID), "its active tab is still checked");
+    assert_eq!(toggled(&h), Some(Toggled::True));
+    h.get_by_role_and_label(Role::Button, TOGGLE).click();
+    h.run_steps(3);
+    assert!(crate::panel_docking::is_front(h.state(), ID), "the implicit toggle restores the minimized group");
+    assert_eq!(toggled(&h), Some(Toggled::True));
+}
