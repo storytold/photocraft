@@ -1343,7 +1343,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 })
             })
         }
-        fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
+        fl if crate::filter_dialog::has_dialog(fl)
+            && !crate::filter_dialog::menu_runs_at_once(fl)
+            && params.as_object().is_none_or(|object| object.is_empty()) =>
+        {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))
         }
         a if crate::adjust_dialog::has_dialog(a) && params.as_object().is_none_or(|object| object.is_empty()) => {
