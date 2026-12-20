@@ -95,6 +95,65 @@ fn confirm_with_a_refused_write_fails_and_keeps_the_window_open() {
     assert_ne!(app.session.prefs().to_json(), before, "the kept change is saved");
 }
 
+/// Services whose authorization refuses a `prefs.set` that writes `interface.uiScale` as `refused`, or as any value
+/// while `denied` holds.
+fn refusing_ui_scale(refused: Option<&'static str>, denied: Arc<AtomicBool>) -> crate::Services {
+    crate::Services {
+        automation_command: Some(Box::new(move |id, params| {
+            let scale = params["values"].get("interface.uiScale");
+            if id == "prefs.set" && (refused.is_some_and(|r| scale == Some(&json!(r))) || (scale.is_some() && denied.load(Ordering::SeqCst))) {
+                Err(photocraft_engine::EngineError::Other("preference changes denied".into()))
+            } else {
+                Ok(())
+            }
+        })),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn apply_after_a_refused_value_saves_the_corrected_one() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), refusing_ui_scale(Some("200"), Arc::new(AtomicBool::new(false))));
+    let ctx = app.ctx().clone();
+    let (id, mut values) = open(&mut app, &ctx, "interface");
+    values["interface"]["uiScale"] = json!("200");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}))["ok"], false, "200 is refused");
+
+    // The user corrects the row; Apply writes what it shows now, not the refused value ahead of it.
+    values["interface"]["uiScale"] = json!("150");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    let r = call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.run("prefs.get", json!({"path": "interface.uiScale"})).unwrap(), json!("150"));
+}
+
+#[test]
+fn a_new_revision_after_a_refusal_keeps_the_unsaved_row_and_saves_what_it_shows() {
+    let denied = Arc::new(AtomicBool::new(true));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), refusing_ui_scale(None, Arc::clone(&denied)));
+    let ctx = app.ctx().clone();
+    let (id, mut values) = open(&mut app, &ctx, "interface");
+    let committed = app.run("prefs.get", json!({"path": "interface.uiScale"})).unwrap();
+    let wanted = if committed == json!("200") { "100" } else { "200" };
+    values["interface"]["uiScale"] = json!(wanted);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}))["ok"], false, "the change is refused");
+
+    // Another setting changes meanwhile: the window takes the new revision as its base.
+    let history = app.session.prefs().performance.history_states;
+    app.run("prefs.set", json!({"path": "performance.historyStates", "value": history + 1})).expect("another setting saves");
+    crate::prefs_ui::feed(&mut app);
+    let shown = window(&mut app, &ctx).expect("the window stays open")["fields"]["values"]["interface"]["uiScale"].clone();
+    assert_eq!(shown, json!(wanted), "the unsaved row still shows the user's value");
+
+    // Once allowed, Apply saves the value the row shows.
+    denied.store(false, Ordering::SeqCst);
+    let r = call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.run("prefs.get", json!({"path": "interface.uiScale"})).unwrap(), shown);
+}
+
 #[test]
 fn confirm_with_a_dialog_over_the_window_saves_nothing() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

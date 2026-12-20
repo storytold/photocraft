@@ -155,9 +155,6 @@ pub(crate) struct PrefsDialog {
     no_copy_ticked: bool,
     /// The edits Apply or OK made, until `take` writes them.
     edits: Vec<Edits>,
-    /// Edits the engine refused to write. The document already counts them as saved, so they go again with the next
-    /// Apply or OK, which then fails again while the refusal holds instead of saving nothing (#26500).
-    unsaved: Vec<Edits>,
 }
 
 impl PrefsDialog {
@@ -168,11 +165,16 @@ impl PrefsDialog {
         }
     }
 
-    /// Puts the edits a write refused ahead of the ones the last Apply filed, so this Apply writes them again.
-    fn requeue_unsaved(&mut self) {
-        let mut edits = std::mem::take(&mut self.unsaved);
-        edits.append(&mut self.edits);
-        self.edits = edits;
+    /// After a refused write, takes the engine's preferences (revision `rev`) back as the document's saved base and
+    /// keeps the draft, so the rows the engine did not save stay changed: a rebase keeps them as the user's edits, and
+    /// the next Apply or OK writes what they show then, failing again while the refusal holds (#26500).
+    fn keep_unsaved(&mut self, rev: u64, committed: PrefPages) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        let draft = doc.draft().clone();
+        if doc.rebase(committed).is_ok() {
+            *doc.draft_mut() = draft;
+            self.saved_rev = rev;
+        }
     }
 
     /// Applies the draft as the Apply button does. `Err` when a colour picker the window opened is still open or the
@@ -183,9 +185,6 @@ impl PrefsDialog {
         let applied = if with_custom.nested_open() { Err(tl!("Close the Color Picker first.").to_string()) } else { with_custom.apply() };
         self.doc = Some(with_custom.custom(()));
         self.file_edits();
-        if applied.is_ok() {
-            self.requeue_unsaved();
-        }
         self.state.error = applied.as_ref().err().cloned();
         applied
     }
@@ -255,9 +254,6 @@ impl StackDialog for PrefsDialog {
             self.range_alert = Some(notice);
         }
         self.file_edits();
-        if out.applied {
-            self.requeue_unsaved();
-        }
         out.closed.map(|closed| match closed {
             Closed::Ok => DialogResult::Ok(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take())),
             _ => DialogResult::Cancel,
@@ -389,7 +385,6 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         range_alert: None,
         no_copy_ticked: false,
         edits: Vec::new(),
-        unsaved: Vec::new(),
     };
     app.framework.dialogs.open(dialog);
 }
@@ -443,17 +438,17 @@ fn write_edits(app: &mut PhotocraftApp, (values, resets): Edits) -> Result<Value
     Ok(reply)
 }
 
-/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest: the refused
-/// batch and the ones after it stay with the open window, unsaved, for its next Apply or OK.
+/// Writes every batch of edits; the reply of the last `prefs.set`. The first refusal stops the rest: the open window
+/// keeps every row the engine did not save as changed, for its next Apply or OK.
 fn write_all(app: &mut PhotocraftApp, batches: Vec<Edits>) -> Result<Value, String> {
     let mut reply = json!({});
-    let mut batches = batches.into_iter();
-    while let Some(edits) = batches.next() {
-        match write_edits(app, edits.clone()) {
+    for edits in batches {
+        match write_edits(app, edits) {
             Ok(written) => reply = written,
             Err(error) => {
+                let (rev, committed) = (app.session.prefs.rev(), PrefPages::of(app.session.prefs()));
                 if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
-                    dialog.unsaved.extend(std::iter::once(edits).chain(batches));
+                    dialog.keep_unsaved(rev, committed);
                 }
                 return Err(error);
             }
