@@ -15,6 +15,30 @@ fn pixel(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
+/// An empty layer admits the dialog, but OK requires an edge and opens a dismissible alert.
+#[test]
+fn stroke_on_an_empty_layer_opens_an_alert_without_an_edit() {
+    use craft::ui::dialog::{HostedAlert, StackDialog};
+
+    let mut app = app();
+    let before = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    assert_eq!(open_count(&app), 1);
+    let dialog = newest(&app);
+    confirm(&mut app, dialog);
+
+    let alert = app.framework.dialogs.get::<HostedAlert>().expect("the empty layer opens an alert");
+    let message = alert.json_fields().unwrap();
+    assert_eq!(message["message"], photocraft_engine::extra_cmds::NOTHING_TO_STROKE);
+    let alert = alert.id();
+    assert_eq!(app.session.active().unwrap().doc, before);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+    confirm(&mut app, alert);
+    assert_eq!(open_count(&app), 0);
+}
+
 /// Stroke on an adjustment layer's mask is enabled, as Fill is (#20560): the menu opens its dialog and OK strokes
 /// the mask.
 #[test]

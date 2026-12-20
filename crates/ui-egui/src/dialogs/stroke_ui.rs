@@ -89,6 +89,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let captured = captured(app, &result.key);
     match app.run(COMMAND, params(&result.fields, &captured)) {
         Ok(_) => remember_blending(ctx, &result),
+        Err(e) if e == photocraft_engine::extra_cmds::NOTHING_TO_STROKE => {
+            crate::dialogs::alerts::alert(app, tl!(photocraft_engine::extra_cmds::NOTHING_TO_STROKE));
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
