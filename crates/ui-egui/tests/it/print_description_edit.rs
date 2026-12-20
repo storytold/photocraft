@@ -214,3 +214,31 @@ fn an_untouched_ok_on_another_document_keeps_the_first_documents_staged_text() {
     click(&mut h, "Done");
     assert_eq!(description(&h), "Pier at dusk", "and it is written to the first document");
 }
+
+/// Reopening Edit Description over text an automation client confirmed and pressing OK without a change keeps that
+/// text under the client's authority: a local OK is not an edit, so Done still cannot write it for a client that may
+/// not edit File Info (CodeRabbit on #26337).
+#[test]
+fn a_local_ok_on_an_unchanged_automation_draft_keeps_the_clients_authority() {
+    let mut h = print_dialog_describing("Harbour at dawn");
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        if id == "file.fileInfo" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
+    press_edit(&mut h);
+    type_over(&mut h, "Pier at dusk");
+    h.state_mut().automation_input = true;
+    click(&mut h, "OK");
+    h.state_mut().automation_input = false;
+    let reopened = press_edit(&mut h);
+    assert_eq!(reopened["description"], json!("Pier at dusk"), "Edit... shows the staged text: {reopened}");
+    click(&mut h, "OK");
+    click(&mut h, "Done");
+    assert_eq!(description(&h), "Harbour at dawn", "the local OK on the untouched draft does not launder it");
+}

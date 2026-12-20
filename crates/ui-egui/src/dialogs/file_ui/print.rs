@@ -992,6 +992,10 @@ fn take_description(app: &mut PhotocraftApp) {
     let automated = app.automation_input;
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let fields = dialog.fields_mut();
+    // An OK on the staged text as it stands is no new edit: the draft keeps the authority it was confirmed under.
+    let same_draft =
+        fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64) && fields.text(DESCRIPTION_PENDING).is_some_and(|staged| staged.trim() == text.trim());
+    let automated = automated || (same_draft && fields.number(DESCRIPTION_PENDING_AUTOMATION) == Some(1.0));
     if unchanged {
         // Only the draft of this document: an untouched OK on another one leaves a draft staged for the first.
         if fields.number(DESCRIPTION_PENDING_DOC) == Some(doc as f64) {
