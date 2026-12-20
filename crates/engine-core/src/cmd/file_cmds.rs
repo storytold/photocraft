@@ -674,3 +674,11 @@ mod load_stack_order_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/load_stack_depth_tests.rs"]
 mod load_stack_depth_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_cmds/load_stack_smart_name_tests.rs"]
+mod load_stack_smart_name_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_cmds/load_stack_align_canvas_tests.rs"]
+mod load_stack_align_canvas_tests;
