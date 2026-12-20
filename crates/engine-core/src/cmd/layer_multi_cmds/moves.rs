@@ -667,8 +667,10 @@ pub fn wrapped_delta(dx: i32, dy: i32, tile: photocraft_geom::Rect) -> (i32, i32
 
 /// `photocraft_algo::resample::translate_surface` with the content scan cached per tile (a Move
 /// drag shifts the same layers every frame; scanning them each time cost more than the copy).
+/// The copy records what it was moved from (`Surface::shifted`), so the GPU compositor moves a
+/// layer's effect maps with it without reading its shape again (#22295).
 pub fn shift_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32) -> photocraft_raster::Surface {
-    s.translated(dx, dy, photocraft_compose::bounds::content_bounds(s))
+    s.shifted(dx, dy, photocraft_compose::bounds::content_bounds)
 }
 
 /// [`crate::commands::translate_layer`] plus the vector side, without re-rendering anything.
