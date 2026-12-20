@@ -223,6 +223,42 @@ fn keys_pressed_in_a_panel_window_run_photocrafts_shortcuts() {
     assert_eq!(layers(&desktop), before, "⌘Z in the Layers window undoes");
 }
 
+/// #26467: clicking a control in a native floating panel must not steal the main shell's
+/// screen-mode shortcuts. The same document-wide commands work back in the main window.
+#[test]
+fn screen_mode_shortcuts_survive_focus_in_a_floating_panel() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let history = desktop.h.state().session.active().unwrap().history.past_len();
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    desktop.key(viewport, Key::F, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    desktop.key(viewport, Key::F, Modifiers::SHIFT);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+
+    // The control channel uses this same menu command route, including while focus belongs to
+    // the floating panel.
+    let ctx = desktop.h.ctx.clone();
+    for (command, expected) in [("view.screenMode.cycle", ScreenMode::FullScreenWithMenuBar), ("view.screenMode.cycleBack", ScreenMode::Standard)] {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, command, json!({})).unwrap();
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, expected);
+    }
+
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, expected) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, expected);
+    }
+    assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
+}
+
 /// #15638: a key pressed in a floating document window (Window › Arrange › Float in Window) reaches
 /// PhotoCraft's shortcut dispatch, as one pressed in the main window does: V picks the Move tool, S the
 /// Clone Stamp, and ⌘Z undoes in the floated document.
