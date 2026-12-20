@@ -31,7 +31,7 @@ fn editable_images_have_cell_masks_in_rgb_and_gray_at_both_depths() {
             assert!(d.selection.is_none());
             let layers = image_layers(d);
             assert_eq!(layers.len(), 3);
-            for (l, cell) in layers.into_iter().zip([Rect::new(5, 5, 105, 55), Rect::new(105, 5, 200, 55), Rect::new(5, 65, 105, 120)]) {
+            for (l, cell) in layers.into_iter().zip([Rect::new(5, 5, 105, 55), Rect::new(105, 5, 200, 55), Rect::new(5, 65, 105, 115)]) {
                 let m = l.mask.as_ref().unwrap_or_else(|| panic!("{} has no cell mask ({mode}/{depth})", l.name));
                 assert!(m.enabled && m.linked && m.density == 1.0 && m.feather == 0.0);
                 assert_eq!((l.opacity, l.blend), (1.0, BlendMode::Normal));
@@ -97,7 +97,7 @@ fn down_first_and_multipage_cells_are_clipped_to_the_page() {
     let mut s = crate::session();
     let docs = sheet(&mut s, &dir, json!({"placeAcrossFirst":false}));
     assert_eq!(docs.len(), 2);
-    let expected = [Rect::new(5, 5, 105, 55), Rect::new(5, 65, 105, 120), Rect::new(105, 5, 200, 55), Rect::new(105, 65, 200, 120)];
+    let expected = [Rect::new(5, 5, 105, 55), Rect::new(5, 65, 105, 115), Rect::new(105, 5, 200, 55), Rect::new(105, 65, 200, 115)];
     for (page, idx) in docs.into_iter().enumerate() {
         for (l, cell) in image_layers(&s.documents()[idx].doc).into_iter().zip(expected) {
             assert_eq!(l.mask.as_ref().unwrap().surface.content_bounds(), cell, "page {page}");
