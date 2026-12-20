@@ -37,6 +37,15 @@ fn free_transform_over_engine_execute_refuses_a_smart_object_locked_in_place() {
             assert!(app.ui.transform.is_none(), "{method} {lock}: no box opens");
             assert!(!app.dialog_open(), "{method} {lock}: no alert opens");
         }
+        // Params don't skip the refusal of a menu-only id over `engine.execute` (#26504).
+        if method == "engine.execute" {
+            let mut app = smart_object(json!({"position": true}));
+            let ctx = app.ctx().clone();
+            let r = call(&mut app, &ctx, method, json!({"command": "edit.freeTransform", "params": {"x": 1}}));
+            assert_eq!(r["errorCode"], "command_disabled", "{r}");
+            assert!(app.ui.transform.is_none(), "no box opens");
+            assert!(!app.dialog_open(), "no alert opens");
+        }
         // Lock image pixels alone keeps Free Transform, as the menu does: the box opens.
         let mut app = smart_object(json!({"pixels": true}));
         let ctx = app.ctx().clone();
