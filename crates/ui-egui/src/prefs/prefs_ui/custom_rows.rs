@@ -5,28 +5,28 @@
 
 use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
-use craft::theme::{ModeChoice, Size, ThemeId};
-use craft::theme_store::ui::AppearancePage;
-use craft::theme_store::{SelectionChange, SuiteView};
+use craft::theme::{ModeChoice, Size, TextSize, ThemeId};
+use craft::theme_store::{AppearanceAction, AppearanceDraft, SelectionChange, SuiteView, Target};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
-#[cfg(not(target_arch = "wasm32"))]
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
+use craft::ui::patterns::preferences::appearance::AppearanceGroup;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
-use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -55,6 +55,7 @@ const LIGHT_THEME: &str = "interface.lightTheme";
 const DARK_THEME: &str = "interface.darkTheme";
 const FAVORITE_THEMES: &str = "interface.favoriteThemes";
 const DENSITY: &str = "interface.density";
+const UI_FONT_SIZE: &str = "interface.uiFontSize";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
@@ -89,7 +90,7 @@ const SYSTEM_TEMP: &str = "(system temp)";
 /// of the dialog host (`PrefsCustom::new`), because the dialog runs inside the host and has no app to read.
 #[derive(Clone)]
 pub(super) struct PrefsCustom {
-    suite: SuiteView,
+    suite: Option<SuiteView>,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
     pending_color: Arc<Mutex<Option<ColorRequest>>>,
@@ -121,7 +122,7 @@ impl PrefsCustom {
         let mut gpu_info = app.perf.gpu_info.lines();
         gpu_info.extend(gpu_memory_lines(app));
         PrefsCustom {
-            suite: app.framework.suite().view(),
+            suite: app.framework.appearance_view(),
             picker_open,
             pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
@@ -1035,9 +1036,12 @@ impl PrefsCustom {
         }
     }
 
-    /// The Appearance page over the suite. Its selection goes into the draft's own keys, so OK and Apply commit it like
-    /// any row and Cancel drops it; `Framework::sync_theme` sends the saved keys to the suite.
+    /// The shared Appearance group over the suite. Its selection goes into the draft's own keys, so OK and Apply commit
+    /// it like any row and Cancel drops it; `Framework::sync_theme` sends the saved keys to the suite's choice, which
+    /// every Craft app follows. So Apply to stays at All Apps, and what PhotoCraft can't do yet (a choice of its own,
+    /// Contrast and Motion, importing or removing a theme file) leaves the draft alone and says so under the group.
     fn appearance_row(&self, ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+        let Some(view) = &self.suite else { return };
         let theme = |key: &str| draft.get::<String>(key).and_then(|s| ThemeId::parse(&s).ok());
         let mode = match draft.get::<String>(APPEARANCE_MODE).as_deref() {
             Some("light") => ModeChoice::Light,
@@ -1048,48 +1052,115 @@ impl PrefsCustom {
             Some("comfortable") => Size::Comfortable,
             _ => Size::Compact,
         };
-        let shown =
-            SelectionChange { mode: Some(mode), theme_light: theme(LIGHT_THEME), theme_dark: theme(DARK_THEME), size: Some(size), ..Default::default() };
-        let mut change = shown.clone();
-        let favorites: Vec<ThemeId> = draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
-        // Unknown OS answer previews light, which is what Auto resolves to then.
-        let system_dark = system_appearance(ui.ctx()).appearance.mode == Some(craft::theme::Mode::Dark);
-        let out = AppearancePage::new(&self.suite, Bind::bound(&mut change)).favorites(&favorites).text_size(false).system_dark(system_dark).show(ui);
-        if change != shown {
-            if change.mode != shown.mode {
-                let name = match change.mode {
-                    Some(ModeChoice::Light) => "light",
-                    Some(ModeChoice::Dark) => "dark",
-                    _ => "auto",
-                };
-                draft.set(APPEARANCE_MODE, &name);
-            }
-            if change.theme_light != shown.theme_light
-                && let Some(id) = &change.theme_light
-            {
-                draft.set(LIGHT_THEME, &id.as_str());
-            }
-            if change.theme_dark != shown.theme_dark
-                && let Some(id) = &change.theme_dark
-            {
-                draft.set(DARK_THEME, &id.as_str());
-            }
-            if change.size != shown.size
-                && let Some(size) = change.size
-            {
-                draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
-            }
+        let text_size = match draft.get::<String>(UI_FONT_SIZE).as_deref() {
+            Some("tiny") => TextSize::Tiny,
+            Some("medium") => TextSize::Medium,
+            Some("large") => TextSize::Large,
+            _ => TextSize::Small,
+        };
+        let shown = SelectionChange {
+            mode: Some(mode),
+            theme_light: theme(LIGHT_THEME),
+            theme_dark: theme(DARK_THEME),
+            size: Some(size),
+            text_size: Some(text_size),
+            ..Default::default()
+        };
+        let mut edit = AppearanceDraft { target: Target::AllApps, same_as_all_apps: false, change: shown.clone() };
+        // The stars show PhotoCraft's favourites: the draft's.
+        let favorites: BTreeSet<ThemeId> =
+            draft.get::<Vec<String>>(FAVORITE_THEMES).unwrap_or_default().iter().filter_map(|s| ThemeId::parse(s).ok()).collect();
+        let starred;
+        let view = if view.snapshot.accepted.favorites == favorites {
+            view
+        } else {
+            let mut snapshot = (*view.snapshot).clone();
+            snapshot.accepted.favorites = favorites;
+            starred = SuiteView { snapshot: Arc::new(snapshot), ..view.clone() };
+            &starred
+        };
+        let out = AppearanceGroup::new(view, Bind::bound(&mut edit)).show(ui);
+        let mut note = (edit.target != Target::AllApps || edit.same_as_all_apps).then_some(AppearanceNote::OwnChoice);
+        let change = edit.change;
+        if change.mode != shown.mode {
+            let name = match change.mode {
+                Some(ModeChoice::Light) => "light",
+                Some(ModeChoice::Dark) => "dark",
+                _ => "auto",
+            };
+            draft.set(APPEARANCE_MODE, &name);
         }
-        if let Some(id) = out.favorite_toggled {
-            let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
-            if let Some(at) = saved.iter().position(|f| f == id.as_str()) {
-                saved.remove(at);
-            } else {
-                saved.push(id.as_str().to_owned());
+        if change.theme_light != shown.theme_light
+            && let Some(id) = &change.theme_light
+        {
+            draft.set(LIGHT_THEME, &id.as_str());
+        }
+        if change.theme_dark != shown.theme_dark
+            && let Some(id) = &change.theme_dark
+        {
+            draft.set(DARK_THEME, &id.as_str());
+        }
+        if change.size != shown.size
+            && let Some(size) = change.size
+        {
+            draft.set(DENSITY, &if size == Size::Comfortable { "comfortable" } else { "compact" });
+        }
+        if change.text_size != shown.text_size
+            && let Some(step) = change.text_size
+        {
+            let name = match step {
+                TextSize::Tiny => "tiny",
+                TextSize::Medium => "medium",
+                TextSize::Large => "large",
+                _ => "small",
+            };
+            draft.set(UI_FONT_SIZE, &name);
+        }
+        if change.contrast.is_some() || change.motion.is_some() {
+            note = Some(AppearanceNote::ContrastMotion);
+        }
+        match out.action {
+            Some(AppearanceAction::Favorite(id, on)) => {
+                let mut saved: Vec<String> = draft.get(FAVORITE_THEMES).unwrap_or_default();
+                saved.retain(|f| f != id.as_str());
+                if on {
+                    saved.push(id.as_str().to_owned());
+                }
+                draft.set(FAVORITE_THEMES, &saved);
             }
-            draft.set(FAVORITE_THEMES, &saved);
+            Some(AppearanceAction::Import) => note = Some(AppearanceNote::Import),
+            Some(AppearanceAction::Remove(_)) => note = Some(AppearanceNote::Remove),
+            None => {}
+        }
+        let note_id = egui::Id::unique("photocraft.appearance.note");
+        if let Some(note) = note {
+            ui.data_mut(|data| data.insert_temp(note_id, note));
+        } else if out.changed {
+            ui.data_mut(|data| data.remove::<AppearanceNote>(note_id));
+        }
+        if let Some(note) = ui.data(|data| data.get_temp::<AppearanceNote>(note_id)) {
+            let text = match note {
+                AppearanceNote::OwnChoice => tl!("PhotoCraft can't keep an appearance of its own yet: these settings apply to all Craft apps."),
+                AppearanceNote::ContrastMotion => tl!("PhotoCraft doesn't follow Contrast and Motion yet."),
+                AppearanceNote::Import => tl!("PhotoCraft can't import theme files yet."),
+                AppearanceNote::Remove => tl!("PhotoCraft can't remove theme files yet."),
+            };
+            Notice::new(Tone::Warn, Label::from(text.to_string())).layout(NoticeLayout::Inline).show(ui);
         }
     }
+}
+
+/// What the Appearance group asked for that PhotoCraft can't do yet, said under the group until the next change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AppearanceNote {
+    /// Apply to: PhotoCraft, or Use the Same as All Apps.
+    OwnChoice,
+    /// A Contrast or Motion pick.
+    ContrastMotion,
+    /// Import Theme….
+    Import,
+    /// Remove… on an installed theme.
+    Remove,
 }
 
 /// One user-facing choice; legacy flags remain compatible with older settings.
