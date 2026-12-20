@@ -744,3 +744,7 @@ mod gear_order_tests;
 #[cfg(test)]
 #[path = "../brush_picker_columns_tests.rs"]
 mod columns_tests;
+
+#[cfg(test)]
+#[path = "../brush_picker_resize_tests.rs"]
+mod resize_tests;
