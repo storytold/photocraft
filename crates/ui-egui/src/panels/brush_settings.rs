@@ -78,7 +78,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
         let panel = if can_update { panel.can_update() } else { panel };
         panel.show(ui, |ui, _, section| {
-            if block {
+            // A page the mode does not use stays greyed even when it was selected before the mode changed (the pane
+            // only greys itself while its own flag is off, and Pencil keeps the flag).
+            if block || !section_usable(tool, &eraser_mode, *section) {
                 ui.disable();
             }
             reported.merge(brush_sections::section_body(app, ui, &mut brush, *section, tool));

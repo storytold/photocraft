@@ -103,3 +103,19 @@ fn block_mode_greys_every_page_clear_and_the_tip_shape_controls() {
     assert!(size_live(&h), "back in Brush mode the tip's Size takes input again");
     assert_eq!(h.state().session.tools.brush, stored, "switching modes keeps the stored brush settings");
 }
+
+/// CodeRabbit: Color Dynamics selected before the Eraser changes to Pencil keeps its pane, and the pane stays greyed:
+/// Pencil keeps the page's own flag on, which is all the pane checks.
+#[test]
+fn a_greyed_page_selected_before_the_mode_changed_takes_no_input() {
+    let mut h = panel();
+    h.state_mut().ui.brush_section = 5;
+    h.run_steps(2);
+    let fields =
+        |h: &Harness<'static, Box<PhotocraftApp>>| h.query_all_by_label("Hue Jitter").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<_>>();
+    assert!(fields(&h).iter().any(|greyed| !greyed), "Brush mode: Color Dynamics takes input: {:?}", fields(&h));
+    set_mode(&mut h, "pencil");
+    assert!(!fields(&h).is_empty() && fields(&h).iter().all(|greyed| *greyed), "Pencil mode: the retained Color Dynamics pane is greyed: {:?}", fields(&h));
+    set_mode(&mut h, "brush");
+    assert!(fields(&h).iter().any(|greyed| !greyed), "back in Brush mode the pane takes input again");
+}
