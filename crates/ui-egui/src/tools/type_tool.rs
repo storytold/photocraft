@@ -26,7 +26,7 @@ pub(crate) mod insertion_style;
 mod layout;
 pub(crate) mod missing_font_alert;
 mod options_bar;
-pub(crate) use defaults::apply_defaults;
+pub(crate) use defaults::{apply_defaults, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;

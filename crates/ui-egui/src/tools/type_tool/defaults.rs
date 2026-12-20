@@ -261,6 +261,33 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
+/// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
+pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
+    match tag {
+        "liga" => json!({"ligatures": on}),
+        "dlig" => json!({"discretionaryLigatures": on}),
+        _ => json!({"features": {(tag): on}}),
+    }
+}
+
+/// Remember the effective choice from a successful OpenType menu command, including an
+/// implicit toggle whose direction the engine decided from the targeted text.
+pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_json::Value) {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, JapaneseForm, NUMERAL_FEATURE_TAGS, NumeralsStyle};
+
+    if let (Some(tag), Some(on)) = (result.get("feature").and_then(serde_json::Value::as_str), result.get("on").and_then(serde_json::Value::as_bool)) {
+        apply_defaults(app, &opentype_props(tag, on));
+    } else if let Some(style) = result.get("numerals").and_then(serde_json::Value::as_str).and_then(NumeralsStyle::from_id) {
+        let features: serde_json::Map<String, serde_json::Value> =
+            NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(style.tags().contains(&tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    } else if let Some(form) = result.get("japaneseForm").and_then(serde_json::Value::as_str) {
+        let active = JapaneseForm::from_id(form).and_then(JapaneseForm::tag);
+        let features: serde_json::Map<String, serde_json::Value> = JAPANESE_FORM_TAGS.into_iter().map(|tag| (tag.into(), json!(active == Some(tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    }
+}
+
 /// Whether `key` is a character setting new type keeps when the user gives it to a type target
 /// (#12463). The text colour is not one: new type takes the foreground colour. A relative step
 /// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs. A

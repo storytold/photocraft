@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
-use super::defaults::{apply_defaults, formatting_params, target, target_text};
+use super::defaults::{apply_defaults, formatting_params, opentype_props, target, target_text};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -66,11 +66,7 @@ fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
 /// is explicit, so it follows the button the user saw rather than the layer's first run. The new
 /// state is also new type's (#12463).
 pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool) {
-    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| match *tag {
-        "liga" => json!({"ligatures": !shown_on}),
-        "dlig" => json!({"discretionaryLigatures": !shown_on}),
-        _ => json!({"features": { (*tag): !shown_on }}),
-    });
+    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| opentype_props(tag, !shown_on));
     let Some(mut p) = formatting_params(app) else {
         if let Some(props) = props {
             apply_defaults(app, &props);
