@@ -58,7 +58,7 @@ pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     for layer in doc.layers.iter().filter(|l| l.visible && l.opacity > 0.0 && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
             wide.layer = true;
-            wide.fill |= matches!(layer.content, LayerContent::Fill(_));
+            wide.fill |= shows_fill(layer, 0);
             continue;
         };
         if bounds.is_empty() {
@@ -246,6 +246,19 @@ mod opaque_tiles {
     #[cfg(test)]
     pub(super) fn cached(tile: &Arc<Tile>, format: &PixelFormat) -> Option<bool> {
         hit(&cache().lock().unwrap_or_else(PoisonError::into_inner), tile, format)
+    }
+}
+
+/// Whether `layer` is a fill, or an ordinary group holding a visible fill that composites something
+/// (a descendant at 0% opacity composites nothing).
+fn shows_fill(layer: &Layer, depth: usize) -> bool {
+    if !layer.visible || layer.opacity <= 0.0 {
+        return false;
+    }
+    match &layer.content {
+        LayerContent::Fill(_) => true,
+        LayerContent::Group(g) if g.artboard.is_none() && depth < photocraft_doc::MAX_GROUP_DEPTH => g.children.iter().any(|c| shows_fill(c, depth + 1)),
+        _ => false,
     }
 }
 
