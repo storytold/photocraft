@@ -317,6 +317,10 @@ pub fn has_dialog(command: &str) -> bool {
     if command == "filter.filterGallery" {
         return false;
     }
+    // Clouds and Difference Clouds render at once with a random seed, as in the reference application (#26503).
+    if matches!(command, "filter.render.clouds" | "filter.render.differenceClouds") {
+        return false;
+    }
     (command.starts_with("filter.")
         // A new filter layer asks for its filter's parameters (#11408).
         || command.starts_with(photocraft_engine::filter_layer::NEW_PREFIX)

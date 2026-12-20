@@ -678,6 +678,36 @@ fn new_filters_have_dialogs_or_run_directly() {
     }
 }
 
+/// #26503: the Render menu's Clouds and Difference Clouds render at once, with no dialog, and draw a new
+/// pattern on every run, as in the reference application. An explicit seed still repeats a result.
+#[test]
+fn clouds_menu_items_render_at_once_with_a_new_pattern_each_time() {
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        photocraft_compose::flatten(&st.doc).px
+    };
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let reply = app.run(command, json!({})).unwrap();
+        assert!(reply.get("dialog").is_none(), "{command}: opened a dialog: {reply}");
+        assert_eq!(app.session.journal.last().map(|(ran, _)| ran.as_str()), Some(command), "{command}: ran at once");
+        let first = pixels(&app);
+        app.run(command, json!({})).unwrap();
+        assert_ne!(first, pixels(&app), "{command}: the second run draws new clouds");
+        // The same explicit seed on the same pixels repeats the result.
+        let mut a = new_app();
+        let mut b = new_app();
+        for app in [&mut a, &mut b] {
+            app.background_jobs = false;
+            app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+            app.run(command, json!({"seed": 5})).unwrap();
+        }
+        assert_eq!(pixels(&a), pixels(&b), "{command}: an explicit seed repeats");
+    }
+}
+
 #[test]
 fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
     use egui::accesskit::Role;
