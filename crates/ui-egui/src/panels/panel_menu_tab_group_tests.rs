@@ -104,6 +104,53 @@ fn a_docked_panel_menu_starts_with_the_tab_group_submenu_of_its_tabs() {
     assert_eq!(checked, ["Layers"], "only the active tab is checked");
 }
 
+/// Gradient picker rows belong to the host panel and precede the dock's own management actions (#picker-gradients-parity).
+#[test]
+fn a_gradient_panel_menu_lists_picker_actions_before_dock_management() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    panel_docking::show_panel(&mut app, "gradients", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    open_panel_menu(&mut h, "Gradients");
+
+    let rows = menu_rows(&h, "New Gradient Preset…");
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    let picker_rows = [
+        "Tab Group",
+        "New Gradient Preset…",
+        "New Gradient Group…",
+        "Rename Gradients…",
+        "Delete Gradients…",
+        "Text Only",
+        "Small Thumbnail",
+        "Large Thumbnail",
+        "Small List",
+        "Large List",
+        "Wrap List",
+        "Show Search Bar",
+        "Show Recents",
+        "Append Default Gradients…",
+        "Import Gradients…",
+        "Export Selected Gradients…",
+    ];
+    assert!(labels.starts_with(&picker_rows), "picker rows precede dock management rows: {labels:?}");
+
+    let row_y = |label: &str| rows.iter().find(|row| row.label == label).expect("menu row").at.y;
+    assert!(row_y("New Gradient Preset…") < row_y("New Gradient Group…"));
+    assert!(row_y("New Gradient Group…") < row_y("Rename Gradients…"));
+    assert!(row_y("Delete Gradients…") < row_y("Text Only"));
+    assert!(row_y("Large List") < row_y("Wrap List"));
+    assert!(row_y("Show Recents") < row_y("Append Default Gradients…"));
+
+    let close = rows.iter().position(|row| row.label == "Close").expect("dock Close row");
+    let export = rows.iter().position(|row| row.label == "Export Selected Gradients…").expect("gradient export row");
+    assert!(export < close, "dock management starts after the complete gradient picker section: {labels:?}");
+    for label in ["Rename Gradients…", "Delete Gradients…", "Export Selected Gradients…"] {
+        assert!(rows.iter().find(|row| row.label == label).is_some(), "{label} is present");
+    }
+}
+
 #[test]
 fn picking_a_tab_in_the_submenu_makes_it_the_active_one() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);

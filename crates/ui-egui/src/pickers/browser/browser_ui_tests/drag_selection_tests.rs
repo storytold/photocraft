@@ -148,7 +148,7 @@ fn item_drag_preview_presses_against_asset_browser_viewport_edge() {
         },
         (initial_state, Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let source = h.get_by_label("A card").rect();
@@ -237,7 +237,7 @@ fn item_drag_preview_follows_cursor_with_original_pickup_offset_after_leaving_as
         },
         (initial_state, Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let source = h.get_by_label("A card").rect();

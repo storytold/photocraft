@@ -44,7 +44,7 @@ fn nested_group_drop_harness(target_nested_card: bool) -> Harness<'static, Prese
         },
         initial_state,
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let source = test_last_group_headers(&h.ctx, "hierarchy-drop-test").into_iter().find(|(name, _)| name == "B").map(|(_, rect)| rect.center()).unwrap();

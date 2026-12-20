@@ -57,7 +57,7 @@ fn domain_active_item_does_not_select_a_card_in_a_fresh_browser() {
         },
         (initial_state, Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let painted_selection = &h.state().1;
@@ -112,7 +112,7 @@ fn browser_selection_clears_only_when_empty_browser_space_is_clicked() {
         },
         (initial_state, Vec::new(), Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let card = h.get_by_label("A card 1").rect().center();

@@ -130,18 +130,23 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("color", || tl!("Color").to_string(), "palette", LEAST, super::color::panel)
     },
     PanelEntry {
-        rows: super::swatches_ui::panel_rows,
-        states: super::swatches_ui::source_states,
-        run: super::swatches_ui::run_fired,
+        rows: super::picker_panel_menu::swatches_rows,
+        states: super::picker_panel_menu::swatches_states,
+        run: super::picker_panel_menu::swatches_run,
         ..panel("swatches", || tl!("Swatches").to_string(), "swatch_book", LEAST, super::swatches_ui::panel)
     },
     PanelEntry {
-        rows: super::preset_browser::gradient_export::panel_rows,
-        states: super::preset_browser::gradient_export::source_states,
-        run: super::preset_browser::gradient_export::run_fired,
+        rows: super::picker_panel_menu::gradients_rows,
+        states: super::picker_panel_menu::gradients_states,
+        run: super::picker_panel_menu::gradients_run,
         ..panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel)
     },
-    panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
+    PanelEntry {
+        rows: super::picker_panel_menu::patterns_rows,
+        states: super::picker_panel_menu::patterns_states,
+        run: super::picker_panel_menu::patterns_run,
+        ..panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel)
+    },
     PanelEntry {
         heights: Some(PROPERTIES_HEIGHTS),
         rows: super::properties::masks_flyout::panel_rows,
@@ -220,8 +225,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("paths", || tl!("Paths").to_string(), "pen_tool", 110.0, crate::vector_ui::paths_panel),
     PanelEntry {
         heights: Some(BRUSHES_HEIGHTS),
-        states: super::brush_panel::export::source_states,
-        run: super::brush_panel::export::run_fired,
+        rows: super::picker_panel_menu::brushes_rows,
+        states: super::picker_panel_menu::brushes_states,
+        run: super::picker_panel_menu::brushes_run,
         ..panel("brushes", || tl!("Brushes").to_string(), "brush", 70.0, super::brush_panel::brushes::panel)
     },
     PanelEntry {
@@ -231,12 +237,17 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("brushSettings", || tl!("Brush Settings").to_string(), "brush_cleaning", 70.0, super::brush_settings::brush_settings)
     },
     PanelEntry {
-        rows: super::preset_browser::styles_rows,
-        states: super::preset_browser::styles_source_states,
-        run: super::preset_browser::styles_run,
+        rows: super::picker_panel_menu::styles_rows,
+        states: super::picker_panel_menu::styles_states,
+        run: super::picker_panel_menu::styles_run,
         ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
     },
-    floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel),
+    PanelEntry {
+        rows: super::picker_panel_menu::shapes_rows,
+        states: super::picker_panel_menu::shapes_states,
+        run: super::picker_panel_menu::shapes_run,
+        ..floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel)
+    },
     PanelEntry {
         rows: super::preset_browser::tool_presets_rows,
         states: super::preset_browser::tool_presets_source_states,

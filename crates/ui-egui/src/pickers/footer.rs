@@ -112,7 +112,7 @@ mod tests {
             },
             PresetUi::default(),
         );
-        crate::PhotocraftApp::setup_context(&patterns.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&patterns.ctx, crate::theme::AppTheme::pro_medium());
         patterns.run_steps(2);
         assert!(patterns.get_by_label("Create new pattern from the selection").accesskit_node().is_disabled());
 
@@ -122,7 +122,7 @@ mod tests {
             },
             PresetUi::default(),
         );
-        crate::PhotocraftApp::setup_context(&styles.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&styles.ctx, crate::theme::AppTheme::pro_medium());
         styles.run_steps(2);
         assert!(styles.query_by_label("Create new style from the selected layer").is_some());
 
@@ -132,7 +132,7 @@ mod tests {
             },
             PresetUi::default(),
         );
-        crate::PhotocraftApp::setup_context(&shapes.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&shapes.ctx, crate::theme::AppTheme::pro_medium());
         shapes.run_steps(2);
         assert!(shapes.query_by_label("Create new shape").is_none());
         assert!(shapes.query_by_label("Create new group").is_some(), "Shapes retains its footer controls");

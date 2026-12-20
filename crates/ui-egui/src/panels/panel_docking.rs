@@ -1614,6 +1614,6 @@ mod dock_collapsed_column_names_tests;
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;

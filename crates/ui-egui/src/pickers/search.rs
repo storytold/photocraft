@@ -110,7 +110,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(vec2(420.0, 100.0))
             .build_ui_state(|ui, state: &mut PresetUi| show_search_bar(ui, state, "gradients"), PresetUi::default());
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
         let unfocused_alpha = placeholder_color(harness.output()).a();
 
@@ -140,7 +140,7 @@ mod tests {
             },
             PresetUi::default(),
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
     }
 

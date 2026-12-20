@@ -29,7 +29,7 @@ pub(in crate::panels) fn panel_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 pub(in crate::panels) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let enabled = export_params(app, None).is_some();
+    let enabled = browser_keys(app).map_or_else(|| export_params(app, None).is_some(), |keys| export_keys(&app.session.presets().gradients, &keys).is_some());
     crate::app::framework::derived_states(app, name, &enabled, || vec![(CommandRef::new(COMMAND), CommandState::new().enabled(enabled))])
 }
 
@@ -37,8 +37,40 @@ pub(in crate::panels) fn run_fired(app: &mut PhotocraftApp, _: &egui::Context, c
     if command.id != COMMAND {
         return false;
     }
-    run(app, None);
+    if browser_keys(app).is_some() {
+        run_browser_selection(app);
+    } else {
+        run(app, None);
+    }
     true
+}
+
+pub(super) fn run_browser_selection(app: &mut PhotocraftApp) {
+    let Some(keys) = browser_keys(app) else { return };
+    if let Some(params) = export_keys(&app.session.presets().gradients, &keys)
+        && let Err(error) = save(app, params)
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+}
+
+fn browser_keys(app: &PhotocraftApp) -> Option<Vec<PresetKey>> {
+    let selection = app.ui.asset_browser_ui.browser_selection_snapshot.get(GRADIENTS.id)?;
+    let keys = selection
+        .targets
+        .iter()
+        .filter_map(|target| match target {
+            crate::pickers::browser::selection::SelectionTarget::Item { key, .. } => Some(PresetKey::Item(key.clone())),
+            crate::pickers::browser::selection::SelectionTarget::Group(group) => Some(PresetKey::Group(group.clone())),
+            crate::pickers::browser::selection::SelectionTarget::Folder { group, path } => {
+                let mut full = vec![group.clone()];
+                full.extend(path.iter().cloned());
+                Some(PresetKey::GradientFolder(full))
+            }
+        })
+        .collect::<Vec<_>>();
+    (!keys.is_empty()).then_some(keys)
 }
 
 pub(super) fn run_context(app: &mut PhotocraftApp, target: &PresetKey) {
@@ -126,7 +158,7 @@ fn save_request() -> PickRequest {
     PickRequest::save("gradients").file_name(tl!("Untitled Gradients.GRD")).suggested_extension("grd").filter(tl!("Gradients (*.GRD)"), &["grd"])
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests {
     use super::*;
     use photocraft_engine::presets::{Group, gradients::GradientPreset};

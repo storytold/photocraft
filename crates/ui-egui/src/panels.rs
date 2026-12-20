@@ -83,6 +83,7 @@ pub mod mask_thumbs_ui;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
+pub(crate) mod picker_panel_menu;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;

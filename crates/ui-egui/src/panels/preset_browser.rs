@@ -1369,11 +1369,11 @@ pub fn finish_custom_shape(
 
 // ------------------------------------------------------------------ Tool Presets
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_panel_menu_tests.rs"]
 mod tool_presets_panel_menu_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_empty_area_right_click_tests.rs"]
 mod tool_presets_empty_area_right_click_tests;
 
@@ -2201,7 +2201,7 @@ fn subgroup_move(mv: &ReorderMove<PresetKey>, rows: &[PresetKey]) -> bool {
     mv.parent.as_ref().or_else(|| remaining[..at].iter().rev().copied().find(|key| matches!(key, PresetKey::Group(_)))).is_some_and(qualified)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod gradient_folder_move_tests {
     use super::*;
     use photocraft_engine::presets::{Group, gradients::GradientPreset};
@@ -2804,7 +2804,7 @@ fn picker_look(view: PickerView, env: &Env) -> (PresetView, f64, PresetListStyle
 struct PendingAppendDefaultGradients;
 
 /// Append Default Gradients…: asks first, then appends the default library (`gradient.presets.reset {"append":true}`).
-fn ask_append_default_gradients(app: &mut PhotocraftApp) {
+pub(crate) fn request_append_default_gradients(app: &mut PhotocraftApp) {
     let prompt = StandardPrompt::custom(tl!("Add the default gradients to the end of the gradient presets?").to_owned())
         .title(tl!("Append Default Gradients").to_owned())
         .icon(IconId::new("warning"))
@@ -2814,6 +2814,11 @@ fn ask_append_default_gradients(app: &mut PhotocraftApp) {
     if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
         crate::dialogs::alerts::report_error(app, tl!("Answer the open question first, then append the default gradients again."));
     }
+}
+
+/// Export the current shared-browser selection through the Gradients panel's native GRD save flow.
+pub(crate) fn export_browser_gradients(app: &mut PhotocraftApp) {
+    gradient_export::run_browser_selection(app);
 }
 
 /// Handles the Append Default Gradients… prompt: OK appends, Cancel changes nothing.
@@ -3001,7 +3006,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 app.ui.presets_ui.picker_views.insert(key.to_string(), view);
             }
         }
-        Some(GradientGear::AppendDefaults) => ask_append_default_gradients(app),
+        Some(GradientGear::AppendDefaults) => request_append_default_gradients(app),
         Some(GradientGear::Export) => {
             if let Some(PresetKey::Item(name)) = selected {
                 export_selected_gradient(app, &name);
@@ -3024,57 +3029,57 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     picked
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "shape_picker_groups_tests.rs"]
 mod shape_picker_groups_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_delete_confirm_tests.rs"]
 mod tool_presets_delete_confirm_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_row_tooltip_tests.rs"]
 mod tool_presets_row_tooltip_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_row_icon_tests.rs"]
 mod tool_presets_row_icon_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_columns_tests.rs"]
 mod tool_presets_columns_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "preset_panels/tool_presets_prompt_yes_tests.rs"]
 mod tool_presets_prompt_yes_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "preset_panels/tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "gradients_panel_thumbnail_tests.rs"]
 mod gradients_panel_thumbnail_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "picker-tests"))]
 #[path = "tool_presets_inline_rename_empty_tests.rs"]
 mod tool_presets_inline_rename_empty_tests;

@@ -56,7 +56,7 @@ fn root_cards_from_different_backing_groups_share_one_grid_and_keep_owner_identi
         },
         (initial_state, Vec::new(), Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let first = h.get_by_label("A card 1").rect();
@@ -367,7 +367,7 @@ fn earlier_unrelated_browser_does_not_consume_another_browsers_release_payload()
         },
         (initial, Vec::new()),
     );
-    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
     h.run_steps(3);
 
     let source = h.query_all_by_label("A card 1").map(|node| node.rect()).max_by(|left, right| left.center().x.total_cmp(&right.center().x)).unwrap().center();

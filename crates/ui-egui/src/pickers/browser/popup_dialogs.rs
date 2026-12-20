@@ -81,6 +81,13 @@ pub(crate) fn request_rename_selection(ctx: &egui::Context, panel: &str, action:
     });
 }
 
+/// Queue a selection deletion for the browser's shared confirmation layer. The panel command
+/// only records the request; `confirm_deletions` renders and resolves it on the next browser pass.
+pub(crate) fn request_delete_selection(ctx: &egui::Context, panel: &str, actions: Vec<BrowserAction>) {
+    let id = egui::Id::new((PENDING, panel));
+    ctx.data_mut(|data| data.insert_temp(id, actions));
+}
+
 /// Turn New Group browser actions into a named group creation only after the dialog is accepted.
 pub(crate) fn show_new_group_dialog(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: &mut Vec<BrowserAction>) {
     let ctx = ui.ctx().clone();
@@ -521,7 +528,7 @@ fn suggested_group_name(lang: crate::i18n::Lang, groups: &[GroupView]) -> String
 /// panel menus, and footer controls so none of those entry points can bypass confirmation.
 pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: Vec<BrowserAction>) -> Vec<BrowserAction> {
     let ctx = ui.ctx().clone();
-    let id = egui::Id::unique((PENDING, panel));
+    let id = egui::Id::new((PENDING, panel));
     let has_pending = ctx.data(|data| data.get_temp::<Vec<BrowserAction>>(id).is_some());
     let mut passthrough = Vec::new();
     if !has_pending && actions.iter().any(is_delete) {
@@ -816,7 +823,7 @@ mod tests {
             let mut actions = Vec::new();
             show_new_group_dialog(ui, "test-panel", &groups, &mut actions);
         });
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
 
         let name = harness.get_by_label("Name").rect();
@@ -858,7 +865,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(vec2(640.0, 480.0))
             .build_ui_state(|ui, actions: &mut Vec<super::BrowserAction>| show_new_group_dialog(ui, "test-panel", &groups, actions), Vec::new());
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         let request_id = egui::Id::unique((super::NEW_GROUP, "test-panel"));
         harness.ctx.data_mut(|data| data.insert_temp(request_id.with("name"), "Group 1".to_owned()));
         request_new_group(&harness.ctx, "test-panel");
@@ -878,7 +885,7 @@ mod tests {
             },
             Vec::new(),
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         request_new_preset(&harness.ctx, "swatches");
         harness.run_steps(3);
 
@@ -902,7 +909,7 @@ mod tests {
             },
             Vec::new(),
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         request_new_group(&harness.ctx, "test-panel");
         harness.run_steps(3);
 
@@ -925,7 +932,7 @@ mod tests {
             },
             initial,
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
 
         assert!(harness.query_by_label("Name").is_some(), "the shared name editor is displayed");
@@ -950,7 +957,7 @@ mod tests {
             },
             initial,
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
         assert!(harness.query_by_label("Name").is_some());
         assert!(harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == "Rename Folder")));
@@ -988,7 +995,7 @@ mod tests {
             },
             initial,
         );
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
 
         assert!(harness.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text().contains("Name"))));
@@ -1013,7 +1020,7 @@ mod tests {
                 "Cancel",
             );
         });
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
         harness.run_steps(3);
 
         let tokens = crate::theme::Tokens::get(&harness.ctx);
@@ -1047,7 +1054,7 @@ mod tests {
                 ui.label("Dialog content");
             });
         });
-        crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let tokens = crate::theme::Tokens::get(&h.ctx);

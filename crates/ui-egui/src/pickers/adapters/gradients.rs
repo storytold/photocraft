@@ -247,10 +247,10 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             // Cross-group membership uses the Gradient domain command; sibling/group order is saved
             // in the canonical picker layout state.
-            capabilities: BrowserCapabilities { pointing_hand_cursor: true, ..Default::default() },
-            item_context_menu: None,
-            group_context_menu: None,
-            nested_group_context_menu: None,
+            capabilities: BrowserCapabilities { empty_area_context_menu: true, pointing_hand_cursor: true, ..Default::default() },
+            item_context_menu: Some(crate::pickers::browser::context_menu::standard_item_context_menu),
+            group_context_menu: Some(crate::pickers::browser::context_menu::standard_group_context_menu),
+            nested_group_context_menu: Some(crate::pickers::browser::context_menu::standard_nested_group_context_menu),
             #[cfg(all(test, feature = "picker-tests"))]
             test_move_observer: None,
             hierarchy_item_move: Some(&mut commit_item_move),
@@ -306,9 +306,10 @@ pub(crate) fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 app.ui.asset_browser_ui = state;
             }
             BrowserAction::AppendDefault => {
-                run(app, "gradient.presets.reset", json!({"append": true}));
+                crate::panels::preset_browser::request_append_default_gradients(app);
             }
             BrowserAction::Import => crate::preset_files_ui::import_gradients_dialog(app),
+            BrowserAction::ExportSelected(_) => crate::panels::preset_browser::export_browser_gradients(app),
             _ => {
                 generic(app, "gradients", "gradient.presets", crate::pickers::adapters::GenericBrowserAdapter::Gradients, &event, json!({"name": "Custom"}));
             }
@@ -595,7 +596,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let create = h.get_by_label("Create new gradient").rect().center();
@@ -806,7 +807,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let header = last_group_headers(&h.ctx, "gradients").into_iter().find(|(name, _)| name == "Presets").expect("the Presets group header is visible").1;
@@ -836,7 +837,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         request_new_gradient_preset(&h.ctx);
         h.run_steps(3);
 
@@ -876,7 +877,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let headers = last_group_headers(&h.ctx, "gradients");
@@ -917,7 +918,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let headers = last_group_headers(&h.ctx, "gradients");
@@ -967,7 +968,7 @@ mod tests {
                 },
                 app,
             );
-            PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+            PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
             h.run_steps(3);
 
             let initial_headers = last_group_headers(&h.ctx, "gradients");
@@ -1097,7 +1098,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let scroll_to_bottom = |h: &mut Harness<'static, PhotocraftApp>| {
@@ -1166,7 +1167,7 @@ mod tests {
             },
             app,
         );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ProMedium);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
         h.run_steps(3);
 
         let headers = last_group_headers(&h.ctx, "gradients");
