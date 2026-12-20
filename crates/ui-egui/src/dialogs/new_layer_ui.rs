@@ -220,6 +220,22 @@ pub(crate) fn step_command(key: &str, mut p: Value) -> Option<(String, Value)> {
     Some((command.to_string(), p))
 }
 
+/// The command automation judges an open step for, with the parameters its OK will run: the dialog's raw field values
+/// (opacity still in percent) go through [`params`], as OK's own values do, then [`step_command`].
+pub(crate) fn judged_step(key: &str, raw: &Value) -> Option<(String, Value)> {
+    use craft::ui::patterns::form_dialogs::FieldValue;
+    let fields = DialogFields::from_pairs(raw.as_object()?.iter().filter_map(|(k, v)| {
+        let value = match v {
+            Value::Bool(b) => FieldValue::from(*b),
+            Value::Number(n) => FieldValue::from(n.as_f64()?),
+            Value::String(text) => FieldValue::from(text.as_str()),
+            _ => return None,
+        };
+        Some((k.clone(), value))
+    }));
+    step_command(key, params(&fields))
+}
+
 /// The document an adjustment layer's New Layer step opened on: it closes with that document.
 pub(crate) fn document(captured: &Value) -> Option<DocId> {
     captured.get("gen")?;

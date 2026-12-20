@@ -207,3 +207,15 @@ fn automation_judges_the_step_as_the_command_it_runs() {
     assert_eq!(params.get("layerColor"), Some(&json!("green")));
     assert!(params.get("color").is_none() && params.get("fillNeutral").is_none(), "{params}");
 }
+
+/// What automation judges is what OK runs: Opacity set to 50 (percent) is judged as the fraction 0.5 the engine gets
+/// (CodeRabbit).
+#[test]
+fn automation_judges_the_opacity_as_the_engine_gets_it() {
+    let mut app = app();
+    menu(&mut app, BRIGHTNESS);
+    let id = top(&app);
+    set(&mut app, id, "opacity", json!(50.0)).unwrap();
+    let (_, params) = crate::control::dialogs::hosted_command(&app, id).expect("the step stands for a command");
+    assert_eq!(params.get("opacity"), Some(&json!(0.5)), "{params}");
+}
