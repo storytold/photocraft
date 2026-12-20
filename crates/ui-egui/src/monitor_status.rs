@@ -191,8 +191,17 @@ fn profile_summary(st: &photocraft_engine::display_color::MonitorStatus) -> Stri
     let source = tl!(st.source);
     match &st.reason {
         // The engine's reasons are English sentences, shown in the interface language (#22380).
-        Some(reason) => format!("{name} ({source}: {})", tl!(reason.as_str())),
+        Some(reason) => format!("{name} ({source}: {})", reason_text(reason, st.display.as_deref())),
         None => format!("{name} ({source})"),
+    }
+}
+
+/// An engine reason in the interface language. One that names the display is looked up by its
+/// template, not the sentence with the name in it, which no catalog holds (CodeRabbit on #23519).
+fn reason_text(reason: &str, display: Option<&str>) -> String {
+    match display {
+        Some(name) if reason.strip_suffix(" has no ICC profile") == Some(name) => crate::i18n::fmt(tl!("{display} has no ICC profile"), &[("display", name)]),
+        _ => tl!(reason).to_string(),
     }
 }
 
@@ -201,7 +210,9 @@ fn retained(app: &PhotocraftApp) -> Option<String> {
     match &app.session.color().monitor_detection {
         MonitorDetection::Retained { reason } => Some({
             let template = "previous reading kept; the last re-read failed: {reason}";
-            crate::i18n::fmt(tl!(template), &[("reason", reason)])
+            // ("the platform reported no displays" is the engine's own; a platform error isn't
+            // in any catalog and stays as it reads, CodeRabbit on #23519)
+            crate::i18n::fmt(tl!(template), &[("reason", tl!(reason.as_str()))])
         }),
         _ => None,
     }
@@ -627,6 +638,21 @@ mod tests {
         apply(&mut app, Err("osascript failed".into()));
         assert!(note(&app).ends_with("(previous reading kept; the last re-read failed: osascript failed)"), "{}", note(&app));
         assert!(summary_lines(&app).last().unwrap().contains("the last re-read failed"));
+    }
+
+    /// CodeRabbit on #23519: a reason naming the display, and a kept reading's reason, read in the
+    /// interface language.
+    #[test]
+    fn monitor_reasons_are_translated() {
+        const CATALOG: &str = "\t{display} has no ICC profile\t{display} nemá profil ICC\n\tthe platform reported no displays\tsystém nehlásí žádné displeje\n\tprevious reading kept; the last re-read failed: {reason}\tponecháno předchozí čtení; poslední čtení selhalo: {reason}\n";
+        let cs = || crate::i18n::fixture_lang("cs", CATALOG);
+        assert_eq!(crate::i18n::with_language(cs(), || reason_text("DP-4 has no ICC profile", Some("DP-4"))), "DP-4 nemá profil ICC");
+        assert_eq!(crate::i18n::with_language(cs(), || reason_text("osascript failed", Some("DP-4"))), "osascript failed");
+        let mut app = app();
+        app.session.color_mut().set_displays(Ok(displays(None)));
+        app.session.color_mut().set_displays(Ok(Vec::new()));
+        let line = crate::i18n::with_language(cs(), || retained(&app)).unwrap();
+        assert_eq!(line, "ponecháno předchozí čtení; poslední čtení selhalo: systém nehlásí žádné displeje");
     }
 
     #[test]
