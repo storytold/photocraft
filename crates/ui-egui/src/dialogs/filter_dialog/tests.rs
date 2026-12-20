@@ -191,6 +191,9 @@ fn profile_menus_draw_a_separator_before_the_installed_profiles() {
     // Built-ins alone, and menus that list no installed profiles, stay as they were.
     assert_eq!(rows::separate_installed("view.proofSetup", row(&built_ins)), row(&built_ins));
     assert_eq!(rows::separate_installed("filter.blur.gaussianBlur", row(&both)), row(&both));
+    // Color Settings' profile menus get the line when they are built, as after a refresh.
+    let working = |p: Param| Param::new("workingRgb", Label::from("RGB"), p.kind);
+    assert_eq!(rows::separate_installed("edit.colorSettings", working(row(&both))), working(row(&both)).separated_at(built_ins.len()));
 }
 
 #[test]
