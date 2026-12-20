@@ -137,6 +137,22 @@ fn flatten_answer_uses_explicit_existing_flatten_command() {
 }
 
 #[test]
+fn a_one_time_flatten_answer_keeps_the_next_layered_dialog_unchecked() {
+    let mut app = fixture(8);
+    let id = form(&mut app, "sgray", false);
+    confirm(&mut app, id);
+    answer(&mut app, "alternate");
+
+    // The answer flattened this document; exercise the next opening on a layered one.
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(has_hue(&app));
+    open_profile_form(&mut app, "sgray");
+    let fields = app.framework.dialogs.get::<HostedParamDialog>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["flatten"], json!(false), "the prompt's one-time choice is not the checkbox preference");
+}
+
+#[test]
 fn prechecked_flatten_and_rgb_destination_do_not_ask() {
     for (profile, flatten) in [("sgray", true), ("adobe-rgb-compat", false)] {
         let mut app = fixture(8);

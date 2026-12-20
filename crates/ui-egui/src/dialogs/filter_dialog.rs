@@ -1937,7 +1937,12 @@ pub(super) fn finish(
     // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
-    let held_flatten = held_convert_flatten_memory(app, &cmd, &result.fields);
+    let held_flatten = held_convert_flatten_memory(app, &cmd, &result.fields).or_else(|| {
+        // The adjustment warning can flatten this conversion without checking the form's box.
+        // Keep the form choice for next time, but dispatch and record the actual conversion.
+        (cmd == CONVERT_PROFILE && result.fields.bool("flatten") == Some(false) && params.get("flatten").and_then(Value::as_bool) == Some(true))
+            .then_some(Some(Value::Bool(false)))
+    });
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
