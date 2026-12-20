@@ -773,11 +773,14 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
     let style_at = |off: usize| old[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut out: Vec<(usize, ParagraphStyle)> = Vec::new();
     let trailing_break = t.text.ends_with(['\r', '\n']);
+    // The whole text reaches the empty paragraph after a trailing line break too, which has no bytes for a range to
+    // cover: a layer styled as a whole is styled in every paragraph (#26175).
+    let whole = a == 0 && b == t.text.len() && b > 0;
     for pr in photocraft_text::layout::split_paragraphs(&t.text) {
         let mut st = style_at(pr.start);
         let terminal_empty = pr.start == pr.end;
         let touches =
-            (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
+            whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
         if touches {
             f(&mut st);
         }
@@ -1779,48 +1782,50 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     };
     let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
-    // An entirely sub-floor selection cannot shrink under the existing step
-    // limit. Do not start an edit (which would still create a history step).
-    if !up
-        && let Some(doc) = s.active().map(|state| &state.doc)
+    let signed = if up { by } else { -by };
+    // The size a run of stored size `size` takes on a layer shown at scale `k`. The keys' own
+    // limits apply to the size the field shows (stored size times the layer's scale), so a scaled
+    // layer stops at a shown 1 and 1296 pt.
+    let stepped = |size: f32, k: f32| {
+        if (!up && size <= min) || (up && size >= max) {
+            return size;
+        }
+        let shown = size * k;
+        let next = shown + signed;
+        if explicit.is_some() || shown < SIZE_KEY_MIN_PT {
+            (size + signed / k).clamp(min, max)
+        } else if step == SizeStep::Five && !(SIZE_KEY_MIN_PT..=max).contains(&next) {
+            size
+        } else {
+            (next.clamp(SIZE_KEY_MIN_PT, max) / k).clamp(min, max)
+        }
+    };
+    // A selection whose sizes the step leaves as they are (at the keys' limits, or a refused
+    // 5 pt step) cannot change: do not start an edit, which would still create a history step.
+    if let Some(doc) = s.active().map(|state| &state.doc)
         && let Some(layer) = doc.layer(id)
         && let LayerContent::Text(text) = &layer.content
     {
         let (start, end) = range_param(&text.text, p);
         let mut from = 0;
         let mut touched = text.text.is_empty();
-        let all_below = text.char_runs().iter().all(|run| {
+        let k = text.shown_scale();
+        let unchanged = text.char_runs().iter().all(|run| {
             let to = from + run.len;
             let selected = text.text.is_empty() || (start < end && from < end && start < to);
             from = to;
             touched |= selected;
-            !selected || run.style.size_pt < min
+            !selected || stepped(run.style.size_pt, k) == run.style.size_pt
         });
-        if all_below && touched {
+        if unchanged && touched {
             check_text_unlocked(doc, id)?;
             return info(s, &json!({ "layer": id.0 }));
         }
     }
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
         let k = t.shown_scale();
-        let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
-        style_range(t, a, b, &|st| {
-            if !up && st.size_pt < min {
-                return;
-            }
-            // The keys' own limits apply to the size the field shows (stored size times the
-            // layer's scale), so a scaled layer stops at a shown 1 and 1296 pt.
-            let shown = st.size_pt * k;
-            let next = shown + signed;
-            st.size_pt = if explicit.is_some() || shown < SIZE_KEY_MIN_PT {
-                (st.size_pt + signed / k).clamp(min, max)
-            } else if step == SizeStep::Five && !(SIZE_KEY_MIN_PT..=max).contains(&next) {
-                st.size_pt
-            } else {
-                (next.clamp(SIZE_KEY_MIN_PT, max) / k).clamp(min, max)
-            };
-        });
+        style_range(t, a, b, &|st| st.size_pt = stepped(st.size_pt, k));
         Ok(())
     })?;
     info(s, &json!({ "layer": id.0 }))

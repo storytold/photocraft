@@ -258,6 +258,21 @@ fn is_installed_id(id: &str) -> bool {
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
 }
 
+/// `p` with a separator line between its built-in profiles and the installed ones after them (#9851), so a long menu
+/// shows where the installed group starts. A menu without installed profiles, or one of `cmd` that lists none
+/// ([`installed_filter`]), stays as it is.
+pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+    if installed_filter(cmd, &p.key).is_none() {
+        return p;
+    }
+    let built_in = options.iter().take_while(|(id, _)| !is_installed_id(id)).count();
+    if built_in == 0 || built_in == options.len() {
+        return p;
+    }
+    p.separated_at(built_in)
+}
+
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
 /// previous paths are dropped first, so a profile imported while the dialog is open appears on the next frame.
 pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
@@ -270,6 +285,7 @@ pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));
             options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
+            *p = separate_installed(command, p.clone());
         }
     }
 }

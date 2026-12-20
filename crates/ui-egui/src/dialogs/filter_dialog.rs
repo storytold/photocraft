@@ -562,6 +562,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+                p = rows::separate_installed(command, p);
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
@@ -626,7 +627,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        // Its profile menus get the same separator before the installed profiles as every other profile menu (#9851).
+        list = super::color_settings_dialog::rows(app).into_iter().map(|p| rows::separate_installed(command, p)).collect();
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
@@ -765,7 +767,8 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
     // Untitled document (#14278).
     if command == "edit.defineBrushPreset" {
-        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+        let name = photocraft_engine::edit_menu_cmds::brush_default_name(&app.session);
+        map.insert("name".into(), json!(super::brush_preset_dialog::capped_define_name(&app.session.tools.presets, name)));
     }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
@@ -1283,12 +1286,10 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     Ok(id)
 }
 
-/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
-const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
-
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
 fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits};
     use craft::ui::contract::{Props as _, ShowContainer as _};
     let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
@@ -1318,6 +1319,9 @@ fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Pa
     .opens_with(FieldValue::Text(initial))
     .on_set(|fields, key, value| {
         let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        if !brush_name_fits(name) {
+            return Err(tl!(BRUSH_NAME_TOO_LONG).to_owned());
+        }
         fields.set(key, FieldValue::Text(name.to_owned()));
         Ok(())
     })
