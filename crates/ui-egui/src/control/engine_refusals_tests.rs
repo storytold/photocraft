@@ -141,3 +141,31 @@ fn ui_set_checks_a_gradient_mode_against_a_filter_mask_target_it_sets() {
     assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
     assert_eq!(crate::canvas::paint_target(&app), json!("filterMask"), "the filter mask is the target the mode was checked on");
 }
+
+/// Selecting a frame in the same request untargets the layer mask, so the Mode check reads the pixels; a `maskTarget`
+/// in the request targets the mask again and keeps the refusal.
+#[test]
+fn ui_set_checks_a_gradient_mode_against_the_frame_selection_it_makes() {
+    use photocraft_color::BlendMode;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    let image = app.session.active().unwrap().active_layer.unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 8, "y": 8, "width": 16, "height": 16, "layer": image.0})).unwrap();
+    let frame = photocraft_doc::LayerId(frame["layer"].as_u64().unwrap());
+    crate::frame_tool::select(&mut app, frame, crate::frame_tool::Target::Content);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.set", json!({"maskTarget": true}))["ok"], true);
+    assert_eq!(crate::canvas::paint_target(&app), json!("mask"));
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"frameTarget": "content", "maskTarget": true, "gradientBlendMode": "hue"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_ne!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"frameTarget": "content", "gradientBlendMode": "hue"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Hue);
+    assert_eq!(crate::canvas::paint_target(&app), json!("pixels"), "the frame selection left the pixels targeted");
+}

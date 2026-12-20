@@ -822,10 +822,13 @@ fn gradient_blend_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<O
         .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))?;
     // The mask target fields of the same request apply after the mode: check it against the target they leave. A vector
     // mask target untargets the layer mask; a `false` one keeps the current target. A filter mask target applies last and
-    // moves a layer mask target (also the Channels panel's) onto the filter mask (`select_filter_mask_target`).
+    // moves a layer mask target (also the Channels panel's) onto the filter mask (`select_filter_mask_target`). A
+    // `frameTarget` with a frame selected runs first and untargets the mask (`frame_tool::select_result`), unless
+    // `maskTarget` targets it again.
     let flag = |key| p.get(key).and_then(Value::as_bool);
     let filter_mask = flag("filterMaskTarget") == Some(true);
-    let mask_target = if flag("vectorMaskTarget") == Some(true) { Some(false) } else { flag("maskTarget") };
+    let frame_selected = p.get("frameTarget").is_some_and(|v| !v.is_null()) && crate::frame_tool::selected(app).is_some();
+    let mask_target = if flag("vectorMaskTarget") == Some(true) { Some(false) } else { flag("maskTarget").or(frame_selected.then_some(false)) };
     if crate::gradient_ui::mode_greyed(app, mode, mask_target, filter_mask) {
         return Err(format!("gradient blend mode `{name}` is not available for this document or target"));
     }
