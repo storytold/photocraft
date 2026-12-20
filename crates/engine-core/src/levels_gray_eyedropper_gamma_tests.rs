@@ -222,3 +222,67 @@ fn endpoint_clipping_neutral_pick_resets_tinted_gammas_but_preserves_degenerate_
         }
     }
 }
+
+#[test]
+fn narrow_output_span_neutral_pick_sets_exact_unit_gamma() {
+    let narrow = |out_black: u8, out_white: u8, gammas: [f32; 3]| {
+        json!({
+            "red": {"gamma": gammas[0], "outBlack": out_black, "outWhite": out_white},
+            "green": {"gamma": gammas[1], "outBlack": out_black, "outWhite": out_white},
+            "blue": {"gamma": gammas[2], "outBlack": out_black, "outWhite": out_white},
+        })
+    };
+
+    let cases = [
+        ("forward near-white", narrow(100, 101, [1.0; 3]), [254.999f32 / 255.0; 3]),
+        ("inverted near-white", narrow(101, 100, [1.0; 3]), [254.999f32 / 255.0; 3]),
+        ("forward near-black", narrow(100, 101, [1.0; 3]), [0.001f32 / 255.0; 3]),
+        ("tinted forward near-white", narrow(100, 101, [2.0, 0.6, 1.5]), [254.999f32 / 255.0; 3]),
+    ];
+
+    for (label, base, sample) in cases {
+        let gray = levels_eyedropper(&base, CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb).unwrap();
+        let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+        for channel in per_channel {
+            assert_eq!(channel.gamma, 1.0, "{label}: expected exact gamma 1.0, got {}", channel.gamma);
+        }
+    }
+}
+
+#[test]
+fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
+    // Non-finite samples leave prior tinted gamma untouched even when target hits an endpoint.
+    for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for target in [0.0f32, 0.5, 1.0] {
+            let mut ch = LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.0, out_white: 1.0 };
+            set_levels_gamma(&mut ch, sample, target);
+            assert_eq!(ch.gamma, 1.75, "non-finite sample {sample} with target {target} changed gamma");
+        }
+        assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [sample, 0.5, 0.5], ColorMode::Rgb).is_err());
+    }
+
+    // Degenerate input ranges or output spans leave prior tinted gamma untouched.
+    let degenerate_channels = [
+        LevelsChannel { in_black: 0.5, gamma: 1.75, in_white: 0.5, out_black: 0.0, out_white: 1.0 },
+        LevelsChannel { in_black: 0.6, gamma: 1.75, in_white: 0.4, out_black: 0.0, out_white: 1.0 },
+        LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.5, out_white: 0.5 },
+        LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.5, out_white: 0.5 + 1e-7 },
+    ];
+    for mut ch in degenerate_channels {
+        set_levels_gamma(&mut ch, 0.5, 0.5);
+        assert_eq!(ch.gamma, 1.75, "degenerate channel {ch:?} changed gamma");
+    }
+
+    // Mixed: one degenerate channel with agreeing stretched value stays untouched while valid
+    // channels neutralize to 1.0.
+    let mixed = json!({
+        "red": {"gamma": 2.0, "outBlack": 128, "outWhite": 128},
+        "green": {"gamma": 0.6, "outBlack": 0, "outWhite": 255},
+        "blue": {"gamma": 1.5, "outBlack": 0, "outWhite": 255},
+    });
+    let gray = levels_eyedropper(&mixed, CurvesEyedropper::NeutralGray, [128.0 / 255.0; 3], ColorMode::Rgb).unwrap();
+    let Adjustment::Levels { per_channel, .. } = gray else { panic!("expected Levels") };
+    assert!((per_channel[0].gamma - 2.0).abs() < 1e-3, "degenerate red changed gamma to {}", per_channel[0].gamma);
+    assert_eq!(per_channel[1].gamma, 1.0);
+    assert_eq!(per_channel[2].gamma, 1.0);
+}
