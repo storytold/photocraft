@@ -399,8 +399,15 @@ fn editing_an_old_blur_gallery_filter_keeps_it_canvas_relative() {
 /// match no pin selects none, so its rows move nothing onto a pin.
 #[test]
 fn a_reopened_filter_edits_the_pin_its_rows_recorded() {
-    let pins = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"x": 0.7, "y": 0.6, "blur": 25.0}]);
-    for (rows, edited) in [(json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), Some(1)), (json!({"centerX": 0.4, "centerY": 0.6, "blur": 25.0}), None)] {
+    let full = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"x": 0.7, "y": 0.6, "blur": 25.0}]);
+    // A pin without `x` renders at the default centre, not at the recorded rows' one.
+    let partial = json!([{"x": 0.2, "y": 0.3, "blur": 10.0}, {"y": 0.6, "blur": 25.0}]);
+    let cases = [
+        (&full, json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), Some(1)),
+        (&full, json!({"centerX": 0.4, "centerY": 0.6, "blur": 25.0}), None),
+        (&partial, json!({"centerX": 0.7, "centerY": 0.6, "blur": 25.0}), None),
+    ];
+    for (pins, rows, edited) in cases {
         let mut app = app_with(false);
         make_object(&mut app);
         let mut params = rows.as_object().cloned().unwrap();
