@@ -638,7 +638,7 @@ impl PhotocraftApp {
         let copy = self.saves_copy(&path, tiff_layers)?;
         // Read file-handling preferences after Start Save, then apply explicit answers.
         let settings =
-            |app: &Self| choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..app.save_settings() });
+            |app: &Self, _| choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..app.save_settings() });
         match self.write_document_with(path.clone(), copy, settings)? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
@@ -668,15 +668,29 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
-        // A format dialog has already collected the user's answers.
-        self.write_document_with(path, copy, |_| settings.clone())
+        self.write_document_with(path, copy, |app, ran| {
+            // Keep the format dialog's answers, but read File Handling preferences
+            // and the source for linked files from the document about to be written.
+            if !ran {
+                return settings.clone();
+            }
+            let current = app.save_settings();
+            ExportSettings {
+                image_previews: current.image_previews,
+                psd_maximize_compatibility: current.psd_maximize_compatibility,
+                pcraft_full_composite: current.pcraft_full_composite,
+                document_path: current.document_path,
+                pcraft_cache: current.pcraft_cache,
+                ..settings.clone()
+            }
+        })
     }
 
     fn write_document_with(
         &mut self,
         path: String,
         copy: bool,
-        settings: impl FnOnce(&Self) -> ExportSettings,
+        settings: impl FnOnce(&Self, bool) -> ExportSettings,
     ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
@@ -684,19 +698,27 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
-        if !copy {
-            let ran = photocraft_engine::automate_cmds::document_save_started(&mut self.session)
-                .ok_or_else(|| tl!("A Start Save Document script closed or switched documents. Save canceled.").to_string())?;
-            // A script can add layers after the format was chosen. A close prompt may be
-            // waiting for a real save, so never silently turn it into a flattened copy.
-            if ran > 0 {
-                let state = self.session.active().ok_or("no document")?;
-                if mockup_export_loses_editability(&state.doc, &path) || self.saves_copy(&path, None)? {
-                    return Err(tl!("A Start Save Document script changed the document. Use Save As to choose a format that keeps the edits.").to_string());
-                }
+        let ran = !copy
+            && photocraft_engine::automate_cmds::document_save_started(&mut self.session)
+                .ok_or_else(|| tl!("A Start Save Document script closed or switched documents. Save canceled.").to_string())?
+                > 0;
+        if ran {
+            // A script can add layers or leave a plain raster with transparency its
+            // own JPEG can't store. Apply the same write-back rules as File > Save.
+            let state = self.session.active().ok_or("no document")?;
+            let own = state.path.as_deref().is_some_and(|p| p == path || photocraft_engine::file_cmds::same_destination(p, &path));
+            // saves_copy already checks whether a TIFF can still keep its layers.
+            let flat_own = own
+                && !photocraft_engine::file_cmds::saves_in_place(&path)
+                && !matches!(photocraft_engine::file_cmds::extension(&path).as_deref(), Some("tif" | "tiff"));
+            if mockup_export_loses_editability(&state.doc, &path)
+                || self.saves_copy(&path, None)?
+                || (flat_own && !crate::saves_flat_in_place(&state.doc, &path))
+            {
+                return Err(tl!("A Start Save Document script changed the document. Use Save As to choose a format that keeps the edits.").to_string());
             }
         }
-        let settings = settings(self);
+        let settings = settings(self, ran);
         if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
             crate::dialogs::save_all::writes_copy(self, doc);
         }

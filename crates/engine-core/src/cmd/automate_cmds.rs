@@ -344,6 +344,10 @@ pub fn document_save_started(s: &mut Session) -> Option<usize> {
     let generation = s.active_generation();
     let tabs = s.documents_generation();
     let ran = run_bindings(s, "startSaveDocument", &jobs);
+    // Check the script's own tab changes before recovery. Adding back dirty tabs
+    // closed by Close Others temporarily activates them, even when the script
+    // never left the save target.
+    let stayed = s.active_generation() == generation && s.active_tracked().is_some_and(|st| st.source() == target);
     if s.documents_generation() != tabs {
         for (source, mut state) in protected {
             if let Some(open) = s.tracked(state.doc.id) {
@@ -361,8 +365,12 @@ pub fn document_save_started(s: &mut Session) -> Option<usize> {
             *s.active_mut()? = state;
             s.set_active(index);
         }
+        if stayed && s.active_tracked()?.source() != target {
+            let index = s.documents().iter().position(|st| st.source() == target)?;
+            s.set_active(index);
+        }
     }
-    (s.active_generation() == generation && s.active_tracked()?.source() == target).then_some(ran)
+    stayed.then_some(ran)
 }
 
 /// After the shell saved document `doc`: Save Document scripts and Image Assets.

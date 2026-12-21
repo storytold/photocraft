@@ -80,6 +80,22 @@ fn close_all_keeps_the_unsaved_edits_in_both_tabs() {
 }
 
 #[test]
+fn recovering_another_dirty_tab_keeps_the_unswitched_save_target() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    s.execute("image.imageRotation.90cw", json!({})).unwrap();
+    let other = s.active().unwrap().doc.id;
+    s.execute("file.new", json!({"width": 16, "height": 8})).unwrap();
+    let target = s.active_tracked().unwrap().source();
+    bind(&mut s, "startSaveDocument", json!(["file.closeOthers", "image.imageRotation.90cw"]));
+
+    assert_eq!(document_save_started(&mut s), Some(1));
+    assert!(s.active_tracked().unwrap().source() == target);
+    assert_eq!(s.active().unwrap().doc.size.height, 16);
+    assert!(s.tracked(other).unwrap().is_dirty());
+}
+
+#[test]
 fn everything_keeps_running_only_after_the_write() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
