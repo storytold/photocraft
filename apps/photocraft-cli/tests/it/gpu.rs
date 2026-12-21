@@ -333,3 +333,28 @@ fn run_gpu_quick_export_reports_that_it_runs_on_the_cpu() {
     assert!(!String::from_utf8_lossy(&o.stderr).contains("runs on the CPU compositor"), "no note without --gpu");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn batch_dry_run_refuses_an_unusable_gpu_variable_as_a_real_run_does() {
+    // #18571: the dry run stops after the checks a real run makes first, the GPU setting's among them.
+    let d = tmp("batch_dry_run_gpu");
+    let (in_dir, out_dir) = (d.join("in"), d.join("out"));
+    std::fs::create_dir_all(&in_dir).unwrap();
+    write_png(&in_dir.join("a.png"), 4, 4);
+    let actions = d.join("steps.json");
+    std::fs::write(&actions, r#"["image.adjustments.invert"]"#).unwrap();
+    let run = |dry: bool| {
+        let mut cmd = bin();
+        cmd.env("PHOTOCRAFT_GPU", "maybe").arg("batch").arg("--actions").arg(&actions).arg("--in").arg(&in_dir).arg("--out").arg(&out_dir);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        cmd.output().unwrap()
+    };
+    let (dry, real) = (run(true), run(false));
+    assert_eq!(dry.status.code(), Some(2), "{}", String::from_utf8_lossy(&dry.stderr));
+    assert!(!String::from_utf8_lossy(&dry.stdout).contains("plan  "), "no plan for a refused batch");
+    assert_eq!(dry.status.code(), real.status.code());
+    assert_eq!(dry.stderr, real.stderr, "the dry run reports the variable as the real run does");
+    assert!(!out_dir.exists(), "neither run creates the output folder");
+}
