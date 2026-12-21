@@ -63,6 +63,15 @@ impl ValueCx {
     }
 
     /// Whether the isolated target is a set of colour components: its Levels/Curves keep a combined record.
+    /// Whether a grayscale document's tone params still hold another mode's channel records (CMYK inks, Lab `lightness`,
+    /// `a`, `b`), which [`write_params`] drops from Curves it writes. The engine reads a commit over the layer's own
+    /// params and takes the Lab or CMYK space from those records, so such a commit has to carry the straight `red`,
+    /// `green` and `blue` a grayscale Curves has, even when they equal what the reading showed (#9221, CodeRabbit on #9234).
+    pub(super) fn holds_other_mode_records(&self) -> bool {
+        const OTHER_MODES: [&str; 7] = ["cyan", "magenta", "yellow", "black", "lightness", "a", "b"];
+        is_gray(self.mode) && self.isolated.is_none() && self.base.as_object().is_some_and(|o| OTHER_MODES.iter().any(|key| o.contains_key(*key)))
+    }
+
     fn colour_set(&self) -> bool {
         self.isolated.as_ref().is_some_and(|c| c.components.is_some())
     }

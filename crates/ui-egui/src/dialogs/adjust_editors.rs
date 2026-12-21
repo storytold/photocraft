@@ -357,12 +357,7 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
 
 /// The Curves Preset menu (#9221) over `curves`, where the presets apply ([`curves_presets::offered`]): it shows the
 /// preset the curves are, or Custom once edited; picking another replaces the curves and returns that edit.
-fn curves_preset_row(
-    ui: &mut Ui,
-    curves: &mut ToneCurves,
-    setup: &EditorSetup,
-    gear: bool,
-) -> (Option<EditEvent<AdjustValue>>, Option<CurvesPresetAsk>) {
+fn curves_preset_row(ui: &mut Ui, curves: &mut ToneCurves, setup: &EditorSetup, gear: bool) -> (Option<EditEvent<AdjustValue>>, Option<CurvesPresetAsk>) {
     let channels = &setup.channels;
     if !crate::curves_presets::offered(channels) {
         return (None, gear.then(|| curves_preset_menu(ui, setup)).flatten());
