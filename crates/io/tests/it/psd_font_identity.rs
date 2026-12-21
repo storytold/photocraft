@@ -7,7 +7,7 @@ use photocraft_doc::{
     text::{CharStyle, TextRun},
 };
 use photocraft_geom::Size;
-use photocraft_text::fonts::{INTER_REGULAR, JETBRAINS_MONO_REGULAR};
+use photocraft_text::fonts::{INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_REGULAR};
 
 fn renamed_font(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
     font_with_names(source, &[(1, family), (2, "Regular"), (6, ps), (16, family), (17, "Regular")])
@@ -51,18 +51,25 @@ fn roundtrip(family: &str, ps: Option<&str>, install_prefix: bool) {
 }
 
 fn roundtrip_registered_fonts(family: &str, ps: Option<&str>) {
+    roundtrip_registered_fonts_with_appearance(family, ps, ps);
+}
+
+fn roundtrip_registered_fonts_with_appearance(family: &str, ps: Option<&str>, appearance_ps: Option<&str>) {
     let mut doc = Document::new("fonts", Size::new(256, 64), ColorMode::Rgb, SampleType::U8);
     let mut original = TextLayer {
         text: "Wide WWW iii".into(),
         runs: vec![TextRun {
             len: 12,
-            style: CharStyle { font_family: family.into(), postscript_name: ps.map(str::to_string), size_pt: 24.0, ..Default::default() },
+            style: CharStyle { font_family: family.into(), postscript_name: appearance_ps.map(str::to_string), size_pt: 24.0, ..Default::default() },
         }],
         ..Default::default()
     };
     original.sync_summary();
     photocraft_text::shared().lock().unwrap().render_layer(&mut original, doc.resolution_dpi, doc.pixel_format());
-    doc.layers.push(Layer::new("type", LayerContent::Text(original.clone())));
+    let mut stored = original.clone();
+    stored.runs[0].style.postscript_name = ps.map(str::to_string);
+    stored.sync_summary();
+    doc.layers.push(Layer::new("type", LayerContent::Text(stored)));
     let bytes = photocraft_io::export(&doc, "fonts.psd", &Default::default()).unwrap().bytes;
     let mut reopened = photocraft_io::import("fonts.psd", &bytes).unwrap().document;
     let LayerContent::Text(text) = &mut reopened.layers[0].content else { panic!("expected editable text") };
@@ -104,6 +111,31 @@ fn family_only_hyphenated_font_survives_psd_reopen_and_edit() {
 #[test]
 fn exact_postscript_identity_wins_over_installed_prefix_family() {
     roundtrip("Prefix-Hyphenated Pro", Some("Prefix-Book"), true);
+}
+
+#[test]
+fn legacy_postscript_names_with_spaces_survive_psd_reopen_and_edit() {
+    const FAMILY: &str = "Legacy Display Probe 2";
+    let ps = "Legacy-Display-Probe-2";
+    photocraft_text::shared().lock().unwrap().fonts.register_font_data(renamed_font(&JETBRAINS_MONO_REGULAR, FAMILY, FAMILY));
+    roundtrip_registered_fonts(FAMILY, Some(ps));
+}
+
+#[test]
+fn ambiguous_legacy_name_preserves_fallback_pixels_when_reopened_text_is_edited() {
+    const FAMILY: &str = "Ambiguous-Collision";
+    const PS: &str = "Ambiguous-Collision-Regular";
+    const FALLBACK: &str = "AmbiguousCollisionFallback";
+    {
+        let mut engine = photocraft_text::shared().lock().unwrap();
+        engine.fonts.register_font_data(renamed_font(&INTER_REGULAR, FAMILY, FALLBACK));
+        engine.fonts.register_font_data(renamed_font(&INTER_SEMIBOLD, FAMILY, "Ambiguous Collision-Regular"));
+        engine.fonts.register_font_data(renamed_font(&JETBRAINS_MONO_REGULAR, "Ambiguous Other", "Ambiguous-Collision Regular"));
+        let resolved = engine.fonts.resolve_postscript(PS);
+        assert_eq!(resolved.family, FAMILY);
+        assert!(!resolved.exact);
+    }
+    roundtrip_registered_fonts_with_appearance(FAMILY, Some(PS), Some(FALLBACK));
 }
 
 #[test]

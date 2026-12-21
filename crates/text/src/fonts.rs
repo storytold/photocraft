@@ -209,11 +209,17 @@ pub struct ResolvedFont {
     pub exact: bool,
 }
 
+/// Some legacy fonts store spaces in their PostScript names. Documents may spell those spaces
+/// as hyphens. Preserve the rest of the name (including digits) and prefer a literal match.
+fn legacy_postscript_matches(name: &str, requested: &str) -> bool {
+    name.contains(' ') && name.replace(' ', "-") == requested
+}
+
 pub struct FontDb {
     pub(crate) fcx: FontContext,
     system_loaded: bool,
-    /// PostScript name → (family, weight, italic), filled lazily.
-    ps_cache: HashMap<String, Option<ResolvedFont>>,
+    /// PostScript name → resolution and the original name if a legacy alias won, filled lazily.
+    ps_cache: HashMap<String, (ResolvedFont, Option<String>)>,
     fallbacks: Vec<String>,
     /// Preferences ▸ Type ▸ Missing Glyph Protection: route glyphs the chosen face lacks through
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
@@ -856,7 +862,7 @@ impl FontDb {
 
     fn family_draws_face_uncached(&mut self, family: &str, ps: &str, weight: u16, italic: bool) -> bool {
         let faces = self.faces(family);
-        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) {
+        if faces.iter().any(|f| f.postscript_name.as_deref() == Some(ps)) || self.legacy_face_index(&faces, ps).is_some() {
             return true;
         }
         let w = f32::from(weight);
@@ -880,25 +886,30 @@ impl FontDb {
     /// A PostScript name that no face has may name an instance of a variable face
     /// ("Bahnschrift-LightCondensed"): that face is selected and the instance's axis values are
     /// added to the style's variations, keeping any axis the style sets itself (#8797). Faces are
-    /// tried in this order: exact PostScript name, named instance, then style, weight and italic.
+    /// tried in this order: literal PostScript face, literal named instance, globally unique
+    /// legacy PostScript face, loose named instance, then style, weight and italic.
     pub(crate) fn select_named_face(&mut self, style: &mut photocraft_doc::text::CharStyle) {
         let family = style.font_family.clone();
         let faces = self.faces(&family);
-        let index = style.postscript_name.as_ref().and_then(|ps| faces.iter().position(|f| f.postscript_name.as_ref() == Some(ps)));
-        // The named instance is tried before the style-and-weight fallback: a variable face's own
-        // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
-        let instance = match (index, &style.postscript_name) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
-            _ => None,
-        };
-        if let Some((_, axes)) = &instance {
+        // A named instance must precede the style-and-weight fallback, which could otherwise
+        // match the variable face's default style and drop the instance's axes.
+        let named = style.postscript_name.as_deref().and_then(|ps| {
+            faces
+                .iter()
+                .position(|f| f.postscript_name.as_deref() == Some(ps))
+                .map(|i| (i, Vec::new()))
+                .or_else(|| self.named_instance(&family, &faces, ps, NameMatch::Literal))
+                .or_else(|| self.legacy_face_index(&faces, ps).map(|i| (i, Vec::new())))
+                .or_else(|| self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily))
+        });
+        if let Some((_, axes)) = &named {
             for (axis, value) in axes {
                 if !style.variations.iter().any(|v| &v.axis == axis) {
                     style.variations.push(photocraft_doc::text::FontVariation { axis: axis.clone(), value: *value });
                 }
             }
         }
-        let index = index.or(instance.map(|(i, _)| i)).or_else(|| {
+        let index = named.map(|(i, _)| i).or_else(|| {
             faces.iter().position(|f| {
                 !style.font_style.is_empty()
                     && f.style.eq_ignore_ascii_case(&style.font_style)
@@ -924,6 +935,16 @@ impl FontDb {
         style.font_family = alias;
         style.weight = face.weight.round() as u16;
         style.italic = face.italic;
+    }
+
+    /// Only use the legacy alias if the database-wide lookup accepted it. A family may have
+    /// been guessed from an ambiguous name by PSD import, so a local match alone is insufficient.
+    fn legacy_face_index(&mut self, faces: &[FaceInfo], ps: &str) -> Option<usize> {
+        let index = faces.iter().position(|f| f.postscript_name.as_deref().is_some_and(|name| legacy_postscript_matches(name, ps)))?;
+        self.resolve_postscript(ps);
+        let (_, legacy_name) = self.ps_cache.get(ps)?;
+        let name = legacy_name.as_deref()?;
+        (faces[index].postscript_name.as_deref() == Some(name)).then_some(index)
     }
 
     /// The variable face of `family` (index into `faces`) with a named instance whose PostScript
@@ -973,14 +994,15 @@ impl FontDb {
     }
 
     /// Finds a face by PostScript name (as stored in PSD files): exact match by reading the
-    /// `name` table of candidate faces, else a heuristic split (`Arial-BoldMT` → Arial, 700).
+    /// `name` table of candidate faces (including a unique legacy name with spaces written as
+    /// hyphens), else a heuristic split (`Arial-BoldMT` → Arial, 700).
     pub fn resolve_postscript(&mut self, ps: &str) -> ResolvedFont {
-        if let Some(Some(r)) = self.ps_cache.get(ps) {
+        if let Some((r, _)) = self.ps_cache.get(ps) {
             return r.clone();
         }
         let guess = guess_from_postscript(ps);
         let exact = self.find_exact(ps, &guess.family);
-        let r = exact.unwrap_or_else(|| {
+        let (r, legacy_name) = exact.unwrap_or_else(|| {
             // Keep the guessed family only if we have it; otherwise let fallback pick.
             let mut g = guess.clone();
             if !self.has_family(&g.family)
@@ -988,9 +1010,9 @@ impl FontDb {
             {
                 g.family = f;
             }
-            g
+            (g, None)
         });
-        self.ps_cache.insert(ps.to_string(), Some(r.clone()));
+        self.ps_cache.insert(ps.to_string(), (r.clone(), legacy_name));
         r
     }
 
@@ -999,24 +1021,32 @@ impl FontDb {
     /// with the variations prefix (name 25) the font declares: Google Fonts' variable fonts with an
     /// italic companion give "JosefinSansRoman-Bold" for the family "Josefin Sans", which no face
     /// has and the guessed family "Josefin Sans Roman" misses (#11527, #10265).
-    fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<ResolvedFont> {
+    fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<(ResolvedFont, Option<String>)> {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
         candidates.sort_by_key(|f| !f.to_lowercase().replace(' ', "").starts_with(&first_word));
+        let mut legacy_matches = Vec::new();
         for fam in &candidates {
             for face in self.faces(fam) {
                 let Some(name) = face.postscript_name else { continue };
                 let resolved = ResolvedFont { family: face.family, weight: face.weight.round() as u16, italic: face.italic, exact: true };
-                self.ps_cache.insert(name.clone(), Some(resolved.clone()));
+                self.ps_cache.insert(name.clone(), (resolved.clone(), None));
                 if name == ps {
-                    return Some(resolved);
+                    return Some((resolved, None));
+                }
+                if legacy_postscript_matches(&name, ps) {
+                    legacy_matches.push((resolved, Some(name)));
                 }
             }
         }
-        // A static face named exactly wins over an instance, so instances are searched after. A
-        // name that matches literally in any family wins over one that matches only once
-        // punctuation is dropped, which another installed family can also satisfy.
+        // Literal names take precedence. A unique legacy spelling wins before loose instance
+        // matching, which can accept the names of other installed families.
         for mode in [NameMatch::Literal, NameMatch::Loose] {
+            if mode == NameMatch::Loose
+                && let [matched] = legacy_matches.as_slice()
+            {
+                return Some(matched.clone());
+            }
             for fam in &candidates {
                 let faces = self.faces(fam);
                 if faces.iter().all(|f| f.axes.is_empty()) {
@@ -1027,7 +1057,7 @@ impl FontDb {
                 let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
                 let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
                 let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
-                return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
+                return Some((ResolvedFont { family: face.family.clone(), weight, italic, exact: true }, None));
             }
         }
         None
