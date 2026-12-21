@@ -1,5 +1,9 @@
 //! Shared transient state and rendering for inline item and group renaming.
 
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::FieldLook;
+use craft::ui::text::TextField;
 use egui::{Rect, pos2, vec2};
 
 use crate::pickers::browser::asset_browser::{BrowserAction, ItemView};
@@ -30,17 +34,15 @@ pub(crate) fn paint_item_name(ui: &mut egui::Ui, rename: &mut ItemRenameState, p
     let edit_id = ui.make_persistent_id(("browser-inline-item-rename", panel, group, &item.group_path, &item.key));
     let max_width = (ui.available_width() - 2.0).max(0.0);
     let field_width = field_width(ui, &rename.text, max_width, 8.0);
-    let response = ui.add(egui::TextEdit::singleline(&mut rename.text).id(edit_id).desired_width(field_width).margin(egui::vec2(4.0, 2.0)).cursor_at_end(true));
-    if !rename.focused {
-        response.request_focus();
-        rename.focused = true;
-    }
-    let escape = response.ctx.input(|input| input.key_pressed(egui::Key::Escape));
-    let enter = response.ctx.input(|input| input.key_pressed(egui::Key::Enter));
-    if escape {
+    let field = TextField::new("Rename", Bind::bound(&mut rename.text)).id(edit_id).look(FieldLook::Inline).limit(None::<usize>).submits();
+    let field = if rename.focused { field } else { field.request_focus(FocusRequest::Take) };
+    let field_rect = Rect::from_min_size(ui.max_rect().min, vec2(field_width, ui.max_rect().height()));
+    let shown = field.sizing(craft::ui::contract::Sizing::FillWidth).show_at(ui, field_rect);
+    rename.focused = true;
+    if shown.escaped {
         return Some(BrowserAction::CancelInlineRenameItem);
     }
-    if (enter || response.lost_focus()) && !rename.text.trim().is_empty() {
+    if (shown.submitted || shown.text_lost_focus) && !rename.text.trim().is_empty() {
         return Some(BrowserAction::RenameItem {
             group: rename.group.clone(),
             group_path: rename.group_path.clone(),
@@ -73,17 +75,13 @@ pub(crate) fn paint_group_name(
     let width = field_width(ui, &rename.text, max_width, 6.0);
     let edit_rect = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(width, (rect.height() - 6.0).max(0.0)));
     let id = ui.make_persistent_id(("browser-inline-group-rename", panel, group, group_path));
-    let response = ui
-        .put(edit_rect, egui::TextEdit::singleline(&mut rename.text).id(id).desired_width(edit_rect.width()).margin(egui::vec2(3.0, 1.0)).cursor_at_end(true));
-    if !rename.focused {
-        response.request_focus();
-        rename.focused = true;
-    }
-    let escape = response.ctx.input(|input| input.key_pressed(egui::Key::Escape));
-    let enter = response.ctx.input(|input| input.key_pressed(egui::Key::Enter));
-    if escape {
+    let field = TextField::new("Rename group", Bind::bound(&mut rename.text)).id(id).look(FieldLook::Inline).limit(None::<usize>).submits();
+    let field = if rename.focused { field } else { field.request_focus(FocusRequest::Take) };
+    let shown = field.sizing(craft::ui::contract::Sizing::FillWidth).show_at(ui, edit_rect);
+    rename.focused = true;
+    if shown.escaped {
         Some(BrowserAction::CancelInlineRenameGroup)
-    } else if (enter || response.lost_focus()) && !rename.text.trim().is_empty() {
+    } else if (shown.submitted || shown.text_lost_focus) && !rename.text.trim().is_empty() {
         Some(if group_path.is_empty() {
             BrowserAction::RenameGroup(group.to_owned(), rename.text.trim().to_owned())
         } else {
