@@ -621,12 +621,15 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
             _ => continue,
         };
         // The next shape's stroke changes only when the selected layer took the edit (a locked
-        // layer refuses it), as the full Color Picker does.
+        // layer refuses it), as the full Color Picker does. With a layer selected the bar shows the
+        // layer's stroke, so only a committed value reaches the next shape: a running gesture's
+        // steps and a cancel's restore (the layer's width) leave the next shape's stroke alone.
+        let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
         let applied = match (edit, &target) {
             (Some(p), Some(s)) => edit_selected(app, s, p, field_of(change), event),
             _ => true,
         };
-        if applied {
+        if applied && (target.is_none() || committed) {
             let o = &mut app.ui.tool_options;
             if let Some(w) = new_width {
                 o.stroke_width = w;
@@ -702,10 +705,11 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let committed = !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. });
             let original = inks[usize::from(is_stroke)].filter(|_| committed);
             // The selected layer first: the next shape's paint changes only when the layer took
-            // the edit (a locked layer refuses it), as the full Color Picker does.
+            // the edit (a locked layer refuses it), as the full Color Picker does, and with a layer
+            // selected only on a committed pick, as in the stroke cells.
             let field = if is_stroke { "stroke" } else { "fill" };
             let edited = target.as_ref().is_none_or(|s| edit_selected(app, s, paint_edit(is_stroke, &change, width, original), field, event));
-            let applied = edited && apply_tool_paint(app, is_stroke, &change, original);
+            let applied = edited && ((target.is_some() && !committed) || apply_tool_paint(app, is_stroke, &change, original));
             if applied && committed {
                 match &change {
                     PaintChange::Color(c) => recent = Some([c[0], c[1], c[2]]),
