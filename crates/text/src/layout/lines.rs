@@ -431,7 +431,11 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
     }
     let blank = |c: &ClusterInfo| text.get(c.range.clone()).is_none_or(|t| t.chars().all(|ch| ch.is_whitespace() || ch.is_control()));
     let clusters = &out.clusters[c0..];
-    let (Some(first), Some(last)) = (clusters.iter().position(|c| !blank(c)), clusters.iter().rposition(|c| !blank(c))) else { return 0.0 };
+    let Some(last) = clusters.iter().rposition(|c| !blank(c)) else { return 0.0 };
+    // Growing a gap before an interior tab would move the next field off its stop.
+    // Trailing tabs have no field to anchor and do not count toward the line width.
+    let field = clusters[..last].iter().rposition(|c| text.get(c.range.clone()) == Some("\t")).map_or(0, |i| i + 1);
+    let Some(first) = clusters[field..=last].iter().position(|c| !blank(c)).map(|i| field + i) else { return 0.0 };
     let space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && text.get(c.range.clone()) == Some(" ")).collect();
     let n = space.iter().filter(|s| **s).count();
     if n == 0 {
