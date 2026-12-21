@@ -35,6 +35,7 @@ fn separations_write_cyan_magenta_yellow_and_black_in_order() {
         description: None,
         label: None,
         emulsion_down: false,
+        style: PageStyle::default(),
     };
     let separated = print_pdf_pages(&page, true);
     let structure = String::from_utf8_lossy(&separated);
