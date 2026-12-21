@@ -17,7 +17,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use craft::ui::runtime::memory::{MemoryStage, SaveKey};
+use craft::ui::runtime::memory::{MemoryStage, SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
@@ -468,6 +468,16 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
+    let remembered_destination = app.session.active().is_some_and(|st| {
+        matches!(
+            st.doc.mode,
+            photocraft_doc::ColorMode::Rgb
+                | photocraft_doc::ColorMode::Cmyk
+                | photocraft_doc::ColorMode::Grayscale
+                | photocraft_doc::ColorMode::Lab
+                | photocraft_doc::ColorMode::Indexed
+        )
+    });
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
         let mut listed = Map::new();
@@ -588,6 +598,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
             }
+            p = convert_profile_param(command, p, remembered_destination);
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
                 p = p.decimals(0);
@@ -657,6 +668,26 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+/// Keep committed conversion memory authoritative while retaining the working-space choices.
+fn convert_profile_param(command: &str, mut p: Param, remembered_destination: bool) -> Param {
+    if command != CONVERT_PROFILE {
+        return p;
+    }
+    // The engine records committed conversions, including scripts/actions. A stale form's
+    // shared memory must not override that per-source destination or the last conversion options.
+    if matches!(p.key.as_str(), "intent" | "bpc" | "dither" | "flatten") || (p.key == "profile" && remembered_destination) {
+        p = p.not_remembered();
+    }
+    if p.key == "profile"
+        && let ParamKind::Choice { options, .. } = &mut p.kind
+    {
+        for (id, label) in [("working-rgb", tl!("Working RGB")), ("working-cmyk", tl!("Working CMYK")), ("working-gray", tl!("Working Gray"))] {
+            options.push((id.into(), Label::from(label)));
+        }
+    }
+    p
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
@@ -803,6 +834,9 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
     }
+    if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY {
+        convert_profile_defaults(app, &mut map);
+    }
     if command == "edit.colorSettings"
         && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)
     {
@@ -920,7 +954,9 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
 
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
-    if command == "image.applyImage" {
+    if command == CONVERT_PROFILE {
+        remember_convert_profile(ctx, result);
+    } else if command == "image.applyImage" {
         // A disabled Preserve Transparency row sends false, while its preference belongs to the next enabled open.
         crate::dialogs::blend_options::remember_blending(ctx, result);
     } else {
@@ -1759,6 +1795,37 @@ fn assign_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>)
     fields.insert("__profiles".into(), json!(allowed));
 }
 
+/// The last committed conversion owns these five rows. Older form memory is a fallback only;
+/// other preferences (including Rasterize Placed) keep the hosted dialog's existing lifecycle.
+fn convert_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
+    use photocraft_doc::ColorMode;
+    let key = photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY;
+    let legacy = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(key)));
+    let memory = app.session.prefs().dialogs.get(key);
+    let mode = app.session.active().map(|st| st.doc.mode);
+    let remembers_destination =
+        mode.is_some_and(|mode| matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed));
+    for field in ["profile", "intent", "bpc", "dither", "flatten", "rasterizePlaced"] {
+        let form = legacy.as_ref().and_then(|saved| saved.get(field)).and_then(|v| serde_json::to_value(v).ok());
+        let form_owns = field == "rasterizePlaced" || (field == "profile" && !remembers_destination);
+        let engine = memory.and_then(|saved| saved.get(field)).cloned();
+        let chosen = if form_owns { form.or(engine) } else { engine.or(form) };
+        if let Some(value) = chosen {
+            fields.insert(field.into(), value);
+        }
+    }
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    if matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed) {
+        let destination = memory.and_then(|v| v.get("destinations")).and_then(|v| v.get(format!("{:?}", doc.mode))).and_then(Value::as_str);
+        if let Some(destination) = destination.filter(|v| matches!(*v, "working-rgb" | "working-cmyk" | "working-gray" | "lab-d50")) {
+            fields.insert("profile".into(), json!(destination));
+        } else if doc.mode != ColorMode::Grayscale && !fields.contains_key("profile") {
+            // Gray and the other unmeasured sources retain their fresh-settings defaults.
+            fields.insert("profile".into(), json!("working-rgb"));
+        }
+    }
+}
+
 /// Arbitrary rotation starts at the angle that straightens the ruler line, when there is one.
 fn straighten_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(r) = app.session.active().and_then(|d| d.doc.measurement.ruler) else { return };
@@ -1882,7 +1949,14 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
         let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
-        return crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
+        let held_flatten = held_convert_flatten_memory(app, key, &result.fields);
+        let outcome = crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
+        if outcome.is_ok()
+            && let Some(before) = held_flatten
+        {
+            restore_convert_flatten_memory(app, before);
+        }
+        return outcome;
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
@@ -2031,8 +2105,12 @@ pub(super) fn finish(
     // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
-    let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
-        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    let held_flatten = held_convert_flatten_memory(app, &cmd, &result.fields).or_else(|| {
+        // The adjustment warning can flatten this conversion without checking the form's box.
+        // Keep the form choice for next time, but dispatch and record the actual conversion.
+        (cmd == CONVERT_PROFILE && result.fields.bool("flatten") == Some(false) && params.get("flatten").and_then(Value::as_bool) == Some(true))
+            .then_some(Some(Value::Bool(false)))
+    });
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2116,6 +2194,32 @@ pub(super) fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+/// Retain legacy fallbacks for rows excluded from form memory. Newly remembered rows, including
+/// a profile chosen for an unmeasured source, take precedence over those fallbacks.
+fn remember_convert_profile(ctx: &egui::Context, result: &ParamResult) {
+    let id = SaveKey::named(super::params::memory_scope(CONVERT_PROFILE));
+    let previous = saved_value::<Option<DialogFields>>(ctx, &id);
+    result.remember(ctx);
+    let (Some(previous), Some(mut saved)) = (previous, saved_value::<Option<DialogFields>>(ctx, &id)) else { return };
+    let mut restored = false;
+    for key in ["profile", "intent", "bpc", "dither", "flatten"] {
+        if saved.get(key).is_none()
+            && let Some(legacy) = previous.get(key)
+        {
+            saved.set(key, legacy.clone());
+            restored = true;
+        }
+    }
+    if restored {
+        set_saved_value(ctx, &id, Some(saved));
+    }
+}
+
+fn held_convert_flatten_memory(app: &PhotocraftApp, command: &str, fields: &DialogFields) -> Option<Option<Value>> {
+    (command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
+        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned())
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
@@ -2515,6 +2619,8 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+mod convert_profile_memory_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;

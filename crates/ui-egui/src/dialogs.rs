@@ -894,6 +894,7 @@ const ENGINE_READ: &[&str] = &[
     contact_sheet_ui::COMMAND,
     conditional_mode_change_dialog::COMMAND,
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
+    photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
 ];
 

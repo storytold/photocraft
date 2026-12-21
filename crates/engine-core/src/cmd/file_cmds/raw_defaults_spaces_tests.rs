@@ -11,9 +11,12 @@ use crate::{Session, file_cmds};
 use super::RAW_PROFILE_FALLBACK;
 
 fn open(space: &str, depth: &str) -> (Session, Value) {
+    open_in(crate::session(), space, depth)
+}
+
+fn open_in(mut session: Session, space: &str, depth: &str) -> (Session, Value) {
     let (width, height) = (24, 16);
     let raw = DngSpec::cfa(width, height, mosaic(&scene(width, height), width, [0, 1, 1, 2], 0, 65535)).build();
-    let mut session = crate::session();
     session.execute("edit.colorSettings", json!({"askOnMismatch": false, "askOnMissing": false})).unwrap();
     session.execute("prefs.set", json!({"values": {"rawDefaults.colorSpace": space, "rawDefaults.bitDepth": depth}})).unwrap();
     session.batch_raw_open = Some(session.prefs().raw_defaults.clone());
@@ -45,6 +48,23 @@ fn a_missing_saved_profile_opens_with_the_factory_space_and_a_warning() {
     assert_eq!(doc.mode, ColorMode::Rgb);
     assert!(result["warnings"].as_array().unwrap().contains(&json!(RAW_PROFILE_FALLBACK)));
     assert_eq!(session.prefs().raw_defaults.color_space.name(), MISSING);
+}
+
+#[test]
+fn automatic_raw_conversion_does_not_replace_explicit_convert_to_profile_choices() {
+    use crate::color_cmds::CONVERT_PROFILE_MEMORY;
+
+    let mut session = crate::session();
+    let remembered = json!({"intent": "saturation", "bpc": false, "destinations": {"Rgb": "working-cmyk"}});
+    session.edit_prefs(|prefs| prefs.dialogs.insert(CONVERT_PROFILE_MEMORY.into(), remembered.clone()));
+    let (mut session, _) = open_in(session, "displayP3", "16");
+    let doc = &session.active().unwrap().doc;
+    let profile = Profile::parse(doc.icc_profile.as_ref().unwrap()).unwrap();
+    assert!(profile.same_colors(Builtin::DisplayP3.profile()), "RAW open still applies its output profile");
+    assert_eq!(session.prefs().dialogs[CONVERT_PROFILE_MEMORY], remembered, "RAW open is not a standalone conversion choice");
+
+    assert_eq!(session.execute(CONVERT_PROFILE_MEMORY, json!({"profile": "srgb", "intent": "perceptual"})).unwrap()["converted"], true);
+    assert_eq!(session.prefs().dialogs[CONVERT_PROFILE_MEMORY]["intent"], "perceptual", "explicit conversion still remembers its choices");
 }
 
 #[test]

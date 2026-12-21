@@ -270,3 +270,33 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     set_field(&mut h, id, "name", json!("Dots"));
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
+
+#[test]
+fn convert_profile_record_again_preserves_disabled_flatten_preference() {
+    const COMMAND: &str = "edit.convertToProfile";
+    let mut h = harness(COMMAND, json!({"profile": "display-p3", "flatten": true}));
+    h.state_mut().run("file.new", json!({"width": 7, "height": 5, "background": "#a05020"})).unwrap();
+    h.state_mut().run("image.mode.bits16", json!({})).unwrap();
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(COMMAND.into(), json!({"flatten": true}));
+    });
+    let original = h.state().session.actions().list.clone();
+    let before = h.state().session.active().unwrap().history.past_len();
+    let id = open(&mut h);
+    cancel(&mut h, id);
+    assert_eq!(h.state().session.actions().list, original);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), before);
+    assert_eq!(h.state().session.prefs().dialogs[COMMAND]["flatten"], true);
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.history.past_len(), before + 1, "conversion ran");
+    let action = h.state().session.actions().list.action(0).unwrap();
+    assert_eq!(action.steps[0].params["flatten"], false, "record only the effective disabled option");
+    assert_eq!(h.state().session.prefs().dialogs[COMMAND]["flatten"], true, "retain the last enabled choice");
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let id = crate::filter_dialog::open(h.state_mut(), COMMAND).unwrap();
+    h.run_steps(3);
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    assert_eq!(dialog.fields().bool("flatten"), Some(true), "the next enabled dialog restores the preference");
+}
