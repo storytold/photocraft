@@ -55,6 +55,14 @@ fn checked(h: &H, label: &str) -> bool {
     h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled() == Some(Toggled::True)
 }
 
+fn paints_badge_ring(shape: &egui::Shape, badge: egui::Rect) -> bool {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints_badge_ring(shape, badge)),
+        egui::Shape::Circle(circle) => badge.contains(circle.center) && circle.radius > 0.0 && !circle.stroke.is_empty(),
+        _ => false,
+    }
+}
+
 #[test]
 fn the_first_form_uses_a_folder_and_four_numbered_native_sections() -> Result<(), String> {
     let (h, id, _) = harness(true)?;
@@ -63,10 +71,40 @@ fn the_first_form_uses_a_folder_and_four_numbered_native_sections() -> Result<()
     assert!(checked(&h, "Use a folder"));
     assert!(!checked(&h, "Use Open Images"));
     assert!(h.query_all_by_role(Role::ComboBox).all(|n| n.accesskit_node().label().as_deref() != Some("Source")));
-    for label in ["1. Select the images to process", "2. Select location to save processed images", "3. File Type", "4. Preferences"] {
-        assert!(h.query_by_role_and_label(Role::Heading, label).is_some(), "the rendered form includes heading {label}");
+    let mut previous = f32::NEG_INFINITY;
+    for (number, label) in [("1", "Select the images to process"), ("2", "Select location to save processed images"), ("3", "File Type"), ("4", "Preferences")]
+    {
+        let badge = h.get_by_role_and_label(Role::Image, number).rect();
+        let heading = h.get_by_role_and_label(Role::Heading, label).rect();
+        assert!(h.output().shapes.iter().any(|paint| paints_badge_ring(&paint.shape, badge)), "{number} is circled");
+        assert!(badge.right() <= heading.left() && heading.y_range().contains(badge.center().y), "{number} precedes {label} on its line");
+        assert!(heading.top() >= previous, "{label} follows the previous section");
+        previous = heading.bottom();
     }
-    assert!(h.query_by_role_and_label(Role::Label, "No images have been selected").is_some());
+    let open = h.get_by_role_and_label(Role::RadioButton, "Use Open Images").rect();
+    let check = h.get_by_role_and_label(Role::CheckBox, "Include All sub-folders").rect();
+    let folder = h.get_by_role_and_label(Role::RadioButton, "Use a folder").rect();
+    let pick = h.get_by_role_and_label(Role::Button, "Select Folder…").rect();
+    let path = h.get_by_role_and_label(Role::Label, "No images have been selected").rect();
+    assert!(open.bottom() <= check.top() && check.bottom() <= folder.top());
+    assert!(folder.right() <= pick.left() && pick.right() <= path.left());
+    assert!(pick.y_range().contains(folder.center().y) && pick.y_range().contains(path.center().y));
+    assert!(fields(&h, id)?.iter().all(|(key, _)| !key.starts_with("section:")));
+    Ok(())
+}
+
+#[test]
+fn the_source_controls_explain_the_folder_and_subfolder_choices_on_hover() -> Result<(), String> {
+    let (mut h, _, _) = harness(true)?;
+    for (role, label, help) in [
+        (Role::CheckBox, "Include All sub-folders", "Process all the folders within the source folder"),
+        (Role::Button, "Select Folder…", "Select the images to process"),
+    ] {
+        let center = h.get_by_role_and_label(role, label).rect().center();
+        h.hover_at(center);
+        h.run_steps(45);
+        assert!(h.query_by_role_and_label(Role::Tooltip, help).is_some(), "hovering {label} shows {help}");
+    }
     Ok(())
 }
 
@@ -93,6 +131,8 @@ fn open_documents_disables_but_keeps_the_folder_controls_and_values() -> Result<
     assert_eq!(fields(&h, id)?.text("source"), Some("open"));
     assert!(disabled(&h, Role::Button, "Select Folder…"));
     assert!(disabled(&h, Role::CheckBox, "Include All sub-folders"));
+    assert!(set(&mut h, id, "includeSubfolders", json!(false)).is_err());
+    assert!(set(&mut h, id, "input", json!("ignored")).is_err());
     assert!(h.query_by_label("synthetic/source").is_some());
     assert_eq!(fields(&h, id)?.text("input"), Some("synthetic/source"));
     assert_eq!(fields(&h, id)?.bool("includeSubfolders"), Some(true));
@@ -101,6 +141,9 @@ fn open_documents_disables_but_keeps_the_folder_controls_and_values() -> Result<
     assert!(!disabled(&h, Role::Button, "Select Folder…"));
     assert!(!disabled(&h, Role::CheckBox, "Include All sub-folders"));
     assert_eq!(fields(&h, id)?.text("input"), Some("synthetic/source"));
+    click(&mut h, Role::CheckBox, "Include All sub-folders");
+    assert_eq!(fields(&h, id)?.bool("includeSubfolders"), Some(false));
+    assert!(checked(&h, "Use a folder"));
     Ok(())
 }
 
