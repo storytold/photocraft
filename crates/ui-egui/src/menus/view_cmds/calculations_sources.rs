@@ -183,14 +183,22 @@ pub(crate) fn resolve(app: &PhotocraftApp, captured: &Value, params: &mut Value)
     if capture["target"].as_u64() != Some(target.source()) {
         return Err(invalid());
     }
-    for key in ["source1", "source2"] {
-        let picked = params[key]["document"].as_u64().ok_or_else(invalid)?;
+    let current_index = |picked: &Value| {
+        let picked = picked.as_u64().ok_or_else(invalid)?;
         let instance = capture["instances"][picked.to_string().as_str()].as_u64().ok_or_else(invalid)?;
         let (index, document) = app.session.documents().iter().enumerate().find(|(_, doc)| doc.source() == instance).ok_or_else(invalid)?;
         if document.doc.size != target.doc.size || document.doc.depth != target.doc.depth {
             return Err(invalid());
         }
+        Ok(index)
+    };
+    for key in ["source1", "source2"] {
+        let index = current_index(&params[key]["document"])?;
         params[key]["document"] = json!(index);
+    }
+    // The hosted Mask group shares the source list but sends its selection as a flat field.
+    if let Some(mask) = params.get_mut("maskDocument").filter(|value| !value.is_null()) {
+        *mask = json!(current_index(mask)?);
     }
     Ok(())
 }
