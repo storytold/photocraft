@@ -28,7 +28,7 @@ fn doc(mode: ColorMode) -> Document {
     let fmt = PixelFormat::new(mode, SampleType::F32, true);
     let bg = paper(mode);
     let mut d = Document::new("t.pdf", Size { width: 4, height: 2 }, mode, SampleType::F32);
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 4, 2, &bg)))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 4, 2, &bg)))].into();
     d
 }
 
@@ -187,7 +187,7 @@ fn the_page_measures_at_the_document_resolution() {
     let mut d = doc(ColorMode::Rgb);
     d.size = Size { width: 300, height: 150 };
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 300, 150, &[1.0, 1.0, 1.0, 1.0])))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 300, 150, &[1.0, 1.0, 1.0, 1.0])))].into();
     d.resolution_dpi = 300.0;
     let out = export(&d, true, &Interrupt::NONE).unwrap();
     assert!(has(&out.bytes, "/MediaBox [0 0 72.00 36.00]"), "300 px at 300 dpi is one inch");
@@ -200,6 +200,67 @@ fn an_embedded_profile_travels_as_iccbased() {
     let out = export(&d, true, &Interrupt::NONE).unwrap();
     assert!(has(&out.bytes, "[/ICCBased 7 0 R]"), "the image refers to the profile");
     assert_eq!(stream_after(&out.bytes, "/N 3 /Alternate"), vec![1, 2, 3, 4, 5, 6, 7, 8], "the profile bytes survive");
+}
+
+#[test]
+fn the_export_profile_flag_changes_tagging_without_changing_samples_or_the_document() {
+    use craft_cms::Builtin;
+
+    for (mode, profile, device) in [
+        (ColorMode::Rgb, Builtin::DisplayP3, "DeviceRGB"),
+        (ColorMode::Grayscale, Builtin::SGray, "DeviceGray"),
+        (ColorMode::Cmyk, Builtin::CoatedCmyk, "DeviceCMYK"),
+    ] {
+        let mut d = doc(mode);
+        let profile = profile.profile().to_bytes();
+        d.icc_profile = Some(profile.clone());
+        let rect = Rect::new(0, 0, 4, 2);
+        let before = photocraft_compose::composite_to_surface(&d, rect, d.pixel_format(), None).read_region(rect);
+        let mut off = crate::ExportOptions::default();
+        off.encode.embed_icc = false;
+        let tagged = crate::export(&d, "out.pdf", &crate::ExportOptions::default()).unwrap();
+        let untagged = crate::export(&d, "out.pdf", &off).unwrap();
+
+        assert!(has(&tagged.bytes, "[/ICCBased "), "{mode:?} image uses its profile");
+        let marker = format!("/N {} /Alternate", d.pixel_format().channels() - 1);
+        assert_eq!(stream_after(&tagged.bytes, &marker), *profile, "the document's exact profile");
+        assert!(!has(&untagged.bytes, "/ICCBased"), "OFF writes no profile reference");
+        assert!(!has(&untagged.bytes, "/Alternate"), "OFF writes no profile object");
+        assert!(has(&untagged.bytes, &format!("/ColorSpace /{device}")), "OFF uses the matching device space");
+        assert_eq!(stream_after(&tagged.bytes, "/Subtype /Image"), stream_after(&untagged.bytes, "/Subtype /Image"), "embedding must not convert the samples");
+        assert_eq!(d.icc_profile.as_deref(), Some(profile.as_ref()), "the source profile remains");
+        assert_eq!(photocraft_compose::composite_to_surface(&d, rect, d.pixel_format(), None).read_region(rect), before, "source samples remain");
+        assert_eq!(d.layers.len(), 1);
+        assert_eq!(d.layers[0].name, "Paper");
+    }
+}
+
+#[test]
+fn the_export_profile_flag_applies_to_every_artboard_without_changing_plates() {
+    let mut d = artboard_doc(&["Front", "Back"]);
+    let profile = craft_cms::Builtin::DisplayP3.profile().to_bytes();
+    d.icc_profile = Some(profile.clone());
+    d.channels.push(spot("Varnish", photocraft_color::Color::WHITE, &[0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.5]));
+    let mut off = crate::ExportOptions::default();
+    off.encode.embed_icc = false;
+    let tagged = crate::export(&d, "out.pdf", &crate::ExportOptions::default()).unwrap();
+    let untagged = crate::export(&d, "out.pdf", &off).unwrap();
+    let on_pdf = lopdf::Document::load_mem(&tagged.bytes).unwrap();
+    let off_pdf = lopdf::Document::load_mem(&untagged.bytes).unwrap();
+    assert_eq!(on_pdf.get_pages().len(), 2);
+    assert_eq!(off_pdf.get_pages().len(), 2);
+    assert_eq!(tagged.bytes.windows(11).filter(|w| *w == b"[/ICCBased ").count(), 2, "every composite is tagged");
+    assert!(!has(&untagged.bytes, "/ICCBased"));
+    assert!(!has(&untagged.bytes, "/Alternate"));
+    assert_eq!(untagged.bytes.windows(22).filter(|w| *w == b"/ColorSpace /DeviceRGB").count(), 2, "every composite uses device RGB");
+    for (on, off) in on_pdf.get_pages().values().zip(off_pdf.get_pages().values()) {
+        assert_eq!(page_image(&on_pdf, *on), page_image(&off_pdf, *off), "the artboard samples remain");
+        assert_eq!(page_xobject(&on_pdf, *on, b"Sp0"), page_xobject(&off_pdf, *off, b"Sp0"), "spot density remains");
+    }
+    assert_eq!(xmp_of(&tagged.bytes), xmp_of(&untagged.bytes), "spot descriptions remain");
+    assert_eq!(d.icc_profile.as_deref(), Some(profile.as_ref()));
+    assert_eq!(d.layers.len(), 2);
+    assert_eq!(d.channels[0].surface.read_region(Rect::new(0, 0, 4, 2)), vec![0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.5]);
 }
 
 #[test]
@@ -495,7 +556,7 @@ fn unicode_text_over_a_photo_extracts_through_a_pdf_reader() {
     d.size = Size { width: 128, height: 48 };
     let fmt = d.pixel_format();
     // Synthetic photo-like backdrop; no personal image or third-party asset.
-    d.layers = vec![Layer::new("Photo", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[0.2, 0.4, 0.6, 1.0])))];
+    d.layers = vec![Layer::new("Photo", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[0.2, 0.4, 0.6, 1.0])))].into();
     let text = "café Ω 😀";
     d.layers.push(Layer::new(
         "Text",
@@ -599,7 +660,7 @@ fn a_text_layer_refused_at_emission_keeps_the_upper_vectors_and_stays_raster() {
     let mut d = doc(ColorMode::Rgb);
     d.size = Size { width: 128, height: 48 };
     let fmt = d.pixel_format();
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[1.0, 1.0, 1.0, 1.0])))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[1.0, 1.0, 1.0, 1.0])))].into();
     // A box too short for its paragraph: the layout hides the overflow, so `prepare` accepts
     // the layer (its checks only see placed clusters) while emission refuses it, because the
     // hidden, unpainted source text would otherwise show up in the selection plane.
@@ -800,11 +861,17 @@ fn an_all_empty_artboard_names_document_has_no_page_labels_tree() {
 #[test]
 fn overlapping_artboards_export_only_their_own_pixels() {
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
-    let mut d = Document::new("overlap.pdf", Size { width: 2, height: 2 }, ColorMode::Rgb, SampleType::F32);
+    // A nonzero origin and a partial final band exercise per-page readback coordinates and row order.
+    let height = TILE_SIZE + 3;
+    let rect = Rect::new(3, 5, 5, 5 + height);
+    let last_row = Rect::new(rect.x0, rect.y1 - 1, rect.x1, rect.y1);
+    let mut d = Document::new("overlap.pdf", Size { width: rect.x1 as u32, height: rect.y1 as u32 }, ColorMode::Rgb, SampleType::F32);
     d.resolution_dpi = 72.0;
-    for (name, color) in [("Red", [1.0, 0.0, 0.0, 1.0]), ("Blue", [0.0, 0.0, 1.0, 1.0])] {
-        let layer = Layer::new("Pixels", LayerContent::Raster(solid(fmt, 0, 0, 2, 2, &color)));
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(Rect::new(0, 0, 2, 2))), frame_stroke: None };
+    for (name, color, tail) in [("Red", [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]), ("Blue", [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0])] {
+        let mut surface = solid(fmt, rect.x0, rect.y0, rect.x1, rect.y1, &color);
+        surface.fill_rect(last_row, &tail);
+        let layer = Layer::new("Pixels", LayerContent::Raster(surface));
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
         d.layers.push(Layer::new(name, LayerContent::Group(group)));
     }
     let pdf = export(&d, true, &Interrupt::NONE).unwrap().bytes;
@@ -812,8 +879,13 @@ fn overlapping_artboards_export_only_their_own_pixels() {
     let pages = parsed.get_pages();
     let images = pages.values().map(|id| page_image(&parsed, *id)).collect::<Vec<_>>();
     assert_eq!(images.len(), 2);
-    assert_eq!(images[0], [255u8, 0, 0].repeat(4), "the bottom board's page is red, not blue over red");
-    assert_eq!(images[1], [0u8, 0, 255].repeat(4), "the top board's page is blue");
+    let expected = |color: [u8; 3], tail: [u8; 3]| {
+        let mut pixels = color.repeat((2 * (height - 1)) as usize);
+        pixels.extend_from_slice(&tail.repeat(2));
+        pixels
+    };
+    assert_eq!(images[0], expected([255, 0, 0], [0, 255, 0]), "the bottom board has only its own rows");
+    assert_eq!(images[1], expected([0, 0, 255], [255, 255, 0]), "the top board has only its own rows");
 }
 
 /// A large, mostly empty canvas must not be charged as if its whole area were rendered.
@@ -834,23 +906,36 @@ fn sparse_canvas_artboards_export_without_a_false_memory_limit() {
     assert_eq!(parsed.get_pages().len(), 2);
 }
 
-/// Seven US Letter boards at 300 dpi with the importer's gaps: the pages are retained as encoded
-/// data, but no whole-canvas buffer exists, so the old whole-canvas charge rejected this.
+/// Seven US Letter boards with the importer's gaps. Scale the original 300 dpi fixture's
+/// dimensions and DPI by ten, and its byte budget by 100, to keep its print size and memory ratios.
 #[test]
 fn seven_us_letter_artboards_export_without_a_false_memory_limit() {
-    const PAGE_W: u32 = 2550;
-    const PAGE_H: u32 = 3300;
-    const GAP: u32 = 80;
+    const SCALE: u32 = 10;
+    const PAGE_W: u32 = 2550 / SCALE;
+    const PAGE_H: u32 = 3300 / SCALE;
+    const GAP: u32 = 80 / SCALE;
     const PAGES: u32 = 7;
+    let budget = ARTBOARD_EXPORT_BUDGET / u64::from(SCALE * SCALE);
     let mut d = Document::new("letters.pdf", Size { width: PAGES * PAGE_W + (PAGES - 1) * GAP, height: PAGE_H }, ColorMode::Rgb, SampleType::F32);
-    d.resolution_dpi = 300.0;
+    d.resolution_dpi = 300.0 / SCALE as f32;
     for index in 0..PAGES {
         let x0 = (index * (PAGE_W + GAP)) as i32;
         let rect = Rect::new(x0, 0, x0 + PAGE_W as i32, PAGE_H as i32);
         let group = Group { children: Vec::new(), expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
         d.layers.push(Layer::new(format!("Letter {}", index + 1), LayerContent::Group(group)));
     }
-    let out = export(&d, true, &Interrupt::NONE).expect("seven US Letter pages at 300 dpi fit the export budget");
+    let refused = export_with_artboard_budget(&d, true, None, true, &Interrupt::NONE, 0);
+    assert!(matches!(refused, Err(IoError::Unsupported(message)) if message.contains("7 artboards")));
+    let out = export_with_artboard_budget(&d, true, None, true, &Interrupt::NONE, budget)
+        .expect("seven US Letter pages fit when the working buffer is charged per page");
     let parsed = lopdf::Document::load_mem(&out.bytes).unwrap();
-    assert_eq!(parsed.get_pages().len(), 7);
+    let pages = parsed.get_pages();
+    assert_eq!(pages.len(), 7);
+    for id in pages.values() {
+        let page = parsed.get_dictionary(*id).unwrap();
+        let media = page.get(b"MediaBox").unwrap().as_array().unwrap();
+        let width = media[2].as_float().or_else(|_| media[2].as_i64().map(|v| v as f32)).unwrap();
+        let height = media[3].as_float().or_else(|_| media[3].as_i64().map(|v| v as f32)).unwrap();
+        assert_eq!((width, height), (612.0, 792.0), "US Letter in points");
+    }
 }

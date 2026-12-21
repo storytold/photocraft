@@ -3,7 +3,9 @@
 // named after, in the same order of operations; `camera_raw.rs` holds the bindings. The spatial
 // stages' filters (`camera_raw_tone.wgsl`, `camera_raw_filters.wgsl`) start from passes here
 // (`fs_log`, `fs_luma`, `fs_points`; Dehaze from a copy the CPU makes) and end here: Dehaze in `fs_dehaze`, Shadows
-// and Highlights as a gain per pixel, Clarity and Texture in `tonal`.
+// and Highlights as a gain per pixel, Clarity and Texture in `tonal`. With Detail, `fs_colour`
+// renders stages 1 to 7, Detail's filters run on that, and `fs` combines them in `detail` before
+// the effects.
 
 struct Params {
     size: vec2<u32>,
@@ -14,14 +16,25 @@ struct Params {
     gains: vec4<f32>,
     // Vibrance, Saturation.
     presence: vec4<f32>,
-    // Color Mixer bands 0-3 and 4-7: hue, saturation, luminance.
-    hsl: array<vec4<f32>, 6>,
+    // Color Mixer bands 0-3 and 4-7: hue, saturation, luminance. Vectors and fields here, not arrays: GLSL ES on
+    // Mali refuses an array with no precision (#23355); the layout is the same.
+    hsl0: vec4<f32>,
+    hsl1: vec4<f32>,
+    hsl2: vec4<f32>,
+    hsl3: vec4<f32>,
+    hsl4: vec4<f32>,
+    hsl5: vec4<f32>,
     // Color Grading wheels: tint (rgb), luminance (w).
-    tints: array<vec4<f32>, 4>,
+    tint0: vec4<f32>,
+    tint1: vec4<f32>,
+    tint2: vec4<f32>,
+    tint3: vec4<f32>,
     // Blending, Balance.
     grade: vec4<f32>,
     // [amount, highlights, style, power], [centre, axes], [edges].
-    vignette: array<vec4<f32>, 3>,
+    vignette0: vec4<f32>,
+    vignette1: vec4<f32>,
+    vignette2: vec4<f32>,
     // Cell, roughness, amount, full-resolution pixels per pixel.
     grain: vec4<f32>,
     // The two octaves' seeds as (low, high) words.
@@ -35,6 +48,10 @@ struct Params {
     spatial: vec4<f32>,
     // Dehaze's and Clarity's subsampling, the transmission's floor.
     spatial2: vec4<f32>,
+    // Detail: colour noise reduction's kept share; sharpening's amount, limit and scale.
+    detail: vec4<f32>,
+    // Sharpening's mask: its smoothstep edges.
+    detail2: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -53,6 +70,13 @@ struct Params {
 // Clarity's coefficients (a, b) on its copy; Texture's blur (red).
 @group(0) @binding(9) var clarity: texture_2d<f32>;
 @group(0) @binding(10) var blur: texture_2d<f32>;
+// Detail: stages 1 to 7 (`fs_colour`), the reduced luminance (red), the chroma's blur (red B − Y,
+// green R − Y), sharpening's blur and its mask's (red).
+@group(0) @binding(11) var colored: texture_2d<f32>;
+@group(0) @binding(12) var noise: texture_2d<f32>;
+@group(0) @binding(13) var chroma: texture_2d<f32>;
+@group(0) @binding(14) var sharp: texture_2d<f32>;
+@group(0) @binding(15) var sharp_mask: texture_2d<f32>;
 
 const GAINS: u32 = 0u;
 // The luminance stage: Contrast, Clarity or Texture.
@@ -73,6 +97,11 @@ const LOCAL_TONE: u32 = 16u;
 const DEHAZE: u32 = 17u;
 const CLARITY: u32 = 18u;
 const TEXTURE: u32 = 19u;
+const DETAIL: u32 = 20u;
+const LUMINANCE_NOISE: u32 = 21u;
+const COLOR_NOISE: u32 = 22u;
+const SHARPEN: u32 = 23u;
+const MASKING: u32 = 24u;
 
 const CURVE_LUT: i32 = 1024;
 const WB_STEPS: i32 = 33;
@@ -233,20 +262,49 @@ fn hsv_to_rgb(hue: f32, s: f32, v: f32) -> vec3<f32> {
     return rgb + vec3(m);
 }
 
-const HSL_BANDS = array<f32, 8>(0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 270.0, 300.0);
+// The Color Mixer band centres in degrees: 0, 30, 60, 120, 180, 240, 270, 300.
+fn hsl_centre(k: i32) -> f32 {
+    switch (k) {
+        case 0: { return 0.0; }
+        case 1: { return 30.0; }
+        case 2: { return 60.0; }
+        case 3: { return 120.0; }
+        case 4: { return 180.0; }
+        case 5: { return 240.0; }
+        case 6: { return 270.0; }
+        default: { return 300.0; }
+    }
+}
 
 fn band(k: i32, row: i32) -> f32 {
-    return P.hsl[row * 2 + k / 4][k % 4];
+    var v: vec4<f32>;
+    switch (row * 2 + k / 4) {
+        case 0: { v = P.hsl0; }
+        case 1: { v = P.hsl1; }
+        case 2: { v = P.hsl2; }
+        case 3: { v = P.hsl3; }
+        case 4: { v = P.hsl4; }
+        default: { v = P.hsl5; }
+    }
+    return v[k % 4];
+}
+
+fn tint(k: i32) -> vec4<f32> {
+    switch (k) {
+        case 0: { return P.tint0; }
+        case 1: { return P.tint1; }
+        case 2: { return P.tint2; }
+        default: { return P.tint3; }
+    }
 }
 
 // `band_weights` folded into the three sums.
 fn hsl_shift(h: f32) -> vec3<f32> {
-    var bands = HSL_BANDS;
     var d = vec3(0.0);
     for (var k = 0; k < 8; k++) {
-        let c = bands[k];
-        let prev = bands[(k + 7) % 8];
-        let next = bands[(k + 1) % 8];
+        let c = hsl_centre(k);
+        let prev = hsl_centre((k + 7) % 8);
+        let next = hsl_centre((k + 1) % 8);
         let diff = ((h - c + 540.0) % 360.0) - 180.0;
         let span = select(rem_euclid(c - prev, 360.0), rem_euclid(next - c, 360.0), diff >= 0.0);
         let w = max(1.0 - abs(diff) / max(span, 1e-3), 0.0);
@@ -457,10 +515,8 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4(luma(m), max(max(m.x, m.y), m.z), 0.0, 1.0);
 }
 
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(floor(pos.xy));
-    let q = textureLoad(src, p, 0);
+// Stages 1 to 7 on the pixel at `p`: what Detail filters.
+fn colour(p: vec2<i32>) -> vec3<f32> {
     var c = tonal(p);
     // 3b. Whites and Blacks.
     if on(WHITES) || on(BLACKS) {
@@ -517,24 +573,77 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let mid = max(1.0 - sh - hi, 0.0);
         let masks = vec4(sh, mid, hi, 1.0);
         for (var k = 0; k < 4; k++) {
-            c += masks[k] * P.tints[k].xyz;
-            if P.tints[k].w != 0.0 {
-                c = c * exp2(masks[k] * P.tints[k].w / 100.0 * 0.6);
+            let t = tint(k);
+            c += masks[k] * t.xyz;
+            if t.w != 0.0 {
+                c = c * exp2(masks[k] * t.w / 100.0 * 0.6);
             }
         }
     }
+    return c;
+}
+
+// 8. Detail at `p` (develop's `detail`): `fs_colour`'s pixel as luminance Y and chroma B − Y,
+// R − Y, the noise reductions' results put in, Y sharpened, and back to RGB.
+fn detail(p: vec2<i32>) -> vec3<f32> {
+    let q = textureLoad(colored, p, 0).rgb;
+    let y0 = luma(q);
+    var cb = q.z - y0;
+    var cr = q.x - y0;
+    var y = y0;
+    if on(LUMINANCE_NOISE) {
+        y = textureLoad(noise, p, 0).r;
+    }
+    if on(COLOR_NOISE) {
+        let b = textureLoad(chroma, p, 0);
+        cb = b.x + (cb - b.x) * P.detail.x;
+        cr = b.y + (cr - b.y) * P.detail.x;
+    }
+    if on(SHARPEN) {
+        let hp = clamp(y - textureLoad(sharp, p, 0).r, -P.detail.z, P.detail.z) * P.detail.w;
+        var m = 1.0;
+        if on(MASKING) {
+            // The smoothed luminance's central differences, edges clamped.
+            let n = vec2<i32>(P.size) - vec2(1);
+            let gx = textureLoad(sharp_mask, vec2(min(p.x + 1, n.x), p.y), 0).r - textureLoad(sharp_mask, vec2(max(p.x - 1, 0), p.y), 0).r;
+            let gy = textureLoad(sharp_mask, vec2(p.x, min(p.y + 1, n.y)), 0).r - textureLoad(sharp_mask, vec2(p.x, max(p.y - 1, 0)), 0).r;
+            m = smoothstep_(P.detail2.x, P.detail2.y, length(vec2(gx, gy)));
+        }
+        y += P.detail.y * hp * m;
+    }
+    let r = cr + y;
+    let b = cb + y;
+    return vec3(r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b);
+}
+
+// Stages 1 to 7, which Detail's filters read.
+@fragment
+fn fs_colour(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4(colour(vec2<i32>(floor(pos.xy))), 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(pos.xy));
+    let q = textureLoad(src, p, 0);
+    var c: vec3<f32>;
+    if on(DETAIL) {
+        c = detail(p);
+    } else {
+        c = colour(p);
+    }
     // 9. Vignette.
     if on(VIGNETTE) {
-        let amt = P.vignette[0].x;
-        let hl = P.vignette[0].y;
-        let style = u32(P.vignette[0].z);
-        let pw = P.vignette[0].w;
-        let centre = P.vignette[1].xy;
-        let axes = P.vignette[1].zw;
+        let amt = P.vignette0.x;
+        let hl = P.vignette0.y;
+        let style = u32(P.vignette0.z);
+        let pw = P.vignette0.w;
+        let centre = P.vignette1.xy;
+        let axes = P.vignette1.zw;
         let dx = abs((f32(p.x) + 0.5 - centre.x) / axes.x);
         let dy = abs((f32(p.y) + 0.5 - centre.y) / axes.y);
         let r = pow(pow(dx, pw) + pow(dy, pw), 1.0 / pw);
-        let m = smoothstep_(P.vignette[2].x, P.vignette[2].y, r);
+        let m = smoothstep_(P.vignette2.x, P.vignette2.y, r);
         if m > 0.0 {
             let l = clamp(luma(c), 0.0, 1.0);
             if style == 2u {

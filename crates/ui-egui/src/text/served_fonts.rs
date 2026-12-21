@@ -99,12 +99,13 @@ pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(Str
     }
 }
 
-/// Adds to `layers` the type layers to redraw once `families` arrive, in every open document and
-/// in its first History snapshot (the document as opened), which is checked on its own: since
-/// then its layers may have been edited (a PSD layer re-rendered) or deleted (#6087).
-fn pick(session: &photocraft_engine::Session, families: &[String], layers: &mut Vec<TypeLayerRef>) {
+/// Adds to `layers` the type layers to redraw once `families` arrive (served, or installed while
+/// the app runs: `installed_fonts`), in every open document and in its first History snapshot
+/// (the document as opened), which is checked on its own: since then its layers may have been
+/// edited (a PSD layer re-rendered) or deleted (#6087).
+pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], layers: &mut Vec<TypeLayerRef>) {
     for st in session.documents() {
-        let first = st.snapshots.iter().find(|s| s.id == 0).map(|s| &s.doc);
+        let first = st.snapshots().iter().find(|s| s.id == 0).map(|s| &s.doc);
         // While it still is the open document, a layer picked there is picked in the snapshot too
         // (without checking it twice): a busy document is refreshed later, and by then a finished
         // job can have moved the open document on.
@@ -129,10 +130,21 @@ fn pick(session: &photocraft_engine::Session, families: &[String], layers: &mut 
     }
 }
 
-/// Should the layer be redrawn when `families` arrive: it uses one of them, or its text is in a
-/// script one of them is the served fallback for?
+/// Should the layer be redrawn when `families` arrive: it uses one of them, or its text or a list
+/// marker it draws is in a script one of them is the served fallback for? (Layout asks for the
+/// fallbacks of both.)
 fn redraws_for(t: &TextLayer, families: &[String]) -> bool {
-    uses_family(t, families) || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f))
+    uses_family(t, families)
+        || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f) || list_markers(t).any(|m| photocraft_text::served::falls_back_to(m, f)))
+}
+
+/// The typed text of the layer's list markers: bullets and number suffixes (the numbers are Latin
+/// letters and digits).
+fn list_markers(t: &TextLayer) -> impl Iterator<Item = &str> {
+    t.paragraphs.iter().filter_map(|p| p.style.list.as_ref()).map(|l| match &l.marker {
+        photocraft_doc::text::ListMarker::Bullet { marker } => marker.as_str(),
+        photocraft_doc::text::ListMarker::Numbered { suffix, .. } => suffix.as_str(),
+    })
 }
 
 /// Does the layer use one of `families`, by name or through the PostScript name a PSD gave?
@@ -200,5 +212,27 @@ mod tests {
         assert!(redraws_for(&layer("สวัสดี"), &[thai.into()]), "Thai text set in Inter falls back to it");
         assert!(!redraws_for(&layer("hello"), &[thai.into()]));
         assert!(redraws_for(&layer("hello"), &["Inter".into()]), "and a layer still redraws for its own family");
+    }
+
+    /// #6725: a list marker in a script the text does not use asks for that script's fallback when
+    /// laid out, so the layer redraws once it arrives.
+    #[test]
+    fn a_layer_whose_list_marker_needs_a_fallback_redraws_when_it_arrives() {
+        use photocraft_doc::text::{ListStyle, Numbering, ParagraphRun, ParagraphStyle};
+        // Lao: other tests use other scripts (the served catalog is process-wide).
+        let lao = "Served Test Lao";
+        {
+            let _catalog = changing_catalog();
+            photocraft_text::served::add_fonts(&parse_manifest(&format!("{lao} | Regular | fonts/l/L.ttf | Laoo\n")).0);
+        }
+        let layer = |list: ListStyle| TextLayer {
+            text: "hello".into(),
+            font_family: "Inter".into(),
+            paragraphs: vec![ParagraphRun { len: 5, style: ParagraphStyle { list: Some(list), ..Default::default() } }],
+            ..Default::default()
+        };
+        assert!(redraws_for(&layer(ListStyle::bullet("\u{0E81}")), &[lao.into()]), "a Lao bullet");
+        assert!(redraws_for(&layer(ListStyle::numbered(Numbering::Decimal, "\u{0E81}")), &[lao.into()]), "a Lao number suffix");
+        assert!(!redraws_for(&layer(ListStyle::default()), &[lao.into()]));
     }
 }
