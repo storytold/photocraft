@@ -86,9 +86,6 @@ fn record(s: &mut Session, preset: Preset) {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    if !p["path"].is_null() {
-        return Err(bad(SAVE, "save returns base64 data, it does not write a path"));
-    }
     let name = p["name"].as_str().ok_or_else(|| bad(SAVE, "give a preset name"))?;
     let preset = prepare(s, SAVE, Preset { name: name.to_owned(), settings: p["settings"].clone() })?;
     let file = File { version: 1, preset };
@@ -103,8 +100,9 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn load(s: &mut Session, p: &Value) -> Result<Value> {
-    if !p["path"].is_null() || !p["data"].is_string() {
-        return Err(bad(LOAD, "give base64 data instead of a path"));
+    // Require inline bytes before calling the importer, which otherwise falls back to a file.
+    if !p["data"].is_string() {
+        return Err(bad(LOAD, "give base64 preset data"));
     }
     let (bytes, _) = file_bytes_limited(p, LOAD, EXT, MAX_FILE_BYTES)?;
     let file: File = serde_json::from_slice(&bytes).map_err(|e| bad(LOAD, format!("invalid Selective Color preset: {e}")))?;
@@ -143,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Selective Color Preset…",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str,"settings":json,"record":bool?,"path":null?} → {name, data: base64 .pcsc} (settings: method and all nine CMYK rows for image.adjustments.selectiveColor; record defaults to true, false previews only)"#,
+            params: r#"{"name":str,"settings":json,"record":bool?} → {name, data: base64 .pcsc} (settings: method and all nine CMYK rows for image.adjustments.selectiveColor; record defaults to true, false previews only)"#,
             enabled: always,
             run: save,
             journal: true,
@@ -153,7 +151,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Selective Color Preset…",
             menu: &[],
             shortcut: None,
-            params: r#"{"data":base64,"path":null?} → {name, settings: image.adjustments.selectiveColor parameters} (.pcsc bytes)"#,
+            params: r#"{"data":base64} → {name, settings: image.adjustments.selectiveColor parameters} (.pcsc bytes)"#,
             enabled: always,
             run: load,
             journal: true,

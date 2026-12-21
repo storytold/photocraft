@@ -184,8 +184,8 @@ pub enum AdjustAsk {
     PickColor(ColorRequest),
     /// The Curves gear menu's row the app must answer (#14379): the host runs the preset command.
     CurvesPreset(CurvesPresetAsk),
-    /// The same options in Selective Color. Delete carries the confirmed name.
-    SelectivePreset(CurvesPresetAsk, Option<String>),
+    /// Delete carries the name and preset revision shown when confirmation opened.
+    SelectivePreset(CurvesPresetAsk, Option<(String, Revision)>),
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
@@ -360,15 +360,19 @@ pub(crate) struct SelectivePresets {
     revision: Option<Revision>,
     choice: Choice,
     last: Option<SelectiveColor>,
-    confirming: bool,
+    confirming: Option<(String, Revision)>,
 }
 
 impl SelectivePresets {
+    pub(crate) fn is_default(&self) -> bool {
+        self.choice == Choice::Default
+    }
+
     /// A dialog Reset is explicit. An edit back to the same numbers is still Custom.
     pub(crate) fn reset(&mut self, value: SelectiveColor) {
         self.choice = Choice::Default;
         self.last = Some(value);
-        self.confirming = false;
+        self.confirming = None;
     }
 
     pub(crate) fn follow(&mut self, session: &photocraft_engine::Session) {
@@ -379,7 +383,7 @@ impl SelectivePresets {
                 && self.list.iter().find(|p| &p.name == name) != list.iter().find(|p| &p.name == name)
             {
                 self.choice = Choice::Custom;
-                self.confirming = false;
+                self.confirming = None;
             }
             self.list.clone_from(list);
             self.revision = Some(revision);
@@ -407,13 +411,18 @@ impl SelectivePresets {
     fn observe(&mut self, value: &SelectiveColor) {
         if self.last.as_ref().map_or(value.ranges != [[0.0; 4]; 9], |last| last != value) {
             self.choice = Choice::Custom;
-            self.confirming = false;
+            self.confirming = None;
         }
         self.last = Some(*value);
     }
 
     fn row(&mut self, ui: &mut Ui, value: &mut SelectiveColor) -> Option<AdjustAsk> {
         self.observe(value);
+        // The modal is a separate egui layer. Keep its clicks out of the underlying
+        // Craft controls, including the sliders, even on the pass that dismisses it.
+        if self.confirming.is_some() {
+            ui.disable();
+        }
         let mut entries = vec![Entry::new(Choice::Default, tl!("Default")), Entry::separator()];
         entries.extend(self.list.iter().map(|p| Entry::new(Choice::Saved(p.name.clone()), Label::from(p.name.clone()))));
         if !self.list.is_empty() {
@@ -432,27 +441,27 @@ impl SelectivePresets {
                     _ => None,
                 };
                 match preset_options(ui, current) {
-                    Some(CurvesPresetAsk::Delete) => self.confirming = true,
+                    Some(CurvesPresetAsk::Delete) => self.confirming = current.zip(self.revision).map(|(name, revision)| (name.to_owned(), revision)),
                     Some(row) => ask = Some(AdjustAsk::SelectivePreset(row, None)),
                     None => {}
                 }
             });
         });
-        if self.confirming
-            && let Choice::Saved(name) = &self.choice
-        {
+        if let Some((name, revision)) = &self.confirming {
             let message = crate::i18n::fmt(tl!("Remove “{name}” from the preset list and keep the current settings?"), &[("name", name)]);
             let modal = egui::Modal::new(ui.make_persistent_id("remove-selective-preset")).show(ui.ctx(), |ui| {
                 ui.label(message);
                 ui.horizontal(|ui| {
                     if ui.add_sized([82.0, 24.0], egui::Button::new(tl!("Yes"))).clicked() {
-                        ask = Some(AdjustAsk::SelectivePreset(CurvesPresetAsk::Delete, Some(name.clone())));
+                        ask = Some(AdjustAsk::SelectivePreset(CurvesPresetAsk::Delete, Some((name.clone(), *revision))));
                     }
                     ui.add_sized([82.0, 24.0], egui::Button::new(tl!("No"))).clicked()
                 })
                 .inner
             });
-            self.confirming = ask.is_none() && !modal.inner && !modal.should_close();
+            if ask.is_some() || modal.inner || modal.should_close() {
+                self.confirming = None;
+            }
         }
         ask
     }
@@ -660,7 +669,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         }
         ("selectiveColor", AdjustValue::SelectiveColor { value }) => {
             let ask = if context.is_dialog() { setup.selective.lock().ok().and_then(|mut presets| presets.row(ui, value)) } else { None };
-            let out = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).context(context).show(ui);
+            let binding = if ui.is_enabled() { Bind::bound(value) } else { Bind::given(*value) };
+            let out = SelectiveColorEditor::new("Selective Color", binding).context(context).show(ui);
             AdjustOut { ask, ..lifted(out.edit.events, |value| AdjustValue::SelectiveColor { value }) }
         }
         // A value of another kind than the editor's: nothing to draw.

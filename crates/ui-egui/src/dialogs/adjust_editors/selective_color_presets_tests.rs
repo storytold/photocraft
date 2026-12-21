@@ -35,20 +35,23 @@ fn file_and_preferences_keep_every_signed_row_and_the_method() {
 }
 
 #[test]
-fn optional_nulls_keep_defaults_but_unknown_keys_never_change_the_list() {
+fn null_record_keeps_its_default_but_unknown_keys_never_change_the_list() {
     let mut session = Session::new();
-    let save = json!({"name": "Ink", "settings": settings(), "record": null, "path": null});
+    let save = json!({"name": "Ink", "settings": settings(), "record": null});
     let saved = session.execute("selectiveColor.presets.save", save.clone()).unwrap();
     assert_eq!(session.presets().selective_color_presets.len(), 1);
-    let load = json!({"data": saved["data"], "path": null});
+    let load = json!({"data": saved["data"]});
     session.execute("selectiveColor.presets.load", load.clone()).unwrap();
     let before = session.presets().selective_color_presets.clone();
-    for (action, mut params) in [("save", save), ("load", load), ("delete", json!({"name": "Ink"}))] {
-        params["recrod"] = json!(false);
-        let error = session.execute(&format!("selectiveColor.presets.{action}"), params).unwrap_err().to_string();
-        assert!(error.contains("unknown parameter `recrod`"), "{error}");
+    for (action, params) in [("save", save), ("load", load), ("delete", json!({"name": "Ink"}))] {
+        for (key, value) in [("recrod", json!(false)), ("path", Value::Null), ("path", json!("Ink.pcsc"))] {
+            let mut invalid = params.clone();
+            invalid[key] = value;
+            let error = session.execute(&format!("selectiveColor.presets.{action}"), invalid).unwrap_err().to_string();
+            assert!(error.contains(&format!("unknown parameter `{key}`")), "{error}");
+            assert_eq!(session.presets().selective_color_presets, before);
+        }
     }
-    assert_eq!(session.presets().selective_color_presets, before);
 }
 
 #[test]
@@ -167,6 +170,42 @@ fn editing_back_to_zero_is_custom_until_the_dialog_is_reset() {
     h.get_by_role_and_label(Role::RadioButton, "Absolute").click();
     h.run_steps(3);
     current(&h, "Custom");
+}
+
+#[test]
+fn a_download_registers_settings_without_claiming_the_file_was_saved() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = dialog(files.clone());
+    h.state_mut().services.write_unconfirmed = true;
+    h.state_mut().services.write = Some(Box::new(|_, _| Ok(())));
+    choose(&mut h, "Save Preset…");
+    files.answer(Picked::Paths(vec!["Ink.pcsc".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    current(&h, "Ink");
+    assert_eq!(h.state().session.presets().selective_color_presets[0].settings, settings());
+    assert!(!h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("Download requested"));
+}
+
+#[test]
+fn delete_confirmation_cannot_remove_an_identical_replacement() {
+    let mut h = dialog(Arc::new(ScriptedFiles::held()));
+    let params = json!({"name": "Ink", "settings": settings()});
+    h.state_mut().session.execute("selectiveColor.presets.save", params.clone()).unwrap();
+    h.run_steps(3);
+    pick(&mut h, "Ink");
+    choose(&mut h, "Delete Current Preset");
+    let session = &mut h.state_mut().session;
+    session.execute("selectiveColor.presets.delete", json!({"name": "Ink"})).unwrap();
+    session.execute("selectiveColor.presets.save", params).unwrap();
+    let replacement = session.presets().selective_color_presets.clone();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Yes").click();
+    h.run_steps(4);
+    assert!(h.state().ui.status_error);
+    assert_eq!(h.state().session.presets().selective_color_presets, replacement);
+    current(&h, "Ink");
 }
 
 #[test]

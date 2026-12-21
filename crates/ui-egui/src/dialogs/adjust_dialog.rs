@@ -185,6 +185,10 @@ pub(crate) struct DialogValue {
     /// The parameters the dialog was opened with, addressing included, and the value's conversion context.
     #[serde(skip)]
     pub(crate) cx: ValueCx,
+    /// The form enables Reset by comparing with the opening value. Custom and
+    /// named presets can have exactly the same settings as Default.
+    #[serde(skip)]
+    selective_nondefault: bool,
 }
 
 impl DialogValue {
@@ -794,7 +798,14 @@ fn shared_editor(
         if setup.tone == Some(ColorBalanceTone::Midtones) {
             announce(ui.ctx(), tl!("Color Balance reset. Midtones selected.").to_string(), Politeness::Polite);
         }
-        adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx)
+        let selective = (kind == "selectiveColor").then(|| Arc::clone(&setup.selective));
+        let ask = adjust_editors::dialog_editor(&kind, setup)(ui, &mut value.value, cx);
+        if let Some(selective) = selective
+            && let Ok(presets) = selective.lock()
+        {
+            value.selective_nondefault = !presets.is_default();
+        }
+        ask
     }
 }
 
@@ -823,7 +834,7 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
         };
         let cx = value_cx(mode, isolated, params.clone());
         let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| opened.value.clone());
-        DialogValue { value, cx: reset_context }
+        DialogValue { value, cx: reset_context, selective_nondefault: false }
     }
 }
 
@@ -842,7 +853,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     let setup = Arc::new(Mutex::new(build_setup(app, &kind, &seeded.target, seeded.mode, seeded.unresolved)));
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
-    let value = DialogValue { value: seeded.value, cx: seeded.cx };
+    let value = DialogValue { value: seeded.value, cx: seeded.cx, selective_nondefault: false };
     let mut dialog = FrameworkDialog::new(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
@@ -1102,13 +1113,22 @@ fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
     Some(params)
 }
 
-fn selective_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: CurvesPresetAsk, confirmed: Option<String>) -> Result<Value, String> {
+fn selective_preset_ask(
+    app: &mut PhotocraftApp,
+    id: DialogId,
+    row: CurvesPresetAsk,
+    confirmed: Option<(String, craft::tracked::Revision)>,
+) -> Result<Value, String> {
     use craft::host::PickRequest;
     use photocraft_engine::presets::selective_color::EXT;
 
     let request = match row {
         CurvesPresetAsk::Delete => {
-            let name = confirmed.ok_or("no preset selected")?;
+            let (name, revision) = confirmed.ok_or("no preset selected")?;
+            // The name can be reused between showing the prompt and draining the editor's asks.
+            if app.session.presets().revision() != revision {
+                return Err(tl!("The presets changed. Please request deletion again.").to_string());
+            }
             return app.run("selectiveColor.presets.delete", json!({"name": name}));
         }
         CurvesPresetAsk::Save => {
@@ -1162,8 +1182,13 @@ fn save_selective_preset(app: &mut PhotocraftApp, picked: craft::host::Picked, s
     let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("missing preset data")?;
     let write = app.services.write.as_mut().ok_or("no writer configured")?;
     write(&path, &bytes)?;
-    // Record exactly what was written, only once the writer reports success.
-    app.run("selectiveColor.presets.load", json!({"data": preview["data"]}))
+    // The dropdown stores the settings independently of the exported file.
+    let preset = app.run("selectiveColor.presets.load", json!({"data": preview["data"]}))?;
+    if app.services.write_unconfirmed {
+        app.ui.status_error = false;
+        app.ui.status = tl!("Preset added to the list. Download requested. Check your browser to confirm the file was saved.").to_string();
+    }
+    Ok(preset)
 }
 
 fn load_selective_preset(app: &mut PhotocraftApp, id: DialogId, picked: craft::host::Picked) -> Result<Value, String> {
@@ -1363,7 +1388,7 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         replace_target_setup(open, setup);
         (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
-            dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
+            dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx, selective_nondefault: false });
         }
         return;
     }
@@ -1378,6 +1403,8 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         let mut shown = dialog.value().clone();
         shown.cx = value_cx(smart_mode, target.channel.clone(), shown.cx.base.clone());
+        // The shared preset selection survives the retarget and is read again on the next pass.
+        shown.selective_nondefault = false;
         dialog.seed(shown);
     }
     (open.mode, open.target, open.picker_base, open.picked) = (smart_mode, target, None, None);
