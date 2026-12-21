@@ -93,7 +93,7 @@ impl Prepared {
     }
 }
 
-type PreviewResult = Result<Prepared, String>;
+type PreviewResult<T = Prepared> = Result<T, String>;
 
 pub(super) enum Preparation {
     Pending(PendingPreview),
@@ -103,16 +103,22 @@ pub(super) enum Preparation {
 
 /// The session owns both its cancellation flag and its result. A result from a closed
 /// box therefore cannot be installed in the next one, even on the same document and layer.
-pub(super) struct PendingPreview {
-    result: std::sync::mpsc::Receiver<PreviewResult>,
+/// Also the sharpened type texels' job (sharp_type.rs), which builds a `T` other than [`Prepared`].
+pub(super) struct PendingPreview<T = Prepared> {
+    result: std::sync::mpsc::Receiver<PreviewResult<T>>,
     inline: Option<Box<dyn FnOnce() + Send>>,
     cancel: craft::host::queue::Cancel,
     frame: u64,
-    revision: u64,
+    pub(super) revision: u64,
 }
 
-impl PendingPreview {
-    fn new(app: &PhotocraftApp, ctx: &egui::Context, revision: u64, prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult + Send + 'static) -> Self {
+impl<T: Send + 'static> PendingPreview<T> {
+    pub(super) fn new(
+        app: &PhotocraftApp,
+        ctx: &egui::Context,
+        revision: u64,
+        prepare: impl FnOnce(&dyn Fn() -> bool) -> PreviewResult<T> + Send + 'static,
+    ) -> Self {
         let (tx, result) = std::sync::mpsc::sync_channel(1);
         let cancel = craft::host::queue::Cancel::new();
         let token = cancel.clone();
@@ -135,7 +141,7 @@ impl PendingPreview {
         Self { result, inline, cancel, revision, frame: ctx.cumulative_frame_nr() }
     }
 
-    fn take(&mut self, ctx: &egui::Context, wait: bool) -> Option<PreviewResult> {
+    pub(super) fn take(&mut self, ctx: &egui::Context, wait: bool) -> Option<PreviewResult<T>> {
         let frame = ctx.cumulative_frame_nr();
         if !wait && self.frame == frame {
             return None;
@@ -155,7 +161,7 @@ impl PendingPreview {
     }
 }
 
-impl Drop for PendingPreview {
+impl<T> Drop for PendingPreview<T> {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
@@ -211,6 +217,7 @@ pub(super) fn open_pending_preview(
 
 pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
     finish_preview(app, ctx, false);
+    super::sharp_type::poll(app, ctx);
 }
 
 /// Publish the prepared snapshot and its moving pixels together. An explicit switch to Warp

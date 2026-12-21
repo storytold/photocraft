@@ -194,6 +194,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod open_recent_numbering_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
@@ -274,7 +277,7 @@ mod open_recent_tests {
         *app.ui.recent_files = vec!["/tmp/a.png".into(), "/dir/b.psd".into()];
         let rows = menu_rows(&app);
         let labels: Vec<&str> = rows.iter().filter(|r| r.command.id.starts_with("file.openRecent.")).map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, vec!["a.png", "b.psd"]);
+        assert_eq!(labels, vec!["0 a.png", "1 b.psd"]);
         assert!(rows.iter().any(|r| r.command.id == "file.clearRecent" && r.path == ["File", "Open Recent"]));
 
         let keymap = crate::prefs_ui::shortcuts::draft_keymap(&app);
