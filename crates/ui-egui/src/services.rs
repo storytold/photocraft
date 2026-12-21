@@ -617,8 +617,9 @@ pub struct Services {
     pub automation_locate: Option<AutomationLocateFn>,
     /// Where an automation save's file is on disk (absolute, below the write root), recorded as
     /// the document's file: File › Save writes there, where a root-relative request path would
-    /// name a file in the working directory (#21863). Without it, or without a location (none
-    /// that is UTF-8), the request path is recorded.
+    /// name a file in the working directory (#21863). Without the service the request path is
+    /// recorded. With it but without a location (none that is UTF-8), an automation save or open
+    /// records no file, so File › Save asks where to save.
     pub automation_write_location: Option<AutomationLocateFn>,
     pub automation_replaces_file: Option<SameFileFn>,
     pub automation_command: Option<AutomationCommandFn>,

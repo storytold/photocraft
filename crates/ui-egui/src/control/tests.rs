@@ -1673,6 +1673,47 @@ fn an_automation_open_below_the_write_root_notices_another_apps_change_to_that_f
     assert!(app.changed_on_disk(doc, "/write-root/t.psd"), "another app wrote the file the tab records");
 }
 
+/// An automation open whose file has no location the app can record (the write-location service
+/// names none) leaves the tab with no file, not with the root-relative request path, which File ›
+/// Save would resolve against the working directory and replace an unrelated file there (#21863).
+#[test]
+fn an_automation_open_with_no_recordable_location_records_no_file_and_save_writes_nothing() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+    use std::sync::{Arc, Mutex};
+
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = written.clone();
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        export: Some(Box::new(|_: &Document, _: &str, _: &crate::ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|_: &str| None)),
+        file_stamp: Some(Box::new(|_: &str| Some(crate::FileStamp { len: 1, modified: None }))),
+        write: Some(Box::new(move |path: &str, _: &[u8]| {
+            sink.lock().unwrap().push(path.to_owned());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let doc = app.session.active().unwrap().doc.id;
+    assert_eq!(app.session.active().unwrap().path, None, "the tab records no file");
+    assert!(!app.disk_stamps.contains_key(&doc), "and no stamp of the working directory's file");
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(written.lock().unwrap().is_empty(), "File › Save wrote {:?} by itself", written.lock().unwrap());
+}
+
 #[test]
 fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     use photocraft_color::{ColorMode, SampleType};
