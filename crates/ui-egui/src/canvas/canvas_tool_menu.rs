@@ -2405,10 +2405,10 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             let on = !type_checked(app, command);
             // While editing, the selection's characters are styled; over a committed type layer
             // the same run takes the whole layer, which is what formatting_params scopes to with
-            // no selection (#12043).
-            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
-            app.run("type.setStyle", p)?;
+            // no selection (#12043). Route through `apply_to_target` so the faux toggle is also
+            // kept for new type (#26425), matching the Character panel and menu.
+            let key = if bold { "fauxBold" } else { "fauxItalic" };
+            crate::type_tool::apply_to_target(app, json!({ key: on }))?;
         }
         "edit.paste" if editing => {
             if !crate::type_tool::paste_from_menu(ctx) {

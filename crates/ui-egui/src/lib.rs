@@ -191,7 +191,6 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
-pub use dialogs::subject_model_prompt;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -1473,6 +1472,8 @@ mod brush_shift_drag_axis_tests;
 #[cfg(test)]
 mod brush_shift_click_fast_stroke_tests;
 
+#[cfg(test)]
+mod brush_settings_eraser_modes_tests;
 #[cfg(test)]
 mod marquee_draw_snap_tests;
 #[cfg(test)]

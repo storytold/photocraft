@@ -569,7 +569,7 @@ impl Default for Interface {
             favorite_themes: Vec::new(),
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
-            canvas_custom_color: "#282828".into(),
+            canvas_custom_color: "#6090c0".into(),
             full_screen_with_menus_canvas_color: CanvasColor::Default,
             full_screen_with_menus_canvas_custom_color: "#282828".into(),
             full_screen_canvas_color: CanvasColor::Black,
@@ -1089,6 +1089,8 @@ pub struct Performance {
     /// Memory budget of the layer-effect cache, in MB.
     pub effect_cache_mb: u32,
     pub legacy_compositing: bool,
+    /// Cache the stack above a repeatedly edited layer in the GPU compositor.
+    pub foreground_composite_caching: bool,
 }
 
 impl Performance {
@@ -1173,6 +1175,7 @@ impl Default for Performance {
             gpu_memory_mb: 0,
             effect_cache_mb: 768,
             legacy_compositing: false,
+            foreground_composite_caching: true,
         }
     }
 }

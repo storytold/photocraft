@@ -261,6 +261,33 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
+/// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
+pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
+    match tag {
+        "liga" => json!({"ligatures": on}),
+        "dlig" => json!({"discretionaryLigatures": on}),
+        _ => json!({"features": {(tag): on}}),
+    }
+}
+
+/// Remember the effective choice from a successful OpenType menu command, including an
+/// implicit toggle whose direction the engine decided from the targeted text.
+pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_json::Value) {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, JapaneseForm, NUMERAL_FEATURE_TAGS, NumeralsStyle};
+
+    if let (Some(tag), Some(on)) = (result.get("feature").and_then(serde_json::Value::as_str), result.get("on").and_then(serde_json::Value::as_bool)) {
+        apply_defaults(app, &opentype_props(tag, on));
+    } else if let Some(style) = result.get("numerals").and_then(serde_json::Value::as_str).and_then(NumeralsStyle::from_id) {
+        let features: serde_json::Map<String, serde_json::Value> =
+            NUMERAL_FEATURE_TAGS.into_iter().map(|tag| (tag.into(), json!(style.tags().contains(&tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    } else if let Some(form) = result.get("japaneseForm").and_then(serde_json::Value::as_str) {
+        let active = JapaneseForm::from_id(form).and_then(JapaneseForm::tag);
+        let features: serde_json::Map<String, serde_json::Value> = JAPANESE_FORM_TAGS.into_iter().map(|tag| (tag.into(), json!(active == Some(tag)))).collect();
+        apply_defaults(app, &json!({"features": features}));
+    }
+}
+
 /// Whether `key` is a character setting new type keeps when the user gives it to a type target
 /// (#12463). The text colour is not one: new type takes the foreground colour. A relative step
 /// (`trackingBy`, ...) is no setting of its own, and paragraph keys stay with their paragraphs. A
@@ -291,6 +318,12 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     apply_to_layers(app, props, coalesce, |_| true);
 }
 
+/// Apply `props` to the current type target (`formatting_params`) and keep their character
+/// settings for new type. Fails when there is no type target or `type.setStyle` rejects the edit.
+pub(crate) fn apply_to_target(app: &mut PhotocraftApp, props: serde_json::Value) -> Result<(), String> {
+    apply_to_layers_result(app, props, None, |_| true)
+}
+
 /// [`apply`], with a layer selection narrowed to the type layers `takes` accepts. A text edit keeps its own scope.
 pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value, coalesce: Option<String>, takes: impl Fn(&TextLayer) -> bool) {
     // A font chosen at a bare caret is for the letters typed next there, and for new type.
@@ -298,13 +331,24 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
         remember_character_settings(app, &props);
         return;
     }
+    if formatting_params(app).is_none() {
+        app.ui.type_insertion_style = None;
+        apply_defaults(app, &props);
+        return;
+    }
+    let _ = apply_to_layers_result(app, props, coalesce, takes);
+}
+
+fn apply_to_layers_result(
+    app: &mut PhotocraftApp,
+    props: serde_json::Value,
+    coalesce: Option<String>,
+    takes: impl Fn(&TextLayer) -> bool,
+) -> Result<(), String> {
+    let mut p = formatting_params(app).ok_or("No type to format")?;
     // A font chosen at the caret and not yet typed outlives another character change there (#10996).
     let kept = insertion_style::pending(app).cloned();
     app.ui.type_insertion_style = None;
-    let Some(mut p) = formatting_params(app) else {
-        apply_defaults(app, &props);
-        return;
-    };
     if let (Some(ids), Some(st)) = (p.get_mut("layers").and_then(serde_json::Value::as_array_mut), app.session.active()) {
         ids.retain(|id| id.as_u64().and_then(|id| text_layer(&st.doc, LayerId(id))).is_some_and(&takes));
     }
@@ -316,15 +360,15 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    if app.run("type.setStyle", p).is_ok() {
-        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
-            super::options_bar::remember_size_choice(app, size as f32);
-        }
-        remember_character_settings(app, &props);
-        if let Some(kept) = kept {
-            insertion_style::rebase(app, kept, &props);
-        }
+    app.run("type.setStyle", p)?;
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
     }
+    remember_character_settings(app, &props);
+    if let Some(kept) = kept {
+        insertion_style::rebase(app, kept, &props);
+    }
+    Ok(())
 }
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling

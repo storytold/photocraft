@@ -1065,6 +1065,23 @@ fn adjustment_layers() {
     }
 }
 
+/// 8-bit Threshold on colours whose luminosity is a rounding tie (#26664): at the level each one
+/// reaches and at the next, the kernel splits where `threshold_white` does.
+#[test]
+fn threshold_ties_split_like_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let ties: [([u8; 3], u8); 6] = [([0, 50, 0], 30), ([0, 0, 50], 5), ([5, 0, 0], 1), ([255, 0, 0], 76), ([131, 109, 99], 114), ([128, 128, 128], 128)];
+    let data: Vec<f32> = ties.iter().flat_map(|(c, _)| [c[0], c[1], c[2], 255]).map(|v| f32::from(v) / 255.0).collect();
+    for level in ties.iter().flat_map(|&(_, level)| [level, level + 1]) {
+        let mut d = Document::new("t", Size::new(ties.len() as u32, 1), ColorMode::Rgb, SampleType::U8);
+        let mut l = Layer::raster("ties", PixelFormat::RGBA8);
+        l.surface_mut().unwrap().write_region(d.bounds(), &data);
+        d.layers.push(l);
+        d.layers.push(Layer::new("th", LayerContent::Adjustment(Adjustment::Threshold { level: f32::from(level) / 255.0 })));
+        check(&mut g, &d, &format!("threshold ties at {level}"));
+    }
+}
+
 #[test]
 fn groups_masks_and_clipping() {
     let Some(mut g) = gpu() else { return };
@@ -4487,6 +4504,9 @@ fn affine_stack(depth: SampleType, n: u32) -> Document {
     }
     d
 }
+
+#[path = "foreground_cache_tests.rs"]
+mod foreground_cache_tests;
 
 /// #5973 (P60/P61): the layers above a layer edited twice in a row are cached as three renders
 /// of them and drawn in one pass from then on. Every render stays within the CPU tolerance, the

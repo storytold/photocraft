@@ -69,6 +69,7 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -265,7 +266,7 @@ pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
 pub const PREVIEWED: &[&str] = &[
     "image.adjustments.colorLookup",
-    "image.adjustments.shadowsHighlights",
+    SHADOWS_HIGHLIGHTS,
     "image.adjustments.replaceColor",
     MATCH_COLOR,
     HDR_TONING,
@@ -407,7 +408,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
 /// itself on OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers"];
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", super::stroke_ui::COMMAND];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -427,6 +428,14 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     let key = SaveKey::named(super::params::memory_scope(command));
     let ctx = app.ctx().clone();
     let mut fields = saved_value::<Option<DialogFields>>(&ctx, &key).unwrap_or_default();
+    if command == super::stroke_ui::COMMAND {
+        // Only Width follows a scripted Stroke. Match the whole pixels used by the engine's stroke_width.
+        if let Some(width) = passed.get("width").and_then(Value::as_f64) {
+            fields.set("width", width.clamp(1.0, 250.0).ceil());
+            set_saved_value(&ctx, &key, Some(fields));
+        }
+        return;
+    }
     let mut changed = false;
     for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
         let Some(v) = passed.get(&param.key) else { continue };
@@ -561,6 +570,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 if command == "type.warpText" && p.key == "style" {
                     p = p.caption_icon(IconId::new("text_warp"));
                 }
+                p = rows::separate_installed(command, p);
             }
             // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656).
             if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
@@ -625,7 +635,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
     if command == color_settings_presets::COMMAND {
-        list = super::color_settings_dialog::rows(app);
+        // Its profile menus get the same separator before the installed profiles as every other profile menu (#9851).
+        list = super::color_settings_dialog::rows(app).into_iter().map(|p| rows::separate_installed(command, p)).collect();
     }
     if command == "edit.defineCustomShape" {
         // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
@@ -740,7 +751,8 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
     // Untitled document (#14278).
     if command == "edit.defineBrushPreset" {
-        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+        let name = photocraft_engine::edit_menu_cmds::brush_default_name(&app.session);
+        map.insert("name".into(), json!(super::brush_preset_dialog::capped_define_name(&app.session.tools.presets, name)));
     }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
@@ -1006,7 +1018,7 @@ fn builder(
             .layout(layout_of(&key))
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
-            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
+            .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
             .alert_title(if key == SCALE_EFFECTS { tl!("Scale Layer Effects") } else { tl!("PhotoCraft") });
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
@@ -1244,10 +1256,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || command == HDR_TONING || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick, so it takes no generic command-wide remembered row; HDR Toning
-        // reopens at its factory defaults after every OK, as in the reference application (#14737); Scale Effects
-        // always opens at the schema default of 100 (#14994).
+    let id = if assign_memory.is_some() || matches!(command, HDR_TONING | SHADOWS_HIGHLIGHTS | SCALE_EFFECTS) {
+        // Assign Profile owns its per-model pick. HDR Toning (#14737), Shadows/Highlights (#26565)
+        // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -1258,12 +1269,10 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     Ok(id)
 }
 
-/// The Define Brush Preset Name field's length limit, in UTF-16 code units (#18231).
-const BRUSH_NAME_MAX_UTF16_UNITS: usize = 240;
-
 /// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
 /// at once (#14278), as Define Pattern's does.
 fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use super::define_name::{BRUSH_NAME_MAX_UTF16_UNITS, BRUSH_NAME_TOO_LONG, brush_name_fits};
     use craft::ui::contract::{Props as _, ShowContainer as _};
     let preview = super::define_brush_dialog::Preview::new(app);
     let initial = fields.text("name").unwrap_or_default().to_owned();
@@ -1293,6 +1302,9 @@ fn brush_name_row(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<Pa
     .opens_with(FieldValue::Text(initial))
     .on_set(|fields, key, value| {
         let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        if !brush_name_fits(name) {
+            return Err(tl!(BRUSH_NAME_TOO_LONG).to_owned());
+        }
         fields.set(key, FieldValue::Text(name.to_owned()));
         Ok(())
     })
@@ -2495,9 +2507,15 @@ mod hdr_toning_methods_tests;
 mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "trim_alt_reset_tests.rs"]
+mod trim_alt_reset_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+mod shadows_highlights_reopen_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
