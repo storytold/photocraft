@@ -171,6 +171,37 @@ fn a_commit_refuses_when_the_path_changed_under_the_selected_component() {
     assert!(after_set.1 > n);
 }
 
+/// The transformed component stays selected on its own path by name: a saved path before it deleted while the box is open
+/// moves its index, and the re-signed selection must follow it, not address the path that now has the old index.
+#[test]
+fn the_selection_follows_the_transformed_path_when_an_earlier_path_is_deleted() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let other = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [20, 10], [20, 20]]}, {"closed": true, "knots": [[30, 30], [40, 30], [40, 40]]}]});
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": true, "knots": [[400, 300], [600, 300], [500, 500]]}
+    ]});
+    app.run("path.set", json!({"name": "Other", "path": other})).unwrap();
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    // An unchanged copy takes Path 1's old index, so the selection's signature still matches it.
+    app.run("path.set", json!({"name": "Copy", "path": path})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.selected_path = Some("Path 1".into());
+    crate::path_components::press(&mut app, [300.0, 300.0], false);
+    assert_eq!(crate::path_components::selected(&app).map(|s| s.0), Some(crate::direct_select::PathRef::Saved(1)));
+    open_box(&mut app);
+    app.run("path.delete", json!({"name": "Other"})).unwrap();
+    assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Saved(1)), "the selection survived, addressing the copy");
+    scale_box(&mut app, 0.5);
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
+    assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Saved(0)), "the selection addresses Path 1 at its new index");
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [150.0, 350.0, 250.0, 450.0], "the second box frames the square alone");
+}
+
 /// Free Transform commits to the path it opened on. Pointing Path Selection at another, unchanged path while the box is
 /// open must not let the commit through when the captured path's component changed.
 #[test]

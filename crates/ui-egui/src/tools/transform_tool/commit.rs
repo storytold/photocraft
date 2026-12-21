@@ -131,16 +131,26 @@ pub fn commit(app: &mut PhotocraftApp) {
         // The selection of the components the box transformed rides through the command, as Path Selection's own
         // edits do: set aside so the run's revision does not drop it, put back and re-signed below.
         let selection = components.then(|| std::mem::take(&mut app.ui.direct_selection));
+        // The saved path the command edits goes by its name: the selection's own index may have moved since the box
+        // opened (a path before it was deleted), so the re-sign below finds the path by this name.
+        let named = p.get("name").and_then(serde_json::Value::as_str).map(str::to_owned);
         let done = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p);
         if let Some(selection) = selection
             && (done.is_ok() || crate::direct_select::still_valid(app, &selection))
         {
             crate::direct_select::keep_after_command(app, selection);
-            if done.is_ok()
-                && let Some(r) = app.ui.direct_selection.target
-            {
-                // The geometry changed: the transformed components stay selected on the path as it now stands.
-                app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| crate::path_components::selection_signature(&p));
+            if done.is_ok() && app.ui.direct_selection.target.is_some() {
+                // The geometry changed: the transformed components stay selected on the path as it now stands, found
+                // by its name; one that no longer resolves leaves nothing selected.
+                let index = named.and_then(|n| app.session.active().and_then(|st| st.doc.paths.iter().position(|saved| saved.name == n)));
+                match index {
+                    Some(i) => {
+                        let r = crate::direct_select::PathRef::Saved(i);
+                        app.ui.direct_selection.target = Some(r);
+                        app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| crate::path_components::selection_signature(&p));
+                    }
+                    None => app.ui.direct_selection = Default::default(),
+                }
             }
         }
         if let Err(e) = done {
