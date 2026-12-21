@@ -1778,6 +1778,21 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
+    if (op.p1.x > 0.5) {
+        let a = textureLoad(tex_b, p, 0).r;
+        if (a == 0.0) { return mout(0.0); }
+        // Linear contour and 50% Range double the raw falloff.
+        let d = textureLoad(tex_a, p, 0).r + 0.5;
+        var ramp = 1.0;
+        if (d > 0.0) { ramp = clamp(1.0 - d / op.p0.y, 0.0, 1.0); }
+        var uniform_w = 0.0;
+        if (a < 1.0) { uniform_w = partial_alpha_patch(p, a); }
+        if (uniform_w > 0.0) {
+            let plateau = 1.0 - (a + op.p1.y) / op.p0.y;
+            ramp = ramp + uniform_w * (plateau - ramp);
+        }
+        return mout(ramp * a);
+    }
     var d = textureLoad(tex_a, p, 0).r + 0.5;
     if (op.p0.z > 0.0 && d == 0.0) {
         let a = textureLoad(tex_b, p, 0).r;
@@ -1799,6 +1814,31 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     if (d <= op.p0.x) { m = 1.0; }
     if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
+}
+
+// How much a translucent pixel follows the uniform-patch value (`effects::translucent_patch`):
+// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha range
+// grows (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
+// isolated partial pixel (fewer than four non-zero pixels around it) gets 0.
+fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
+    var covered = 1.0;
+    var low = a;
+    var high = a;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = p + vec2(dx, dy);
+            if ((dx == 0 && dy == 0) || any(q < vec2(0)) || any(q >= chunk.size)) { continue; }
+            let v = textureLoad(tex_b, q, 0).r;
+            if (v != 0.0) {
+                covered += 1.0;
+                low = min(low, v);
+                high = max(high, v);
+            }
+        }
+    }
+    if (covered < 4.0) { return 0.0; }
+    let variation = (high - low - op.p1.z) / (op.p1.w - op.p1.z);
+    return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
 }
 
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,

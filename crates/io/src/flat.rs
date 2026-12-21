@@ -161,6 +161,8 @@ fn import_flat_impl_with_options(
 ) -> Result<ImportResult, IoError> {
     // Detected once; every step below branches on it.
     let format = codecs::detect(bytes);
+    let one_plane = if format == Some(Format::Bmp) { bmp_with_one_plane(bytes) } else { None };
+    let bytes = one_plane.as_deref().unwrap_or(bytes);
     if format == Some(Format::Tiff) {
         // The banded decoder checks the cancellation between groups; a decode error is reported
         // as itself, not as the cancel that follows it.
@@ -193,6 +195,29 @@ fn import_flat_impl_with_options(
         read_png_indices(&mut r, bytes, ctl)?;
     }
     Ok(r)
+}
+
+/// A BMP whose header says it has 0 colour planes, with the count read as 1: the decoder refuses
+/// any count but 1, while other readers take 0 as the one plane a BMP always has (#26850). Only
+/// that field changes; `None` when the header already says 1 (or another count, still refused).
+fn bmp_with_one_plane(bytes: &[u8]) -> Option<Vec<u8>> {
+    // The DIB header follows the 14-byte file header; its size says where the plane count is: 8
+    // bytes in for the old `BITMAPCOREHEADER` (12 bytes), 12 in for `BITMAPINFOHEADER` and later.
+    let header = u32::from_le_bytes(bytes.get(14..18)?.try_into().ok()?);
+    let at = match header {
+        12 => 22,
+        40.. => 26,
+        _ => return None,
+    };
+    if bytes.get(at..at + 2)? != [0, 0] {
+        return None;
+    }
+    // Reserved fallibly, as the import's other buffers are: a copy that doesn't fit is the decoder's error, not an abort.
+    let mut fixed = Vec::new();
+    fixed.try_reserve_exact(bytes.len()).ok()?;
+    fixed.extend_from_slice(bytes);
+    fixed[at] = 1;
+    Some(fixed)
 }
 
 /// An image becoming a document's surface a bounded band of rows and a bounded batch of empty

@@ -162,6 +162,12 @@ fn geometry(p: &Value) -> Result<Frame> {
     }
     Ok(f)
 }
+
+/// The document-space outline `layer.new.frame` will create from `p`, for its live drag preview.
+pub fn preview_outline(p: &Value) -> Result<Path> {
+    Ok(geometry(p)?.outline())
+}
+
 fn normalized(path: &Path) -> Result<(Path, Affine)> {
     let (x0, y0, x1, y1) = path.control_bounds().ok_or_else(|| bad("the outline is empty"))?;
     let (w, h) = (x1 - x0, y1 - y0);
