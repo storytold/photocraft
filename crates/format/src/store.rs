@@ -530,6 +530,70 @@ pub struct SaveStats {
     pub manifest_bytes: usize,
 }
 
+/// A content-addressed store for a preview-free recovery snapshot. Keep accepted objects
+/// available across steps and publish the manifest atomically after the last object.
+pub trait ObjectSink {
+    /// True only for a complete, valid object at this path.
+    fn has(&mut self, path: &str) -> Result<bool>;
+    /// Accept one compressed object. Return false to retry it on the next step.
+    fn put(&mut self, path: &str, bytes: Vec<u8>) -> Result<bool>;
+    /// Publish the snapshot when all the referenced objects are durable.
+    fn commit_manifest(&mut self, bytes: &[u8]) -> Result<()>;
+}
+
+/// An incremental save started by [`PcraftWriter::begin_sink_save`].
+pub struct SinkSave {
+    doc: Arc<Document>,
+    generation: u64,
+    objects: BTreeMap<String, Object>,
+    manifest: Vec<u8>,
+    stats: SaveStats,
+    committed: bool,
+}
+
+impl SinkSave {
+    /// Objects still to check or write.
+    pub fn remaining(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Visit at most `budget` objects in the same sink, counting reused ones too.
+    /// A full sink leaves the current object pending. Completion is idempotent.
+    pub fn step(&mut self, sink: &mut dyn ObjectSink, budget: usize) -> Result<Option<SaveStats>> {
+        if self.committed {
+            return Ok(Some(self.stats));
+        }
+        for _ in 0..budget {
+            let Some((path, object)) = self.objects.first_key_value() else { break };
+            let tile = matches!(object, Object::Tile(..));
+            if sink.has(path)? {
+                if tile {
+                    self.stats.tiles_reused += 1;
+                }
+            } else {
+                let bytes = object.compressed(&mut ObjectEncoder::new());
+                photocraft_raster::spill::check_since(self.generation).map_err(FormatError::corrupt)?;
+                if !sink.put(path, bytes)? {
+                    return Ok(None);
+                }
+                if tile {
+                    self.stats.tiles_written += 1;
+                } else {
+                    self.stats.blobs_written += 1;
+                }
+            }
+            self.objects.pop_first();
+        }
+        if !self.objects.is_empty() {
+            return Ok(None);
+        }
+        scratch_ok(&self.doc, self.generation)?;
+        sink.commit_manifest(&self.manifest)?;
+        self.committed = true;
+        Ok(Some(self.stats))
+    }
+}
+
 type BlobHashCache = HashMap<usize, (Weak<Vec<u8>>, Hash)>;
 type TileHashCache = HashMap<(usize, SampleType), (Weak<Tile>, Hash)>;
 
@@ -1199,6 +1263,14 @@ impl PcraftWriter {
         }
         doc.scratch_health().map_err(FormatError::corrupt)?;
         Ok(Prepared { manifest, model, full_composite, objects, stats })
+    }
+
+    /// Prepare a recovery snapshot without previews. Preparation visits the whole document;
+    /// [`SinkSave::step`] spreads compression and storage over subsequent calls.
+    pub fn begin_sink_save(&mut self, doc: Arc<Document>) -> Result<SinkSave> {
+        let generation = photocraft_raster::spill::read_error_generation();
+        let Prepared { objects, manifest, stats, .. } = self.prepare(&doc, &SaveOptions::default())?;
+        Ok(SinkSave { doc, generation, objects, manifest, stats, committed: false })
     }
 
     /// Save as a ZIP bundle in memory.
