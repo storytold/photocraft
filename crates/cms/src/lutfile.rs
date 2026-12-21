@@ -210,6 +210,10 @@ pub fn parse_cube(text: &str) -> Result<LutFile, LutError> {
         if rows.len() != expected_rows {
             return err("no LUT_3D_SIZE in .cube file");
         }
+        // `check()` only sees the resampled table: the resample skips rows and clamps `inf`.
+        if rows.iter().any(|v| !v.is_finite()) {
+            return err("non-finite LUT value");
+        }
         // The 1D table is resampled onto a 0..1 cube anyway, so its input domain
         // (`DOMAIN_MIN`/`MAX`, `LUT_1D_INPUT_RANGE`) is baked into the resample: an input `v`
         // reads the table at `(v - min) / (max - min)`, saturating outside.
@@ -386,6 +390,21 @@ mod tests {
     fn cube_rejects_invalid_numeric_fields() {
         let text = "LUT_3D_SIZE 2\n0.25 nope 0.5 0.75\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
         assert!(parse_cube(text).is_err(), "invalid numeric field must not be ignored");
+    }
+
+    #[test]
+    fn cube_1d_rejects_non_finite_values() {
+        // Row 500 of 1024 is never read by the 33-point resample; rows 0 and 1023 are.
+        for bad_row in [0, 500, 1023] {
+            for bad in ["nan", "inf", "-inf", "infinity", "1e39"] {
+                let mut text = String::from("LUT_1D_SIZE 1024\n");
+                for i in 0..1024 {
+                    let value = if i == bad_row { bad.to_string() } else { "0.5".to_string() };
+                    text.push_str(&format!("0.5 {value} 0.5\n"));
+                }
+                assert_eq!(parse_cube(&text), err("non-finite LUT value"), "row {bad_row} is {bad}");
+            }
+        }
     }
 
     #[test]
