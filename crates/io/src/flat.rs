@@ -152,12 +152,17 @@ pub(crate) fn import_flat_with_options(
     import_flat_impl_with_options(name, bytes, opts, ctl, Some(STREAM_MIN_BYTES))
 }
 
-/// Whether the flat decode of `format` leaves the image turned as stored (Ignore Rotation Metadata): only JPEG, PNG and
-/// WebP. Every other format stays upright. For HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture
-/// crop, so the image would open at its full coded size, padding included; for DPX and Cineon it skips the scan
-/// direction in the file's own header. A craft-libs option that separates the crop from the turn would lift the first.
-pub(crate) fn keeps_stored_orientation(format: Option<Format>, opts: &crate::ImportOptions) -> bool {
-    opts.ignore_rotation && matches!(format, Some(Format::Jpeg | Format::Png | Format::WebP))
+/// Whether the flat decode of `bytes` leaves the image turned as stored (Ignore Rotation Metadata): only a JPEG, a PNG
+/// and a still WebP. An animated WebP stays upright, as its frames do when imported as footage, and so does every other
+/// format: for HEIF and AVIF the codec's `keep_orientation` also skips the clean-aperture crop (the image would open at
+/// its full coded size, padding included), and for DPX and Cineon the scan direction in the file's own header.
+pub(crate) fn keeps_stored_orientation(format: Option<Format>, bytes: &[u8], opts: &crate::ImportOptions) -> bool {
+    opts.ignore_rotation
+        && match format {
+            Some(Format::Jpeg | Format::Png) => true,
+            Some(Format::WebP) => !codecs::webp_is_animated(bytes),
+            _ => false,
+        }
 }
 
 fn import_flat_impl_with_options(
@@ -191,7 +196,7 @@ fn import_flat_impl_with_options(
         Some(r) => (r, None),
         None => {
             let limits = if format == Some(Format::Jpeg) { jpeg_limits(bytes, opts, crate::memory::available)? } else { decode_limits(opts) };
-            let decode = codecs::DecodeOptions { limits, keep_orientation: keeps_stored_orientation(format, opts) };
+            let decode = codecs::DecodeOptions { limits, keep_orientation: keeps_stored_orientation(format, bytes, opts) };
             let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &decode)
                 .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -4055,11 +4060,11 @@ mod keeps_stored_orientation_tests {
         let on = crate::ImportOptions { ignore_rotation: true, ..Default::default() };
         let off = crate::ImportOptions::default();
         for format in [Format::Jpeg, Format::Png, Format::WebP] {
-            assert!(keeps_stored_orientation(Some(format), &on), "{format:?} opens as stored");
-            assert!(!keeps_stored_orientation(Some(format), &off), "{format:?}, setting off");
+            assert!(keeps_stored_orientation(Some(format), &[], &on), "{format:?} opens as stored");
+            assert!(!keeps_stored_orientation(Some(format), &[], &off), "{format:?}, setting off");
         }
         for format in [Format::Heif, Format::Avif, Format::Dpx, Format::Cineon] {
-            assert!(!keeps_stored_orientation(Some(format), &on), "{format:?} stays upright");
+            assert!(!keeps_stored_orientation(Some(format), &[], &on), "{format:?} stays upright");
         }
     }
 }
