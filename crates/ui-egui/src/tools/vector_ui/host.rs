@@ -87,7 +87,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).snapping(SHAPE_SNAP).preview(true);
+        state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }
     match tool {
@@ -139,7 +139,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
         Which::Anchors(PathTool::DirectSelection) => {
-            Box::new(DirectSelectionPass { anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+            Box::new(DirectSelectionPass { scope, anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
         }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
@@ -162,6 +162,7 @@ struct PenPass<'a> {
 /// Direct Selection for one pass: the framework's anchor tool, with the cursor it shows off the overlay's parts
 /// replaced by `cursor_policy::direct_selection_cursor` (#13220).
 struct DirectSelectionPass<'a> {
+    scope: &'a ToolScope<'a>,
     anchors: AnchorTool<'a>,
 }
 
@@ -191,7 +192,27 @@ impl CanvasTool for DirectSelectionPass<'_> {
         self.anchors.regions()
     }
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
-        self.anchors.key(key, cx)
+        if self.anchors.key(key, cx) {
+            return true;
+        }
+        if !matches!(key, ToolKey::Submit) || cx.mods != Mods::NONE || cx.gesture_id().is_some() {
+            return false;
+        }
+        self.scope.with_app(|app| {
+            let selection = &app.ui.direct_selection;
+            // A transform or an overlay drag owns its confirmation; Enter here only ends an idle anchor selection.
+            if app.ui.transform.is_some() || selection.editing.is_some() || selection.anchors.is_empty() || !crate::direct_select::still_valid(app, selection) {
+                return false;
+            }
+            let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
+            if selection.target != Some(PathRef::Saved(index)) {
+                return false;
+            }
+            let Some(name) = app.ui.selected_path.clone() else { return false };
+            crate::path_components::deselect_components(app);
+            super::path_ops::deselect_loaded_path(app, &name);
+            true
+        })
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.anchors.paint(draw, cx);
@@ -332,6 +353,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {
+                // The press of a box tool is not snapped to the pixel grid (its drag grows outward instead): a click
+                // keeps the whole-pixel point the grid gave it.
+                let outward = crate::canvas::snap_ui::box_pixels(app) == craft::draw::geometry::shape::BoxPixels::Outward;
+                let at = if outward { at.round() } else { at };
                 super::shapes::click(app, kind, [at.x, at.y]);
             }
             _ => {}
@@ -403,7 +428,13 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
     // A live shape layer's anchors are History steps (#12909): Undo takes back the last one the layer took. Anchors it
     // refused are the draft's alone, and the Pen takes those back first, one by one. A live Work Path is the same, one
     // step per click (#12890).
-    let only_the_pick_up = pen.live_path && pen.kept > 0 && pen.draft.knots.len() <= pen.kept;
+    // What decides it is the state Undo is about to take back, not the draft's length: a click and Backspace after the
+    // pick-up bring the draft back to its carried anchors, and that state is a "Delete Anchor Point" (#25142). The
+    // pick-up is the first state the draft's own live writes minted (`PenPath::live_steps`), so its id names it.
+    let only_the_pick_up = pen.live_path
+        && pen.kept > 0
+        && pen.draft.knots.len() <= pen.kept
+        && app.session.active().is_some_and(|st| st.history.row_id(st.history.past_len()).is_some_and(|id| pen.live_steps.first() == Some(&id)));
     if (pen.live_layer || pen.live_path) && !pen::live_anchors_pending(app) {
         let undone = pen::undo_live_step(app);
         if only_the_pick_up {

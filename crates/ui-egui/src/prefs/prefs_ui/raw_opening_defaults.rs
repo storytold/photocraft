@@ -136,8 +136,21 @@ fn put_default(rows: &mut Vec<RawCameraDefault>, model: &CameraModel, choice: Ca
     }
 }
 
+fn remove_preset(raw: &mut RawDefaults, name: &str) {
+    raw.develop_presets.retain(|preset| preset.name != name);
+    let removed = RawOpeningDefault::Preset(name.to_owned());
+    if raw.opening_default == removed {
+        raw.opening_default = RawOpeningDefault::Factory;
+    }
+    for row in &mut raw.camera_opening_defaults {
+        if row.default == removed {
+            row.default = RawOpeningDefault::Factory;
+        }
+    }
+}
+
 pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, cameras: &Cameras) {
-    let raw: RawDefaults = draft.get("rawDefaults").unwrap_or_default();
+    let mut raw: RawDefaults = draft.get("rawDefaults").unwrap_or_default();
     let mut global = raw.opening_default.clone();
     let label = tl!("Global Opening Default");
     Field::new(label.to_string()).id_salt(GLOBAL).show(ui, |ui, _| {
@@ -146,9 +159,24 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, camer
     if global != raw.opening_default {
         draft.set(GLOBAL, &global);
     }
-    if Button::new(tl!("Import RAW Develop Preset…")).tooltip(tl!("Add an XMP file created with Save Settings in RAW Develop.")).show(ui).clicked() {
-        ui.data_mut(|data| data.insert_temp(import_id(), true));
-    }
+    ui.horizontal_wrapped(|ui| {
+        if Button::new(tl!("Import RAW Develop Preset…")).tooltip(tl!("Add an XMP file created with Save Settings in RAW Develop.")).show(ui).clicked() {
+            ui.data_mut(|data| data.insert_temp(import_id(), true));
+        }
+        if let RawOpeningDefault::Preset(name) = &global
+            && Button::new(tl!("Remove Selected Preset"))
+                .tooltip(tl!("Remove this preset and reset its camera defaults to Factory Default."))
+                .show(ui)
+                .clicked()
+        {
+            raw.opening_default = global.clone();
+            remove_preset(&mut raw, name);
+            draft.set(PRESETS, &raw.develop_presets);
+            draft.set(GLOBAL, &raw.opening_default);
+            draft.set(CAMERAS, &raw.camera_opening_defaults);
+            forget_controls(ui.ctx());
+        }
+    });
 
     let mut enabled = raw.override_opening_by_camera;
     Checkbox::new(Bind::bound(&mut enabled))
@@ -228,7 +256,7 @@ fn camera_rows(
                 let label = crate::i18n::fmt(tl!("Opening Default for {camera}"), &[("camera", &camera)]);
                 let current = CameraChoice::Specific(row.default.clone());
                 let mut picked = current.clone();
-                Select::new(label, Bind::bound(&mut picked), choices).id_salt((&row.camera.make, &row.camera.model)).enabled(enabled).show(ui);
+                Select::new(label, Bind::bound(&mut picked), choices).id_salt((&row.camera.make, &row.camera.model)).enabled(available).show(ui);
                 if picked != current {
                     edit = Some((row.camera.clone(), picked));
                 }
@@ -237,6 +265,9 @@ fn camera_rows(
         });
         if let Some((model, choice)) = edit {
             put_default(overrides, &model, choice);
+            if controls.selected.as_ref() == Some(&model) {
+                controls.choice = current_choice(overrides, Some(&model));
+            }
         }
     }
 }
@@ -264,14 +295,35 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_preset_resets_only_its_global_and_camera_references() {
+        use super::*;
+        let preset = RawOpeningDefault::Preset("Studio".into());
+        let camera = CameraModel { make: "Test".into(), model: "One".into() };
+        let other = CameraModel { make: "Test".into(), model: "Two".into() };
+        let mut raw = RawDefaults {
+            opening_default: preset.clone(),
+            develop_presets: vec![RawDevelopPreset { name: "Studio".into(), settings: Default::default() }],
+            camera_opening_defaults: vec![RawCameraDefault { camera, default: preset }, RawCameraDefault { camera: other, default: RawOpeningDefault::Camera }],
+            ..Default::default()
+        };
+        remove_preset(&mut raw, "Studio");
+        assert!(raw.develop_presets.is_empty());
+        assert_eq!(raw.opening_default, RawOpeningDefault::Factory);
+        assert_eq!(raw.camera_opening_defaults[0].default, RawOpeningDefault::Factory);
+        assert_eq!(raw.camera_opening_defaults[1].default, RawOpeningDefault::Camera);
+    }
+
+    #[test]
     fn override_controls_are_disabled_without_an_open_raw() {
         let (_, store) = app_with_store();
         let h = prefs_harness(&store, "rawDefaults", egui::vec2(1280.0, 900.0), |app| {
             app.run("prefs.set", json!({"path": super::OVERRIDE, "value": true})).unwrap();
+            app.run("prefs.set", json!({"path": super::CAMERAS, "value": [{"camera":{"make":"Test","model":"One"},"default":"camera"}]})).unwrap();
         });
         assert!(!h.get_by_role_and_label(Role::ComboBox, "Global Opening Default").accesskit_node().is_disabled());
         assert!(h.get_by_role_and_label(Role::ComboBox, "Available Camera Models").accesskit_node().is_disabled());
         assert!(h.get_by_role_and_label(Role::CheckBox, "Show Serial Numbers").accesskit_node().is_disabled());
         assert!(h.get_by_role_and_label(Role::Button, "Set Camera Default").accesskit_node().is_disabled());
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Opening Default for Test One").accesskit_node().is_disabled());
     }
 }

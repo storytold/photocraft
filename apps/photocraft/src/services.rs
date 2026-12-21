@@ -17,6 +17,7 @@ use clipboard_reads::{Answer, Request};
 mod clipboard_reads;
 #[cfg(test)]
 mod recovery_tests;
+mod type_clipboard;
 #[cfg(any(target_os = "windows", test))]
 mod windows_dib;
 
@@ -276,6 +277,10 @@ fn guarded_clipboard_svg(mut read: impl FnMut() -> Result<Option<Vec<u8>>, Strin
     Box::new(move || crate::crash_guard::guard("Paste", &mut read))
 }
 
+fn guarded_clipboard_text(mut read: impl FnMut() -> Result<Option<String>, String>) -> impl FnMut() -> Result<Option<String>, String> {
+    move || crate::crash_guard::guard("Paste", &mut read)
+}
+
 fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), String> + 'static) -> photocraft_ui_egui::ClipboardSetFn {
     Box::new(move |w: u32, h: u32, px: &[u8]| crate::crash_guard::guard("Copy", || write(w, h, px)))
 }
@@ -288,6 +293,13 @@ fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), St
 /// paste's error rather than a quiet "nothing to paste" (#17999): in a Flatpak, a file outside
 /// the folders the sandbox shares (such as one on a second drive) can't be opened at all.
 fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    image_from_files_within(paths, MAX_CLIPBOARD_IMAGE_BYTES)
+}
+
+/// [`image_from_files`], reading no file larger than `max` bytes. The copied files are anyone's:
+/// only a regular file is opened (a FIFO would block the open, on the UI thread on Windows and
+/// macOS), and a file over `max` is the paste's error rather than read whole (#25471).
+fn image_from_files_within(paths: &[PathBuf], max: u64) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     use std::io::Read;
     let mut unreadable: Option<(PathBuf, std::io::Error)> = None;
     for path in paths {
@@ -303,13 +315,39 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
                 unreadable = Some((path.clone(), error));
             }
         };
-        let mut head = Vec::with_capacity(256);
-        match std::fs::File::open(&path).and_then(|file| file.take(256).read_to_end(&mut head)) {
+        // Opened once, without waiting (a FIFO opens at once instead of blocking until a
+        // writer comes), and judged on that handle, so nothing swapped in after the check is
+        // read: what the path leads to (links are followed, so a copied shortcut to a picture
+        // pastes it) must be a regular file of a bounded size (#25471).
+        let policy = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+        let too_large = || policy(format!("it is larger than {} MB", max >> 20));
+        let mut file = match open_without_waiting(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                note(error);
+                continue;
+            }
+        };
+        match file.metadata() {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if !meta.is_file() => {
+                note(policy("it is not a regular file".into()));
+                continue;
+            }
+            Ok(meta) if meta.len() > max => {
+                note(too_large());
+                continue;
+            }
             Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
+        }
+        let mut head = Vec::with_capacity(256);
+        if let Err(error) = (&file).take(256).read_to_end(&mut head) {
+            note(error);
+            continue;
         }
         // TGA has no magic number and is only guessed from the header, so trust the extension
         // too before reading what may be a large non-image file.
@@ -318,13 +356,19 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
             Some(photocraft_codecs::Format::Tga) if photocraft_codecs::from_extension(ext) != Some(photocraft_codecs::Format::Tga) => continue,
             Some(_) => {}
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
+        // Bounded again as it is read: the file may have grown since it was measured.
+        let mut bytes = Vec::new();
+        match std::io::Seek::rewind(&mut file).and_then(|()| (&file).take(max + 1).read_to_end(&mut bytes)) {
+            Ok(_) if bytes.len() as u64 > max => {
+                note(too_large());
+                continue;
+            }
+            Ok(_) => {}
             Err(error) => {
                 note(error);
                 continue;
             }
-        };
+        }
         if let Ok(img) = photocraft_codecs::decode(&bytes) {
             return Ok(Some((img.width(), img.height(), img.to_rgba8())));
         }
@@ -335,6 +379,20 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
     }
 }
 
+/// Open a copied file for reading without waiting: on Unix with `O_NONBLOCK`, so a FIFO opens at
+/// once (and is then refused as not a regular file) instead of blocking until a writer comes.
+/// Links are followed. A regular file reads the same either way.
+fn open_without_waiting(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    options.open(path)
+}
+
 /// The paste's error for a copied image file that couldn't be read. Inside a Flatpak
 /// (`flatpak_id` is `FLATPAK_ID`), a file outside the shared folders reads as missing, so the
 /// message says how to reach it: File › Open goes through the file-chooser portal, and an
@@ -342,6 +400,11 @@ fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, St
 fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatpak_id: Option<&str>) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     let message = format!("Can't read {name}: {error}");
+    // A file refused for what it is (not a regular file, too large) isn't a matter of access:
+    // sharing its folder with the Flatpak wouldn't change that.
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return message;
+    }
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
@@ -474,9 +537,9 @@ fn read_file_list(offers_uri_list: Option<bool>, read: impl FnOnce() -> Result<V
     if should_read_file_list(offers_uri_list) { clipboard_read(read()) } else { Ok(None) }
 }
 
-/// Largest clipboard image payload read on Wayland (1 GiB, a 16K × 16K RGBA BMP), so no real
-/// screenshot is turned away, while a broken or hostile source can't make us allocate without end.
-#[cfg(target_os = "linux")]
+/// Largest clipboard image payload read (1 GiB, a 16K × 16K RGBA BMP), on Wayland and from a
+/// copied file, so no real screenshot is turned away, while a broken or hostile source can't make
+/// us allocate without end.
 const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 4 * 16384 * 16384;
 
 /// The clipboard image arboard can't read on Wayland (#2546): arboard 3.6 asks for `image/png`
@@ -1031,6 +1094,9 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let locate = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
+    let replaces_file = workspace
+        .clone()
+        .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
     let save = workspace.clone().map(|workspace| {
         std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
             save_through(doc, path, settings, ctl, |p, encoded, _| {
@@ -1044,7 +1110,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
             as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, replaces_file, save, command, authorize }
 }
 
 /// What agent requests may read, write and run with the agent settings' folders
@@ -1056,6 +1122,28 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     match crate::automation_workspace(&no_flags, settings) {
         Ok((workspace, warning)) => (automation(Some(workspace)), warning.map(|w| format!("Agents can connect, but without file access there: {w}"))),
         Err(e) => (automation(Some(photocraft_automation::AuthorizedWorkspace::default())), Some(format!("Agents can connect, but without file access: {e}"))),
+    }
+}
+
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// a thread of its own, through the agent link to this window, with the agent folders the link applies
+/// (the person's own, else this launch's default agent folder).
+pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
+    photocraft_ui_egui::AgentToolsService {
+        serve: Box::new(|bridge, settings| {
+            let Some(dir) = config_dir() else {
+                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                return;
+            };
+            let folders = settings.folders_with(crate::agent_default_folder().as_deref());
+            let (read, write): (Vec<_>, Vec<_>) = (folders.read.into_iter().collect(), folders.write.into_iter().collect());
+            let roots = craft::agent::Roots::new(&read, &write).unwrap_or_else(|e| {
+                log::warn!("the agent gets no file access: {e}");
+                craft::agent::Roots::default()
+            });
+            photocraft_automation::in_app::serve(bridge, roots, dir);
+        }),
+        instructions: photocraft_automation::in_app::INSTRUCTIONS,
     }
 }
 
@@ -1101,6 +1189,7 @@ pub fn native(
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
+        automation_replaces_file: automation.replaces_file,
         automation_save: automation.save,
         automation_command: automation.command,
         automation_authorize: automation.authorize,
@@ -1157,14 +1246,43 @@ pub fn native(
                 svg_clipboard_source(os.read(Request::Text).text()?)
             })
         }),
+        type_clipboard: Some(Box::new(type_clipboard::Native::new())),
         clipboard_get_text: Some({
             let clip = clip.clone();
-            Box::new(move || {
+            Box::new(guarded_clipboard_text(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 os.read(Request::Text).text()
-            })
+            }))
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
+        // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
+        // every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image hint names the
+        // content the image getter pastes although the clipboard holds text too: copied files and SVG source.
+        clipboard_has_text: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                (|| {
+                    let mut os = clip.try_borrow_mut().ok()?;
+                    os.read(Request::Text).text().ok().flatten().filter(|t| !t.is_empty())
+                })()
+                .is_some()
+            })
+        }),
+        clipboard_has_image: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                (|| {
+                    let mut os = clip.try_borrow_mut().ok()?;
+                    #[cfg(target_os = "linux")]
+                    let file_list = x11_clipboard_has_uri_list();
+                    #[cfg(not(target_os = "linux"))]
+                    let file_list = None;
+                    let files = should_read_file_list(file_list) && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty());
+                    Some(files || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
+                })()
+                .unwrap_or(false)
+            })
+        }),
         photoshop_shortcuts: Some(Box::new(|| crate::photoshop_settings::live_keyboard_shortcuts(&|k| std::env::var_os(k)))),
         load_gpu_memo: Some(Box::new(load_gpu_memo_text)),
         save_gpu_memo: Some(Box::new(|text: &str| {

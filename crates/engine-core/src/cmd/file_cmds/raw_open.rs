@@ -94,8 +94,9 @@ pub(super) fn prepare(
             None => EngineError::Other(format!("{shown}: complete RAW development is required")),
         });
     }
-    let (mut settings, auto) =
-        prior.map_or_else(|| defaults.opening_adjustments(imported.document.metadata.exif.as_deref().map(Vec::as_slice)), |settings| (settings, false));
+    let exif = imported.document.metadata.exif.as_deref().map(Vec::as_slice);
+    let warning = prior.is_none().then(|| defaults.opening_preset_warning(exif)).flatten();
+    let (mut settings, auto) = prior.map_or_else(|| defaults.opening_adjustments(exif), |settings| (settings, false));
     if auto {
         let surface = imported.document.layers.iter().find_map(|layer| layer.surface()).ok_or(EngineError::NoDocument)?;
         photocraft_algo::camera_raw::auto_tone(&auto_sample(surface), &mut settings);
@@ -103,6 +104,9 @@ pub(super) fn prepare(
     super::open::raw_defaults(s, &imported.warnings, &mut imported.document);
     let tuning = sensor_tuning(&settings, defaults.demosaic.method(), crop, &imported.warnings);
     develop_settings(name, bytes, &mut imported.document, &mut imported.warnings, &mut settings, &tuning).map_err(fail)?;
+    if let Some(warning) = warning {
+        imported.warnings.push(warning.into());
+    }
     defaults.apply_output_sharpening(&mut settings);
     Ok(Some((imported, settings)))
 }
@@ -167,7 +171,13 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
         return Ok(());
     }
     let defaults = &s.prefs().raw_defaults;
-    let Some(mut settings) = defaults.opening_preset(document.metadata.exif.as_deref().map(Vec::as_slice)).cloned() else { return Ok(()) };
+    let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
+    let Some(mut settings) = defaults.opening_preset(exif).cloned() else {
+        if let Some(warning) = defaults.opening_preset_warning(exif) {
+            warnings.push(warning.into());
+        }
+        return Ok(());
+    };
     if !photocraft_io::raw::is_raw(bytes) {
         return Ok(());
     }

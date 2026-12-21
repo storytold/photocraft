@@ -23,8 +23,8 @@ fn doc_open_gives_a_raw_the_raw_defaults_resolution() {
 /// session's preset library, and opening a RAW does not implicitly admit a neighbouring XMP.
 #[test]
 fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
-    let dir = std::env::temp_dir().join(format!("pc-raw-opening-presets-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let (w, h) = (48, 32);
     let mut raw = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
     raw.make = "PhotoCraft Test".into();
@@ -65,7 +65,7 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
             )
             .unwrap();
     };
-    let workspace = photocraft_automation::AuthorizedWorkspace::new(Some(&dir), None).unwrap();
+    let workspace = photocraft_automation::AuthorizedWorkspace::new(Some(dir), None).unwrap();
     let mut scoped = Headless::with_workspace(workspace);
     let factory = open_and_sample(&mut scoped, "travel.dng");
     set_presets(&mut scoped);
@@ -80,10 +80,4 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
     let mut local = Headless::trusted_local();
     set_presets(&mut local);
     assert_eq!(open_and_sample(&mut local, dir.join("travel.dng").to_str().unwrap()), global);
-    // The scoped session holds an open directory capability on Windows.
-    drop(scoped);
-    for file in ["studio.dng", "travel.dng", "travel.xmp"] {
-        std::fs::remove_file(dir.join(file)).unwrap();
-    }
-    std::fs::remove_dir(dir).unwrap();
 }

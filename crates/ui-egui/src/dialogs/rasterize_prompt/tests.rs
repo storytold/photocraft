@@ -22,6 +22,12 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
             app.run("layer.smartObjects.convertToSmartObject", json!({})).map(|_| ())
         }
         Kind::Fill => app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).map(|_| ()),
+        Kind::Generative => {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+            make_generative(&mut app);
+            Ok(())
+        }
     }
     .unwrap();
     // A new fill layer targets its mask (Photoshop); painting its content means targeting the
@@ -30,6 +36,29 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
     app.sync_mask_targets();
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
     app
+}
+
+/// Makes the active layer a generative layer showing its first variation, as Generative Fill's
+/// result lands (no command makes one without the AI service): its pixels and an inverted copy.
+pub(super) fn make_generative(app: &mut PhotocraftApp) {
+    use photocraft_engine::EngineError;
+    app.session
+        .edit("Generative Fill", |doc, active| {
+            let id = active.ok_or(EngineError::NoDocument)?;
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let shown = l.surface().cloned().ok_or(EngineError::NoLayer(id))?;
+            let mut other = shown.clone();
+            other.map_color(|v| 1.0 - v);
+            l.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("a green field", vec![shown, other])));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Whether the active layer keeps generative variations.
+pub(super) fn generative(app: &PhotocraftApp) -> bool {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().generative.is_some()
 }
 
 pub(super) fn active_content(app: &PhotocraftApp) -> &'static str {
@@ -91,6 +120,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(past(&app), before, "nothing happens until the answer");
             answer(&mut app, id);
             assert_eq!(active_content(&app), "Pixel");
+            assert!(!generative(&app), "{kind:?}/{tool:?}: a rasterized layer keeps no variations");
             assert_eq!(past(&app), before + 1, "{kind:?}/{tool:?}: rasterize only, the held click is not replayed");
             // The held click left no paint; the next click paints.
             let st = app.session.active().unwrap();
@@ -104,6 +134,7 @@ fn ok_rasterizes_without_replaying_the_click() {
             assert_eq!(active_content(&app), "Pixel");
             app.session.undo();
             assert_eq!(active_content(&app), kind_name(kind));
+            assert_eq!(generative(&app), kind == Kind::Generative, "{kind:?}/{tool:?}: undo brings the variations back");
         }
     }
 }
@@ -114,6 +145,8 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::Shape => "Shape",
         Kind::SmartObject => "Smart Object",
         Kind::Fill => "Fill",
+        // A generative layer is a pixel layer that keeps its variations: `generative` tells them apart.
+        Kind::Generative => "Pixel",
     }
 }
 

@@ -746,7 +746,12 @@ fn truncated_raws_with_a_fittable_preview_do_not_panic() {
 #[test]
 fn a_re_develop_keeps_the_fitted_look() {
     let (w, h) = (480, 320);
-    let cam = patches(w, h);
+    let mut cam = patches(w, h);
+    // A blown highlight, as a real exposure has: a NEF states no white level, so the decoder takes each colour's
+    // saturation plateau. Without one it took the brightest patch of the lowest colour for white.
+    for y in 0..16 {
+        cam[y * w..y * w + 16].fill([1.0; 3]);
+    }
     let nef = nef_uncompressed(&cam, w, h, Some(camera_rendering(&cam, w, h)));
     let opened = import("DSC_0003.NEF", &nef).unwrap();
     let (again, _) = photocraft_io::raw::import_raw_tuned("DSC_0003.NEF", &nef, &Default::default()).unwrap();
@@ -1010,17 +1015,35 @@ fn raw_open_camera_wb_legacy_baseline_pixels() {
     let tuned_px = [sample_rgb16(tuned_img.data(), w, 0, 0), sample_rgb16(tuned_img.data(), w, 7, 7), sample_rgb16(tuned_img.data(), w, 15, 15)];
     let tuned_hash = fnv1a_u16(tuned_img.data());
 
-    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders;
-    // center pixel `[51905, 40291, 54669]` matches legacy bit-for-bit); `tuned_px`/`tuned_hash` reflects
-    // the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
-    let expected_tuned_hash = if cfg!(target_os = "windows") { 6_427_926_143_910_930_207 } else { 8_451_299_581_473_829_420 };
+    // Default RAW Open (`def_px`/`def_hash`) runs `craft_develop::sensor::demosaic` (`reflect` borders);
+    // `tuned_px`/`tuned_hash` reflects the `craft_develop` cutover for `RawTuning` (`camera_raw::develop`).
+    // The fixture states no white level, so the decoder infers it from the data: since storytold/craft-libs
+    // 54db2f7117 a NEF's white is the lowest of the colours' saturation plateaus (was the plateau of all
+    // samples), which developed this scene brighter. Windows and Linux agree on both hashes since then.
     assert_eq!(
         (def_px, def_hash, tuned_px, tuned_hash),
         (
-            [[32235, 25796, 56002], [51905, 40291, 54669], [63986, 43623, 49478]],
-            6_651_437_429_964_055_359,
-            [[42154, 34080, 65535], [65535, 53404, 65535], [65535, 57910, 62593]],
-            expected_tuned_hash,
+            [[41938, 33561, 65535], [65535, 52420, 65535], [65535, 56754, 64373]],
+            15_822_862_236_240_123_491,
+            [[54884, 44037, 65535], [65535, 65535, 65535], [65535, 65535, 65535]],
+            11_608_494_287_871_286_357,
         )
     );
+}
+
+#[test]
+fn raf_camera_matching_uses_the_same_identity_as_the_developed_document() {
+    use photocraft_io::raw::{CameraMatching, CameraModel, developed_camera_matching};
+    use photocraft_raw::testgen::{RafSpec, mosaic_cfa};
+
+    let (w, h) = (24, 12);
+    let bytes = RafSpec::new(w, h, mosaic_cfa(&scene(w, h), w, &[0, 1, 1, 2], 2, 1024, 16000), vec![0, 1, 1, 2]).build();
+    let factory = import("shot.raf", &bytes).unwrap();
+    let model = CameraModel::from_exif(factory.document.metadata.exif.as_deref().unwrap()).unwrap();
+    for global in [false, true] {
+        let policy = CameraMatching { global, cameras: vec![(model.clone(), !global)] };
+        let opts = photocraft_io::ImportOptions { camera_matching: Some(std::sync::Arc::new(policy)), ..Default::default() };
+        let opened = photocraft_io::import_with_options("shot.raf", &bytes, &opts).unwrap();
+        assert_eq!(developed_camera_matching(&opened.warnings), !global);
+    }
 }

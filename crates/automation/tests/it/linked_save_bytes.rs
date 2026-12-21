@@ -11,6 +11,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
     let smart = SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: SmartSource::Linked { path: linked.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(photocraft_raster::Surface::new(doc.pixel_format())),

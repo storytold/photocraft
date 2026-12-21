@@ -375,7 +375,7 @@ fn wb_gains(temperature: f32, tint: f32) -> [f64; 3] {
 /// upright image of `size` opened from it: a TIFF-based raw's own directories, or what
 /// `craft-metadata` reads from a CR3's CMT boxes or a RAF's camera JPEG. That carries the
 /// camera's orientation and its sensor's or preview's size: they are set to upright and `size`.
-fn camera_exif(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
+fn camera_exif(bytes: &[u8], size: Option<(u32, u32)>) -> Option<Vec<u8>> {
     if let Some(exif) = codecs::raw_exif(bytes) {
         return Some(exif);
     }
@@ -383,6 +383,8 @@ fn camera_exif(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
         return None;
     }
     let exif = craft_metadata::embedded(bytes).exif?;
+    // Opening policy needs the same camera identity before the developed size is known.
+    let Some(size) = size else { return Some(exif) };
     let upright = craft_metadata::edit::upright_exif(&exif);
     Some(craft_metadata::edit::exif_with_pixel_size(&upright, size).into_owned())
 }
@@ -390,7 +392,7 @@ fn camera_exif(bytes: &[u8], size: (u32, u32)) -> Option<Vec<u8>> {
 /// A developed raw as a 16-bit ProPhoto document, with a note saying how it was developed.
 fn developed_document(name: &str, bytes: &[u8], format: Option<RawFormat>, dev: photocraft_raw::Developed, summary: &str) -> Result<ImportResult, IoError> {
     let mut img = Image::from_u16(dev.width, dev.height, ChannelLayout::Rgb, &dev.rgb)?;
-    img.meta.exif = camera_exif(bytes, (dev.width, dev.height));
+    img.meta.exif = camera_exif(bytes, Some((dev.width, dev.height)));
     let mut r = image_to_document(name, &img)?;
     r.document.icc_profile = Some(Arc::new(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes().to_vec()));
     let camera = camera_name(dev.info.make.as_deref(), dev.info.model.as_deref());
@@ -460,7 +462,7 @@ pub fn import_raw_demosaic_keeping(name: &str, bytes: &[u8], demosaic: Demosaic)
 
 pub(crate) fn import_raw_matching(name: &str, bytes: &[u8], demosaic: Demosaic, keep: bool, policy: Option<&CameraMatching>) -> Result<ImportResult, IoError> {
     let camera_matching = policy.is_some_and(|policy| {
-        let exif = (!policy.cameras.is_empty()).then(|| codecs::raw_exif(bytes)).flatten();
+        let exif = (!policy.cameras.is_empty()).then(|| camera_exif(bytes, None)).flatten();
         policy.enabled_for(exif.as_deref())
     });
     import_raw_with_inner(name, bytes, &DevelopOptions { limits: limits(), demosaic, ..Default::default() }, keep, camera_matching)
@@ -544,7 +546,7 @@ fn preview_image(raw: &[u8], jpeg: &[u8], limits: &photocraft_raw::Limits) -> Re
 /// raw's own camera data wins over the preview's EXIF, which may hold little more than the
 /// orientation the preview has already been turned by.
 fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Result<ImportResult, IoError> {
-    if let Some(exif) = camera_exif(raw, img.dimensions()) {
+    if let Some(exif) = camera_exif(raw, Some(img.dimensions())) {
         img.meta.exif = Some(exif);
     }
     let mut r = image_to_document(name, &img)?;

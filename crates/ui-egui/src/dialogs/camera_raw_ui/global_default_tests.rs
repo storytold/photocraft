@@ -123,3 +123,27 @@ fn opening_defaults_round_trip_and_old_settings_keep_the_factory_choice() {
     session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
     assert_eq!(session.prefs().raw_defaults, saved);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_path_backed_preset_redevelops_the_admitted_photo() {
+    let (mut app, _) = raw_app();
+    configure(&mut app);
+    app.run("prefs.set", json!({"path":"rawDefaults.openInCameraRaw","value":false})).unwrap();
+    app.run("prefs.set", json!({"path":"rawDefaults.applyAutoTone","value":false})).unwrap();
+    let bytes = dng("Studio");
+    app.open_bytes("reference.dng", &bytes).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replaced.dng");
+    std::fs::write(&path, b"the original photo has been replaced").unwrap();
+    app.open_bytes_from("replaced.dng", &bytes, Some(path.to_str().unwrap())).unwrap();
+    assert_eq!(pixels(&app, 0), pixels(&app, 1));
+}
+
+#[test]
+fn a_missing_opening_preset_warns_but_factory_does_not() {
+    let (mut app, _) = raw_app();
+    assert!(app.session.prefs().raw_defaults.opening_preset_warning(None).is_none());
+    app.run("prefs.set", json!({"path":"rawDefaults.openingDefault","value":"preset:Missing"})).unwrap();
+    assert!(app.session.prefs().raw_defaults.opening_preset_warning(None).is_some());
+}
