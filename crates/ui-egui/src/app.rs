@@ -105,6 +105,7 @@ impl PhotocraftApp {
             opacity_keys: craft::behavior::DigitKeys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
+            agent: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             full_screen_wait_reply: None,
             live_adjust: None,

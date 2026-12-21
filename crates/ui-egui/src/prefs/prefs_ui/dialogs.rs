@@ -479,7 +479,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // (#25907). The box stays ticked whatever the answer.
     if let Some(window) = no_copy_warning {
         let message = tl!(
-            "Save a Copy will no longer add \"copy\" to the file name. A copy saved in the same folder as its original can then replace the original file, and the work in it is lost."
+            "Save a Copy will stop adding \"copy\" to the suggested file name. If the copy has the same file name and folder as another document, saving it can accidentally overwrite that document and cause loss of work."
         );
         let _ = crate::dialogs::alerts::preferences_warning_once(app, message, NO_COPY_WARNING_PREF, window);
     }
@@ -494,6 +494,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // answer goes to the draft as the row's `#rrggbb`, as the window writes its colour rows.
         let [r, g, b, _] = Rgba::from(color).0;
         doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
+        // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
+        if key == super::custom_rows::CANVAS_CUSTOM {
+            doc.draft_mut().set(super::custom_rows::CANVAS_COLOR, &"custom");
+        }
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)

@@ -37,6 +37,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const SOLID_COLOR: &str = "layer.newFillLayer.solidColor";
+
 /// The blend mode a panel key names.
 pub(crate) fn blend_of(key: &str) -> Option<BlendMode> {
     photocraft_engine::commands::parse_blend(key)
@@ -102,6 +104,7 @@ struct LayersFacts<'a> {
     mask_target: bool,
     vector_mask_target: bool,
     new_layer_enabled: bool,
+    solid_color_enabled: bool,
     link_enabled: bool,
     #[memo_props(hash = "a plain model id")]
     hovered: Option<LayerId>,
@@ -151,6 +154,7 @@ pub(crate) fn model(
         mask_target: app.ui.mask_target,
         vector_mask_target: app.ui.vector_mask_target,
         new_layer_enabled: app.session.is_enabled("layer.new.layer"),
+        solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
         link_enabled: app.session.is_enabled("layer.linkLayers"),
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
@@ -218,6 +222,7 @@ pub(crate) struct PhotoLayers {
     /// not measured and keep their fields live.
     mask_shown_alone: bool,
     new_layer_enabled: bool,
+    solid_color_enabled: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
     /// A Type Mask session's working text, which the panel never lists.
@@ -280,6 +285,7 @@ impl PhotoLayers {
                         && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             new_layer_enabled: app.session.is_enabled("layer.new.layer"),
+            solid_color_enabled: app.session.is_enabled(SOLID_COLOR),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
             working_text: working_text(app),
@@ -652,7 +658,7 @@ impl LayerTree for PhotoLayers {
                 .collect();
             adjustments.push(Entry::separator());
             adjustments.extend([
-                Entry::new("layer.newFillLayer.solidColor".to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
+                Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
                 Entry::new("layer.newFillLayer.pattern".to_string(), tl!("Pattern…").to_string()).icon(IconSpec::svg(IconId::new("grid"))),
             ]);
@@ -661,6 +667,12 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
+        // The language cache is shared across documents. Only disable this document's copy.
+        if !self.solid_color_enabled
+            && let Some(entry) = footer.adjustment_menu.iter_mut().find(|e| e.value().is_some_and(|id| id == SOLID_COLOR))
+        {
+            *entry = entry.clone().enabled(false);
+        }
         // The ten effect entries are check items, ticked when the active layer already has that effect, like the
         // fx-badge menu on the layer's own row.
         let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
