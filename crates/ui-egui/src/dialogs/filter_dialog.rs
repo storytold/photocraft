@@ -70,7 +70,7 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
 const HDR_TONING: &str = "image.adjustments.hdrToning";
-const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
+pub(crate) const SHADOWS_HIGHLIGHTS: &str = "image.adjustments.shadowsHighlights";
 
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
@@ -1220,29 +1220,36 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
+enum ShadowsDefaults {
+    Saved,
+    Factory,
+}
+
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    open_checked(app, command, None, ShadowsDefaults::Saved)
+}
+
+/// Recorded steps overlay only their explicit values, so omissions must keep the schema defaults.
+pub(crate) fn open_recorded_shadows(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_checked(app, SHADOWS_HIGHLIGHTS, None, ShadowsDefaults::Factory)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    open_checked(app, command, layer, ShadowsDefaults::Saved)
+}
+
+fn open_checked(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>, defaults: ShadowsDefaults) -> Result<DialogId, String> {
     // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
     // stays English for automation; the status bar translates it (`translated_refusal`).
     if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command), None)
-}
-
-/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
-/// `%` of that layer, which the step converts, rather than of the active one (#20578).
-pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
-    if layer.is_none() {
-        return open(app, command);
-    }
-    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
-        crate::dialogs::alerts::alert(app, message);
-        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
-    }
-    open_as(app, command, previews(command), layer)
+    open_as(app, command, previews(command), layer, defaults)
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -1265,10 +1272,16 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true, None)
+    open_as(app, command, true, None, ShadowsDefaults::Saved)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+fn open_as(
+    app: &mut PhotocraftApp,
+    command: &str,
+    preview: bool,
+    layer: Option<photocraft_doc::LayerId>,
+    defaults: ShadowsDefaults,
+) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let mut params = params(app, command, spec.params);
     if command == "layer.frame.convert" && layer.is_some() {
@@ -1322,7 +1335,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
     if command == SHADOWS_HIGHLIGHTS {
         let ctx = app.ctx().clone();
         let mut fields = reset.clone();
-        apply_shadows_defaults(&ctx, &params, &mut fields);
+        if matches!(defaults, ShadowsDefaults::Saved) {
+            apply_shadows_defaults(&ctx, &params, &mut fields);
+        }
         let mut rows = params.clone();
         rows.push(shadows_defaults_row(params.clone()));
         let build = builder(app, command, title, rows, reset.clone(), preview, false);

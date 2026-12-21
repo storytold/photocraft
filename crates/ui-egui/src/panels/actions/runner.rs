@@ -208,7 +208,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
-    let dialog = open_step_editor(app, id, &values)?;
+    let dialog = if id == crate::filter_dialog::SHADOWS_HIGHLIGHTS {
+        // Insert Menu Item has no recorded settings and still uses the ordinary opening.
+        crate::filter_dialog::open_recorded_shadows(app)?
+    } else {
+        open_step_editor(app, id, &values)?
+    };
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
     }

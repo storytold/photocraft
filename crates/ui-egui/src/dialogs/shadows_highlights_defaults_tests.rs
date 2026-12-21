@@ -66,6 +66,16 @@ fn save_and_shift_clear_change_both_reset_and_the_next_opening() {
 
     h.key_press(Key::Escape);
     h.run_steps(3);
+    // Playback and Record Again share this editor. Only the recorded field overrides the factory values.
+    let recorded = json!({"highlightAmount":27});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), SHADOWS_HIGHLIGHTS, &recorded).unwrap();
+    h.run_steps(4);
+    let mut expected = factory.clone();
+    expected["highlightAmount"] = recorded["highlightAmount"].clone();
+    check(&h, id, &expected);
+
+    h.key_press(Key::Escape);
+    h.run_steps(3);
     let id = open(&mut h);
     check(&h, id, &saved);
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
