@@ -233,3 +233,20 @@ fn apply_with_a_refused_name_raises_the_alert() {
     assert_eq!(alerts(&app), [INVALID_NAME]);
     assert!(app.session.active().unwrap().doc.variables.defs.is_empty());
 }
+
+/// Two same-type names that are equal once cut to 255 characters would be refused by the engine as a duplicate after
+/// the dialog had closed: OK is refused here instead, the dialog stays open and nothing is saved. The same name twice
+/// is refused alike.
+#[test]
+fn same_type_names_that_cut_to_one_name_are_refused_in_the_dialog() {
+    let stem: String = std::iter::repeat_n('v', 255).collect();
+    for (first, second) in [(format!("{stem}a"), format!("{stem}b")), ("v".to_string(), "v".to_string())] {
+        let (mut app, layer) = app_with_dialog();
+        let defs = vec![def(&first, layer, "visibility"), def(&second, layer, "visibility")];
+        assert!(!press_ok(&mut app, defs), "OK is refused");
+        let stored: String = first.chars().take(255).collect();
+        assert_eq!(alerts(&app), [format!("Another variable is already called \u{201c}{stored}\u{201d}.")]);
+        assert!(app.framework.dialogs.get::<VariablesDialog>().is_some(), "the dialog stays open");
+        assert!(app.session.active().unwrap().doc.variables.defs.is_empty(), "nothing is saved");
+    }
+}

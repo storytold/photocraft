@@ -213,6 +213,11 @@ impl VariablesState {
             if seen.iter().any(|(other, ty)| *other == name && *ty != def.ty) {
                 return Some(crate::i18n::fmt(tl!("Another variable of a different type is already called “{name}”."), &[("name", &name)]));
             }
+            // The engine refuses a second definition of one stored name, so two names that are equal once cut to
+            // 255 characters, or the same name twice, are refused here before the dialog closes.
+            if seen.iter().any(|(other, _)| *other == name) {
+                return Some(crate::i18n::fmt(tl!("Another variable is already called “{name}”."), &[("name", &name)]));
+            }
             seen.push((name, &def.ty));
         }
         None
