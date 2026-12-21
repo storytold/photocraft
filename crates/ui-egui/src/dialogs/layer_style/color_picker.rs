@@ -99,13 +99,20 @@ fn typed_inks(app: &PhotocraftApp, picked: &PickedColor) -> Option<[f32; 4]> {
     document_converter(app).and(inks_of(picked))
 }
 
-/// Sets colour `key` of `draft` to `color` and records `inks` beside it, keeping the `alpha` the colour had.
+/// Sets colour `key` of `draft` to `color` and records `inks` beside it, keeping the `alpha` the colour had. A colour
+/// without inks clears an older record, which would apply again once the row shows its RGB again.
 fn set_inked_color(draft: &mut LayerStyleDraft, key: &str, color: Srgba, inks: Option<[f32; 4]>, alpha: f32) {
     LayerStyleDialog::set_color(draft, key, color);
-    if let (Some(inks), Ok((effect, field, None))) = (inks, parse(key))
-        && let Some(effect) = EffectId::from_key(effect)
-    {
-        draft.set_param(effect, &ink_field(field), ink_record(color, inks, alpha));
+    let Ok((effect, field, None)) = parse(key) else { return };
+    let Some(effect) = EffectId::from_key(effect) else { return };
+    let field = ink_field(field);
+    match inks {
+        Some(inks) => draft.set_param(effect, &field, ink_record(color, inks, alpha)),
+        // An empty record never reads as inks. Setting one only where a record exists keeps a missing parameter missing.
+        None if draft.style.effect(effect).is_some_and(|e| e.params.get(&field).is_some()) => {
+            draft.set_param(effect, &field, StyleValue::Other(String::new()));
+        }
+        None => {}
     }
 }
 

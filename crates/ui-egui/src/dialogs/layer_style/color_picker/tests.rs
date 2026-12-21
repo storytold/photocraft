@@ -331,3 +331,24 @@ fn typed_inks_stay_out_of_the_outer_glow_session_default() {
     assert!(kept.get("color").is_some(), "the session default holds the glow's colour");
     assert!(kept.as_object().unwrap().keys().all(|key| !key.ends_with("Cmyk")), "no ink record in {kept}");
 }
+
+#[test]
+fn an_rgb_pick_clears_the_inks_recorded_before_it() {
+    let mut app = cmyk_app();
+    let parent = layer_style::open(&mut app, Some(EffectKind::ColorOverlay.key())).unwrap();
+    let effect = selected(&app, parent);
+    let recorded = |app: &PhotocraftApp| layer_style::ink_record_at(&style(app, parent).effect(effect).unwrap().params, "color");
+    let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
+    type_inks(&mut app, picker, [0.0, 1.0, 1.0, 0.0]);
+    ok(&mut app, picker);
+    let inked = color_of(&style(&app, parent), effect, "color");
+    assert!(recorded(&app).is_some(), "typed inks are recorded");
+    // Another colour as RGB, then the inked colour's RGB again: the old inks must not come back.
+    for hex in ["#00ff00".to_string(), color_picker_ui::rgb_hex(inked)] {
+        let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
+        set_color(&mut app, picker, &hex);
+        ok(&mut app, picker);
+    }
+    assert_eq!(color_picker_ui::rgb_hex(color_of(&style(&app, parent), effect, "color")), color_picker_ui::rgb_hex(inked));
+    assert!(recorded(&app).is_none(), "an RGB pick goes as RGB, not as the inks recorded before it");
+}
