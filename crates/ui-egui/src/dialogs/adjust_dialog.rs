@@ -43,6 +43,8 @@ const PREFIX: &str = "image.adjustments.";
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
     exposure: Option<ExposureForm>,
+    /// Session memory for an ordinary Selective Color opening.
+    preview_key: Option<egui::Id>,
 }
 
 struct ExposureForm {
@@ -68,6 +70,15 @@ impl DerefMut for HostedAdjustDialog {
 }
 
 impl HostedAdjustDialog {
+    // A change and Cancel can arrive together. Once the host closes the dialog, take() cannot read its checkbox.
+    fn remember_preview(&self, ctx: &egui::Context, before: bool) {
+        if let Some(key) = self.preview_key
+            && self.inner.is_previewing() != before
+        {
+            ctx.data_mut(|data| data.insert_temp(key, self.inner.is_previewing()));
+        }
+    }
+
     pub(crate) fn is_comparing(&self) -> bool {
         self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
     }
@@ -123,7 +134,10 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        self.inner.set_json_field(ctx, field, value)
+        let before = self.inner.is_previewing();
+        self.inner.set_json_field(ctx, field, value)?;
+        self.remember_preview(ctx, before);
+        Ok(())
     }
 
     fn cancelled(&mut self, ctx: &egui::Context) {
@@ -131,7 +145,12 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let Some(form) = &mut self.exposure else { return self.inner.show(ui, stack) };
+        let Some(form) = &mut self.exposure else {
+            let before = self.inner.is_previewing();
+            let result = self.inner.show(ui, stack);
+            self.remember_preview(ui.ctx(), before);
+            return result;
+        };
         let mut preview = self.inner.is_previewing();
         if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
             preview = !preview;
@@ -557,25 +576,19 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
 /// Opens the dialog for `command` at the kind's neutral settings, except the [`KEEPS_LAST`] ones,
 /// which keep their last confirmed value.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
-    if let Some(open) = &mut app.adjust_open {
-        open.remember_choices = matches!(open.kind.as_str(), "colorBalance" | "selectiveColor");
-    }
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
+    let remember_choices = matches!(kind, "colorBalance" | "selectiveColor");
+    let id = open_on_target(app, command, &json!({}), remember_choices).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let last = last_confirmed(app, kind);
     let mut kept: Map<String, Value> = KEEPS_LAST
         .iter()
         .filter(|(k, _)| *k == kind)
         .filter_map(|(_, key)| last.as_ref()?.get(*key).filter(|v| v.is_boolean()).map(|v| ((*key).to_owned(), v.clone())))
         .collect();
-    if kind == "selectiveColor" {
-        let ctx = app.ctx().clone();
-        if let Some(method) = ctx.data(|data| data.get_temp::<craft::imaging::ui::adjust::SelectiveMethod>(selective_method())) {
-            kept.insert("method".into(), json!(method));
-        }
-        if let Some(preview) = ctx.data(|data| data.get_temp::<bool>(selective_preview())) {
-            app.framework.dialogs.set_json_field(&ctx, id, "preview", json!(preview))?;
-        }
+    if kind == "selectiveColor"
+        && let Some(method) = app.ctx().data(|data| data.get_temp::<craft::imaging::ui::adjust::SelectiveMethod>(selective_method()))
+    {
+        kept.insert("method".into(), json!(method));
     }
     if !kept.is_empty()
         && let Some(Value::Object(mut params)) = open_params(app)
@@ -609,6 +622,10 @@ pub(crate) fn open_with_params(app: &mut PhotocraftApp, command: &str, params: &
 
 /// [`open_with_params`], with the reason it did not open.
 pub(crate) fn open_with_params_checked(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<DialogId, Refused> {
+    open_on_target(app, command, params, false)
+}
+
+fn open_on_target(app: &mut PhotocraftApp, command: &str, params: &Value, remember_choices: bool) -> Result<DialogId, Refused> {
     let mut params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
     if command == "image.adjustments.gradientMap" {
         supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&app.session.tools)));
@@ -621,7 +638,7 @@ pub(crate) fn open_with_params_checked(app: &mut PhotocraftApp, command: &str, p
     {
         object.insert("target".into(), colors.params());
     }
-    open_hosted(app, command, params, None, None)
+    open_hosted(app, command, params, None, None, remember_choices)
 }
 
 /// [`open_smart_filter_checked`] without the reason (the tests' form).
@@ -638,7 +655,7 @@ pub(crate) fn open_smart_filter_checked(app: &mut PhotocraftApp, command: &str, 
     let mut recorded = completed.as_ref().unwrap_or(params).as_object().cloned().unwrap_or_default();
     recorded.retain(|key, _| !key.starts_with("__"));
     let index = target.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or(None)?;
-    open_hosted(app, command, Value::Object(recorded), Some((index, target)), Some(params.clone()))
+    open_hosted(app, command, Value::Object(recorded), Some((index, target)), Some(params.clone()), false)
 }
 
 /// What an opening seeds: the value, its conversion context and the target it resolved.
@@ -819,11 +836,6 @@ fn shared_editor(
 /// and the opening value second.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
     move |live, opened| {
-        // The range picker belongs to the editor. Reset only the nine rows, leaving it and Method alone.
-        if let AdjustValue::SelectiveColor { mut value } = live.value {
-            value.ranges = Default::default();
-            return DialogValue { value: AdjustValue::SelectiveColor { value }, cx: opened.cx.clone() };
-        }
         let (mode, isolated) = (opened.cx.mode, opened.cx.isolated.clone());
         let mut reset_context = opened.cx.clone();
         let params = if let Some(setup) = &gradient_map {
@@ -850,7 +862,14 @@ fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> 
 }
 
 /// Opens the dialog for `command` over `recorded` parameters (and a captured Smart Filter's `smart` index and target).
-fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: Option<(usize, Value)>, normalized: Option<Value>) -> Result<DialogId, Refused> {
+fn open_hosted(
+    app: &mut PhotocraftApp,
+    command: &str,
+    recorded: Value,
+    smart: Option<(usize, Value)>,
+    normalized: Option<Value>,
+    remember_choices: bool,
+) -> Result<DialogId, Refused> {
     let kind = command.strip_prefix(PREFIX).filter(|k| adjust_editors::has_editor(k)).ok_or(None)?.to_owned();
     let spec = photocraft_engine::commands::find(command).ok_or(None)?;
     let seeded = seed(app, &kind, &recorded, smart.as_ref(), normalized.as_ref())?;
@@ -887,6 +906,16 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
             }
             reset
         });
+    } else if remember_choices && kind == "selectiveColor" {
+        // Only a normal opening keeps Method on Reset. The editor owns the range picker.
+        dialog = dialog.reset_with(|live, opened| {
+            let mut reset = opened.clone();
+            if let AdjustValue::SelectiveColor { mut value } = live.value {
+                value.ranges = Default::default();
+                reset.value = AdjustValue::SelectiveColor { value };
+            }
+            reset
+        });
     } else {
         dialog = dialog.reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())));
     }
@@ -894,7 +923,10 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     if let Some(canvas) = canvas {
         dialog = dialog.canvas(canvas);
     }
-    if kind == "colorBalance" && smart.is_none() {
+    let preview_key = (remember_choices && kind == "selectiveColor").then(selective_preview);
+    if let Some(key) = preview_key {
+        dialog = dialog.preview(app.ctx().data(|data| data.get_temp::<bool>(key)).unwrap_or(true));
+    } else if kind == "colorBalance" && smart.is_none() {
         let preview = app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true);
         dialog = dialog.preview(preview);
     }
@@ -902,7 +934,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
     let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, preview_key });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -915,7 +947,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         picked: None,
         setup,
         recorded,
-        remember_choices: false,
+        remember_choices,
         normalized,
     });
     Ok(id)
@@ -1361,17 +1393,13 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {
-        if let Some(open) = app.adjust_open.as_ref().filter(|open| open.remember_choices)
+        if app.adjust_open.as_ref().is_some_and(|open| open.remember_choices && open.kind == "colorBalance")
             && let Some(preview) = hosted(app, id).map(|dialog| dialog.is_previewing())
+            && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
         {
-            if open.kind == "selectiveColor" {
-                ctx.data_mut(|data| data.insert_temp(selective_preview(), preview));
-            } else if open.kind == "colorBalance" && preview != app.session.prefs().dialogs.get(COLOR_BALANCE_PREVIEW).and_then(Value::as_bool).unwrap_or(true)
-            {
-                app.session.prefs.edit(|prefs| {
-                    prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
-                });
-            }
+            app.session.prefs.edit(|prefs| {
+                prefs.dialogs.insert(COLOR_BALANCE_PREVIEW.into(), json!(preview));
+            });
         }
         answer_asks(app, id);
         follow_target(app, id);

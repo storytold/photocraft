@@ -62,7 +62,7 @@ fn method_needs_ok_even_with_zero_inks_but_preview_survives_cancel() {
     h.run_steps(3);
     h.get_by_label("Relative").click();
     h.run_steps(3);
-    let AdjustValue::SelectiveColor { value } = &mut hosted_mut(h.state_mut(), id).value_mut().value else { unreachable!() };
+    let AdjustValue::SelectiveColor { value } = &mut hosted_mut(h.state_mut(), id).value_mut().value else { panic!("expected Selective Color") };
     value.ranges[0][0] = 25.0;
     let id = reopen(&mut h, id, true);
     check_rows(&h, "relative");
@@ -74,7 +74,7 @@ fn alt_reset_clears_every_range_and_keeps_the_chosen_color_and_method() {
     let mut h = harness();
     let id = open(h.state_mut(), COMMAND).unwrap();
     h.run_steps(3);
-    let AdjustValue::SelectiveColor { value } = &mut hosted_mut(h.state_mut(), id).value_mut().value else { unreachable!() };
+    let AdjustValue::SelectiveColor { value } = &mut hosted_mut(h.state_mut(), id).value_mut().value else { panic!("expected Selective Color") };
     value.ranges = [[12.0; 4]; 9];
     h.run_steps(3);
     h.get_by_label("Absolute").click();
@@ -83,6 +83,42 @@ fn alt_reset_clears_every_range_and_keeps_the_chosen_color_and_method() {
     h.run_steps(2);
     h.get_by_label("Blues").click();
     h.run_steps(3);
+    press_reset(&mut h);
+    check_rows(&h, "absolute");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Blues"));
+    reopen(&mut h, id, true);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Reds"));
+}
+
+#[test]
+fn cancelling_before_the_next_frame_keeps_the_final_preview_choice() {
+    let mut h = harness();
+    let id = open(h.state_mut(), COMMAND).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+    let next = reopen(&mut h, id, false);
+    assert!(!hosted(h.state(), next).unwrap().is_previewing());
+}
+
+#[test]
+fn open_last_and_recorded_dialogs_reset_method_to_the_engine_default() {
+    for recorded in [false, true] {
+        let mut h = harness();
+        if recorded {
+            super::open_with_params(h.state_mut(), COMMAND, &json!({"method": "absolute"})).unwrap();
+        } else {
+            super::open_last(h.state_mut(), COMMAND).unwrap();
+            h.run_steps(3);
+            h.get_by_label("Absolute").click();
+        }
+        h.run_steps(3);
+        check_rows(&h, "absolute");
+        press_reset(&mut h);
+        check_rows(&h, "relative");
+    }
+}
+
+fn press_reset(h: &mut App) {
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
     h.run_steps(2);
     let pos = h.get_by_label("Reset").rect().center();
@@ -94,8 +130,4 @@ fn alt_reset_clears_every_range_and_keeps_the_chosen_color_and_method() {
     }
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(3);
-    check_rows(&h, "absolute");
-    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Blues"));
-    reopen(&mut h, id, true);
-    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Colors").value().as_deref(), Some("Reds"));
 }
