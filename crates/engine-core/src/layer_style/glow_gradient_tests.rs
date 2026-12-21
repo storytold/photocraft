@@ -94,6 +94,27 @@ fn a_gradient_glow_takes_stops_or_transparency_alone() {
     }
 }
 
+/// `opacityStops` without `stops` on a colour glow is refused, not reported as done and dropped.
+#[test]
+fn transparency_stops_without_stops_are_refused_on_a_colour_glow() {
+    for kind in ["outerGlow", "innerGlow"] {
+        let mut s = session();
+        let cmd = format!("layer.layerStyle.{kind}");
+        assert!(s.execute(&cmd, json!({"opacityStops": [[0, 100], [1, 0]]})).is_err(), "{kind}: refused");
+        assert!(s.execute(&cmd, json!({"color": "#ff0000", "opacityStops": [[0, 100], [1, 0]]})).is_err(), "{kind}: refused with a colour");
+        s.execute(&cmd, json!({"color": "#ff0000", "opacityStops": []})).unwrap();
+        let d = s.active().unwrap();
+        let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+        let fx = l.effects.items.iter().find(|e| kind_of(e) == kind).cloned().unwrap();
+        let replaced = s.execute(
+            "layer.layerStyle.replace",
+            json!({"effects": [{"kind": kind, "params": {"opacityStops": [[0, 100], [1, 0]]}, "fx": serde_json::to_value(fx).unwrap()}]}),
+        );
+        assert!(replaced.is_err(), "{kind}: refused on a stored colour glow");
+        assert!(s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": kind, "params": {"opacityStops": [[0, 100], [1, 0]]}}]})).is_err());
+    }
+}
+
 /// A style preset made from an effect list refuses malformed glow stops, as the glow commands do.
 #[test]
 fn a_style_preset_refuses_malformed_glow_stops() {
