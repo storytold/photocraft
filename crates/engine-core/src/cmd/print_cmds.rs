@@ -1721,6 +1721,11 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     do_print(s, p, "file.print")
 }
 
+/// Whether the default One Copy job needs the active tab's title supplied by the shell.
+pub fn one_copy_uses_labels(s: &Session) -> bool {
+    per_document::seed_one_copy(s)["labels"].as_bool().unwrap_or(false)
+}
+
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut q = per_document::seed_one_copy(s);
     // A printer remembered from an earlier session may be gone: then the default takes the job,

@@ -46,7 +46,7 @@ fn print_one_copy_from_the_menu_uses_the_current_tab_title_without_recording_it(
         photocraft_engine::print_cmds::remember_print(&mut app.session, &json!({"labels": labels})).unwrap();
         // Seed the repeat settings with an explicit dry-run destination. Nothing reaches a printer.
         app.session.file_menu.last_print = Some(json!({
-            "labels": labels, "copies": 3, "paper": "a4", "dryRun": true, "send": false, "output": menu_output
+            "labels": !labels, "copies": 3, "paper": "a4", "dryRun": true, "send": false, "output": menu_output
         }));
         let reply = crate::menus::invoke(&mut app, &ctx, "file.printOneCopy", json!({})).unwrap();
         assert_eq!(reply["copies"], json!(1));
