@@ -37,6 +37,20 @@ fn identity(app: &PhotocraftApp) -> (String, Option<String>, u64, u64) {
 }
 
 #[test]
+fn a_recovered_tab_can_hide_its_marker_without_claiming_a_file_save() {
+    let mut app = app();
+    let before = identity(&app);
+    let doc = app.session.active().unwrap();
+    assert!(app.services.tab_is_modified(doc));
+    app.services.tab_modified = Some(|_| Some(false));
+    assert!(!app.services.tab_is_modified(doc));
+    assert!(doc.is_dirty());
+    app.services.tab_modified = Some(|_| None);
+    assert!(app.services.tab_is_modified(doc));
+    assert_eq!(identity(&app), before);
+}
+
+#[test]
 fn save_settings_share_only_the_open_documents_native_cache() {
     let mut app = app();
     let first = app.save_settings().io_options().pcraft_cache.unwrap();

@@ -754,7 +754,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let refit = take_refit(ui.ctx(), refit_key, focused, key);
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
-            if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
+            if app.services.tab_is_modified(&app.session.documents()[doc]) { Title::unsaved(text) } else { Title::new(text) }
         };
         let mut view = start.clone();
         let mut fit_or_fill = asked_fit_or_fill(&start);
@@ -1157,7 +1157,7 @@ fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>
             let i = super::tabs::document_index(app, key.doc)?;
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
+            Some(DocumentTab::new(DocTab::View(key), super::tabs::tab_title_at(app, i, zoom)).modified(app.services.tab_is_modified(st)).spaced_mark(true))
         })
         .collect();
     let selected = DocTab::View(group.shown.or_else(|| group.documents.first().copied())?);
