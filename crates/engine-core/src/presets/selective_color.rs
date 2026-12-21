@@ -72,27 +72,29 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"count": presets.len(), "presets": presets}))
 }
 
-fn prepare(s: &Session, cmd: &str, preset: Preset) -> Result<Preset> {
-    let list = &s.presets().selective_color_presets;
-    if list.len() >= MAX_PRESETS {
-        return Err(bad(cmd, "the Selective Color preset list is full"));
-    }
-    checked(cmd, preset, &mut names(list))
+/// The picker needs a free slot before it writes a file and adds the preset.
+pub fn is_full(s: &Session) -> bool {
+    s.presets().selective_color_presets.len() >= MAX_PRESETS
 }
 
-fn record(s: &mut Session, preset: Preset) {
+fn record(s: &mut Session, cmd: &str, preset: Preset) -> Result<()> {
+    if is_full(s) {
+        return Err(bad(cmd, "the Selective Color preset list is full"));
+    }
     s.presets_mut().selective_color_presets.push(preset);
     presets_changed(s);
+    Ok(())
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p["name"].as_str().ok_or_else(|| bad(SAVE, "give a preset name"))?;
-    let preset = prepare(s, SAVE, Preset { name: name.to_owned(), settings: p["settings"].clone() })?;
+    let preset = Preset { name: name.to_owned(), settings: p["settings"].clone() };
+    let preset = checked(SAVE, preset, &mut names(&s.presets().selective_color_presets))?;
     let file = File { version: 1, preset };
     let bytes = serde_json::to_vec_pretty(&file).map_err(|e| bad(SAVE, e.to_string()))?;
     let out = json!({"name": file.preset.name, "data": photocraft_paint::tile::b64_encode(&bytes)});
     match p.get("record") {
-        None | Some(Value::Null | Value::Bool(true)) => record(s, file.preset),
+        None | Some(Value::Null | Value::Bool(true)) => record(s, SAVE, file.preset)?,
         Some(Value::Bool(false)) => {}
         _ => return Err(bad(SAVE, "record must be true or false")),
     }
@@ -109,9 +111,9 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     if file.version != 1 {
         return Err(bad(LOAD, "unsupported Selective Color preset version"));
     }
-    let preset = prepare(s, LOAD, file.preset)?;
+    let preset = checked(LOAD, file.preset, &mut names(&s.presets().selective_color_presets))?;
     let out = json!(preset);
-    record(s, preset);
+    record(s, LOAD, preset)?;
     Ok(out)
 }
 

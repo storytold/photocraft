@@ -19,7 +19,7 @@ use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, 
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, PromptAnswer, PromptChoice, StackDialog, StandardPrompt};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
@@ -1067,8 +1067,8 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
                 let r = curves_preset_ask(app, id, row);
                 preset_report(app, r);
             }
-            AdjustAsk::SelectivePreset(row, confirmed) => {
-                let r = selective_preset_ask(app, id, row, confirmed);
+            AdjustAsk::SelectivePreset(row, selected) => {
+                let r = selective_preset_ask(app, id, row, selected);
                 preset_report(app, r);
             }
             AdjustAsk::PickColor(request) => {
@@ -1113,23 +1113,60 @@ fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
     Some(params)
 }
 
+/// A child on the same stack as the adjustment, so only the prompt receives
+/// input until it closes. Its answer belongs to this dialog's result pump.
+struct DeleteSelectivePreset(StandardPrompt);
+
+impl StackDialog for DeleteSelectivePreset {
+    type Result = PromptAnswer;
+
+    fn id(&self) -> DialogId {
+        self.0.id()
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<PromptAnswer>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+}
+
+fn take_selective_delete(app: &mut PhotocraftApp) {
+    let Some(DialogResult::Ok(mut answer)) = app.framework.dialogs.take::<DeleteSelectivePreset>() else { return };
+    if answer.choice != PromptChoice::Proceed {
+        return;
+    }
+    let Some((name, revision)) = answer.take_tag::<(String, craft::tracked::Revision)>() else { return };
+    let Some(open) = open_value(app) else { return };
+    let selected = open.setup.lock().is_ok_and(|setup| setup.selective.lock().is_ok_and(|presets| presets.is_selected(&name)));
+    // Even an identical replacement with the same name is a different preset.
+    let result = if selected && app.session.presets().revision() == revision {
+        app.run("selectiveColor.presets.delete", json!({"name": name}))
+    } else {
+        Err(tl!("The presets changed. Please request deletion again.").to_string())
+    };
+    preset_report(app, result);
+}
+
 fn selective_preset_ask(
     app: &mut PhotocraftApp,
     id: DialogId,
     row: CurvesPresetAsk,
-    confirmed: Option<(String, craft::tracked::Revision)>,
+    selected: Option<(String, craft::tracked::Revision)>,
 ) -> Result<Value, String> {
     use craft::host::PickRequest;
     use photocraft_engine::presets::selective_color::EXT;
 
     let request = match row {
         CurvesPresetAsk::Delete => {
-            let (name, revision) = confirmed.ok_or("no preset selected")?;
-            // The name can be reused between showing the prompt and draining the editor's asks.
-            if app.session.presets().revision() != revision {
-                return Err(tl!("The presets changed. Please request deletion again.").to_string());
-            }
-            return app.run("selectiveColor.presets.delete", json!({"name": name}));
+            let (name, revision) = selected.ok_or("no preset selected")?;
+            let message = crate::i18n::fmt(tl!("Remove “{name}” from the preset list and keep the current settings?"), &[("name", &name)]);
+            let prompt = StandardPrompt::custom(message)
+                .instance("remove-selective-preset")
+                .title(tl!("Selective Color"))
+                .button(PromptChoice::Proceed, tl!("Yes"))
+                .button(PromptChoice::Cancel, tl!("No"))
+                .tag((name, revision));
+            app.framework.dialogs.open_child(DeleteSelectivePreset(prompt), id);
+            return Ok(Value::Null);
         }
         CurvesPresetAsk::Save => {
             PickRequest::save("selectiveColor").title(tl!("Save Preset")).file_name(format!("{}.{EXT}", tl!("Untitled"))).suggested_extension(EXT)
@@ -1177,6 +1214,10 @@ fn selective_preset_ask(
 
 fn save_selective_preset(app: &mut PhotocraftApp, picked: craft::host::Picked, settings: Value) -> Result<Value, String> {
     let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or(crate::file_dialog::CANCELLED)?;
+    // Unlike an export-only command, the picker always adds the preset after writing.
+    if photocraft_engine::presets::selective_color::is_full(&app.session) {
+        return Err(tl!("The Selective Color preset list is full.").to_string());
+    }
     let name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).ok_or("missing preset name")?;
     let preview = app.run("selectiveColor.presets.save", json!({"name": name, "settings": settings, "record": false}))?;
     let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("missing preset data")?;
@@ -1471,6 +1512,7 @@ fn answer_held(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
 /// host's Cancel into the Actions step abandoned. A Cancel that arrives while the dialog is still open is the one an
 /// opening of the same kind replaced: that step ended when the new dialog opened.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_selective_delete(app);
     if let Some(id) = app.adjust_open.as_ref().map(|open| open.id)
         && hosted(app, id).is_some()
     {

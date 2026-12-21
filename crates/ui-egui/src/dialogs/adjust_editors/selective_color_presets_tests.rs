@@ -35,6 +35,24 @@ fn file_and_preferences_keep_every_signed_row_and_the_method() {
 }
 
 #[test]
+fn a_full_list_still_allows_export_without_recording() {
+    let mut session = Session::new();
+    let saved: Vec<_> = (0..1000).map(|i| json!({"name": format!("Ink {i}"), "settings": settings()})).collect();
+    session.load_presets_json(json!({"selective_color_presets": saved}));
+    assert_eq!(session.presets().selective_color_presets.len(), 1000);
+    let before = session.presets().revision();
+    let mut params = json!({"name": "Export", "settings": settings(), "record": false});
+    let export = session.execute("selectiveColor.presets.save", params.clone()).unwrap();
+    let load = json!({"data": export["data"]});
+    let loaded = Session::new().execute("selectiveColor.presets.load", load.clone()).unwrap();
+    assert_eq!(loaded, json!({"name": "Export", "settings": settings()}));
+    params["record"] = json!(true);
+    assert!(session.execute("selectiveColor.presets.save", params).is_err());
+    assert!(session.execute("selectiveColor.presets.load", load).is_err());
+    assert_eq!(session.presets().revision(), before);
+}
+
+#[test]
 fn null_record_keeps_its_default_but_unknown_keys_never_change_the_list() {
     let mut session = Session::new();
     let save = json!({"name": "Ink", "settings": settings(), "record": null});
@@ -204,6 +222,7 @@ fn delete_confirmation_cannot_remove_an_identical_replacement() {
     h.get_by_role_and_label(Role::Button, "Yes").click();
     h.run_steps(4);
     assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("The presets changed"));
     assert_eq!(h.state().session.presets().selective_color_presets, replacement);
     current(&h, "Ink");
 }
@@ -254,6 +273,7 @@ fn a_failed_write_is_not_listed_and_delete_requires_yes_and_keeps_the_edits() {
         }
         h.get_by_role_and_label(Role::Button, answer).click();
         h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::Button, "Yes").is_none());
         assert_eq!(h.state().session.presets().selective_color_presets.len(), remaining);
         assert_eq!(adjust_dialog::open_params(h.state()).unwrap(), before);
         current(&h, if remaining == 0 { "Custom" } else { "Ink" });
