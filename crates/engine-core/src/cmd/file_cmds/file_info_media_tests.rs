@@ -147,3 +147,32 @@ fn file_info_media_artist_edit_preserves_an_unchanged_keyword_draft() {
     assert_eq!(accepted["keywords"], json!(["Harbor, East", "Night"]));
     assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
 }
+
+#[test]
+fn file_info_media_fills_the_existing_shorthand_alternate_timecode() {
+    // This packet is synthesized here, including the shorthand resource and aliased field prefix.
+    let before = packet().replace(
+        &format!("<dm:altTimecode><r:Description {TIMECODE_FORMAT} dm:timeValue='00:09:00:03'/></dm:altTimecode>"),
+        "<dm:altTimecode xmlns:tc='http://ns.adobe.com/xmp/1.0/DynamicMedia/' tc:timeFormat='25Timecode' keep:note='retain'/>",
+    );
+    let mut s = with_packet(Some(&before));
+    assert_eq!(s.execute("file.fileInfo", json!({})).unwrap()["alternateTimecode"], "");
+    let value = "00:19:12:02";
+    assert_eq!(s.execute("file.fileInfo", json!({"alternateTimecode": value})).unwrap()["alternateTimecode"], value);
+
+    let after = document(&s).metadata.xmp.clone().unwrap();
+    let xml = roxmltree::Document::parse(&after).unwrap();
+    let dm = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
+    let mut alternate = xml.descendants().filter(|node| node.has_tag_name((dm, "altTimecode")));
+    let property = alternate.next().unwrap();
+    assert!(alternate.next().is_none(), "setting the value must not create a second alternate timecode");
+    assert_eq!(property.attribute((dm, "timeFormat")), Some("25Timecode"));
+    assert_eq!(property.attribute((dm, "timeValue")), Some(value));
+    assert_eq!(property.attribute(("urn:photocraft:test", "note")), Some("retain"));
+    assert!(after.contains(FOREIGN));
+
+    s.execute("file.fileInfo", json!({"alternateTimecode": value})).unwrap();
+    assert_eq!(document(&s).metadata.xmp.as_ref(), Some(&after));
+    assert!(s.undo());
+    assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+}

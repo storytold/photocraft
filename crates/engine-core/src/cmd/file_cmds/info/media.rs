@@ -268,6 +268,24 @@ fn insert_child(packet: &str, node: Node<'_, '_>, child: String) -> Option<(Rang
     Some((end..end, child))
 }
 
+fn escape_attribute(value: &str) -> String {
+    xml_escape(value).replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;")
+}
+
+fn insert_timecode_value(packet: &str, node: Node<'_, '_>, container: Node<'_, '_>, value: &str) -> Result<Option<(Range<usize>, String)>> {
+    if container != node || node.attribute((RDF, "parseType")) == Some("Resource") {
+        return insert_child(packet, container, element("timeValue", value)).map(Some).ok_or_else(|| bad("alternateTimecode", "invalid timecode resource"));
+    }
+    let Some(format) = node.attributes().find(|attr| attr.namespace() == Some(DM) && attr.name() == "timeFormat") else {
+        return Ok(None);
+    };
+    // An abbreviated RDF resource keeps its fields as attributes on this property.
+    let range = format.range();
+    let (prefix, _) = packet[range.clone()].split_once(':').ok_or_else(|| bad("alternateTimecode", "invalid time format attribute"))?;
+    let value = escape_attribute(value);
+    Ok(Some((range.start..range.start, format!("{prefix}:timeValue=\"{value}\" "))))
+}
+
 fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut bool, replacements: &mut Vec<(Range<usize>, String)>) -> Result<()> {
     for property in properties(desc, DM, edit.property) {
         let Property::Element(node) = property else {
@@ -285,16 +303,17 @@ fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut boo
                     Property::Element(_) => element("timeValue", &edit.value),
                     Property::Attr(_) => {
                         let (name, _) = packet[span.clone()].split_once('=').ok_or_else(|| bad("alternateTimecode", "invalid timecode attribute"))?;
-                        let value = xml_escape(&edit.value).replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;");
-                        format!("{name}=\"{value}\"")
+                        format!("{name}=\"{}\"", escape_attribute(&edit.value))
                     }
                 }
             };
             replacements.push((span, replacement));
         }
-        if !*found && !edit.value.is_empty() && (container != node || node.attribute((RDF, "parseType")) == Some("Resource")) {
-            let child = element("timeValue", &edit.value);
-            replacements.push(insert_child(packet, container, child).ok_or_else(|| bad("alternateTimecode", "invalid timecode resource"))?);
+        if !*found
+            && !edit.value.is_empty()
+            && let Some(replacement) = insert_timecode_value(packet, node, container, &edit.value)?
+        {
+            replacements.push(replacement);
             *found = true;
         }
     }
