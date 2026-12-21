@@ -39,6 +39,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
+    "automate.batch.overrideSaveAs",
     "edit.menus.switchSet",
     "layer.smartObjects.convertToLayers.retainTransforms",
     "fileHandling.doNotAppendCopy.warning",
