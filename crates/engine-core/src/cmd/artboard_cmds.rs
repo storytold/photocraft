@@ -475,13 +475,17 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         if take {
             move_background_into(doc, id, rect);
         }
+        // Fitting leaves the stack in order, but its affine transform can clamp even the
+        // unshifted axis of a wide or tall board. Translate every frame from its integer bounds.
+        let bounds = centred.then(|| doc.layers.iter().filter_map(Layer::artboard).map(|a| a.rect).collect::<Vec<_>>());
         let shift = if exact_fit { fit_canvas(doc) } else { grow_canvas_by_steps(doc, &[], oversized_first) };
-        // The general affine transform clamps even the unshifted axis of a very wide or tall
-        // board. Keep the validated integer bounds for this translation and report the same rect.
-        let placed = if centred && shift != (0, 0) {
-            let placed = rect.translate(shift.0, shift.1);
-            doc.layer_mut(id).and_then(|l| l.artboard_mut()).ok_or(EngineError::NoLayer(id))?.rect = placed;
-            placed
+        let placed = if let Some(bounds) = bounds
+            && shift != (0, 0)
+        {
+            for (board, before) in doc.layers.iter_mut().filter_map(Layer::artboard_mut).zip(bounds) {
+                board.rect = before.translate(shift.0, shift.1);
+            }
+            rect.translate(shift.0, shift.1)
         } else {
             rect
         };

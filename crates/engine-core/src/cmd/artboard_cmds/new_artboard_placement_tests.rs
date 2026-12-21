@@ -69,7 +69,13 @@ fn one_pixel_of_overhang_at_the_canvas_limit_fits_the_actual_board() {
 fn fitting_one_axis_preserves_the_full_span_of_the_other() {
     let span = i64::from(i32::MAX) + 1;
     assert_eq!(place(&mut session(), json!({"width": span, "height": 602})), [(800 - span) / 2, 0, span, 602]);
-    assert_eq!(place(&mut session(), json!({"width": 802, "height": span})), [0, (600 - span) / 2, 802, span]);
+    let mut s = session();
+    let top = (600 - span) / 2;
+    assert_eq!(place(&mut s, json!({"width": 802, "height": span})), [0, top, 802, span]);
+    let first = s.active().unwrap().active_layer.unwrap();
+    assert_eq!(place(&mut s, json!({"width": 4000, "height": 10})), [0, 295, 4000, 10]);
+    let original = s.active().unwrap().doc.layer(first).unwrap().artboard().unwrap();
+    assert_eq!(xywh(original.rect), [697, top, 802, span]);
 }
 
 #[test]
