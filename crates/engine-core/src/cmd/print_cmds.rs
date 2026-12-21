@@ -1149,7 +1149,8 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    per_document::printed(s, Some(doc_id), &remembered)?;
+    // A diagnostic preview can update shared repeat preferences but cannot claim or change document layout.
+    per_document::printed(s, (!dry).then_some(doc_id), &remembered)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }

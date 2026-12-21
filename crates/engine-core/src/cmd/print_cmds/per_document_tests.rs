@@ -332,7 +332,7 @@ fn successful_default_print_cannot_inherit_a_later_documents_one_copy_layout() {
     let before = s.active().unwrap().doc.clone();
     let revision = s.active().unwrap().revision;
     let history = s.active().unwrap().history.entries();
-    let first = s.execute("file.print", json!({"output":temp.path().join("first.pdf"),"dryRun":true})).unwrap();
+    let first = s.execute("file.print", json!({"output":temp.path().join("first.pdf"),"send":false})).unwrap();
     assert_eq!(first["sent"], false);
     assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
     assert!(!Arc::ptr_eq(&before, &s.active().unwrap().doc), "successful Print materializes otherwise implicit defaults");
@@ -340,7 +340,7 @@ fn successful_default_print_cannot_inherit_a_later_documents_one_copy_layout() {
     assert_eq!(s.active().unwrap().revision, revision);
     assert_eq!(s.active().unwrap().history.entries(), history);
     document(&mut s, "Second");
-    s.execute("file.print", json!({"center":false,"left":1.0,"scale":75.0,"output":temp.path().join("second.pdf"),"dryRun":true})).unwrap();
+    s.execute("file.print", json!({"center":false,"left":1.0,"scale":75.0,"output":temp.path().join("second.pdf"),"send":false})).unwrap();
     s.set_active(0);
     let repeated = s.execute("file.printOneCopy", json!({"output":temp.path().join("repeat.pdf"),"dryRun":true})).unwrap();
     assert_eq!(repeated["scale"], 100.0);
@@ -351,10 +351,17 @@ fn successful_default_print_cannot_inherit_a_later_documents_one_copy_layout() {
     assert_eq!(s.active().unwrap().history.entries(), history);
 }
 
+fn print_default_pdf(s: &mut Session) {
+    let temp = tempfile::tempdir().unwrap();
+    let pdf = temp.path().join("default-print.pdf");
+    s.execute("file.print", json!({"output":pdf,"send":false})).unwrap();
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+}
+
 #[test]
 fn successful_default_print_provenance_survives_native_and_psd_reopening() {
     let mut source = session();
-    source.execute("file.print", json!({"dryRun":true})).unwrap();
+    print_default_pdf(&mut source);
     let doc = &source.active().unwrap().doc;
     assert_eq!(doc.print_settings, Some(PrintSettings::default()));
     let native = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap()).unwrap();
@@ -440,7 +447,7 @@ fn default_print_provenance_survives_action_undo_redo_and_named_snapshot_restore
     crate::action_history::begin(&mut s, "Image and default Print");
     s.execute("layer.new.layer", json!({"name":"Image edit"})).unwrap();
     let revision = s.active().unwrap().revision;
-    s.execute("file.print", json!({"dryRun":true})).unwrap();
+    print_default_pdf(&mut s);
     assert_eq!(s.active().unwrap().revision, revision, "Print adds no effective-change revision at defaults");
     crate::action_history::finish(&mut s);
     assert_eq!(s.active().unwrap().history.entries().len(), count + 1);
@@ -460,7 +467,7 @@ fn default_print_provenance_does_not_keep_an_otherwise_noop_action_dirty() {
     crate::action_history::begin(&mut s, "No image change and default Print");
     // Exercise the existing consolidation rule for a recorded edit that leaves the image equal.
     s.edit("No image change", |_, _| Ok(())).unwrap();
-    s.execute("file.print", json!({"dryRun":true})).unwrap();
+    print_default_pdf(&mut s);
     crate::action_history::finish(&mut s);
     assert!(!s.active().unwrap().is_dirty(), "durable default provenance is not an effective Print setting change");
     assert_eq!(s.active().unwrap().history.entries().len(), count);
@@ -607,4 +614,31 @@ fn unchanged_done_does_not_block_delayed_print_settings() {
     release.send(()).unwrap();
     assert_eq!(s.wait_job(job).unwrap()["sent"], true);
     assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 75.0);
+}
+
+#[test]
+fn dry_run_renders_without_changing_or_claiming_document_layout() {
+    let mut s = session();
+    let temp = tempfile::tempdir().unwrap();
+    let pdf = temp.path().join("preview.pdf");
+    for output in [None, Some(pdf.as_path())] {
+        if output.is_some() {
+            remember_print(&mut s, &json!({"scale": 50.0})).unwrap();
+            let st = s.active_mut().unwrap();
+            st.saved_revision = st.revision;
+        }
+        let before = s.active().unwrap();
+        let (doc, revision, history) = (before.doc.clone(), before.revision, before.history.entries());
+        let preview = s.execute("file.print", json!({"dryRun":true, "send":false, "output":output, "scale":75.0, "paper":"a4"})).unwrap();
+        assert_eq!(preview["scale"], 75.0);
+        assert_eq!(preview["sent"], false);
+        assert_eq!(pdf.is_file(), output.is_some());
+        let after = s.active().unwrap();
+        assert_eq!(after.doc.print_settings, doc.print_settings);
+        assert!(Arc::ptr_eq(&after.doc, &doc));
+        assert!(!after.is_dirty());
+        assert_eq!(after.revision, revision);
+        assert_eq!(after.history.entries(), history);
+        assert_eq!(last_print(&s).unwrap()["paper"], "a4", "the existing shared preference behavior remains");
+    }
 }
