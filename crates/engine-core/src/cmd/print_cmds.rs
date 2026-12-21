@@ -1591,19 +1591,27 @@ struct Links<'a> {
     document: Option<&'a std::path::Path>,
     /// (the link's path, its copy's path)
     copied: Vec<(String, String)>,
-    /// Links that could not be copied.
+    /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
     missing: Vec<String>,
+    /// Warnings from writing embedded contents back.
+    warnings: Vec<String>,
+    /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
+    /// the depth. The entry keeps the source `Arc` alive, so its address can't be taken by other bytes.
+    embedded_done: std::collections::HashMap<(usize, String, usize), EmbeddedDone>,
 }
+
+/// The source bytes of embedded contents and their relinked bytes (`None`: they stay as they were).
+type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Option<std::sync::Arc<Vec<u8>>>);
 
 impl Links<'_> {
     /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
     /// be copied, which is then listed as missing.
     fn copy(&mut self, path: &str) -> Result<Option<String>> {
-        if self.missing.iter().any(|m| m == path) {
-            return Ok(None);
-        }
         if let Some((_, t)) = self.copied.iter().find(|(src, _)| src == path) {
             return Ok(Some(t.clone()));
+        }
+        if self.missing.iter().any(|m| m == path) {
+            return Ok(None);
         }
         // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
         // renamed copy can't take the name of another link either. A file already in
@@ -1654,13 +1662,31 @@ impl Links<'_> {
     /// The contents of an embedded smart object with the links inside them (at any depth, each file once) copied and
     /// pointed at their copies; `None` when nothing inside links to a file, the contents can't be read or written
     /// back, or `depth` is past [`MAX_EMBEDDED_DEPTH`]: the bytes then stay as they were (#14081).
-    fn relink_embedded(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<Option<Vec<u8>>> {
+    ///
+    /// Contents shared by several layers (one `Arc`) are handled once per run, and every layer gets the same new bytes.
+    /// When the contents can't be re-rendered or written back, the links inside them are listed as missing: the
+    /// packaged contents still point at them.
+    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+        let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth);
+        if let Some((_, done)) = self.embedded_done.get(&key) {
+            return Ok(done.clone());
+        }
+        let done = self.relink_embedded_once(name, bytes, depth)?.map(std::sync::Arc::new);
+        self.embedded_done.insert(key, (bytes.clone(), done.clone()));
+        Ok(done)
+    }
+
+    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<Option<Vec<u8>>> {
         if depth >= MAX_EMBEDDED_DEPTH {
             return Ok(None);
         }
         let Ok(mut inner) = crate::file_cmds::import(name, bytes) else { return Ok(None) };
-        let mut relinks: Vec<(photocraft_doc::LayerId, String)> = Vec::new();
-        let mut nested: Vec<(photocraft_doc::LayerId, String, Vec<u8>)> = Vec::new();
+        let copied_before = self.copied.len();
+        // (layer, its copy, the link's path)
+        let mut relinks: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
+        let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
+        let mut nested: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
         for (_, _, l) in inner.walk() {
             let LayerContent::Smart(so) = &l.content else { continue };
             match &so.source {
@@ -1669,7 +1695,10 @@ impl Links<'_> {
                         continue;
                     }
                     if let Some(target) = self.copy(path)? {
-                        relinks.push((l.id, target));
+                        if file_name(path) != file_name(&target) {
+                            renames.push((l.id, stem(path), stem(&target)));
+                        }
+                        relinks.push((l.id, target, path.clone()));
                     }
                 }
                 SmartSource::Embedded { file_name, bytes } => {
@@ -1686,17 +1715,42 @@ impl Links<'_> {
             if let Some(layer) = inner.layer_mut(id)
                 && let LayerContent::Smart(so) = &mut layer.content
             {
-                so.source = SmartSource::Embedded { file_name, bytes: std::sync::Arc::new(new) };
+                so.source = SmartSource::Embedded { file_name, bytes: new };
+            }
+        }
+        // A layer named after its link's old file name takes the copy's new name, as at the top level.
+        for (id, old, new) in &renames {
+            if let Some(layer) = inner.layer_mut(*id)
+                && let Some(rest) = layer.name.strip_prefix(old.as_str())
+            {
+                layer.name = format!("{new}{rest}");
             }
         }
         let mut t = Session::new();
         t.add_document(inner, None);
-        for (id, path) in &relinks {
-            t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": path}))?;
+        // Contents that can't be re-rendered at a copy, or written back in their own format, stay as they were.
+        let written = if relinks.iter().all(|(id, path, _)| t.execute("layer.smartObjects.relinkToFile", json!({"layer": id.0, "path": path})).is_ok()) {
+            t.active().and_then(|d| crate::file_cmds::encode(&d.doc, name, None).ok())
+        } else {
+            None
+        };
+        match written {
+            Some((bytes, warnings)) => {
+                self.warnings.extend(warnings);
+                Ok(Some(bytes))
+            }
+            None => {
+                // The links of this level, and the copies made for the levels inside it, are not used by the result.
+                let unused: Vec<String> =
+                    relinks.into_iter().map(|(_, _, src)| src).chain(self.copied[copied_before..].iter().map(|(src, _)| src.clone())).collect();
+                for src in unused {
+                    if !self.missing.contains(&src) {
+                        self.missing.push(src);
+                    }
+                }
+                Ok(None)
+            }
         }
-        let relinked = t.active().ok_or(EngineError::NoDocument)?.doc.clone();
-        // Contents that can't be written back in their own format stay as they were.
-        Ok(crate::file_cmds::encode(&relinked, name, None).ok().map(|(bytes, _)| bytes))
     }
 }
 
@@ -1723,12 +1777,19 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let folder = join(&dir, &crate::file_cmds::sanitize(&name));
     let links_dir = join(&folder, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
-    let mut links = Links { links_dir: &links_dir, document: document.as_deref().map(std::path::Path::new), copied: Vec::new(), missing: Vec::new() };
+    let mut links = Links {
+        links_dir: &links_dir,
+        document: document.as_deref().map(std::path::Path::new),
+        copied: Vec::new(),
+        missing: Vec::new(),
+        warnings: Vec::new(),
+        embedded_done: std::collections::HashMap::new(),
+    };
     let mut relinks: Vec<(photocraft_doc::LayerId, String)> = Vec::new();
     // (layer, the link's old base name, the base name its copy got), for copies renamed by a clash.
     let mut renames: Vec<(photocraft_doc::LayerId, String, String)> = Vec::new();
     // Embedded smart objects whose contents hold links of their own (#14081): the layer and its new contents.
-    let mut embedded: Vec<(photocraft_doc::LayerId, String, Vec<u8>)> = Vec::new();
+    let mut embedded: Vec<(photocraft_doc::LayerId, String, std::sync::Arc<Vec<u8>>)> = Vec::new();
     for (_, _, l) in doc.walk() {
         let LayerContent::Smart(so) = &l.content else { continue };
         let path = match &so.source {
@@ -1751,12 +1812,12 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         relinks.push((l.id, target));
     }
-    let Links { copied, missing, .. } = links;
+    let Links { copied, missing, warnings: embedded_warnings, .. } = links;
     for (id, name, bytes) in embedded {
         if let Some(layer) = doc.layer_mut(id)
             && let LayerContent::Smart(so) = &mut layer.content
         {
-            so.source = SmartSource::Embedded { file_name: name, bytes: std::sync::Arc::new(bytes) };
+            so.source = SmartSource::Embedded { file_name: name, bytes };
         }
     }
     // A layer named after its link's old file name takes the copy's new name (the packaged copy
@@ -1775,7 +1836,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let out = join(&folder, &format!("{}.{ext}", crate::file_cmds::sanitize(&name)));
     let pdoc = t.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    let warnings = crate::file_cmds::save_doc(&pdoc, &out, None)?;
+    let mut warnings = embedded_warnings;
+    warnings.extend(crate::file_cmds::save_doc(&pdoc, &out, None)?);
     Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
 }
 
