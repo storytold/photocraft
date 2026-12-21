@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (Remove Background and Select Subject can use a local model through the shared AI layer, G15; G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (G6: 0 of 68 tools missing, the Art History Brush partial, #15348; estimate 60–100 h → 2–9 h; breadth ~76% → ~79%; previously: point-to-paragraph conversion reserves trailing-space width for horizontal text with uniform left, center, or right alignment (#9945). G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -244,11 +244,10 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 ### G15. AI and generative features
 - **Missing:** Generative Fill and Expand, Generative Upscale, Neural Filters, Sky Replacement,
-  Super Zoom, ML Sky. The desktop app runs one local model (see Progress 2026-11-06), with no general ML runtime yet (AUTO-219-7). Classical substitutes
+  Super Zoom, ML Select Subject/Sky. There is no ML runtime (AUTO-219-7). Classical substitutes
   exist (GrabCut/max-flow selection, Remove tool by non-local patch completion).
 - **Evidence:** Photoshop's `Required/UXP` ships the Neural Filters gallery and its `.kys` has
   a Neural Filters taskspace; users ask for local models (#2313, #1996, #2682).
-- **Progress (2026-11-06):** Remove Background and Select Subject use InSPyReNet on this computer once a person has downloaded it (367 MB, offered on first use) through the shared AI layer ([craft-ai-integrations](https://github.com/storytold/craft-ai-integrations)), and keep the classical method otherwise, on the web and in the CLI. The Select Subject button in Select and Mask and Layer › Mask All Objects stay classical. 2848 × 4272 on an RTX 3090 Ti: 11.7 s for the first picture, 4.6 s after (#4098, #2788).
 - **Progress (2026-10-17):** classical Object Finder no longer rejects a foreground solely for covering over 60% of the canvas (#6548); canvas-boundary coverage distinguishes it from the surrounding backdrop. This does not add semantic recognition or close #2788.
 - **Progress (2026-10-26):** classical Select › Sky falls back to connected high-confidence components in the upper half when its top seed band is obstructed. Synthetic blue and overcast skies beneath an arch are covered, including disconnected openings; small patches, lower-half objects and neutral backdrops are rejected. This remains a colour/smoothness heuristic, not semantic recognition; #2788 stays open.
 - **Estimate:** 300–600 h. **Human:** owner decision #41 (model licences, local vs remote).
@@ -524,7 +523,6 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
 | 2026-11-06 | minor | G1: Replace Contents fills the frame each instance had and keeps filling it, for a chain of replacements and for the frame read back from a .pcraft or PSD save, carries the contents' warp into their new source space, and reports a frame it couldn't measure or a shape it had to stretch (#11529); an AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource`; no estimate changed |
 | 2026-11-06 | minor | G12: eraser end of flipped pens on Windows (Windows Ink on) selects the Eraser (#2285); no estimate changed |
-| 2026-11-06 | minor | G15: Remove Background and Select Subject can use a local model through the shared AI layer |
 | 2026-10-29 | minor | G17: web build memory handling (#10024): up-front memory checks for Place, Image Size, smart-object re-render and Save; a low-memory warning; a stopped message when the module traps; PSD save reserves its whole output; no estimate changed |
 | 2026-11-10 | minor | Image Processor: current-document and all-open-document sources process in-memory copies, preserving originals and history; folder input remains available; percentages and estimates unchanged |
 | 2026-11-02 | minor | G11: Batch Esc Continue/Stop, one plan and error log across interruptions, and read-only input previews without a progress bar (#4579); live tab parity remains open, AUTO-219-5 partial; readiness and estimate unchanged |
