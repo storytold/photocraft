@@ -462,7 +462,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`exactFit` must be true or false"))?,
     };
-    let (id, shift) = s.edit("New Artboard", |doc, active| {
+    let (id, shift, rect) = s.edit("New Artboard", |doc, active| {
         let mut g = Layer::group(name.unwrap_or_else(|| next_artboard_name(doc)), vec![]);
         set_artboard(&mut g, Artboard { rect, background, preset });
         // Only the first board takes the Background in (decided before the board exists).
@@ -476,13 +476,20 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
             move_background_into(doc, id, rect);
         }
         let shift = if exact_fit { fit_canvas(doc) } else { grow_canvas_by_steps(doc, &[], oversized_first) };
+        // The general affine transform clamps even the unshifted axis of a very wide or tall
+        // board. Keep the validated integer bounds for this translation and report the same rect.
+        let placed = if centred && shift != (0, 0) {
+            let placed = rect.translate(shift.0, shift.1);
+            doc.layer_mut(id).and_then(|l| l.artboard_mut()).ok_or(EngineError::NoLayer(id))?.rect = placed;
+            placed
+        } else {
+            rect
+        };
         *active = Some(id);
-        Ok((id, shift))
+        Ok((id, shift, placed))
     })?;
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
-    // Report the centred board where it landed. Explicit placements still echo the input.
-    let rect = if centred { rect.translate(shift.0, shift.1) } else { rect };
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 

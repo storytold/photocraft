@@ -66,6 +66,13 @@ fn one_pixel_of_overhang_at_the_canvas_limit_fits_the_actual_board() {
 }
 
 #[test]
+fn fitting_one_axis_preserves_the_full_span_of_the_other() {
+    let span = i64::from(i32::MAX) + 1;
+    assert_eq!(place(&mut session(), json!({"width": span, "height": 602})), [(800 - span) / 2, 0, span, 602]);
+    assert_eq!(place(&mut session(), json!({"width": 802, "height": span})), [0, (600 - span) / 2, 802, span]);
+}
+
+#[test]
 fn later_boards_centre_in_the_next_slot_even_across_canvas_growth() {
     let mut s = session();
     place(&mut s, json!({"rect": [0, 0, 800, 600]}));
