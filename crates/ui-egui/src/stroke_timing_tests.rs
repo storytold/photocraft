@@ -104,6 +104,35 @@ fn stroke_points_carry_increasing_times_from_zero() {
     assert!(times.last().copied().unwrap_or(0.0) > 0.0, "time advances over the frames: {times:?}");
 }
 
+/// A fast pen on a 60 Hz screen: each pass brings several moves, more than a held point's wait after the last one.
+/// Smoothing keeps the stroke's clock running, and a point repeated before the pass's moves would stop the curve
+/// there and draw the stroke as straight pieces (#22398).
+#[test]
+fn a_moving_pen_is_not_taken_for_a_held_one() {
+    let mut h = harness();
+    h.state_mut().run("tools.setBrush", json!({"buildUp": false, "smoothing": {"amount": 0.1}})).unwrap();
+    let app = h.state_mut();
+    let curve: Vec<[f64; 2]> = (0..40).map(|i| f64::from(i) * 0.15).map(|a| [100.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin()]).collect();
+    let place = |app: &PhotocraftApp, i: usize| crate::canvas::testing::to_screen(app, curve[i]);
+    crate::canvas::testing::shown(app);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let start = place(app, 0);
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(start), button(start, true)]);
+    let passes: Vec<Vec<usize>> = (1..curve.len()).collect::<Vec<_>>().chunks(3).map(<[usize]>::to_vec).collect();
+    for (nr, pass) in passes.iter().enumerate() {
+        let mut events: Vec<egui::Event> = pass.iter().map(|&i| egui::Event::PointerMoved(place(app, i))).collect();
+        // The pen lifts with its last moves: a pass after them would hold it still at the end, which is no repeat here.
+        if nr + 1 == passes.len() {
+            events.push(button(place(app, curve.len() - 1), false));
+        }
+        crate::canvas::testing::raw_frame(app, events);
+    }
+    crate::canvas::testing::raw_frame(app, Vec::new());
+    let pts = committed_points(&h);
+    assert!(pts.windows(2).all(|w| w[0][..2] != w[1][..2]), "no place is repeated: {pts:?}");
+    assert!(pts.windows(2).all(|w| w[0][6] <= w[1][6]), "times never go back: {pts:?}");
+}
+
 /// Points of the live stroke in progress.
 fn live_points(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     crate::canvas::paint_tool::stroking(h.state()).map_or(0, |s| s.points.len())
