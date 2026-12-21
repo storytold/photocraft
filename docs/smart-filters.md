@@ -53,5 +53,7 @@ use source-over compositing when the filtered surface changes alpha, preserving
 input-only and filtered-only pixels around blur edges. The choice applies to
 the whole filtered surface. This is scoped to Smart Filters; global layer
 compositing is unchanged. Dissolve uses a stable pattern in document coordinates
-to choose between the filtered colour and the input at each pixel. When a filter
-changes coverage, its alpha scales the chance of painting an opaque pixel.
+to choose between the filtered colour and the input at each pixel. At partial
+opacity, a filter that changes coverage scales the chance of an opaque hit by
+its alpha. At 100%, Dissolve keeps the filtered result, including partial
+alpha, and preserves the input where the filter contributes no coverage.

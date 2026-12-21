@@ -46,13 +46,15 @@ fn a_dissolved_offset_keeps_the_input_and_repeats_its_speckles_after_reopening()
 fn full_strength_dissolve_keeps_filtered_alpha_and_input_only_pixels() {
     let mut base = Surface::new(PixelFormat::RGBA32F);
     let mut filtered = Surface::new(PixelFormat::RGBA32F);
-    base.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 1.0, 0.5]);
     filtered.fill_rect(Rect::new(1, 0, 3, 1), &[1.0, 0.0, 0.0, 0.25]);
 
-    let result = blend_surfaces(&base, &filtered, BlendMode::Dissolve, 1.0);
-    assert_eq!(result.rgba(0, 0), base.rgba(0, 0));
-    assert_eq!(result.rgba(1, 0), filtered.rgba(1, 0));
-    assert_eq!(result.rgba(2, 0), filtered.rgba(2, 0));
+    for alpha in [0.5, 1.0] {
+        base.fill_rect(Rect::new(0, 0, 2, 1), &[0.0, 0.0, 1.0, alpha]);
+        let result = blend_surfaces(&base, &filtered, BlendMode::Dissolve, 1.0);
+        assert_eq!(result.rgba(0, 0), base.rgba(0, 0));
+        assert_eq!(result.rgba(1, 0), filtered.rgba(1, 0));
+        assert_eq!(result.rgba(2, 0), filtered.rgba(2, 0));
+    }
 }
 
 #[test]

@@ -6,6 +6,8 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
+#[cfg(test)]
+use photocraft_color::BlendMode;
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use serde_json::{Value, json};
 
