@@ -573,3 +573,38 @@ fn delayed_success_keeps_newer_layout_on_its_original_document() {
     assert_eq!(print_dialog_settings(&s)["scale"], 50.0);
     assert_eq!(last_print(&s).unwrap()["paper"], "a4", "the successful job still updates the shared choices");
 }
+
+#[test]
+fn delayed_success_keeps_layout_changed_back_while_spooling() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::delayed_success_keeps_layout_changed_back_while_spooling", &[]) {
+        return;
+    }
+    let mut s = session();
+    let original = json!({"scale": 25.0});
+    remember_print(&mut s, &original).unwrap();
+    let (job, release) = delayed_print(&mut s, json!({"scale": 75.0, "paper": "a4"}));
+    remember_print(&mut s, &json!({"scale": 50.0, "cornerCropMarks": true})).unwrap();
+    remember_print(&mut s, &original).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    release.send(()).unwrap();
+    assert_eq!(s.wait_job(job).unwrap()["sent"], true);
+    let after = s.active().unwrap();
+    assert_eq!(after.doc.print_settings, before.print_settings, "the later Done wins even when it restores the original layout");
+    assert!(Arc::ptr_eq(&after.doc, &before));
+    assert_eq!(last_print(&s).unwrap()["paper"], "a4");
+}
+
+#[test]
+fn unchanged_done_does_not_block_delayed_print_settings() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::unchanged_done_does_not_block_delayed_print_settings", &[]) {
+        return;
+    }
+    let mut s = session();
+    let original = json!({"scale": 25.0});
+    remember_print(&mut s, &original).unwrap();
+    let (job, release) = delayed_print(&mut s, json!({"scale": 75.0}));
+    remember_print(&mut s, &original).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(s.wait_job(job).unwrap()["sent"], true);
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 75.0);
+}

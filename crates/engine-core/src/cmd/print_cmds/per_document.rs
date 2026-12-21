@@ -102,6 +102,7 @@ fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_
     if let Some(st) = document.and_then(|id| s.docs.iter_mut().find(|st| st.doc.id == id)) {
         if st.doc.print_settings.unwrap_or_default() != settings {
             Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+            st.print_settings_generation = st.print_settings_generation.wrapping_add(1);
             st.bump_view_revision(false);
         } else if printed && st.doc.print_settings.is_none() {
             // This changes provenance, not effective placement. Preserve cleanliness, revision,

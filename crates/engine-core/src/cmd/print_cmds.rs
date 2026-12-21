@@ -1107,6 +1107,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     let doc_id = doc.id;
     let doc_source = d.source();
     let print_settings_at_start = doc.print_settings;
+    let print_settings_generation = d.print_settings_generation;
     let label_text = label_text(d, p);
     let worker_params = p.clone();
     let remembered = remembered.clone();
@@ -1129,7 +1130,9 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 let original = s.documents().iter().find(|st| st.doc.id == doc_id && st.source() == doc_source);
                 let document = original.map(|st| st.doc.id);
                 // The job's settings describe what was printed, not a newer layout saved while it spooled.
-                let settings_target = original.filter(|st| st.doc.print_settings == print_settings_at_start).map(|st| st.doc.id);
+                let settings_target = original
+                    .filter(|st| st.print_settings_generation == print_settings_generation && st.doc.print_settings == print_settings_at_start)
+                    .map(|st| st.doc.id);
                 per_document::printed(s, settings_target, &remembered)?;
                 // A user can switch tabs while printing. Hooks belong to the same open source;
                 // global successful choices are remembered even if that source has closed.

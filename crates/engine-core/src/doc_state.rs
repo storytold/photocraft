@@ -39,6 +39,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// Session-only generation of effective Print layout changes, even when the values change back.
+    pub(crate) print_settings_generation: u64,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -262,6 +264,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            print_settings_generation: 0,
             view_revision: 0,
             last_damage: None,
             damage_span: None,
