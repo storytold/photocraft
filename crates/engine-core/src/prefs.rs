@@ -813,7 +813,7 @@ pub mod taskspaces;
 mod toolbar_presets;
 mod validate;
 
-pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, specs};
 pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
@@ -830,12 +830,12 @@ pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_store
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, check_value, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
     normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
-use validate::{check_value, get_path, keyed, set_path};
+use validate::{get_path, keyed, set_path};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

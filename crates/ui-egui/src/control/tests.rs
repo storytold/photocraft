@@ -1232,11 +1232,18 @@ fn ui_set_rejects_brush_size_overflow_before_applying_other_fields() {
     assert_eq!(app.session.journal.len(), journal_len);
     assert!(r["error"].as_str().is_some_and(|message| message.contains("brushSize")), "{r}");
 
+    // A size below the brush's range (#26499) refuses the whole update the same way.
     let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": -1.0}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move);
+    assert!(!app.stroke_trace.enabled());
+    assert_eq!(app.session.tools.brush.size, brush_size);
+
+    let r = call(&mut app, &ctx, "ui.set", json!({"tool": "brush", "strokeTrace": true, "brushSize": 12.0}));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(app.ui.tool, crate::state::Tool::Brush);
     assert!(app.stroke_trace.enabled());
-    assert_eq!(app.session.tools.brush.size, -1.0);
+    assert_eq!(app.session.tools.brush.size, 12.0);
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("tools.setBrush"));
 }
 

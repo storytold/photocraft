@@ -276,13 +276,18 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.transform.is_some(),
                 // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
                 crate::layer_props_ui::changed_type_box_key(app),
+                // The Character size of several type layers follows their changed box (#25390, #26497).
+                crate::type_tool::box_size_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
         "brushSettings" => settings(app, (brush(app), app.ui.tool, app.ui.brush_section, super::preset_browser::pattern_picker_key(app))),
         "brushes" => settings(app, (brush(app), crate::paint_mouse::has_brush_picker(app.ui.tool), app.ui.brushes_panel.revision())),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
-        "character" => version(app, (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key())),
+        "character" => version(
+            app,
+            (colours(app), type_defaults(app), new_type_size(app), text_target(app), crate::type_tool::families_key(), crate::type_tool::box_size_key(app)),
+        ),
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
@@ -658,6 +663,34 @@ mod tests {
         });
         assert_eq!(landed, ["histogram"], "a histogram the worker landed");
         assert_eq!(moved(&mut app, &|app| app.ui.status = "Saved".into()), ["statusBar"], "a status message");
+    }
+
+    /// #26497: a Free Transform box over several type layers changed without a command (a skew typed into the options
+    /// bar, a handle drag) changes the size the Character panel shows, so it moves that panel's version as it moves
+    /// Properties'.
+    #[test]
+    fn a_changed_box_over_type_layers_moves_the_character_version() {
+        let _catalog = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+        let mut layers = Vec::new();
+        for (text, y) in [("Alpha", 100), ("Beta", 250)] {
+            layers.push(app.run("type.create", serde_json::json!({"x": 100, "y": y, "text": text, "size": 40})).unwrap()["layer"].as_u64().unwrap());
+        }
+        app.run("layer.select", serde_json::json!({"layer": layers[0]})).unwrap();
+        app.run("layer.select", serde_json::json!({"layer": layers[1], "mode": "add"})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", serde_json::json!({})).unwrap();
+        assert_eq!(app.ui.transform.as_ref().map(|t| t.layers.len()), Some(2), "one box over both layers");
+        let (character, properties) = (panel(&app, "character"), panel(&app, "properties"));
+        // A horizontal skew keeps the box a parallelogram and slants its vertical side, which the size follows.
+        app.ui.transform.as_mut().unwrap().edit_box(|b| {
+            b.quad[0].x += 60.0;
+            b.quad[1].x += 60.0;
+        });
+        assert!(crate::type_tool::box_size_key(&app).is_some(), "the skewed box maps the layers' size");
+        assert_ne!(panel(&app, "character"), character, "the Character panel shows the box's size");
+        assert_ne!(panel(&app, "properties"), properties, "Properties shows the box's size");
     }
 
     /// Opening or closing a layer's effects list or a group is view state off the document's revision, and a command

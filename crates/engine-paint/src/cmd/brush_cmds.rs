@@ -2314,8 +2314,20 @@ pub fn restored_settings(s: &Session, v: &Value) -> Option<BrushSettings> {
         return None;
     }
     let mut b = merge_brush(&BrushSettings::default(), v, "brush.restore").ok()?;
+    // A size or spacing (main or dual tip) remembered below its range reads back at its minimum; one above it, or not a number, does not read back.
+    if b.size < 1.0 {
+        b.size = 1.0;
+    }
+    if b.spacing < crate::brush_defs::MIN_SPACING {
+        b.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.spacing < crate::brush_defs::MIN_SPACING {
+        b.dual_brush.spacing = crate::brush_defs::MIN_SPACING;
+    }
+    if b.dual_brush.size <= 0.0 {
+        b.dual_brush.size = crate::brush_defs::MIN_BRUSH_SIZE;
+    }
     validate_brush(&b, "brush.restore").ok()?;
-    b.size = b.size.clamp(1.0, photocraft_paint::MAX_BRUSH_SIZE);
     for f in [&mut b.hardness, &mut b.opacity, &mut b.flow, &mut b.smoothing.amount] {
         *f = if f.is_nan() { 1.0 } else { f.clamp(0.0, 1.0) };
     }

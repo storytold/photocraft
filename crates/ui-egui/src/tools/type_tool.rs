@@ -73,6 +73,7 @@ pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub(crate) use spell_underline::{ignore_all, ignored_words, marked_words};
 pub use task_bar::show as show_task_bar;
+pub(crate) use values::box_size_key;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";

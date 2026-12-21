@@ -88,7 +88,7 @@ pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_
 #[cfg(test)]
 pub(crate) use custom_rows::{HOVER_WIDTH_PRESETS, hover_color_entries};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
+pub(crate) use dialogs::{check_values, feed, overlay_preview, overlay_preview_key, take as take_window, transparency_grid_preview};
 #[cfg(test)]
 pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};

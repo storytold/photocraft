@@ -312,6 +312,13 @@ pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some("edit.convertToProfile") && dialog.is_previewing())
 }
 
+/// Whether the menu item `command` runs at once instead of opening its dialog: Render › Clouds and Difference
+/// Clouds draw with a new random seed, as in the reference application (#26503). Their dialog stays for a smart
+/// filter's editor, Actions steps and Record Again, which edit a seed ([`has_dialog`]).
+pub fn menu_runs_at_once(command: &str) -> bool {
+    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds")
+}
+
 /// Whether `command` opens a schema dialog.
 pub fn has_dialog(command: &str) -> bool {
     // The Filter Gallery has its own full-window dialog (gallery_ui).
