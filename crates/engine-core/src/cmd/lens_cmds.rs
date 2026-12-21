@@ -795,9 +795,15 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
     let inputs = crate::file_cmds::batch_inputs(p, LENS_BATCH)?;
     let output = crate::file_cmds::str_param(p, "output", LENS_BATCH)?.to_string();
     let format = p.get("format").and_then(Value::as_str).unwrap_or("same").to_string();
+    // The dialog's Folder mode sends the folder's listed images as an array but keeps their open documents (#13979).
+    let close_sources = match p.get("closeSources") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(close)) => *close,
+        Some(other) => return Err(bad(LENS_BATCH, format!("\"closeSources\" must be true or false, got {other}"))),
+    };
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
-        for k in ["input", "files", "output", "format", "quality"] {
+        for k in ["input", "files", "output", "format", "quality", "closeSources"] {
             m.remove(k);
         }
         // Batch default: the EXIF-driven profile, as Photoshop's dialog suggests.
@@ -823,11 +829,12 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
             scratch.execute(LENS, params.clone())?;
         }
         Ok(())
-    });
+    })?;
     // Photoshop closes a listed source that is open in the app, as file.close does (#13991).
     // Unsaved changes, failed sources and Folder mode were not measured, so those documents stay
-    // open; so does one a background job is editing, which closing would cancel.
-    if p.get("input").or_else(|| p.get("files")).is_some_and(Value::is_array) {
+    // open (a folder string, or `"closeSources": false`, which the dialog's Folder mode sends with
+    // its listed images); so does one a background job is editing, which closing would cancel.
+    if close_sources && p.get("input").or_else(|| p.get("files")).is_some_and(Value::is_array) {
         let failed: Vec<&str> = r["errors"].as_array().into_iter().flatten().filter_map(|e| e["file"].as_str()).collect();
         let corrected: Vec<&String> = inputs.iter().filter(|input| !failed.contains(&input.as_str())).collect();
         let sources: Vec<usize> = s
@@ -884,7 +891,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Lens Correction…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?, …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
+            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
             enabled: crate::file_cmds::native,
             run: lens_batch,
             journal: true,
@@ -1444,3 +1451,6 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "lens_batch_close_tests.rs"]
 mod lens_batch_close_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "lens_batch_overlap_tests.rs"]
+mod lens_batch_overlap_tests;

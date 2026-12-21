@@ -91,6 +91,19 @@ fn a_tap_switches_tools_for_good() {
     assert_eq!(h.state().ui.spring, None);
 }
 
+/// #17669: a stroke made with a held tool is not the Shift-click anchor of the tool it springs back to.
+#[test]
+fn springing_back_forgets_the_held_tools_stroke_end() {
+    let mut h = harness(Tool::Eraser);
+    down(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    assert!(h.state().last_stroke_end.is_some(), "the Brush stroke ended");
+    up(&mut h, Key::B);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(h.state().last_stroke_end.is_none(), "the Eraser does not Shift-click from the Brush's stroke");
+}
+
 #[test]
 fn a_held_letter_gives_the_previous_tool_back() {
     let mut h = harness(Tool::Brush);

@@ -157,7 +157,7 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
                 Ok(())
             });
             if !bounds.is_empty() && bounds != one.bounds() {
-                crate::image_cmds::crop_doc(&mut one, cmd, bounds, true, [0.0; 4])?;
+                crate::image_cmds::trim_export_copy(&mut one, cmd, bounds)?;
             }
         }
 

@@ -86,6 +86,53 @@ fn ctrl_alt_zoom_in_on_a_floating_window_zooms_and_leaves_the_preference() {
     }
 }
 
+/// Resize Windows to Fit, stored off, as the floating window applied it to the zoom of the last of the `=` presses,
+/// one per entry of `presses`, a pass apart.
+fn wraps_after(presses: &[Modifiers], animated: bool) -> (Option<bool>, f32) {
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.session.prefs.edit(|p| {
+            p.general.zoom_resizes_windows = false;
+            p.general.animated_zoom = animated;
+        });
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "floating"})).unwrap();
+        app.sync_views();
+        app
+    });
+    harness.run_steps(6);
+    let ctx = harness.ctx.clone();
+    let document = serde_json::to_value(harness.state().session.documents()[0].doc.id).unwrap();
+    crate::menus::invoke(harness.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": document})).unwrap();
+    harness.run_steps(6);
+    let window = harness.state().ui.document_windows.floating[0].0.id;
+    for &modifiers in presses {
+        let release = Event::Key { key: Key::Equals, physical_key: None, pressed: false, repeat: false, modifiers };
+        harness.input_mut().events.extend([key(Key::Equals, modifiers), release]);
+        harness.run_steps(1);
+    }
+    harness.run_steps(11);
+    (crate::canvas::document_windows::wrap_decision(&ctx, window), harness.state().ui.views[0].zoom)
+}
+
+/// The inversion is in place in the pass whose zoom lands, which with Animated Zoom off is the pass
+/// of the key itself, and does not outlast that zoom (#21641).
+#[test]
+fn a_ctrl_alt_zoom_key_inverts_the_wrap_of_the_zoom_it_makes_and_a_plain_one_does_not() {
+    let ctrl_alt = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+    for animated in [false, true] {
+        let (wraps, zoom) = wraps_after(&[ctrl_alt], animated);
+        assert!(zoom > 1.0, "Ctrl+Alt+= zooms in");
+        assert_eq!(wraps, Some(true), "Ctrl+Alt+=, Animated Zoom {animated}");
+        let (wraps, zoom) = wraps_after(&[Modifiers::COMMAND], animated);
+        assert!(zoom > 1.0, "Ctrl+= zooms in");
+        assert_eq!(wraps, Some(false), "Ctrl+=, Animated Zoom {animated}");
+        // The inversion is for one zoom: the plain key that follows does not inherit it.
+        let (wraps, _) = wraps_after(&[ctrl_alt, Modifiers::COMMAND], animated);
+        assert_eq!(wraps, Some(false), "Ctrl+Alt+= then Ctrl+=, Animated Zoom {animated}");
+    }
+}
+
 /// A user who clears Zoom In or Zoom Out has no zoom key left: the Ctrl+Alt variant goes with it.
 #[test]
 fn clearing_zoom_in_or_out_removes_its_ctrl_alt_variant() {
@@ -152,4 +199,41 @@ fn the_inverted_preference_lasts_until_the_zoom_lands() {
     // A key at the zoom limit changes nothing: a later pass still at the old zoom ends it, so the next
     // plain zoom follows the preference again.
     assert!(pressed.ends(12, 1.0));
+}
+
+/// `modifiers` + `=` pressed with Resize Windows to Fit off, in a native floating window when `in_floating`, else in
+/// the main window, on the simulated window system of the Fit Screen tests. Returns the zoom and the floating window's
+/// size before and after.
+fn zoom_in_native(modifiers: Modifiers, in_floating: bool) -> ((f32, egui::Vec2), (f32, egui::Vec2)) {
+    use super::zoom_fit_fill_floating_window_tests::{floating, pass, pass_with, send_to_floating, window_rect};
+    let (mut app, ctx, windows) = floating(false);
+    let before = (app.ui.views[0].zoom, window_rect(&app, &windows).size());
+    let press = vec![Event::ModifiersChanged(modifiers), key(Key::Equals, modifiers)];
+    if in_floating {
+        send_to_floating(press);
+        pass(&mut app, &ctx, &windows);
+    } else {
+        pass_with(&mut app, &ctx, &windows, press);
+    }
+    for _ in 0..10 {
+        pass(&mut app, &ctx, &windows);
+    }
+    (before, (app.ui.views[0].zoom, window_rect(&app, &windows).size()))
+}
+
+/// The Ctrl+Alt zoom key is read from the input of the window it was pressed in (#21636). Pressed in a native floating
+/// window, it fits that window to the new zoom although the preference is off, where a plain zoom key leaves the window
+/// as it is; pressed in the main window, it leaves the floating window as it is.
+#[test]
+fn a_ctrl_alt_zoom_key_in_a_native_floating_window_fits_it_and_one_in_the_main_window_does_not() {
+    let ctrl_alt = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+    let ((zoom, size), (zoomed, kept)) = zoom_in_native(Modifiers::COMMAND, true);
+    assert!(zoomed > zoom, "Ctrl+= in the floating window zooms in: {zoom} -> {zoomed}");
+    assert_eq!(kept, size, "a plain zoom key follows the preference, which is off");
+    let ((zoom, size), (zoomed, fitted)) = zoom_in_native(ctrl_alt, true);
+    assert!(zoomed > zoom, "Ctrl+Alt+= in the floating window zooms in: {zoom} -> {zoomed}");
+    assert_ne!(fitted, size, "the floating window fits the zoom its own Ctrl+Alt+= made, with the preference off");
+    let ((zoom, size), (zoomed, kept)) = zoom_in_native(ctrl_alt, false);
+    assert!(zoomed > zoom, "Ctrl+Alt+= in the main window zooms the active document in: {zoom} -> {zoomed}");
+    assert_eq!(kept, size, "a key pressed in the main window flips nothing in the floating window");
 }
