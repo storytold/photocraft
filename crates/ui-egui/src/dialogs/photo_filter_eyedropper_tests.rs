@@ -169,3 +169,14 @@ fn a_sample_box_maps_into_a_reduced_preview_per_axis() {
     let same = super::preview_rect(Rect::new(3, 4, 6, 8), document, document);
     assert_eq!((same.x0, same.y0, same.x1, same.y1), (3, 4, 6, 8));
 }
+
+/// CodeRabbit: a Point Sample press maps to the one pixel under it in a reduced preview, not to a box of two columns.
+#[test]
+fn a_point_sample_maps_to_one_preview_pixel_per_axis() {
+    use photocraft_doc::Size;
+    let (document, preview) = (Size::new(3001, 2000), Size::new(1501, 1000));
+    let [x, y] = super::preview_point([1.5, 0.5], document, preview);
+    assert_eq!((x.floor() as i32, y.floor() as i32), (0, 0), "the press lands on preview column 0: {x} {y}");
+    let [x, y] = super::preview_point([3000.5, 1999.5], document, preview);
+    assert_eq!((x.floor() as i32, y.floor() as i32), (1500, 999), "the last pixel stays inside the preview: {x} {y}");
+}

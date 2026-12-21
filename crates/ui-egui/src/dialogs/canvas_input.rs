@@ -448,11 +448,15 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
     // a reduced size for a large one. Its pixels are the canvas's: the sample's box is worked out on the document, at
     // the view's zoom, and mapped into the copy per axis (the copy is ceil(W / k) by ceil(H / k)).
     let mut reduced = None;
+    let mut at = at;
     if let Some(result) = cpu {
-        if result.size != st.doc.size
-            && let Some(rect) = photocraft_engine::sample_cmds::sample_rect_at(at[0], at[1], size, Some(zoom), st.doc.bounds())
-        {
-            reduced = Some(preview_rect(rect, st.doc.size, result.size));
+        if result.size != st.doc.size {
+            if size == 1 {
+                // Point Sample reads the one pixel under the press, in the preview's own pixels.
+                at = preview_point(at, st.doc.size, result.size);
+            } else if let Some(rect) = photocraft_engine::sample_cmds::sample_rect_at(at[0], at[1], size, Some(zoom), st.doc.bounds()) {
+                reduced = Some(preview_rect(rect, st.doc.size, result.size));
+            }
         }
         doc = result;
     }
@@ -478,6 +482,12 @@ pub(crate) fn pick_preview_foreground(app: &mut PhotocraftApp, at: [f64; 2], mod
         crate::notices::error(app, e);
     }
     true
+}
+
+/// `at`, a point in pixels of a document of size `from`, in the pixels of a preview of size `to` made from it, each axis
+/// by its own ratio.
+fn preview_point(at: [f64; 2], from: photocraft_doc::Size, to: photocraft_doc::Size) -> [f64; 2] {
+    [at[0] * f64::from(to.width) / f64::from(from.width.max(1)), at[1] * f64::from(to.height) / f64::from(from.height.max(1))]
 }
 
 /// `rect`, in pixels of a document of size `from`, in the pixels of a preview of size `to` made from it: each side
