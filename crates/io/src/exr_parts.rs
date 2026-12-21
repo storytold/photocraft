@@ -364,12 +364,14 @@ struct Plan {
 /// single-resolution scan lines of full-resolution float channels (32-bit, as measured, or
 /// 16-bit: only the sample type differs, the tree doesn't depend on it), without chroma or
 /// Cryptomatte data. Tiled, uint, chroma, Cryptomatte and deep files keep today's open (the
-/// reference wasn't measured on them).
+/// reference wasn't measured on them), and neither do files with an HTJ2K part, which the tree's
+/// decoder refuses where today's open reads only the colour part.
 fn tree_eligible(parts: &[craft_exr::decode::PartInfo]) -> bool {
     !parts.is_empty()
         && parts.iter().all(|p| {
             !p.deep
                 && !p.tiled
+                && !p.compression.starts_with("HTJ2K")
                 && !p.text_attributes.iter().any(|(k, _)| k.starts_with("cryptomatte/"))
                 && p.channels.iter().all(|c| {
                     matches!(c.sample, craft_exr::decode::SampleType::F32 | craft_exr::decode::SampleType::F16)
@@ -522,6 +524,15 @@ fn plan(parts: &[craft_exr::decode::PartInfo]) -> Option<Plan> {
     let y0 = parts.iter().map(|p| i64::from(p.data_window.y)).min()?;
     let x1 = parts.iter().map(|p| i64::from(p.data_window.x) + i64::from(p.data_window.width)).max()?;
     let y1 = parts.iter().map(|p| i64::from(p.data_window.y) + i64::from(p.data_window.height)).max()?;
+    // A file whose data windows all lie inside its display window opens on the display window
+    // (as the flat decoder stages it); otherwise (overscan, parts outside it) on their union.
+    let display = parts.first()?.display_window;
+    let (dx0, dy0) = (i64::from(display.x), i64::from(display.y));
+    let (dx1, dy1) = (dx0 + i64::from(display.width), dy0 + i64::from(display.height));
+    if x0 >= dx0 && y0 >= dy0 && x1 <= dx1 && y1 <= dy1 {
+        let (width, height) = (display.width, display.height);
+        return Some(Plan { nodes: top, canvas: (dx0, dy0, width, height) });
+    }
     let (width, height) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);
     Some(Plan { nodes: top, canvas: (x0, y0, width, height) })
 }
@@ -553,6 +564,8 @@ fn exr_error(e: craft_exr::decode::Error) -> IoError {
     IoError::Codec(match e {
         craft_exr::decode::Error::LimitExceeded(m) => codecs::CodecError::LimitExceeded(m),
         craft_exr::decode::Error::Unsupported(reason) => codecs::CodecError::Unsupported { format, reason },
+        // `Malformed` already prints as `OpenEXR: …`, which the codec error's own prefix repeats.
+        craft_exr::decode::Error::Malformed(message) => codecs::CodecError::Malformed { format, message },
         e => codecs::CodecError::Malformed { format, message: e.to_string() },
     })
 }
@@ -645,8 +658,8 @@ pub(crate) fn open_layered(name: &str, bytes: &[u8], opts: &crate::ImportOptions
     let canvas_pixels = u64::from(cw).checked_mul(u64::from(ch));
     if cw > limits.max_width || ch > limits.max_height || canvas_pixels.is_none_or(|n| n > limits.max_pixels) {
         return Err(IoError::Codec(codecs::CodecError::LimitExceeded(format!(
-            "the EXR's parts span a {cw}x{ch} canvas, over the {} pixel limit",
-            limits.max_pixels
+            "the EXR's parts span a {cw}x{ch} canvas, over the {}x{} size or {} pixel limit",
+            limits.max_width, limits.max_height, limits.max_pixels
         ))));
     }
     let mut order = Vec::new();
@@ -697,6 +710,7 @@ pub(crate) fn open_layered(name: &str, bytes: &[u8], opts: &crate::ImportOptions
     for (i, layer) in layers.iter_mut().enumerate() {
         layer.visible = Some(i) == first_rgb;
     }
+    let layer_count = layers.len();
     let tree = assemble(plan.nodes, &mut layers.into_iter())?;
     // As today's open says for a half-float file.
     let half = parts.iter().any(|p| p.channels.iter().any(|c| c.sample == craft_exr::decode::SampleType::F16));
@@ -704,6 +718,11 @@ pub(crate) fn open_layered(name: &str, bytes: &[u8], opts: &crate::ImportOptions
     let mut doc = Document::new(name, Size::new(cw, ch), ColorMode::Rgb, DocSample::F32);
     doc.layers = tree.into();
     doc.icc_profile = Some(Builtin::LinearSrgb.profile().to_bytes());
+    // The file holds more than the one image a flattened tree would be: Save doesn't write the
+    // document back over its other parts, views and channel groups (#5733). A tree always has at
+    // least two layers, so the guard is set for a single part with channel groups too.
+    let images = if parts.len() > 1 { parts.len() } else { layer_count };
+    doc.file_encoding.source_images = Some(u32::try_from(images).unwrap_or(u32::MAX));
     Ok(Some(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false }))
 }
 

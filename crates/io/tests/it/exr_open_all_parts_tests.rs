@@ -444,7 +444,7 @@ fn files_the_reference_was_not_measured_on_keep_today_s_open() {
         .collect();
     let r = open(&file(parts, (2, 2)));
     assert_eq!(r.document.layers.len(), 1);
-    assert!(r.warnings.iter().any(|w| w.contains("2")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w == "only one of 2 EXR parts was imported"), "{:?}", r.warnings);
     // No RGB layer anywhere: today's grey open of the first colour channel.
     let r = open(&one_part(&[("Y", 0.5), ("Z", 2.0)]));
     assert_eq!((r.document.mode, r.document.layers.len()), (ColorMode::Grayscale, 1));
