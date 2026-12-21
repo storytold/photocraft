@@ -457,7 +457,7 @@ fn grain_layer_by_command_at_every_depth_and_mode() {
             let plain = flat(&s);
             let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
             let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
-            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { monochrome: true, .. }), "{what}: defaults fill the rest");
+            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { roughness: 50.0, .. }), "{what}: defaults fill the rest");
             let grainy = flat(&s);
             assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
             s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();

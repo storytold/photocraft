@@ -383,9 +383,6 @@ pub enum Adjustment {
         size: f32,
         #[serde(default = "grain_default_roughness")]
         roughness: f32,
-        /// Stored for compatibility with earlier Grain layers; rendering uses a shared RGB delta.
-        #[serde(default = "grain_default_monochrome")]
-        monochrome: bool,
         /// An unassigned seed renders as 0. An explicit 0 remains assigned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<i32>,
@@ -458,14 +455,14 @@ impl Adjustment {
 
     /// A new Grain layer's settings ([`GRAIN_DEFAULTS`]).
     pub fn default_grain() -> Self {
-        let (amount, size, roughness, monochrome) = GRAIN_DEFAULTS;
-        Adjustment::Grain { amount, size, roughness, monochrome, seed: None }
+        let (amount, size, roughness) = GRAIN_DEFAULTS;
+        Adjustment::Grain { amount, size, roughness, seed: None }
     }
 }
 
-/// A new Grain layer's Amount, Size and Roughness (percent) and Monochrome; also what a `.pcraft`
+/// A new Grain layer's Amount, Size and Roughness (percent); also what a `.pcraft`
 /// Grain record without the field reads.
-pub const GRAIN_DEFAULTS: (f32, f32, f32, bool) = (0.0, 25.0, 50.0, true);
+pub const GRAIN_DEFAULTS: (f32, f32, f32) = (0.0, 25.0, 50.0);
 
 fn grain_default_amount() -> f32 {
     GRAIN_DEFAULTS.0
@@ -477,10 +474,6 @@ fn grain_default_size() -> f32 {
 
 fn grain_default_roughness() -> f32 {
     GRAIN_DEFAULTS.2
-}
-
-fn grain_default_monochrome() -> bool {
-    GRAIN_DEFAULTS.3
 }
 
 #[cfg(test)]

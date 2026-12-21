@@ -23,8 +23,6 @@ fn settings(h: &AppHarness) -> (f32, f32, f32) {
 fn grain_controls_default_to_neutral_and_disable_without_amount() {
     let mut h = app_harness("grain", "rgb", 8);
     assert_eq!(settings(&h), (0.0, 25.0, 50.0));
-    let properties = h.get_by_role_and_label(Role::TabPanel, "Properties");
-    assert!(properties.query_all_by_label("Monochrome").next().is_none());
     let mut previous_slider = None;
     for (label, display, disabled) in [("Amount", "0", false), ("Size", "+25", true), ("Roughness", "+50", true)] {
         let field = control(&h, Role::SpinButton, label);
@@ -131,15 +129,12 @@ fn grain_range_tooltips_cover_fields_and_sliders_even_when_disabled() {
 }
 
 #[test]
-fn grain_controls_keep_an_existing_colour_setting_out_of_the_editor() {
+fn first_grain_edit_is_one_history_step_and_undo_greys_size_again() {
     let mut h = app_harness("grain", "rgb", 8);
-    h.state_mut().run("layer.setAdjustment", json!({"monochrome":false})).unwrap();
-    h.run_steps(3);
     let before = history_len(&h);
     let point = control(&h, Role::Slider, "Amount").rect().center();
     click(&mut h, point);
     assert!(settings(&h).0 > 0.0);
-    assert!(matches!(layer(&h).1, Adjustment::Grain { monochrome: false, .. }));
     assert_eq!(history_len(&h), before + 1);
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(3);

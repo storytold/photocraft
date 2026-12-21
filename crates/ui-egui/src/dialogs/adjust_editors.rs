@@ -127,8 +127,6 @@ pub enum AdjustValue {
     Grain {
         /// The three rows.
         values: Vec<f64>,
-        /// Stored for compatibility with Grain parameters that select colour grain.
-        monochrome: bool,
     },
     /// Hue/Saturation.
     HueSaturation {
@@ -364,9 +362,9 @@ fn reset_legacy_toggle(value: BrightnessContrast, previous_legacy: bool, reset: 
 }
 
 /// Grain uses whole values and locks the Size and Roughness rows while Amount is zero.
-fn grain(ui: &mut Ui, values: &mut [f64], monochrome: bool) -> AdjustOut {
+fn grain(ui: &mut Ui, values: &mut [f64]) -> AdjustOut {
     const RANGE: std::ops::RangeInclusive<f64> = 0.0..=100.0;
-    let (amount, size, roughness, _) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+    let (amount, size, roughness) = photocraft_doc::adjust::GRAIN_DEFAULTS;
     let rows = [(tl!("Amount"), amount), (tl!("Size"), size), (tl!("Roughness"), roughness)];
     let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Percent)), 0);
     let tooltip = TooltipSpec::new(tl!("Minimum: 0, Maximum: 100"));
@@ -413,7 +411,7 @@ fn grain(ui: &mut Ui, values: &mut [f64], monochrome: bool) -> AdjustOut {
             });
         },
     );
-    lifted(events, |values| AdjustValue::Grain { values, monochrome })
+    lifted(events, |values| AdjustValue::Grain { values })
 }
 
 /// Properties commits the whole adjustment, so carry the other rows through each scalar event.
@@ -557,7 +555,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
-        ("grain", AdjustValue::Grain { values, monochrome }) => grain(ui, values, *monochrome),
+        ("grain", AdjustValue::Grain { values }) => grain(ui, values),
         ("hueSaturation", AdjustValue::HueSaturation { value }) => {
             let out = HueSaturationEditor::new("Hue/Saturation", Bind::bound(value)).adjusted(&values::hue_saturation_adjusted).context(context).show(ui);
             lifted(out.edit.events, |value| AdjustValue::HueSaturation { value })

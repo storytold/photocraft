@@ -100,8 +100,8 @@ pub fn supply_gradient_map_source(params: &mut Value, source: impl FnOnce() -> V
 /// The Properties reset keeps a Grain layer's seed, including an explicitly set zero.
 pub(crate) fn defaults_for_layer(kind: &str, base: &Adjustment, mode: ColorMode) -> Result<Adjustment> {
     let mut defaults = default_for(kind, mode)?;
-    if let (Adjustment::Grain { amount, seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
-        *seed = original.or((*amount > 0.0).then_some(0));
+    if let (Adjustment::Grain { seed: original, .. }, Adjustment::Grain { seed, .. }) = (base, &mut defaults) {
+        *seed = *original;
     }
     Ok(defaults)
 }
@@ -125,13 +125,9 @@ pub(crate) fn assign_grain_seed(adjustment: &mut Adjustment, layer: LayerId) {
 /// Grain also uses this for command edits so the preview and commit share the layer seed.
 pub fn layer_from_params(kind: &str, p: &Value, base: &Adjustment, mode: ColorMode, layer: LayerId) -> Result<Adjustment> {
     let mut next = from_params(kind, p, Some(base), mode)?;
-    if let (Adjustment::Grain { amount: before, .. }, Adjustment::Grain { amount: after, seed, .. }) = (base, &mut next) {
-        if *before <= 0.0 && *after > 0.0 {
-            assign_grain_seed(&mut next, layer);
-        } else if *before > 0.0 && *after <= 0.0 && seed.is_none() {
-            // A file saved before seeds were stored was already rendering with seed zero.
-            *seed = Some(0);
-        }
+    // The first edit that turns the grain on picks the layer's seed.
+    if matches!(base, Adjustment::Grain { amount, .. } if *amount <= 0.0) {
+        assign_grain_seed(&mut next, layer);
     }
     Ok(next)
 }
@@ -340,10 +336,10 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::GradientMap { stops, reverse: r.boolean("reverse", rev0)?, dither: r.boolean("dither", dither0)?, source }
         }
         "grain" => {
-            let (a0, s0, r0, m0) = photocraft_doc::adjust::GRAIN_DEFAULTS;
-            let (a0, s0, r0, m0, seed0) = match base {
-                Some(Adjustment::Grain { amount, size, roughness, monochrome, seed }) => (*amount, *size, *roughness, *monochrome, *seed),
-                _ => (a0, s0, r0, m0, None),
+            let (a0, s0, r0) = photocraft_doc::adjust::GRAIN_DEFAULTS;
+            let (a0, s0, r0, seed0) = match base {
+                Some(Adjustment::Grain { amount, size, roughness, seed }) => (*amount, *size, *roughness, *seed),
+                _ => (a0, s0, r0, None),
             };
             let seed = r
                 .get("seed")
@@ -354,7 +350,6 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 amount: r.num("amount", a0, 0.0, 100.0)?,
                 size: r.num("size", s0, 0.0, 100.0)?,
                 roughness: r.num("roughness", r0, 0.0, 100.0)?,
-                monochrome: r.boolean("monochrome", m0)?,
                 seed,
             }
         }
@@ -498,8 +493,8 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::ColorLookup { tetrahedral, dither, .. } => {
             json!({"interpolation": if *tetrahedral { "tetrahedral" } else { "trilinear" }, "dither": dither})
         }
-        Adjustment::Grain { amount, size, roughness, monochrome, seed } => {
-            let mut params = json!({"amount": amount, "size": size, "roughness": roughness, "monochrome": monochrome});
+        Adjustment::Grain { amount, size, roughness, seed } => {
+            let mut params = json!({"amount": amount, "size": size, "roughness": roughness});
             if let Some(seed) = seed {
                 params["seed"] = json!(seed);
             }

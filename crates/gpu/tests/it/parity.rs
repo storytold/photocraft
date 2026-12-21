@@ -968,9 +968,9 @@ fn adjustments() -> Vec<Adjustment> {
         lookup(17, false, false),
         lookup(5, true, false),
         lookup(33, false, true),
-        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(0) },
-        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, monochrome: true, seed: Some(i32::MAX) },
-        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, monochrome: false, seed: Some(-1) },
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, seed: Some(0) },
+        Adjustment::Grain { amount: 70.0, size: 30.0, roughness: 60.0, seed: Some(i32::MAX) },
+        Adjustment::Grain { amount: 100.0, size: 0.0, roughness: 0.0, seed: Some(-1) },
     ]
 }
 
@@ -1070,7 +1070,7 @@ fn adjustment_layers() {
         // Grain: on a 2.2-power encoding and unclipped at 32 bits, placed by the document pixel.
         // The adjacent seeds must stay distinct even after passing through float uniforms.
         for seed in [i32::MIN, i32::MIN + 1] {
-            let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, monochrome: false, seed: Some(seed) };
+            let gr = Adjustment::Grain { amount: 80.0, size: 45.0, roughness: 35.0, seed: Some(seed) };
             d.layers.push(Layer::new("gr", LayerContent::Adjustment(gr)));
             check(&mut g, &d, &format!("grain seed {seed} {depth:?}"));
             d.layers.pop();
@@ -1121,10 +1121,7 @@ fn grain_on_a_canvas_larger_than_one_gpu_cell_matches_the_cpu() {
         backdrop.surface_mut().unwrap().fill_rect(Rect::from_xywh(crop.x0, crop.y0 + row as i32 * 7, crop.width(), 7), &rgba);
     }
     doc.layers.push(backdrop);
-    doc.layers.push(Layer::new(
-        "Grain",
-        LayerContent::Adjustment(Adjustment::Grain { amount: 87.0, size: 61.0, roughness: 31.0, monochrome: false, seed: Some(-61) }),
-    ));
+    doc.layers.push(Layer::new("Grain", LayerContent::Adjustment(Adjustment::Grain { amount: 87.0, size: 61.0, roughness: 31.0, seed: Some(-61) })));
 
     let sampled = diff_rect_full(&mut g, &doc, crop, "cropped Grain").unwrap_or_else(|e| panic!("{e}"));
     let whole = check_full(&mut g, &doc, "whole Grain");

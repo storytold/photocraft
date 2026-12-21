@@ -11,10 +11,7 @@ fn flat_grain(size: Size, paint: Rect, grain_size: f32) -> Document {
     let mut backdrop = Layer::raster("Grey", doc.pixel_format());
     backdrop.surface_mut().unwrap().fill_rect(paint, &[0.5, 0.5, 0.5, 1.0]);
     doc.layers.push(backdrop);
-    doc.layers.push(Layer::new(
-        "Grain",
-        LayerContent::Adjustment(Adjustment::Grain { amount: 76.0, size: grain_size, roughness: 37.0, monochrome: false, seed: Some(-9001) }),
-    ));
+    doc.layers.push(Layer::new("Grain", LayerContent::Adjustment(Adjustment::Grain { amount: 76.0, size: grain_size, roughness: 37.0, seed: Some(-9001) })));
     doc
 }
 
@@ -86,7 +83,7 @@ fn coarse_grain_uses_canvas_size_and_pixel_grain_keeps_its_pattern() {
     let width = crop.width() as usize;
     assert!(horizontal_variation(&large_cells.px, width) < horizontal_variation(&small_cells.px, width), "a larger canvas did not coarsen the grain");
     assert_eq!(render_tiled(&large_doc, crop, 11).px, large_cells.px, "render tiles disagree on grain phase or scale");
-    assert!(large_cells.px.iter().all(|p| p[0] == p[1] && p[1] == p[2]), "the legacy colour flag tinted a grey layer");
+    assert!(large_cells.px.iter().all(|p| p[0] == p[1] && p[1] == p[2]), "the grain tinted a grey layer");
 }
 
 #[test]
@@ -131,7 +128,7 @@ fn grain_size_softens_large_cells() {
     let measure = |width, height, size| {
         let rect = Rect::from_xywh(0, 0, width, height);
         let mut buf = crate::Buffer { rect, px: vec![[0.5, 0.5, 0.5, 1.0]; (width * height) as usize] };
-        let grain = Adjustment::Grain { amount: 50.0, size, roughness: 50.0, monochrome: true, seed: Some(3) };
+        let grain = Adjustment::Grain { amount: 50.0, size, roughness: 50.0, seed: Some(3) };
         crate::adjust::apply(&grain, &mut buf);
 
         let n = buf.px.len() as f64;

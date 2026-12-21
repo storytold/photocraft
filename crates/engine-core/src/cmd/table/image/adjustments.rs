@@ -13,7 +13,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "grain",
             "Grain…",
-            r##"{"amount":0..100=0,"size":0..100=25,"roughness":0..100=50,"monochrome":bool=true,"seed":i32?} (monochrome film grain fixed to the document pixel grid and strongest in the midtones; amount = strength, size = canvas-relative clump size (0 = per-pixel grain), roughness = mix with finer grain; monochrome is retained for compatibility)"##,
+            r##"{"amount":0..100=0,"size":0..100=25,"roughness":0..100=50,"seed":i32?} (monochrome film grain fixed to the document pixel grid, black and white untouched; amount = strength, size = canvas-relative clump size (0 = per-pixel grain), roughness = mix with finer grain)"##,
         ),
         (
             "levels",

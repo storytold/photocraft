@@ -292,8 +292,7 @@ mod tests {
     #[test]
     fn visible_grain_uses_the_original_pixel_grid_even_during_the_first_drag() {
         let mut doc = two_colors(Size::new(32, 16), SampleType::U8);
-        let grain =
-            |amount| LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, size: 50.0, roughness: 50.0, monochrome: true, seed: Some(3) });
+        let grain = |amount| LayerContent::Adjustment(photocraft_doc::Adjustment::Grain { amount, size: 50.0, roughness: 50.0, seed: Some(3) });
         let layer = Layer::new("Grain", grain(0.0));
         let id = layer.id;
         let other = doc.layers[0].id;
