@@ -467,6 +467,7 @@ impl ValueTable {
         let was_editing = self.editing.take().is_some();
         let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
         let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let mut editing = false;
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique((cur, selected))),
@@ -481,15 +482,14 @@ impl ValueTable {
                         }
                         Cell::Text(text) => {
                             let edit = TextField::new(label(&row.def.name), Bind::bound(text)).show(ui);
-                            if edit.response.has_focus() && !edit.submitted && !edit.escaped && !edit.text_lost_focus {
-                                self.editing = Some(row.value);
-                            }
+                            editing = edit.response.has_focus() && !edit.submitted && !edit.escaped && !edit.text_lost_focus;
                         }
                     }
                 });
             },
         );
-        if was_editing && self.editing.is_none() {
+        self.editing = editing.then_some(row.value);
+        if was_editing && !editing {
             ui.ctx().request_repaint();
         }
     }
