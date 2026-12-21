@@ -234,6 +234,11 @@ fn dialog(app: &PhotocraftApp) -> Option<(String, Value, bool)> {
     let hosted = crate::adjust_dialog::hosted(app, open.id)?;
     let params = hosted.value().params(hosted.edited());
     crate::actions::authorize_panel_preview(app, open.id, &open.command, &params).ok()?;
+    // Building the preview reads what the params name (a Color Lookup `file`): a dialog
+    // automation drove has no layer preview the policy would refuse to confirm.
+    if crate::automation_preview::refusal(app, open.id, &open.command, &params).is_some() {
+        return None;
+    }
     Some((open.kind.clone(), params, hosted.is_previewing() && !hosted.is_comparing()))
 }
 
@@ -504,7 +509,63 @@ pub struct LiveAdjust {
     live: LivePreview,
     /// The last key `live` gave.
     keyed: PreviewKey,
+    /// What the canvas draws for the drag ([`live_shown`]).
+    shown: Option<LiveShown>,
+    /// The newest value the panel proposed: its session, its settings hash and since when (s).
+    wanted: Option<(PreviewSession, u64, f64)>,
+    /// The last value drawn and timed ([`live_drawn`]): the frame it was drawn in, its session and settings hash, and
+    /// the canvas time that frame took (ms).
+    timed: Option<(u64, (PreviewSession, u64), f64)>,
+    /// Drawing the drag's last new value took longer than [`LIVE_SLOW_MS`].
+    slow: bool,
+    /// Whether the primary button was down when [`live_shown`] last looked.
+    held: bool,
+    /// The viewport that saw the press `held` stands for.
+    holder: Option<egui::ViewportId>,
+    /// Counts the primary presses [`live_shown`] saw, so a gesture is told from the next.
+    gesture: u64,
+    /// One-time work (ms) the canvas did for this frame's picture before drawing it ([`live_setup`]), which is no part
+    /// of what a step costs.
+    setup_ms: f64,
 }
+
+impl LiveAdjust {
+    fn new(doc: DocId, revision: u64) -> Self {
+        Self {
+            doc,
+            revision,
+            live: LivePreview::new(PreviewLane::Properties),
+            keyed: PreviewKey::NONE,
+            shown: None,
+            wanted: None,
+            timed: None,
+            slow: false,
+            held: false,
+            holder: None,
+            gesture: 0,
+            setup_ms: 0.0,
+        }
+    }
+}
+
+/// The value a slow drag's canvas keeps while the pointer moves ([`live_shown`]).
+struct LiveShown {
+    /// The document it was drawn on.
+    doc: DocId,
+    session: PreviewSession,
+    /// The primary press (`LiveAdjust::gesture`) of the drag that drew it; `None` when the button was up.
+    press: Option<u64>,
+    /// Its settings hash and parameters; `None` is the committed document.
+    settings: Option<(u64, Value)>,
+}
+
+/// A Properties-panel drag step whose canvas took longer than this to draw (ms) makes the drag's next steps wait for the
+/// pointer to rest (#6978). About three frames at 60 Hz: a machine that keeps up draws every step.
+const LIVE_SLOW_MS: f64 = 50.0;
+
+/// How long (s) the pointer rests during a slow drag before the canvas draws the newest value: longer than the gaps
+/// between the moves of one gesture, short enough to read as the image following a pause.
+pub const LIVE_SETTLE_S: f64 = 0.25;
 
 /// The area an adjustment layer can change: the whole document.
 ///
@@ -528,19 +589,121 @@ fn live_region(doc: &Document, layer: LayerId) -> Rect {
 pub fn live_key(app: &mut PhotocraftApp, doc: &Document, revision: u64, layer: LayerId, params: &Value) -> u64 {
     let session = PreviewSession::new(doc.id.0, revision, layer.0);
     let now = now_s(app);
-    let p = app.live_adjust_preview.get_or_insert_with(|| LiveAdjust {
-        doc: doc.id,
-        revision,
-        live: LivePreview::new(PreviewLane::Properties),
-        keyed: PreviewKey::NONE,
-    });
-    (p.doc, p.revision) = (doc.id, revision);
+    let p = live_state(app, doc.id, revision);
     // The region is measured once per session.
     if p.live.session() != Some(session) {
         p.live.begin(session, pixel_rect(&live_region(doc, layer)));
     }
     p.keyed = p.live.key(settings_hash(&[params.to_string().as_bytes()]), now);
     p.keyed.raw()
+}
+
+/// The Properties-panel drag state, for `doc` at `revision`.
+fn live_state(app: &mut PhotocraftApp, doc: DocId, revision: u64) -> &mut LiveAdjust {
+    let p = app.live_adjust_preview.get_or_insert_with(|| LiveAdjust::new(doc, revision));
+    (p.doc, p.revision) = (doc, revision);
+    p
+}
+
+/// What the canvas shows of the Properties panel's live adjustment (`app.live_adjust`) on `doc` at `revision`: the
+/// layer and the parameters to draw, or `None` for the committed document.
+///
+/// A drag whose steps take longer than [`LIVE_SLOW_MS`] to draw (a large image on the CPU compositor of a slow
+/// machine) blocked the window on every pointer move: the curve or slider fell far behind the pointer, and a curve
+/// point seemed stuck to it after the release (#6978). While such a drag holds the button, the canvas keeps what it
+/// drew for this drag (the committed document at its start) and draws the newest value once the pointer has rested
+/// for [`LIVE_SETTLE_S`], or as soon as the button is up. A drag that draws in time shows every step. Each drag
+/// is timed afresh: its first value draws at once, and what the last drag learned ends with it.
+///
+/// Only the active document, which the panel edits, takes part: the other documents of a tiled or floating layout
+/// show the newest value as before, and drawing them leaves the drag's state alone.
+pub fn live_shown(app: &mut PhotocraftApp, doc: &Document, revision: u64) -> Option<(LayerId, Value)> {
+    let Some((layer, params)) = app.live_adjust.clone() else {
+        live_ended(app);
+        return None;
+    };
+    let edited =
+        app.session.active().is_some_and(|st| st.doc.id == doc.id) && matches!(doc.layer(layer).map(|l| &l.content), Some(LayerContent::Adjustment(_)));
+    if !edited {
+        return Some((layer, params));
+    }
+    let ctx = app.ctx().clone();
+    let viewport = ctx.viewport_id();
+    let (now, down) = ctx.input(|i| (i.time, i.pointer.primary_down()));
+    let session = PreviewSession::new(doc.id.0, revision, layer.0);
+    let hash = settings_hash(&[params.to_string().as_bytes()]);
+    let p = live_state(app, doc.id, revision);
+    // The primary button only: another button going down or up is not another gesture. Only the viewport that saw the
+    // press ends the hold: a pass in another viewport (a Navigator or Histogram in its own window, which reports the
+    // button as up) neither ends nor restarts it, and just reads what the drag shows.
+    let primary = down || (p.held && p.holder.is_some_and(|h| h != viewport));
+    if down && !p.held {
+        p.gesture += 1;
+        p.holder = Some(viewport);
+        // Each drag is timed afresh, also when the panel stays open between drags (the Color Picker): a slow earlier
+        // drag does not hold this one's first value back.
+        p.slow = false;
+    }
+    if !primary {
+        p.holder = None;
+    }
+    p.held = primary;
+    let press = primary.then_some(p.gesture);
+    if p.wanted.is_none_or(|(s, h, _)| s != session || h != hash) {
+        p.wanted = Some((session, hash, now));
+    }
+    let wait = p.wanted.map_or(0.0, |(_, _, since)| since + LIVE_SETTLE_S - now);
+    if p.slow && press.is_some() && wait > 0.0 {
+        // A frame when the pointer will have rested, though no input comes. Asked through the frame runtime, which runs
+        // the memoized canvas again at that time: egui's own request would only run the passes that are not replayed.
+        craft::ui::runtime::frame::request_repaint_after(&ctx, wait.min(LIVE_SETTLE_S));
+        // What this drag drew so far; a new press (a new gesture) starts from the committed document.
+        let kept = p.shown.take().filter(|s| s.session == session && s.press == press).unwrap_or(LiveShown { doc: doc.id, session, press, settings: None });
+        let out = kept.settings.as_ref().map(|(_, v)| (layer, v.clone()));
+        p.shown = Some(kept);
+        return out;
+    }
+    p.shown = Some(LiveShown { doc: doc.id, session, press, settings: Some((hash, params.clone())) });
+    Some((layer, params))
+}
+
+/// The drag ended (the panel's commit or Cancel): what was learned of it, and the value it waited on, is of no use to
+/// the next one.
+fn live_ended(app: &mut PhotocraftApp) {
+    if let Some(p) = app.live_adjust_preview.as_mut() {
+        (p.shown, p.wanted, p.timed, p.slow, p.held, p.holder, p.setup_ms) = (None, None, None, false, false, None, 0.0);
+    }
+}
+
+/// Records that the canvas needed `ms` to set up the picture it draws in this frame, once for the document (the proxy
+/// of a large one): [`live_drawn`] leaves it out of what a step costs.
+pub fn live_setup(app: &mut PhotocraftApp, ms: f64) {
+    if let Some(p) = app.live_adjust_preview.as_mut() {
+        p.setup_ms += ms;
+    }
+}
+
+/// Records that the canvas of `doc` took `ms` to bring its picture up to date in this frame, when it prepared one
+/// (`canvas::document_display`). The frames that draw a new value of a Properties-panel drag tell whether the drag
+/// keeps up ([`live_shown`]).
+pub fn live_drawn(app: &mut PhotocraftApp, doc: DocId, ms: f64) {
+    if app.live_adjust.is_none() {
+        live_ended(app);
+        return;
+    }
+    let frame = app.ctx().cumulative_frame_nr();
+    let Some(p) = app.live_adjust_preview.as_mut() else { return };
+    let ms = (ms - std::mem::take(&mut p.setup_ms)).max(0.0);
+    let Some(drawn) = p.shown.as_ref().filter(|s| s.doc == doc).and_then(|s| s.settings.as_ref().map(|(hash, _)| (s.session, *hash))) else { return };
+    let total = match p.timed {
+        // Another canvas of the document, or another pass, in the frame that drew it.
+        Some((at, timed, so_far)) if timed == drawn && at == frame => so_far + ms,
+        // Timed in an earlier frame: what follows only catches up as the view moves.
+        Some((_, timed, _)) if timed == drawn => return,
+        _ => ms,
+    };
+    p.timed = Some((frame, drawn, total));
+    p.slow = total > LIVE_SLOW_MS;
 }
 
 /// The canvas area to recomposite when document `doc` (at `revision`) switches between two of

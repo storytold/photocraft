@@ -360,8 +360,9 @@ fn arrange_entries_count_views_with_one_document() {
     let id = app.session.documents()[0].doc.id;
     let enabled = |app: &PhotocraftApp, id: &str| crate::menus::is_enabled(app, id);
     assert!(!enabled(&app, "window.arrange.twoUpVertical"), "one view: nothing to lay out side by side");
-    // Match Zoom, Location and All work from one document (craft-libs `Arrangement::enabled`); Match Rotation needs two.
-    assert!(!enabled(&app, "window.arrange.matchRotation"));
+    // Match Zoom, Location, All and Rotation work from one document (craft-libs `Arrangement::enabled`; Match
+    // Rotation since craft-libs #19791, `match_rotation_is_enabled_from_one_document`, where it changes nothing).
+    assert!(enabled(&app, "window.arrange.matchRotation"));
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let second = views_of(&app, id).into_iter().find(|key| key.view != 0).unwrap();

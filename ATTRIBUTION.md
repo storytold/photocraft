@@ -17,6 +17,7 @@ next to them.
 | `assets/icons/{arrow-left-right,circle-dashed,ellipsis,file-plus,folder-plus,grid-2x2,house,image-plus,link-2,message-square,panel-left,pipette,rectangle-horizontal,rectangle-vertical,redo-2,share,square-dashed,square-dashed-mouse-pointer,triangle-alert,type,x}.svg` | Lucide icons | Lucide Icons and Contributors | <https://github.com/lucide-icons/lucide> (`icons/<name>.svg`) | ISC, [`assets/icons/LICENSE-lucide.txt`](assets/icons/LICENSE-lucide.txt) |
 | `assets/icons/{link-2,type,x}.svg` | Lucide icons derived from Feather (subset of the row above) | Cole Bemis (Feather), Lucide Contributors | <https://github.com/feathericons/feather> via Lucide | MIT (Feather) and ISC (Lucide), [`assets/icons/LICENSE-lucide.txt`](assets/icons/LICENSE-lucide.txt) |
 | `assets/icons/vector-shape.svg` | Vector path shape-layer glyph with four anchor points | @superplay2021 | Original work for PhotoCraft | MIT OR Apache-2.0 |
+| `assets/icons/outline-fill.svg` | Outline Fill tool glyph: a filled freehand loop with its tail | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/gradient-tool.svg` | Gradient tool glyph with a horizontal opacity ramp | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/lasso-polygon.svg` | Polygonal Lasso tool glyph: a lasso loop drawn in straight segments, with its knot and tail, on Lucide's 24 px grid and stroke | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
 | `assets/icons/spirit-level.svg` | Straighten tool glyph: a spirit level with its vial and bubble under a dotted arc | PhotoCraft contributors | Original work | MIT OR Apache-2.0 |
@@ -172,3 +173,5 @@ Windows nightly signing-policy tests generate dummy environment values, signatur
 | `inout` 0.2.6 (unmodified dependency) | [inout 0.2.6](https://crates.io/crates/inout/0.2.6), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `md-5` 0.11.0 (unmodified dependency) | [md-5 0.11.0](https://crates.io/crates/md-5/0.11.0), [upstream](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `sysinfo` 0.39.6 (unmodified dependency) | [sysinfo 0.39.6](https://crates.io/crates/sysinfo/0.39.6), [upstream](https://github.com/GuillaumeGomez/sysinfo) | MIT; package licence files checked, copyright notices in `NOTICE` |
+
+The Inner Glow anti-aliasing tests (`crates/compose/src/effects/inner_glow_anti_alias_tests.rs` and the GPU parity test) use original quadrilateral coverage and synthetic contours generated in code for PhotoCraft, MIT OR Apache-2.0. No files or samples came from external applications.

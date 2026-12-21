@@ -115,15 +115,19 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
     use super::{
-        assign_profile_layers_alert, convert_layers_filters_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt, replace_layer_mask_prompt,
-        video_transform_prompt,
+        assign_profile_layers_alert, convert_layers_filters_prompt, convert_layers_prompt, delete_layer_prompt, live_shape_prompt, mask_trash_prompt,
+        replace_layer_mask_prompt, video_transform_prompt,
     };
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
     if let Some(once) = prompt.tag_as::<AlertOnce>() {
         Some(once.pref)
+    } else if prompt.tag_as::<super::full_screen_notice::PendingFullScreen>().is_some() {
+        Some(super::full_screen_notice::PREF)
     } else if prompt.tag_as::<crate::panels::preset_panels::new_tool_preset::BrushPresetFirst>().is_some() {
         Some(crate::panels::preset_panels::new_tool_preset::PREF)
+    } else if prompt.tag_as::<convert_layers_prompt::RetainTransforms>().is_some() {
+        Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
@@ -172,6 +176,21 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
         .dont_show_again()
         .tag(AlertOnce { pref });
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
+}
+
+/// [`alert_once_in`] titled "Preferences" with the warning icon, for a warning a Preferences row opens over the window
+/// (#25907). `None` once the box was ticked for `pref`.
+pub(crate) fn preferences_warning_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'static str, parent: DialogId) -> Option<DialogId> {
+    if dismissed(app, pref) {
+        return None;
+    }
+    let prompt = StandardPrompt::custom(message.into())
+        .title(tl!("Preferences").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .dont_show_again()
+        .tag(AlertOnce { pref });
+    open_prompt_under(app, prompt, Some(parent)).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
 /// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the

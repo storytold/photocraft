@@ -63,6 +63,27 @@ fn single_sharp_rectangle_and_clipped_selection_and_explicit_rect_succeed() {
 }
 
 #[test]
+fn oversized_sharp_selections_report_the_pattern_size_limit() {
+    let mut s = crate::session();
+    let side = photocraft_doc::pattern::MAX_PAINT_PIXELS.isqrt() as u32 + 1;
+    s.execute("file.new", json!({"width": side, "height": side, "background": "transparent"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let before = s.patterns.items.len();
+
+    // A reloaded mask may have no solid-selection proof even when it is a sharp rectangle.
+    let mut unproven = Surface::new(MASK_FORMAT);
+    unproven.fill_rect(s.active().unwrap().doc.bounds(), &[1.0]);
+    for selection in [s.active().unwrap().doc.selection.clone().unwrap(), unproven] {
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
+        assert!(s.is_enabled("edit.definePattern"), "the sharp rectangle reaches the size check");
+        for err in [default_capture_bounds(&s).unwrap_err(), s.execute("edit.definePattern", json!({})).unwrap_err()] {
+            assert!(err.to_string().contains("patterns are limited to"), "{err}");
+        }
+        assert_eq!(s.patterns.items.len(), before, "oversized captures never create a pattern");
+    }
+}
+
+#[test]
 fn odd_selection_masks_never_panic() {
     let mut s = new_filled_doc(64, 64);
 

@@ -23,6 +23,48 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// One action on [`ActionRecording::playback_stack`]: its name, and its row (index in the playable
+/// list and set) where known, so an action calling another of the same name (another set's, or
+/// another row of its own set) is not taken for a loop (#26172).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybackFrame {
+    /// The action's name (the playback's history label comes from the outermost one).
+    pub name: String,
+    /// The index in [`ActionState::playable`](crate::actions_cmds::ActionState::playable) and the set.
+    pub row: Option<(usize, Option<String>)>,
+}
+
+impl PlaybackFrame {
+    /// The frame of the action at `index` of the playable list.
+    pub fn of(index: usize, action: &craft::automation::actions::Action) -> Self {
+        Self { name: action.name.clone(), row: Some((index, action.set.clone())) }
+    }
+
+    /// Whether `self` and `other` are the same action: the same row of the same name, or the same
+    /// name where either row is unknown.
+    pub fn same(&self, other: &PlaybackFrame) -> bool {
+        self.name == other.name && (self.row.is_none() || other.row.is_none() || self.row == other.row)
+    }
+}
+
+impl From<&str> for PlaybackFrame {
+    fn from(name: &str) -> Self {
+        Self { name: name.to_owned(), row: None }
+    }
+}
+
+impl From<String> for PlaybackFrame {
+    fn from(name: String) -> Self {
+        Self { name, row: None }
+    }
+}
+
+impl PartialEq<&str> for PlaybackFrame {
+    fn eq(&self, other: &&str) -> bool {
+        self.name == *other
+    }
+}
+
 /// Action recording and playback state ([`Session::recording`]): what the pipeline reads to
 /// journal steps into a recording, and the depth and step counters that bound playback, batches
 /// and scripts.
@@ -37,8 +79,8 @@ pub struct ActionRecording {
     pub take: u64,
     /// Nesting depth of `actions.play`, bounded by the playback stack limit.
     pub playing: u8,
-    /// Active action names, for cycle detection in engine and desktop playback.
-    pub playback_stack: Vec<String>,
+    /// Active actions, for cycle detection in engine and desktop playback.
+    pub playback_stack: Vec<PlaybackFrame>,
     /// Number of steps executed by the current top-level playback tree.
     pub playback_steps: u64,
     /// Set for a batch nested in a played action or another batch: the playback counter it carries
@@ -278,6 +320,15 @@ pub fn replayable(id: &str) -> bool {
             // every script edit twice (#3057).
             && !matches!(id, "edit.transform.again" | "edit.transform.againCopy" | "file.scripts.browse")
             && (shell_view_command(id) || shell_save_command(id) || crate::commands::find(id).is_some_and(|c| c.journal)))
+}
+
+/// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
+/// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
+/// writes a file, so that call is recorded.
+pub fn keeps_nothing(id: &str, params: &Value) -> bool {
+    id == "edit.toolbar"
+        && params.get("apply").and_then(Value::as_bool) == Some(false)
+        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop
