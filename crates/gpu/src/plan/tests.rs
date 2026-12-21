@@ -141,6 +141,25 @@ fn color_lookup_with_an_overflowing_stored_size_uploads_no_table() {
     }
 }
 
+/// The GPU plan leaves a Color Lookup's 3D LUT out in 8-bit CMYK and Lab documents, as the CPU does, and keeps it for
+/// RGB and for the depths nobody measured (#25617).
+#[test]
+fn color_lookup_is_identity_in_8_bit_cmyk_and_lab_only() {
+    let table: Vec<f32> = (0..8).flat_map(|i| [1.0 - (i % 2) as f32, 1.0 - ((i / 2) % 2) as f32, 1.0 - (i / 4) as f32]).collect();
+    let a =
+        Adjustment::ColorLookup { name: "Inverted".into(), lut: Some(std::sync::Arc::new(table)), size: 2, tetrahedral: false, dither: false, source: None };
+    for (mode, depth, applied) in [
+        (ColorMode::Cmyk, SampleType::U8, false),
+        (ColorMode::Lab, SampleType::U8, false),
+        (ColorMode::Rgb, SampleType::U8, true),
+        (ColorMode::Cmyk, SampleType::U16, true),
+        (ColorMode::Lab, SampleType::F32, true),
+    ] {
+        let (kind, _, rows) = adjustment_program(&a, Transfer::Srgb, depth, mode);
+        assert_eq!((kind, rows.is_some()), if applied { (16, true) } else { (0, false) }, "{mode:?} {depth:?}");
+    }
+}
+
 #[test]
 fn root_checkpoints_have_only_one_live_input_and_keep_clips_whole() {
     for mode in [BlendMode::Normal, BlendMode::PassThrough] {

@@ -74,6 +74,11 @@ pub fn resolve_id(s: &Session, key: &str) -> Option<String> {
     library_pattern(s, key).map(|p| p.id.clone())
 }
 
+/// The id of the library's first pattern: where a new Pattern Fill layer starts, whatever the Patterns panel has selected.
+pub fn default_new_fill_id(s: &Session) -> Option<String> {
+    s.patterns.items.first().map(|p| p.id.clone())
+}
+
 /// Finds a pattern by id or name: the active document's first, then the library. An empty key
 /// picks the first library pattern (Photoshop's default). `None` also when a saved pattern's
 /// pixels can't be read (see [`resolve_param`] for the reason).
@@ -640,7 +645,7 @@ pub(crate) fn insert_fill_layer(
     let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
     ensure_in_doc(doc, pat);
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
-    let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
+    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
     origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
@@ -725,7 +730,17 @@ fn is_default_layer_name(name: &str) -> bool {
 
 /// `layer.newFillLayer.pattern`: a Pattern Fill layer above the active one, masked as the Layers panel's Use Default Masks on Fill Layers option says.
 fn new_fill_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    let pat = resolve_param(s, "layer.newFillLayer.pattern", p)?;
+    let named = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    // Without a pattern the layer starts from the library's first one, not the Patterns panel's selection.
+    let mut with_default = p.clone();
+    if !named("pattern")
+        && !named("patternName")
+        && let Some(first) = default_new_fill_id(s)
+        && let Some(o) = with_default.as_object_mut()
+    {
+        o.insert("pattern".into(), Value::String(first));
+    }
+    let pat = resolve_param(s, "layer.newFillLayer.pattern", &with_default)?;
     let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
     let id = s.edit("New Pattern Fill Layer", |doc, active| insert_fill_layer(doc, active, &pat, p, default_mask))?;
     Ok(json!({"layer": id.0, "pattern": pat.id}))
@@ -1057,6 +1072,10 @@ mod tests {
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");
     }
 }
+
+#[cfg(test)]
+#[path = "pattern_fill_default_pattern_tests.rs"]
+mod pattern_fill_default_pattern_tests;
 
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]

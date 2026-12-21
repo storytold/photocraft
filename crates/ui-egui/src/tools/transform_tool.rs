@@ -40,8 +40,8 @@ pub(crate) use begin::moving_layers;
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, show_held_notice};
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
-    warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp,
+    leave_warp, warps_active_layer, warps_type,
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
@@ -192,11 +192,19 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// Editable type set again at the box's scale in the background (#5901, #25135).
+    sharpening: Option<sharp_type::Sharpening>,
 }
 
 /// Whether the open box can draw its moving pixels and the document underneath them.
 pub fn preview_ready(app: &PhotocraftApp) -> bool {
     app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
+}
+
+/// The size of the open box's moving texels, which changes when editable type set again at the
+/// box's scale replaces them (sharp_type.rs): the canvas is drawn again to show them.
+pub fn preview_texels(app: &PhotocraftApp) -> Option<[usize; 2]> {
+    app.transform_preview.as_ref().map(|pv| pv.textures.size())
 }
 
 impl OpenPreview {
@@ -234,6 +242,7 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            sharpening: None,
         }
     }
 
@@ -566,6 +575,9 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_alert_text_tests;
 
 #[cfg(test)]
 mod sharp_type_tests;

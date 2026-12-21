@@ -4849,6 +4849,35 @@ fn one_colour_areas_reduce_like_composited_ones() {
     }
 }
 
+#[test]
+fn one_colour_areas_sample_like_composited_ones() {
+    // #9831: a sampled read (View › Pixel Art Preview) composites one-colour tiles once per colour, as the averaged
+    // read does, and the rest only where it samples, with the same texels as compositing every row.
+    let d = sparse_doc(2000, 2100);
+    for (b, k) in [
+        (d.bounds(), 2),
+        (d.bounds(), 7),
+        (d.bounds(), 300),
+        (Rect::new(-300, -77, 2200, 2300), 5),
+        (Rect::new(13, 5, 2000, 2100), 3),
+        (Rect::new(250, 210, 251, 211), 4),
+    ] {
+        let mut full = ReducedStats::default();
+        let reference = render_sampled_with(&d, b, k, false, &mut full);
+        let mut stats = ReducedStats::default();
+        let sampled = render_sampled_with(&d, b, k, true, &mut stats);
+        assert!(stats.uniform, "{b:?} by {k}");
+        assert!(stats.composited <= full.composited, "{b:?} by {k}: {stats:?} against {full:?}");
+        if b.width() > 1000 {
+            assert!(stats.composited * 2 < full.composited, "{b:?} by {k}: {stats:?} against {full:?}");
+        }
+        assert_eq!(sampled.rect, reference.rect, "{b:?} by {k}");
+        for (i, (p, q)) in sampled.px.iter().zip(&reference.px).enumerate() {
+            assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-6), "{b:?} by {k}, texel {i}: {p:?} vs {q:?}");
+        }
+    }
+}
+
 /// Stored but disabled masks and effects have the same reduction eligibility as absent ones.
 fn reduction_decoration(layer: &mut Layer, kind: usize, enabled: bool) {
     match kind {

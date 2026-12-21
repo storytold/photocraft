@@ -131,6 +131,9 @@ pub struct DirectSelection {
     /// and targeting another path starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_hidden: Option<usize>,
+    /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
+    #[serde(skip)]
+    pub(crate) escape_tool: Option<Tool>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
@@ -276,8 +279,12 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
-fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
+/// The saved path whose handles the current tool's first Escape hid, while it stays targeted.
+pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     let index = app.ui.direct_selection.escape_hidden?;
+    if app.ui.direct_selection.escape_tool != Some(app.ui.tool) {
+        return None;
+    }
     let path = app.session.active()?.doc.paths.get(index)?;
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
@@ -285,6 +292,9 @@ fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
 /// Drop the first Escape's hidden handles once its saved path is no longer targeted.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
+    if app.ui.direct_selection.escape_hidden.is_none() {
+        app.ui.direct_selection.escape_tool = None;
+    }
 }
 
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.

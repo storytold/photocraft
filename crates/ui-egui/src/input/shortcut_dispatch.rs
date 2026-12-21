@@ -348,8 +348,9 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     // Recorded actions run on their own key (the user's assignment is an override).
-    for action in app.session.actions().list.actions() {
-        let id = crate::actions::shortcut_id(&action.name);
+    let list = app.session.actions().list.actions();
+    for (row, action) in list.iter().enumerate() {
+        let Some(id) = crate::actions::shortcut_id(list, row) else { continue };
         push_row(&mut rows, &mut index, app_row(&id, &action.name).with_path(vec!["Actions".into(), action.name.clone()]));
     }
 
@@ -382,7 +383,7 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
     // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
     if !shared_letters.is_empty() {
-        let bridged = bridged_rows();
+        let bridged = bridged_rows(app);
         for (letter, _) in shared_letters {
             let id = next_in_group_id(letter);
             let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
@@ -393,7 +394,31 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
             }
         }
     }
+    add_panel_command_rows(app, &mut rows);
     rows
+}
+
+fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
+    // Panel flyouts share commands with the menu bar. Keep a single definition per
+    // canonical command key and give it the panel's path.
+    let mut panel_keys = std::collections::HashSet::new();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        let key = command.key();
+        // Plain bridged commands are placed in the panel category in bridged_rows.
+        if !panel_keys.insert(key.clone()) || (key == command.id && is_bridged(&command.id)) {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == key) {
+            if matches!(def.kind, CommandKind::Tool { .. }) || def.paths.iter().any(|path| path.first().is_some_and(|part| part == "Tools")) {
+                continue;
+            }
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
@@ -425,8 +450,8 @@ pub(crate) fn keymap_command(id: &str) -> CommandRef {
 /// The rows of the commands the runtime defines ([`RUNTIME_COMMANDS`]) under their PhotoCraft ids, as the engine's
 /// catalog gives them with their default keys. The Keyboard Shortcuts dialog and a `.kys` import edit them with the
 /// rows of [`command_rows`]; the runtime's own catalog holds them under the framework commands.
-pub(crate) fn bridged_rows() -> Vec<CommandDef> {
-    photocraft_engine::keymap_defs::command_defs()
+pub(crate) fn bridged_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
+    let mut rows: Vec<_> = photocraft_engine::keymap_defs::command_defs()
         .into_iter()
         .map(|mut def| {
             if def.paths.is_empty() {
@@ -435,7 +460,20 @@ pub(crate) fn bridged_rows() -> Vec<CommandDef> {
             def
         })
         .filter(|def| is_bridged(&def.command.id))
-        .collect()
+        .collect();
+    for (panel, label, command) in crate::panels::panel_docking::shortcut_panel_rows(app) {
+        if !is_bridged(&command.id) || command.key() != command.id {
+            continue;
+        }
+        let path = vec![panel, "Panel Menus".into(), label.clone()];
+        if let Some(def) = rows.iter_mut().find(|def| def.command.key() == command.key()) {
+            def.import_paths.append(&mut def.paths);
+            def.paths.push(path);
+        } else {
+            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+        }
+    }
+    rows
 }
 
 /// The app's command catalog over `rows` ([`command_rows`]). The runtime rebuilds its keymap when `generation`
@@ -855,7 +893,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
-                dispatch(app, ctx, id);
+                let home_paste = id == "edit.paste"
+                    && f.source == FireSource::Key
+                    && app.session.active().is_none()
+                    && app.services.clipboard_get_image.is_some()
+                    && !app.automation_input
+                    && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
+                    && !text_input_owns_focus(ctx);
+                if home_paste {
+                    paste_home_clipboard_image(app, ctx);
+                } else {
+                    dispatch(app, ctx, id);
+                }
             }
             continue;
         }
@@ -1156,14 +1205,41 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     dispatch_as(app, ctx, &CommandRef::new(id), false);
 }
 
+/// A keyboard Paste on Home opens a document only when a valid image is actually on the OS clipboard.
+fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let result = (|| -> Result<(), String> {
+        // This result distinguishes a valid unchanged image from an old signature retained after a failed read.
+        if !app.import_os_clipboard_with_presence()? {
+            return Ok(());
+        }
+        app.clip_read_for_paste = true;
+        app.run_typed("file.newFromClipboard", json!({})).map(|_| ()).map_err(|error| error.to_string())
+    })();
+    let outcome = match result {
+        Ok(()) => Outcome::Ran,
+        Err(error) => {
+            app.ui.status = crate::app::refusal_status(&error);
+            app.ui.status_error = true;
+            Outcome::Failed(error)
+        }
+    };
+    record(ctx, "edit.paste", outcome);
+}
+
+/// Whether a focused text control owns Paste, so the shortcut does not open a document over its input.
+fn text_input_owns_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
+}
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
     let id = command.id.as_str();
-    let action = id.strip_prefix(crate::actions::SHORTCUT_PREFIX);
+    let action =
+        id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
     let command_id = if action.is_some() { "actions.play" } else { id };
     // A key saved for an action that was since deleted or renamed names no action.
-    let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
+    let missing = action.is_some_and(|row| row.is_none());
+    let action = action.flatten();
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste.
@@ -1183,10 +1259,10 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         Outcome::Ran
     } else {
         let reported = std::cell::Cell::new(false);
-        let r = if let Some(name) = action {
+        let r = if let Some(row) = action {
             // Use the normal command path: synthetic input and every nested action
-            // step must still pass the automation authorizer.
-            crate::menus::invoke(app, ctx, "actions.play", json!({"action": name})).and_then(|v| {
+            // step must still pass the automation authorizer. The key plays its own action's row.
+            crate::menus::invoke(app, ctx, "actions.play", json!({"action": row})).and_then(|v| {
                 crate::actions::report_play(app, &v);
                 if v.get("failed").is_some_and(|f| f.is_object()) {
                     reported.set(true);

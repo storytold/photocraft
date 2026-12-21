@@ -274,6 +274,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
             list.iter()
                 .map(|e| {
                     let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params]"))?;
+                    // Malformed gradient stops are refused here as the style commands refuse them, not built as a default.
+                    crate::layer_style::check_gradient_params(e.get(1).unwrap_or(&Value::Null), CMD)?;
+                    crate::layer_style::check_glow_opacity_stops(kind, e.get(1).unwrap_or(&Value::Null), false, CMD)?;
                     effect_from_params(kind, e.get(1).unwrap_or(&Value::Null)).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
                 })
                 .collect()
