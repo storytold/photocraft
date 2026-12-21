@@ -411,6 +411,22 @@ pub struct AutomationServices {
     pub authorize: Option<AutomationAuthorizeFn>,
 }
 
+/// Starts answering an agent thread's tool calls ([`AgentToolsService::serve`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub type AgentServeFn = Box<dyn Fn(craft::agent::bridge::Bridge, &craft::automation::agents::AgentSettings)>;
+
+/// The in-app agent's tools (`Services::agent_tools`): the app's MCP tool set, answered on a thread of
+/// their own so a call can wait for the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct AgentToolsService {
+    /// Answers the calls of the agent thread behind `bridge` on a thread of its own, confined to the
+    /// agent folders of the settings given (as the agent link applies them), until that agent thread
+    /// is gone.
+    pub serve: AgentServeFn,
+    /// What the agent is told about the tools when it connects (the MCP server's instructions).
+    pub instructions: &'static str,
+}
+
 /// What agent requests may read, write and run with the agent settings' folders, and why a folder
 /// is not used (`None`: every folder is). The app's policy, installed while the agent link runs
 /// (`prefs_ui::agents::sync_agent_link`).
@@ -661,6 +677,9 @@ pub struct Services {
     /// file access for them.
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_automation: Option<AgentAutomationFn>,
+    /// The in-app agent's tools (Window › Agent, `agent_panel`); `None`: the panel can't work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_tools: Option<AgentToolsService>,
     /// Open a URL in the system browser (native). Falls back to `ctx.open_url` (web) when unset.
     pub open_url: Option<OpenUrlFn>,
     /// Preferences ▸ General ▸ Beep When Done: the platform's default beep, played when a

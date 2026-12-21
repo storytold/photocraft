@@ -636,7 +636,7 @@ pub(crate) fn settings_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     panel_toggle(ui, app, PanelToggle::BrushSettings);
 }
 
-/// Healing's button beside the brush field runs the existing Window > Clone Source command.
+/// Clone Stamp and Healing run the existing Window > Clone Source command.
 pub(crate) fn clone_source_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     panel_toggle(ui, app, PanelToggle::CloneSource);
 }
@@ -653,12 +653,11 @@ fn panel_toggle(ui: &mut egui::Ui, app: &mut PhotocraftApp, panel: PanelToggle) 
         PanelToggle::BrushSettings => ("brush-settings-toggle", "brushSettings", "window.panel.brushSettings"),
         PanelToggle::CloneSource => ("clone-source-toggle", "cloneSource", "window.panel.cloneSource"),
     };
+    let clone_source = matches!(panel, PanelToggle::CloneSource);
+    // Match Window for background tabs, minimized groups, and icon-only flyouts.
+    let shown = if clone_source { crate::panel_docking::window_menu_checked(app, id) } else { crate::panel_docking::is_shown(app, id) };
     let mut toggled = Vec::new();
-    let props = ToggleProps {
-        clone_source: matches!(panel, PanelToggle::CloneSource),
-        shown: crate::panel_docking::is_shown(app, id),
-        toggled: Outbox::new(&mut toggled),
-    };
+    let props = ToggleProps { clone_source, shown, toggled: Outbox::new(&mut toggled) };
     let _ = MemoView::new(key, props, toggle_view).show(ui);
     if !toggled.is_empty()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), command, json!({}))

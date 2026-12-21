@@ -1125,6 +1125,28 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     }
 }
 
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// a thread of its own, through the agent link to this window, with the agent folders the link applies
+/// (the person's own, else this launch's default agent folder).
+pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
+    photocraft_ui_egui::AgentToolsService {
+        serve: Box::new(|bridge, settings| {
+            let Some(dir) = config_dir() else {
+                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                return;
+            };
+            let folders = settings.folders_with(crate::agent_default_folder().as_deref());
+            let (read, write): (Vec<_>, Vec<_>) = (folders.read.into_iter().collect(), folders.write.into_iter().collect());
+            let roots = craft::agent::Roots::new(&read, &write).unwrap_or_else(|e| {
+                log::warn!("the agent gets no file access: {e}");
+                craft::agent::Roots::default()
+            });
+            photocraft_automation::in_app::serve(bridge, roots, dir);
+        }),
+        instructions: photocraft_automation::in_app::INSTRUCTIONS,
+    }
+}
+
 fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
     crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
         .map_err(photocraft_engine::EngineError::Other)?

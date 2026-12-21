@@ -87,7 +87,7 @@ pub(crate) fn options_bar_layout(app: &PhotocraftApp) -> u64 {
 fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let panels = (
         super::panel_docking::is_shown(app, "brushSettings"),
-        super::panel_docking::is_shown(app, "cloneSource"),
+        super::panel_docking::window_menu_checked(app, "cloneSource"),
         app.ui.tool == Tool::Note && super::panel_docking::is_checked(app, "notes"),
         app.ui.tool_preset_picker,
     );
@@ -260,6 +260,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => settings(app, app.ui.shell.latched),
+        // The agent's answers stream in without a command.
+        crate::agent_panel::PANEL => settings(app, crate::agent_panel::version(app, app.ctx())),
         // A job on the active document greys the commands it would conflict with, and Quick Actions lists only the
         // enabled ones; the job starts and ends without a command.
         "properties" => version(

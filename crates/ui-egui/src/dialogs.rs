@@ -1019,6 +1019,7 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+
 #[cfg(test)]
 mod calculations_source2_group_tests;
 pub(crate) mod calculations_ui;
@@ -1110,6 +1111,8 @@ pub mod layer_picker;
 pub mod layer_style;
 pub(crate) mod lens_batch_sources;
 pub(crate) mod lens_batch_ui;
+#[cfg(test)]
+mod levels_preview_alt_p_tests;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
