@@ -33,6 +33,8 @@ pub mod multichannel;
 pub mod native;
 pub mod native_lab;
 pub mod pattern;
+#[cfg(test)]
+mod pattern_rotation_origin_tests;
 pub mod proxy;
 pub mod psblend;
 pub mod scripted_pattern;
@@ -78,9 +80,9 @@ use ctx::{Ctx, prepare_effects};
 use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
-    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds, effects_frame,
-    effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds, layer_change_bounds, paint_bounds,
-    relayout_damage, shape_bounds, siblings_of, soft_shape_frame, transparent_outside,
+    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped, effect_outline,
+    effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds,
+    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, siblings_of, soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
@@ -91,11 +93,11 @@ pub use fx_cache::{
 use fx_cache::{effect_maps, effect_region, fx_region_bytes};
 pub use prefix::{PREFIX_CACHE_BYTES, PrefixCache};
 pub use reduced::{
-    PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, thumbnail, thumbnail_buffer, thumbnail_proxy,
-    thumbnail_size,
+    PROXY_THUMBNAIL_PIXELS, render_reduced, render_reduced_by, render_reduced_damage, render_reduced_rect, render_sampled_by, thumbnail, thumbnail_buffer,
+    thumbnail_proxy, thumbnail_size,
 };
 #[cfg(test)]
-use reduced::{ReducedStats, render_reduced_in_bands, render_reduced_with};
+use reduced::{ReducedStats, render_reduced_in_bands, render_reduced_with, render_sampled_with};
 use render::in_blend_space;
 #[cfg(test)]
 use render::render_tiled_with;
@@ -286,3 +288,6 @@ mod advanced_tests;
 
 #[cfg(test)]
 mod exposure_dark_toe_tests;
+
+#[cfg(test)]
+mod color_lookup_layer_cmyk_lab_tests;

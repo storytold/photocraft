@@ -413,6 +413,37 @@ fn non_images_are_skipped_for_the_first_image() {
     assert_eq!(image_from_files(&[]), Ok(None));
 }
 
+/// #25471: a copied file larger than the bound is the paste's error, not read whole, and a FIFO
+/// named like an image is refused without opening it (opening it blocks until a writer comes).
+#[test]
+fn copied_files_are_bounded_and_must_be_regular() {
+    let dir = temp("bounded");
+    let png = dir.join("red.png");
+    std::fs::write(&png, red_png(3, 2)).unwrap();
+    let size = std::fs::metadata(&png).unwrap().len();
+    let error = image_from_files_within(std::slice::from_ref(&png), size - 1).unwrap_err();
+    assert!(error.starts_with("Can't read red.png: ") && error.contains("larger than"), "{error}");
+    assert_eq!(image_from_files_within(&[png], size).unwrap().map(|(w, h, _)| (w, h)), Some((3, 2)));
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("pipe.png");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(image_from_files(&[fifo]));
+        });
+        let result = result.recv_timeout(std::time::Duration::from_secs(10)).expect("a FIFO doesn't block the paste");
+        let error = result.unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+    // In a Flatpak, a file refused for what it is gets no advice about sharing its folder.
+    let refused = std::io::Error::new(std::io::ErrorKind::InvalidData, "it is larger than 1024 MB");
+    let message = unreadable_file_message(&dir.join("big.png"), &refused, Some("build.storytold.PhotoCraft"));
+    assert_eq!(message, "Can't read big.png: it is larger than 1024 MB");
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    assert!(unreadable_file_message(&dir.join("big.png"), &missing, Some("build.storytold.PhotoCraft")).contains("flatpak override"));
+}
+
 /// #17999: a copied image file the app can't open (in a Flatpak, one outside the shared
 /// folders, which reads as missing) is the paste's error, not a quiet "nothing to paste".
 #[test]

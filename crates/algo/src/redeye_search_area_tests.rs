@@ -31,6 +31,28 @@ fn nearer_skin_does_not_hide_the_pupil_and_blue_is_untouched() {
 }
 
 #[test]
+fn a_dim_red_pupil_is_corrected_instead_of_a_brighter_patch_nearby() {
+    for [r, g, b] in [[100.0, 40.0, 35.0], [95.0, 35.0, 30.0]] {
+        let pupil = [r / 255.0, g / 255.0, b / 255.0, 1.0];
+        let mut px = vec![SKIN; 81 * 81];
+        let (rows, _) = px.as_chunks_mut::<81>();
+        for row in &mut rows[36..45] {
+            row[36..45].fill(pupil);
+            row[60..69].fill(RED);
+        }
+        let before = px.clone();
+        apply_in_window(&mut px, (81, 81), (40, 40), (0, 0), 32.0, 50.0, 50.0);
+        for (old, new) in before.into_iter().zip(px) {
+            if old == pupil {
+                assert!(new[0] < old[0] && new[0] == new[1] && new[1] == new[2], "{old:?} became {new:?}");
+            } else {
+                assert_eq!(new, old);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_square_corner_is_in_reach_but_pixels_beyond_the_box_are_not() {
     let mut px = vec![[1.0; 4]; 201 * 201];
     for y in 160..170 {

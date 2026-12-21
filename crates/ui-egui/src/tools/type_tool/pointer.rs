@@ -73,6 +73,9 @@ pub(crate) struct TypeState {
     /// The text editor last shown over the open edit: the keypad Enter commits only while it has the keyboard
     /// (`editing::keypad_enter_commits`, #15084).
     pub(super) editor: Option<egui::Id>,
+    /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
+    /// took this run, and the notice for languages without a dictionary.
+    pub(super) spell: super::spell_underline::SpellState,
 }
 
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),

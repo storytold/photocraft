@@ -100,7 +100,7 @@ fn shift_uses_the_selected_single_contour_among_duplicate_names() {
     }
     let groups = all_groups(&app.session);
     let gi = groups.iter().position(|group| group.name == CUSTOM_GROUP).unwrap();
-    let keys = &shape_keys(&groups)[gi];
+    let keys = &shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[gi];
     let [compound, selected] = keys.as_slice() else { panic!("two same-named custom shapes") };
     assert_ne!(compound, selected);
     assert_eq!(shape_ref(selected, true), json!({"preset": "Twin contour", "group": CUSTOM_GROUP, "position": 1}));
@@ -245,12 +245,12 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
     let layers = count(&app);
     finish_drag_pressed(
         &mut app,
-        ShapeKind::Rectangle,
-        &ShapeGeometry::Rect { rect: Rect::new(450.0, 450.0, 550.0, 550.0), radii: [0.0; 4] },
+        ShapeKind::Star,
+        &ShapeGeometry::Polygon { rect: Rect::new(450.0, 450.0, 550.0, 550.0), sides: 5, star_ratio: 0.5 },
         Mods::NONE,
         Mods::SHIFT,
     );
-    assert_eq!(count(&app), layers + 1, "other Shape tools do not inherit this press override");
+    assert_eq!(count(&app), layers + 1, "Star does not inherit the Custom Shape press override");
 }
 
 #[test]

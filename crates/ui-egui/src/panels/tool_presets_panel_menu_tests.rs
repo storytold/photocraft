@@ -397,3 +397,45 @@ fn enabling_sort_clears_only_tool_preset_selection_and_disabling_preserves_selec
     let order_after_off: Vec<_> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
     assert_eq!(order_after_off, sorted_order);
 }
+
+fn click_at(h: &mut H, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+/// The Tool Presets panel docked as a tab in the Layers group, as the dock shows it, with its panel menu open.
+fn open_docked_menu() -> Result<H, String> {
+    let mut a = app(Services::default())?;
+    crate::panels::panel_docking::show_panel(&mut a, "toolPresets", Some(true))?;
+    a.run("window.panel.move", json!({"panel": "toolPresets", "anchor": "layers", "zone": "tab"}))?;
+    a.run("window.panel.activate", json!({"panel": "toolPresets"}))?;
+    let mut h = app_harness(a);
+    h.run_steps(4);
+    let at = h.get_by_role_and_label(Role::TabPanel, "Tool Presets").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
+    click_at(&mut h, at);
+    Ok(h)
+}
+
+// #26185: the rows the menu's states leave enabled are enabled in the drawn menu too, and a click on one runs it.
+#[test]
+fn the_docked_panel_menu_rows_are_live() -> Result<(), String> {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = open_docked_menu()?;
+    for label in ["New Tool Preset…", "Sort by Tool", "Text Only", "Reset Tool", "Preset Manager…", "Load Tool Presets…", "Convert All to Brush Presets…"]
+    {
+        let row = h.get_by_label(label);
+        assert!(!row.accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    assert!(h.get_by_label("Rename Tool Preset…").accesskit_node().is_disabled(), "Rename needs a selected preset");
+
+    assert!(!h.state().session.presets().tool_presets_sorted);
+    let at = h.get_by_label("Sort by Tool").rect().center();
+    click_at(&mut h, at);
+    assert!(h.state().session.presets().tool_presets_sorted, "a click on Sort by Tool turns it on");
+    Ok(())
+}

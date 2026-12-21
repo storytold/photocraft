@@ -29,7 +29,7 @@ mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::{bar, reset_greyed_mode};
+pub(crate) use bar::{bar, mode_greyed, reset_greyed_mode};
 
 #[cfg(test)]
 mod canvas_add_stop_tests;
@@ -62,9 +62,8 @@ const TAG: u64 = 1 << 58;
 /// Live-gradient interaction state (not saved): the value of a gesture in progress, cleared on its commit, set or cancel.
 #[derive(Default)]
 pub struct LiveGradient {
-    /// Pending edit from the Properties panel's or the Gradient Editor panel's gradient rows: the layer and the
-    /// `gradient.fill.set` params (previewed like a canvas drag).
-    panel: Option<(LayerId, Value)>,
+    /// The document, layer and parameters for a pending edit from a panel's gradient rows.
+    panel: Option<(DocId, LayerId, Value)>,
     /// The Properties editor's exact value echo for its last preview. The document params cannot carry stop tags,
     /// which identify stops across edits, so reconstructing the preview from `panel` alone can look like an external
     /// host change to a gesture still in progress.
@@ -77,9 +76,18 @@ pub struct LiveGradient {
     pub(crate) enter_picker: Option<[f32; 2]>,
 }
 
+impl LiveGradient {
+    fn panel_in_document(&self, document: DocId) -> Option<(LayerId, &Value)> {
+        let (owner, layer, params) = self.panel.as_ref()?;
+        (*owner == document).then_some((*layer, params))
+    }
+}
+
 /// Whether an uncommitted gradient gesture must finish before applying a saved vector.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.gradient.from.is_some() || app.gradient.panel.is_some() || app.gradient.preset.is_some()
+    app.canvas_tools.gradient.from.is_some()
+        || app.gradient.preset.is_some()
+        || app.session.active().is_some_and(|state| app.gradient.panel_in_document(state.doc.id).is_some())
 }
 
 /// Whether the Gradient tool is in its live (Gradient Fill layer) mode.
@@ -242,9 +250,9 @@ fn preview_key(revision: u64, what: &str) -> u64 {
 }
 
 /// The cached preview document of `key`, if it is the one kept.
-fn cached_preview(app: &PhotocraftApp, key: u64) -> Option<(Arc<Document>, u64)> {
+fn cached_preview(app: &PhotocraftApp, document: DocId, key: u64) -> Option<(Arc<Document>, u64)> {
     match &app.gradient.preview {
-        Some((k, d)) if *k == key => Some((d.clone(), key)),
+        Some((k, d)) if *k == key && d.id == document => Some((d.clone(), key)),
         _ => None,
     }
 }
@@ -270,7 +278,7 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
         && doc.layer(*layer).is_some()
     {
         let key = preview_key(revision, &format!("{}{fill:?}", layer.0));
-        if let Some(cached) = cached_preview(app, key) {
+        if let Some(cached) = cached_preview(app, doc.id, key) {
             return Some(cached);
         }
         let mut shown = (*doc).clone();
@@ -283,14 +291,14 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
             Some(id) => Some((id, cmds::SET, json!({"from": from, "to": draw.to}))),
             None => Some((PREVIEW_LAYER, cmds::CREATE, create_params(app, from, draw.to))),
         },
-        _ => app.gradient.panel.clone().map(|(layer, p)| (layer, cmds::SET, p)),
+        _ => app.gradient.panel_in_document(doc.id).map(|(layer, p)| (layer, cmds::SET, p.clone())),
     };
     let Some((layer, cmd, p)) = edit else {
         app.gradient.preview = None;
         return None;
     };
     let key = preview_key(revision, &format!("{}{cmd}{p}", layer.0));
-    if let Some(cached) = cached_preview(app, key) {
+    if let Some(cached) = cached_preview(app, doc.id, key) {
         return Some(cached);
     }
     let mut shown = (*doc).clone();
@@ -325,8 +333,9 @@ pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, 
 }
 
 /// What the canvas shows of a stop dragged in a panel, for its version (`region_versions::canvas`).
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
-    app.gradient.panel.as_ref().map(|(layer, params)| (layer.0, params.to_string()))
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(DocId, u64, String)> {
+    let document = app.session.active()?.doc.id;
+    app.gradient.panel_in_document(document).map(|(layer, params)| (document, layer.0, params.to_string()))
 }
 
 /// Pixels of a gradient fill's Layers-panel thumbnail, `side` pixels square: the fill as it lays out (style, angle,
@@ -393,7 +402,7 @@ pub(crate) mod testing {
 
     /// Sets the edit that a drag in the Properties panel's gradient rows previews on `layer`.
     pub(crate) fn drag_in_panel(app: &mut PhotocraftApp, layer: LayerId, params: Value) {
-        app.gradient.panel = Some((layer, params));
+        app.gradient.panel = app.session.active().map(|st| (st.doc.id, layer, params));
         app.gradient.panel_value = None;
     }
 
