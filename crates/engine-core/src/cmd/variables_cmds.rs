@@ -117,7 +117,8 @@ fn parse_value(v: &Value) -> Option<VarValue> {
     }
 }
 
-/// Mutate the document's variables without a history step (config, not a canvas edit).
+/// Mutate the document's variables without a history step: which data set is active is a note on the
+/// step that applied it, not an edit of its own.
 fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let mut doc = (*st.doc).clone();
@@ -128,6 +129,15 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     st.last_damage = Some(photocraft_geom::Rect::EMPTY);
     st.record_damage();
     Ok(())
+}
+
+/// Edit the variables or data sets as one history state, also when nothing changed, as OK in the
+/// reference application's dialog does (#26723).
+fn edit_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
+    s.edit("Edit Variables", |doc, _| {
+        f(&mut doc.variables);
+        Ok(())
+    })
 }
 
 // --------------------------------------------------------------------------- commands
@@ -148,25 +158,37 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
-    set_vars(s, |v| v.defs = defs)?;
+    // The dialog edits both pages at once: its OK is one command, so one history state.
+    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    edit_vars(s, |v| {
+        v.defs = defs;
+        if let Some(sets) = sets {
+            v.data_sets = sets;
+        }
+    })?;
     list(s)
 }
 
-fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let rows = p.get("dataSets").and_then(Value::as_array).ok_or_else(|| bad("image.variables.dataSets", "need `dataSets`"))?;
+fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
+    let rows = p.get("dataSets").and_then(Value::as_array).ok_or_else(|| bad(cmd, "need `dataSets`"))?;
     let mut sets = Vec::with_capacity(rows.len());
     for r in rows {
-        let name = r.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.dataSets", "a data set needs `name`"))?;
+        let name = r.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "a data set needs `name`"))?;
         let mut values = Vec::new();
         for v in r.get("values").and_then(Value::as_array).into_iter().flatten() {
-            let variable = v.get("variable").and_then(Value::as_str).ok_or_else(|| bad("image.variables.dataSets", "a value needs `variable`"))?;
-            let value = parse_value(v).ok_or_else(|| bad("image.variables.dataSets", "a value needs `kind` and `value`"))?;
+            let variable = v.get("variable").and_then(Value::as_str).ok_or_else(|| bad(cmd, "a value needs `variable`"))?;
+            let value = parse_value(v).ok_or_else(|| bad(cmd, "a value needs `kind` and `value`"))?;
             values.push(DataValue { variable: variable.to_string(), value });
         }
         sets.push(DataSet { name: name.to_string(), values });
     }
+    Ok(sets)
+}
+
+fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
+    let sets = parse_data_sets(p, "image.variables.dataSets")?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
-    set_vars(s, |v| {
+    edit_vars(s, |v| {
         if append {
             v.data_sets.extend(sets);
         } else {
@@ -1078,14 +1100,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.variables.define",
             "Define…",
             &["Image", "Variables"],
-            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}]} → {defs,dataSets,active}",
+            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step",
             |s, p| define(s, p)
         ),
         spec!(
             "image.variables.dataSets",
             "Data Sets…",
             &["Image", "Variables"],
-            "{dataSets:[{name, values:[{variable, kind:visibility|text|pixels, value}]}], append?} → {defs,dataSets,active}",
+            "{dataSets:[{name, values:[{variable, kind:visibility|text|pixels, value}]}], append?} → {defs,dataSets,active}: one history step",
             |s, p| data_sets(s, p)
         ),
         spec!(
@@ -1125,6 +1147,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod edit_history_tests;
 #[cfg(test)]
 mod export_file_name_chars_tests;
 #[cfg(test)]
