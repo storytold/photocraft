@@ -2150,12 +2150,12 @@ fn restore_convert_flatten_memory(app: &mut PhotocraftApp, before: Option<Value>
 /// in their result's `errors`; the status bar and a notice say which files failed and why, so a run
 /// that fails on every file isn't silent (#10682). Each file is named by its whole path: files of
 /// the same name in different subfolders are told apart.
-fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
+pub(crate) fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
     let Some(errors) = r.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) else { return };
     let lines: Vec<String> = errors
         .iter()
         .map(|e| {
-            let file = e.get("file").and_then(Value::as_str).unwrap_or_default();
+            let file = e.get("file").or_else(|| e.get("document")).and_then(Value::as_str).unwrap_or_default();
             format!("{file}: {}", e.get("error").and_then(Value::as_str).unwrap_or_default())
         })
         .collect();
