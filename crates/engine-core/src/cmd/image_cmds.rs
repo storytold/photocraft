@@ -739,6 +739,15 @@ fn fit_canvas_artboard(doc: &mut Document, id: Option<LayerId>) {
 /// A frame that extends past the canvas fills the Background's new area with `extension` (the
 /// background colour, as Photoshop's Crop tool does); other layers get transparent pixels there.
 pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4]) -> Result<()> {
+    crop_doc_with_shape_paint(doc, cmd, r, delete_pixels, extension, false)
+}
+
+/// Trim a layer export's transparent border without repainting its existing shape caches.
+pub(crate) fn trim_export_copy(doc: &mut Document, cmd: &str, bounds: Rect) -> Result<()> {
+    crop_doc_with_shape_paint(doc, cmd, bounds, true, [0.0; 4], true)
+}
+
+fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bool, extension: [f32; 4], keep_shape_paint: bool) -> Result<()> {
     // The origin moves to (0, 0); `-i32::MIN` has no i32 value (#959).
     let (Some(dx), Some(dy)) = (r.x0.checked_neg(), r.y0.checked_neg()) else {
         return Err(bad(cmd, format!("the crop origin ({}, {}) can't be moved to (0, 0) within the 32-bit coordinate range", r.x0, r.y0)));
@@ -768,9 +777,11 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
         drop_fill_caches(&mut doc.layers);
         // An extending crop needs a fresh render to expose shape geometry beyond the old canvas.
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
+    } else if keep_shape_paint {
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::ClipShapeCaches);
     } else {
-        // Keep imported coverage, but clip the cache to the new canvas like a fresh shape render.
-        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes);
+        // Clip the cache to the new canvas when the shape's paint placement still matches it.
+        crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::CropShapes { translated_old_canvas: old_canvas.translate(dx, dy), dx, dy });
     }
     Ok(())
 }

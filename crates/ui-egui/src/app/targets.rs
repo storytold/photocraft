@@ -285,7 +285,7 @@ impl PhotocraftApp {
                 self.ui.mask_target = false;
             }
             untarget_mask = !self.ui.mask_target && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
-            if !self.ui.mask_target || self.ui.properties_layer != st.active_layer.map(|l| l.0) {
+            if !(self.ui.mask_target || self.ui.vector_mask_target) || self.ui.properties_layer != st.active_layer.map(|l| l.0) {
                 self.ui.properties_layer = None;
             }
         }

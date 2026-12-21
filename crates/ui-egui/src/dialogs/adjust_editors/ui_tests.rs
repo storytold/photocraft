@@ -22,6 +22,8 @@ mod black_white_layer_history_merge_tests;
 mod color_balance_layer_reset_tests;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
+#[path = "../../panels/invert_layer_properties_text_tests.rs"]
+mod invert_layer_properties_text_tests;
 #[path = "levels_auto_history_tests.rs"]
 mod levels_auto_history_tests;
 #[path = "photo_filter_layer_history_merge_tests.rs"]
@@ -32,8 +34,9 @@ mod vibrance_use_legacy_ui_tests;
 mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes).
-fn refused_layer(mode: &str, kind: &str) -> bool {
-    matches!((mode, kind), ("gray", "photoFilter" | "colorBalance"))
+fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
+    matches!((mode, kind), ("gray", "photoFilter" | "colorBalance" | "channelMixer") | ("lab", "channelMixer") | ("cmyk" | "lab", "exposure"))
+        || (kind == "invert" && mode == "rgb" && depth == 32)
 }
 
 const ALL_KINDS: [&str; 16] = [
@@ -198,7 +201,7 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                 s.execute("layer.delete", json!({"layer": prev.0})).unwrap();
             }
             let steps_before_add = s.active().unwrap().history.past_len();
-            if refused_layer(mode, kind) {
+            if refused_layer(mode, depth, kind) {
                 assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
                 assert_eq!(s.active().unwrap().history.past_len(), steps_before_add, "{kind} {mode}: refusal adds no history step");
                 continue;
@@ -273,7 +276,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
             if let Some(previous) = created.take() {
                 s.execute("layer.delete", json!({"layer": previous.0})).unwrap();
             }
-            if refused_layer(mode, kind) {
+            if refused_layer(mode, depth, kind) {
                 let steps = s.active().unwrap().history.past_len();
                 assert!(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).is_err(), "{kind} {mode}: refused");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{kind} {mode}: refusal adds no history step");
@@ -314,7 +317,7 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
 /// The 11 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
 /// change, one history step and the end of the preview. The other kinds are only checked for what
 /// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
-/// (`3D LUT File`) and `invert` (its no-settings note). Other modes and depths do not boot the app:
+/// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
 /// see `every_adjustment_layer_converts_and_composites_in_every_document_setting`.
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
@@ -338,7 +341,7 @@ fn every_adjustment_control_family_edits_through_properties() {
         } else if kind == "levels" {
             assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
         } else if kind == "invert" {
-            assert!(label_rect(&h, "Invert has no settings.").is_some(), "Invert note in Properties");
+            assert!(label_rect(&h, "No options for Invert").is_some(), "Invert's translated note is in Properties");
         } else if kind == "curves" {
             assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
         } else if kind == "colorLookup" {
@@ -1034,4 +1037,24 @@ fn levels_handles_in_properties_follow_a_drag() {
         assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
         assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
     }
+}
+
+/// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.
+#[test]
+fn invert_properties_shows_note_and_keeps_header_and_bottom_actions() {
+    let mut h = app_harness("invert", "rgb", 8);
+    assert!(label_rect(&h, "Invert").is_some(), "Invert adjustment header remains visible");
+    assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).count(), 1);
+    assert_eq!(h.query_all_by_role(Role::Tab).filter(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).count(), 1);
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "exactly one translated body note is visible");
+    for action in ["Clip to layer below", "View previous state", "Reset to defaults", "Layer visibility", "Delete layer"] {
+        assert!(h.query_all_by_label(action).next().is_some(), "shared bottom action {action} remains available");
+    }
+    h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Mask")).unwrap().click();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Density").next().is_some(), "Mask tab shows the existing pixel-mask page");
+    assert!(h.query_all_by_label("Feather").next().is_some(), "Mask tab retains the existing feather control");
+    h.query_all_by_role(Role::Tab).find(|tab| tab.accesskit_node().label().as_deref() == Some("Adjustment")).unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "Adjustment tab returns to the note");
 }

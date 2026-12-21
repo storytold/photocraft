@@ -656,7 +656,9 @@ impl LayerTree for PhotoLayers {
                     Some(Entry::new(c.id.to_string(), tl!(c.label).trim_end_matches('…').to_string()).icon(IconSpec::svg(kind.icon())))
                 })
                 .collect();
-            adjustments.push(Entry::separator());
+            // The rule between the adjustments and the fills is drawn at the theme's non-text contrast minimum, so
+            // the two groups stay apart on the menu surface (#18699).
+            adjustments.push(Entry::emphasized_separator());
             adjustments.extend([
                 Entry::new(SOLID_COLOR.to_string(), tl!("Solid Color…").to_string()).icon(IconSpec::svg(IconId::new("circle_filled"))),
                 Entry::new("layer.newFillLayer.gradient".to_string(), tl!("Gradient…").to_string()).icon(IconSpec::svg(IconId::new("gradient"))),
