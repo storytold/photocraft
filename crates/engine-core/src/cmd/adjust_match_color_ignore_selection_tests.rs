@@ -77,6 +77,7 @@ fn ignoring_the_selection_keeps_it_for_a_targeted_colour_channel() {
     let (before, ignored) = matched(true, json!({"ignoreSelection": true, "target": {"color": 0}}));
     let (_, kept) = matched(true, json!({"target": {"color": 0}}));
     assert_ne!(ignored[0], before[0], "the selected pixel's red changes");
+    assert_eq!(ignored[0][1..], before[0][1..], "the selected pixel's green and blue stay unchanged");
     assert_eq!(ignored[1..], before[1..], "the unselected pixels keep their red: {before:?} → {ignored:?}");
     assert_eq!(ignored, kept, "Ignore Selection changes nothing for a colour target");
 }
