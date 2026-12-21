@@ -395,9 +395,14 @@ impl Headless {
             return Err(AutomationError::BadRequest("svg must contain an `<svg` root element".into()));
         }
         let file_name = if name.to_ascii_lowercase().ends_with(".svg") { name.to_owned() } else { format!("{name}.svg") };
+        let mut opts = params.as_object().cloned().unwrap_or_default();
+        if opts.get("frame").is_none_or(Value::is_null) {
+            opts.insert("frame".to_owned(), Value::Bool(false));
+        }
+        let opts = Value::Object(opts);
         self.on_doc(index, |this| {
             this.sync_jobs();
-            Ok(file_cmds::place_bytes(&mut this.session, &file_name, svg.as_bytes().to_vec(), None, params)?)
+            Ok(file_cmds::place_bytes(&mut this.session, &file_name, svg.as_bytes().to_vec(), None, &opts)?)
         })
     }
 

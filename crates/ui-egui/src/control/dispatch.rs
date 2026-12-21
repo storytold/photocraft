@@ -146,13 +146,18 @@ fn place_svg(app: &mut PhotocraftApp, params: &Value) -> Reply {
     opts.remove("svg");
     opts.remove("name");
     opts.remove("wait");
-    opts.entry("smartObject".to_owned()).or_insert(Value::Bool(true));
-    // Run through `place_bytes_with` + `run_waiting` so background placement defers the reply
-    // until completion and inline placement updates `pixel_revision` and views.
-    run_waiting(app, wait, |app| {
+    if opts.get("smartObject").is_none_or(Value::is_null) {
+        opts.insert("smartObject".to_owned(), Value::Bool(true));
+    }
+    if opts.get("frame").is_none_or(Value::is_null) {
+        opts.insert("frame".to_owned(), Value::Bool(false));
+    }
+    // Run through `place_bytes_with` + `run_waiting_command` so background placement defers the
+    // reply until completion and inline placement updates `pixel_revision` and views.
+    run_waiting_command(app, wait, |app| {
         // Apply any Type box drag in progress before mutating the document, matching `execute_command`.
         crate::type_box_preview::end_drag(app);
-        app.place_bytes_with(&name, svg.as_bytes().to_vec(), None, &Value::Object(opts))
+        app.place_bytes_with(&name, svg.as_bytes().to_vec(), None, &Value::Object(opts)).map_err(EngineError::Other)
     })
 }
 
