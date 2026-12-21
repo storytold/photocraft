@@ -12,6 +12,7 @@ use crate::Buffer;
 
 mod channels;
 mod color;
+pub mod lookup_profile;
 pub mod raw_develop;
 pub mod temperature_tint;
 mod tone;
@@ -337,6 +338,15 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
                     o = o.map(|v| (v + d).clamp(0.0, 1.0));
                 }
                 p[..3].copy_from_slice(&o);
+            }
+        }
+        Adjustment::ColorLookup { source: Some(source), .. } if source.format.is_profile() => {
+            if let Ok(transform) = lookup_profile::transform(source) {
+                map_rgb(buf, |rgb| {
+                    let mut out = rgb;
+                    let _ = transform.eval(&rgb, &mut out);
+                    out.map(|v| v.clamp(0.0, 1.0))
+                });
             }
         }
         // Without the document's canvas (a lone buffer, a colour preview) the buffer is the frame;
