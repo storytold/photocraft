@@ -206,11 +206,15 @@ const COLOR_UP: [(f32, f32); 12] = [
     (50.0, 1.6093),
     (60.0, 1.8375),
     (75.0, 2.1721),
-    (100.0, 2.7193),
+    (100.0, 1.965),
 ];
+/// The power F is raised to in the positive gain, exp(h · F^p): 1 up to Color 75, then less, so
+/// small and large corrections saturate closer together at Color 100 (fitted to the reference's
+/// Color 100 results, #26558).
+const COLOR_UP_POWER: [(f32, f32); 2] = [(75.0, 1.0), (100.0, 0.87)];
 /// … and for negative values (1 + h · F), by −Color.
 const COLOR_DOWN: [(f32, f32); 9] =
-    [(0.0, 0.0), (1.0, -0.0145), (5.0, -0.0709), (10.0, -0.1373), (20.0, -0.2570), (30.0, -0.3612), (50.0, -0.5312), (75.0, -0.6866), (100.0, -0.7968)];
+    [(0.0, 0.0), (1.0, -0.0145), (5.0, -0.0709), (10.0, -0.1373), (20.0, -0.2570), (30.0, -0.3612), (50.0, -0.5312), (75.0, -0.6866), (100.0, -1.02)];
 
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
 const MIDTONE: [(f32, f32, f32); 11] = [
@@ -291,6 +295,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    let color_power = interp(&COLOR_UP_POWER, color);
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
             if q[3] <= 0.0 {
@@ -299,7 +304,7 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let g = if positive_color { (color_gain * f).exp() } else { 1.0 + color_gain * f };
+            let g = if positive_color { (color_gain * f.powf(color_power)).exp() } else { (1.0 + color_gain * f).max(0.0) };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -480,3 +485,7 @@ mod tests {
 #[cfg(test)]
 #[path = "shadows_highlights_clip_gate_tests.rs"]
 mod clip_gate_tests;
+
+#[cfg(test)]
+#[path = "shadows_highlights_color_strength_tests.rs"]
+mod color_strength_tests;
