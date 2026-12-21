@@ -18,12 +18,18 @@ fn session(mode: ColorMode, depth: SampleType) -> crate::Session {
 fn refused_modes_grey_the_command_and_change_nothing() {
     use ColorMode::{Bitmap, Indexed, Multichannel, Rgb};
     use SampleType::{F32, U8};
-    for (mode, depth) in [(Rgb, F32), (Bitmap, U8), (Indexed, U8), (Multichannel, U8)] {
+    const NOT_AVAILABLE: &str = "The command \"Make\" is not currently available.";
+    const NOT_SUPPORTED: &str = "Could not complete the command because that content type is not supported for this color mode.";
+    for (mode, depth, reason) in [(Rgb, F32, NOT_SUPPORTED), (Bitmap, U8, NOT_AVAILABLE), (Indexed, U8, NOT_AVAILABLE), (Multichannel, U8, NOT_AVAILABLE)] {
         let mut s = session(mode, depth);
         let before = s.active().unwrap();
         let snapshot = (before.doc.layers.len(), before.active_layer, before.history.past_len(), before.is_dirty());
         assert!(!s.is_enabled(THRESHOLD), "{mode:?}/{depth:?}");
-        assert!(s.execute(THRESHOLD, json!({})).is_err(), "{mode:?}/{depth:?}");
+        assert_eq!(s.disabled_reason(THRESHOLD).as_deref(), Some(reason), "{mode:?}/{depth:?}");
+        match s.execute(THRESHOLD, json!({})) {
+            Err(crate::EngineError::Disabled(id, why)) => assert_eq!((id.as_str(), why.as_str()), (THRESHOLD, reason), "{mode:?}/{depth:?}"),
+            other => panic!("{mode:?}/{depth:?}: expected the refusal, got {other:?}"),
+        }
         let after = s.active().unwrap();
         assert_eq!((after.doc.layers.len(), after.active_layer, after.history.past_len(), after.is_dirty()), snapshot, "{mode:?}/{depth:?}");
     }
