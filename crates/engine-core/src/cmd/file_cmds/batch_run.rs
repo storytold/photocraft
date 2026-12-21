@@ -1185,7 +1185,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             document_path: crate::doc_path::current(),
             kept,
         };
-        let owns_history = started.begin(s)?;
+        let owns_history = started.begin(s, None)?;
         let progress = started.drive(s, questions, owns_history);
         return Ok(s.keep_opened_batch(progress));
     }
@@ -1554,14 +1554,20 @@ enum OpenedBatchProgress {
 }
 
 impl OpenedBatchRun {
-    fn begin(&self, s: &mut Session) -> Result<bool> {
+    fn begin(&self, s: &mut Session, pause: Option<&OpenedPause>) -> Result<bool> {
         // Flush against the caller's library, before installing Batch's called-action namespace.
         if self.named {
             crate::actions_cmds::flush_recording(s)?;
         }
         let owns_history = self.history.is_some() || (s.action_history.is_none() && s.prefs().actions.create_single_history_state);
         if let Some(history) = &self.history {
-            history.resume_batch(s)?;
+            // Only the Save picker may leave a newly opened document active.
+            // A Continue prompt still requires the original tab, so Stop remains available.
+            if matches!(pause, Some(OpenedPause::Save { .. })) {
+                history.resume_batch(s)?;
+            } else {
+                history.resume(s)?;
+            }
         } else if owns_history {
             crate::actions_cmds::begin_document_history(s, &self.action_name);
         }
@@ -1695,7 +1701,7 @@ impl Session {
         // Command dispatch recorded the original Batch invocation. Its remaining steps run within
         // the same recording boundary while preserving anything the caller recorded in the meantime.
         let recording = self.recording.target.take();
-        let result = match paused.run.begin(self) {
+        let result = match paused.run.begin(self, Some(&paused.reason)) {
             Ok(owns_history) => {
                 let journal_end = self.journal.len();
                 // A child can coalesce with the tail entry before appending anything of its own.
