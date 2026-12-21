@@ -56,7 +56,9 @@ fn command_drag_moves_the_user_slice_once_and_a_plain_drag_draws_again() {
     let (from, to) = ([130.0, 110.0], [180.0, 151.0]);
     let mut ordinary = canvas(Tool::SliceSelect, &rects);
     drag(&mut ordinary, from, to, Modifiers::NONE);
-    let moved = ordinary.session.active().unwrap().doc.slices.list[0].rect;
+    let selected = ordinary.session.active().unwrap();
+    let moved = selected.doc.slices.list[0].rect;
+    let label = selected.history.undo_label().expect("ordinary Slice Select move");
     assert_eq!(moved, Rect::new(150, 141, 210, 161));
 
     let mut app = canvas(Tool::Slice, &rects);
@@ -66,7 +68,7 @@ fn command_drag_moves_the_user_slice_once_and_a_plain_drag_draws_again() {
     assert_eq!(st.doc.slices.list.len(), 1);
     assert_eq!(st.doc.slices.list[0].rect, moved);
     assert_eq!(st.history.past_len(), before + 1);
-    assert_eq!(st.history.undo_label(), Some("Slice Options"));
+    assert_eq!(st.history.undo_label(), Some(label));
     drag(&mut app, [300.0, 200.0], [340.0, 250.0], Modifiers::NONE);
     assert_eq!(app.session.active().unwrap().doc.slices.list[1].rect, Rect::new(300, 200, 340, 250));
 }
