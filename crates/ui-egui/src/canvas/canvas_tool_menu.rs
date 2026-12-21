@@ -1088,27 +1088,16 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
 
 /// Is document point `doc` on a shape (as Path Selection picks one) or on a corner radius widget?
 /// The Rectangle's right-click there wasn't measured (#13341), so it opens nothing, as before. The
-/// widgets sit inside the corners of the selected live shapes (`shape_controls::corner_targets`), so
-/// a point inside one of those outlines counts as on a widget.
+/// widgets sit inside the sharp outline of a selected live shape (`shape_controls::corner_targets`;
+/// a polygon has one widget, so its corners alone give no outline), so a point inside that outline
+/// counts as on a widget.
 fn rectangle_keeps_right_click(app: &PhotocraftApp, doc: [f64; 2]) -> bool {
     if !doc.iter().all(|v| v.is_finite()) {
         return false;
     }
     let tol = crate::path_components::press_tolerance(app);
     let on_shape = app.session.active().is_some_and(|st| crate::vector_ui::pick_shape_at(&st.doc, doc, tol).is_some());
-    on_shape || crate::shape_controls::corner_targets(app).iter().any(|t| inside_corners(&t.corners, doc))
-}
-
-/// Is `p` inside the polygon through the corners' vertices (even-odd)?
-fn inside_corners(corners: &[craft::draw::ui::corner::CornerPoint], p: [f64; 2]) -> bool {
-    let mut inside = false;
-    for (i, c) in corners.iter().enumerate() {
-        let (a, b) = (c.vertex, corners[(i + 1) % corners.len()].vertex);
-        if (a.y > p[1]) != (b.y > p[1]) && p[0] < (b.x - a.x) * (p[1] - a.y) / (b.y - a.y) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    on_shape || crate::shape_controls::inside_widget_shape(app, doc)
 }
 
 /// The label a row shows, untranslated. The Pen's transform row names what it acts on, as in
@@ -2066,6 +2055,11 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             }
             opened
         }
+        // A right-click while the picker is open closes it rather than moving it to the new point (#23076).
+        Some(ContextPopup::BrushPicker) if app.ui.brush_picker.is_some() => {
+            crate::brush_picker::close(app);
+            false
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
@@ -2400,10 +2394,10 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             let on = !type_checked(app, command);
             // While editing, the selection's characters are styled; over a committed type layer
             // the same run takes the whole layer, which is what formatting_params scopes to with
-            // no selection (#12043).
-            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
-            p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
-            app.run("type.setStyle", p)?;
+            // no selection (#12043). Route through `apply_to_target` so the faux toggle is also
+            // kept for new type (#26425), matching the Character panel and menu.
+            let key = if bold { "fauxBold" } else { "fauxItalic" };
+            crate::type_tool::apply_to_target(app, json!({ key: on }))?;
         }
         "edit.paste" if editing => {
             if !crate::type_tool::paste_from_menu(ctx) {
@@ -2775,9 +2769,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    // A right press that ended a Gradient drag made the gradient instead (#18703).
     let asked = host.context.map(Asked::from).or_else(|| refused_secondary_drag(ui.ctx(), app, canvas, host));
-    if let Some(request) = asked.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
+    if let Some(request) = asked {
         // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
         // turn the Zoom context click into a layer picker. The selected Hand's own ⌘ and ⌥ zoom
         // holds no key: its right-click is routed like any other modified one.

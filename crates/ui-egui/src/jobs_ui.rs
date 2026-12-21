@@ -217,6 +217,13 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
+    /// missing image when its own job ends.
+    pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
+    /// Interactive Batch output folders awaiting the jobs that were given those destinations.
+    pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
+    /// Opened Files can pause for an error decision without creating a worker job.
+    pub(crate) opened_batch_folder: Option<craft::ui::patterns::form_dialogs::FieldValue>,
 }
 
 /// A fresh identity for one failed file. Kept with the window's open bookkeeping, not persisted.
@@ -774,6 +781,14 @@ fn stopped_with_report(e: &JobEvent) -> bool {
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let cancelled_batch = stopped_with_report(&e);
+    if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
+        let (_, output) = app.jobs.batch_folder_jobs.remove(index);
+        if let JobOutcome::Done(ref reply) = e.outcome
+            && crate::filter_dialog::batch_output_completed(reply)
+        {
+            crate::filter_dialog::restore_batch_output(ctx, Some(output));
+        }
+    }
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.
     if matches!(e.outcome, JobOutcome::Done(_))
@@ -807,11 +822,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
-    if crate::prefs_ui::on_recovery_event(app, &e) {
-        return;
-    }
-    // Camera Raw's open-time re-develop and its final step, and RAW Develop's Save Images.
-    if crate::camera_raw_ui::on_job_event(app, &e) {
+    if ended_elsewhere(app, &e) {
         return;
     }
     if app.jobs.place.as_ref().is_some_and(|p| p.job == e.id)
@@ -877,11 +888,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         JobOutcome::Done(v) if e.command == "brush.presets.importAbr" => {
             let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
             let group = v.get("group").and_then(Value::as_str).unwrap_or_default();
-            app.ui.status = crate::i18n::fmt(
+            let imported = crate::i18n::fmt(
                 &crate::i18n::trn(crate::i18n::current(), n, "Imported {n} brush from {group}", "Imported {n} brushes from {group}"),
                 &[("group", group)],
             );
+            app.ui.status = imported.clone();
             app.ui.status_error = false;
+            crate::notices::io_result_warnings(app, &v, &imported);
             // The import's result is in the Brushes panel.
             let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
         }
@@ -936,6 +949,13 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     if smart_object_edits {
         crate::retouch_ui::notice_edits_layer(app);
     }
+}
+
+/// A job whose end its own feature reports: a recovery save, Camera Raw's open-time re-develop and its final step, and a
+/// Data Sets as Files export that may ask about a missing image.
+fn ended_elsewhere(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
+    // Camera Raw's open-time re-develop and its final step, and RAW Develop's Save Images.
+    crate::prefs_ui::on_recovery_event(app, e) || crate::camera_raw_ui::on_job_event(app, e) || crate::view_cmds::dialogs::data_sets_job_ended(app, e)
 }
 
 /// What [`crate::PhotocraftApp::open_bytes`] does after decoding, for a background open's result
@@ -1291,6 +1311,16 @@ impl BatchDecision {
             Self::OpenedFiles => {
                 if let Some(result) = app.session.answer_opened_batch(continue_next) {
                     app.sync_views();
+                    // Continue can encounter another failure; retain the folder only while this
+                    // same Opened Files run still has a question, then consume it once.
+                    if app.session.opened_batch_question().is_none() {
+                        let output = app.jobs.opened_batch_folder.take();
+                        if let (Some(output), Ok(reply)) = (output, &result)
+                            && crate::filter_dialog::batch_output_completed(reply)
+                        {
+                            crate::filter_dialog::restore_batch_output(ctx, Some(output));
+                        }
+                    }
                     match result {
                         Ok(result) => crate::dialogs::batch_result(app, &result),
                         Err(error) => notices::error(app, error.to_string()),

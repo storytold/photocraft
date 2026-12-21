@@ -473,6 +473,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app)
     {
+        // A first Esc of another tool does not count: this tool starts at its own first Esc.
+        crate::direct_select::clear_stale_escape(app);
         let ds = &app.ui.direct_selection;
         let on_this_path = ds.target == Some(crate::direct_select::PathRef::Saved(index));
         let selected = on_this_path && (!ds.anchors.is_empty() || ds.segment.is_some());
@@ -484,9 +486,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     app.ui.direct_selection.segment = None;
                 }
                 app.ui.direct_selection.escape_hidden = Some(index);
+                app.ui.direct_selection.escape_tool = Some(app.ui.tool);
             } else {
                 app.ui.selected_path = None;
                 app.ui.direct_selection.escape_hidden = None;
+                app.ui.direct_selection.escape_tool = None;
             }
             return;
         }

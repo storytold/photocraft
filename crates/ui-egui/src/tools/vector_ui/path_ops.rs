@@ -820,6 +820,13 @@ pub(crate) fn path_selection_moving_layer(app: &PhotocraftApp) -> Option<photocr
     }
 }
 
+/// Whether a Path Selection drag runs: it leaves the layers locked with Lock All (their own or a group's)
+/// out of its snap targets (`snap_ui::build`), since #19817 keeps today's unsnapped move for locked
+/// targets (#20769). The Move tool and the other drags still snap to them.
+pub(crate) fn path_selection_skips_locked(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.vector.path_selection.drag().is_some_and(|d| d.owner.as_ref().is_some_and(|owner| owner.valid(app)))
+}
+
 pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(Label, String)> {
     let x_arrow = if dx < 0.0 { "←" } else { "→" };
     let y_arrow = if dy < 0.0 { "↑" } else { "↓" };
@@ -991,7 +998,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             d.shift = pointer.mods.shift;
         }
         if let Some(d) = &self.tool.drag {
-            let snap = self.snap_at(d, d.last, cx);
+            // The snap follows where the drag ends, as the live outline and the release do (a ⇧ press on a selected
+            // component ends where it started, so nothing pulls).
+            let snap = self.snap_at(d, path_selection_end(d, d.last), cx);
             if let Some(d) = &mut self.tool.drag {
                 d.snap = snap;
             }
@@ -1062,10 +1071,14 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 /// keeps the longer leg, and the 45° point, which keeps the shorter one: the reference application
 /// moves (+60,+25) by (60,0) and (+60,+50) by (50,50) (#13285). Where it switches between them is
 /// not measured, nor is ⇧ let go again (the drag then moves freely, as before). ⇧ held at the
-/// press keeps adding or removing components (`path_components::press`) and its drag moves freely
-/// as before, although the reference application moves nothing then. A drag that did not start on
-/// a component selected before the press is not measured either and moves freely, as before.
+/// press on a component selected before it still adds or removes components
+/// (`path_components::press`), but its drag moves nothing, as in the reference application (#13707):
+/// the drag ends where it started, so the release is a click and adds no History step. A drag that
+/// did not start on a component selected before the press is not measured and moves freely, as before.
 pub(crate) fn path_selection_end(d: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
+    if d.mods.shift && d.on_selected {
+        return d.start;
+    }
     if !d.locked() {
         return end;
     }

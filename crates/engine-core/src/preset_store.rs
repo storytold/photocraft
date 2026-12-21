@@ -985,8 +985,9 @@ fn load_actions(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> Opti
     match ActionsFile::from_json(text) {
         Ok(file) => {
             let (mut list, merged) = ActionList::load(file);
-            crate::actions_cmds::name_id_calls(&mut list, &merged.ids);
-            Some((list, merged.ids))
+            crate::actions_cmds::name_id_calls(&mut list, &merged.id_rows);
+            let keys = merged.id_rows.iter().filter_map(|(id, row)| Some((id.clone(), crate::actions_cmds::play_shortcut_id(list.actions(), *row)?))).collect();
+            Some((list, keys))
         }
         Err(ActionsFileError::Version(version)) => {
             warnings.push(format!("actions: {ACTIONS_FILE} skipped: unsupported version {version}"));
@@ -1730,10 +1731,27 @@ impl PresetStoreExt for Session {
             let ActionsFile { actions, sets, .. } = disk.to_file();
             let list = &mut self.actions_mut().list;
             let live_count = list.actions().len();
-            // A name the session already has is left out: the session's wins. Names are checked
-            // against a set (`ActionList::push` scans the whole list for every action).
-            let mut names: HashSet<String> = list.actions().iter().map(|a| a.name.clone()).collect();
-            let keep: Vec<bool> = actions.iter().map(|a| !a.name.trim().is_empty() && names.insert(a.name.clone())).collect();
+            // An action the session already has (as many of one name and set as it holds) is left
+            // out: the session's wins. Names may repeat (#26172), so they are counted per set.
+            let mut held: HashMap<(String, Option<String>), usize> = HashMap::new();
+            for a in list.actions() {
+                *held.entry((a.name.clone(), a.set.clone())).or_default() += 1;
+            }
+            let keep: Vec<bool> = actions
+                .iter()
+                .map(|a| {
+                    if a.name.trim().is_empty() {
+                        return false;
+                    }
+                    match held.get_mut(&(a.name.clone(), a.set.clone())) {
+                        Some(count) if *count > 0 => {
+                            *count -= 1;
+                            false
+                        }
+                        _ => true,
+                    }
+                })
+                .collect();
             let kept = actions.into_iter().zip(&keep).filter(|(_, keep)| **keep).map(|(a, _)| a).collect();
             let sets = sets.iter().map(|set| set.trim()).filter(|set| !set.is_empty()).map(str::to_owned).collect();
             // Also marks the list changed: it differs from the file even when nothing was added.
