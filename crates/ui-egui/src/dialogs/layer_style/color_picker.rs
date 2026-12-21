@@ -9,10 +9,12 @@ use craft::theme::Srgba;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::runtime::requests::ColorRequest;
 
-use super::{Child, child_of, stroke_fill, take_child};
+use super::{Child, child_of, ink_record, inks_at, stroke_fill, take_child};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
+use crate::color_picker_ui::{document_converter, ink_field, inks_model, inks_of, same_inks};
 use crate::dialogs::canvas_input;
+use photocraft_engine::color_cmds::ColorExt as _;
 
 /// The effect, field and colour stop a request key names.
 fn parse(key: &str) -> Result<(&str, &str, Option<usize>), String> {
@@ -66,9 +68,16 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
         None => request,
     };
     let key = request.key.clone();
+    let inks = recorded_inks(app, parent, &key);
     // An instance keeps the picker's result apart from the other pickers' (`take_by_id` only). No screen eyedropper
     // button, as in the reference application (#17017).
     let mut picker = canvas_sampling(app, ColorPickerDialog::from_request(request).eyedropper(false).instance(parent));
+    // The CMYK fields convert through the CMYK document's profile and show the inks the colour holds, not what its RGB
+    // converts back to.
+    picker = picker.cmyk(&document_converter(app).unwrap_or_else(|| app.session.color().working_cmyk_converter()));
+    if let Some(inks) = inks {
+        picker = picker.kept(inks_model(inks));
+    }
     // In a Lab document every Color Picker opens on `L:` and keeps the Lab values it shows (#19716, #19720).
     if crate::color_picker_ui::lab_document(app) {
         picker = picker.focus_lab_lightness().lab_values_as_shown();
@@ -76,6 +85,13 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
     let id = crate::dialogs::system_color_picker::open(app, picker, Some(parent));
     app.layer_style_child = Some((parent, Child::Picker { id, key, opening }));
     Ok(id)
+}
+
+/// The CMYK inks the draft of `parent` records for colour `key` (not a gradient stop's).
+fn recorded_inks(app: &PhotocraftApp, parent: DialogId, key: &str) -> Option<[f32; 4]> {
+    let (effect, field, None) = parse(key).ok()? else { return None };
+    let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(parent)?;
+    inks_at(&dialog.draft().style.effect(EffectId::from_key(effect)?)?.params, field)
 }
 
 /// `picker` taking a click on the active document as a sample, as the app's other pickers do (#21597): the picker asks
@@ -135,12 +151,20 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     }
     take_child(app, parent);
     release_dropper(app, id);
-    // An OK with the colour it opened with writes nothing: a parameter the effect lacks stays missing.
-    if let Some(DialogResult::Ok(ColorPickerResult { key, picked, .. })) = app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)
-        && picked.color != opening
-        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent)
+    let Some(DialogResult::Ok(ColorPickerResult { key, picked, .. })) = app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) else { return };
+    // Inks typed in a CMYK document are what the effect stores; elsewhere the colour is its RGB.
+    let inks = document_converter(app).and(inks_of(&picked));
+    let new_inks = inks.filter(|inks| recorded_inks(app, parent, &key).is_none_or(|held| !same_inks(held, *inks)));
+    // An OK with the colour (and inks) it opened with writes nothing: a parameter the effect lacks stays missing.
+    if picked.color == opening && new_inks.is_none() {
+        return;
+    }
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent) else { return };
+    dialog.set_color(&key, picked.color);
+    if let (Some(inks), Ok((effect, field, None))) = (inks, parse(&key))
+        && let Some(effect) = EffectId::from_key(effect)
     {
-        dialog.set_color(&key, picked.color);
+        dialog.draft_mut().set_param(effect, &ink_field(field), ink_record(picked.color, inks));
     }
 }
 

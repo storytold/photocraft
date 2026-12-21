@@ -241,3 +241,48 @@ fn gradient_stop_colors_go_through_the_picker() {
     let stops = stop_colors(&style(&app, parent), effect);
     assert!(stops[0].same_rgb8(red) && stops[1].same_rgb8(wanted) && stops[2].same_rgb8(blue), "{stops:?}");
 }
+
+#[test]
+fn inks_typed_in_a_cmyk_document_are_stored_and_reopen_unchanged() {
+    use craft::color_ui::CmykModel;
+    use craft::color_ui::ui::PickedColor;
+    use craft::theme::ColorModel as _;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":32,"height":24,"mode":"cmyk","depth":8,"background":"white"})).unwrap();
+    let layer = app.session.active().unwrap().doc.layers[0].id;
+    let typed = [0.0, 1.0, 1.0, 0.0];
+    let parent = layer_style::open(&mut app, Some(EffectKind::ColorOverlay.key())).unwrap();
+    let effect = selected(&app, parent);
+    let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
+    let converter = color_picker_ui::document_converter(&app).expect("a CMYK document");
+    let percent = typed.map(|v| v * 100.0);
+    let shown = CmykModel::new(converter).to_srgb(&percent);
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::cmyk(shown, percent));
+    ok(&mut app, picker);
+    ok(&mut app, parent);
+
+    let doc = &app.session.active().unwrap().doc;
+    let stored = doc.layer(layer).unwrap().effects.items.iter().find_map(|e| match e {
+        photocraft_doc::Effect::ColorOverlay { color, .. } => Some(*color),
+        _ => None,
+    });
+    let stored = stored.expect("the overlay is applied");
+    assert_eq!(stored.mode, photocraft_doc::ColorMode::Cmyk);
+    assert!(color_picker_ui::same_inks(stored.c, typed), "the effect holds the typed inks, not {:?}", stored.c);
+
+    let parent = layer_style::open(&mut app, Some(EffectKind::ColorOverlay.key())).unwrap();
+    let effect = selected(&app, parent);
+    let picker = open_picker(&mut app, parent, &effect.key(), "color", None).unwrap();
+    let reopened = color_picker_ui::testing::current(&app, picker).and_then(|picked| color_picker_ui::inks_of(&picked));
+    assert!(reopened.is_some_and(|inks| color_picker_ui::same_inks(inks, typed)), "the picker reopens on the typed inks, not {reopened:?}");
+    // An unchanged OK of both dialogs keeps the inks.
+    ok(&mut app, picker);
+    ok(&mut app, parent);
+    let doc = &app.session.active().unwrap().doc;
+    let kept = doc.layer(layer).unwrap().effects.items.iter().find_map(|e| match e {
+        photocraft_doc::Effect::ColorOverlay { color, .. } => Some(color.c),
+        _ => None,
+    });
+    assert!(kept.is_some_and(|inks| color_picker_ui::same_inks(inks, typed)), "an unchanged OK keeps the inks, not {kept:?}");
+}
