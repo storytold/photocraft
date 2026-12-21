@@ -479,7 +479,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // (#25907). The box stays ticked whatever the answer.
     if let Some(window) = no_copy_warning {
         let message = tl!(
-            "Save a Copy will no longer add \"copy\" to the file name. A copy saved in the same folder as its original can then replace the original file, and the work in it is lost."
+            "Save a Copy will stop adding \"copy\" to the suggested file name. If the copy has the same file name and folder as another document, saving it can accidentally overwrite that document and cause loss of work."
         );
         let _ = crate::dialogs::alerts::preferences_warning_once(app, message, NO_COPY_WARNING_PREF, window);
     }
