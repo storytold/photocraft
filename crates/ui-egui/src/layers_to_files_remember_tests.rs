@@ -80,6 +80,8 @@ fn cancel_keeps_the_values_of_the_last_run() {
     let dir = tempfile::tempdir().unwrap();
     first_run(&mut app, &ctx, dir.path());
     let dialog = open(&mut app, &ctx);
+    // The quality is kept apart from the dialog's memory, so it needs its own check.
+    set(&mut app, &ctx, dialog, "quality", json!(9));
     set(&mut app, &ctx, dialog, "format", json!("psd"));
     set(&mut app, &ctx, dialog, "visibleOnly", json!(true));
     crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
@@ -87,6 +89,7 @@ fn cancel_keeps_the_values_of_the_last_run() {
     let dialog = open(&mut app, &ctx);
     assert_eq!(field(&app, dialog, "format"), Some(json!("jpg")));
     assert_eq!(field(&app, dialog, "visibleOnly"), Some(json!(false)));
+    assert_eq!(field(&app, dialog, "quality").and_then(|v| v.as_f64()), Some(4.0));
 }
 
 /// The remembered quality seeds the dialog once. Unticking Custom must stay unticked on the following frames instead of
