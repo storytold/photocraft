@@ -456,6 +456,9 @@ fn reveal_min(depth: photocraft_doc::SampleType) -> f32 {
 
 /// A faint Normal blend can cross a sample boundary when the backdrop is fractional. Measure the
 /// range of possible output instead of depending on the adjustment's current settings.
+/// Other continuous blends use the half-step cutoff alone. This can miss a faint Multiply
+/// crossing a rounding boundary, but its actual reach depends on the adjusted pixel, which
+/// an input histogram does not compute.
 fn could_cross_sample_step(px: &[f32; 4], coverage: f32, quantum: f32) -> bool {
     px[..3].iter().any(|value| {
         let low = value * (1.0 - coverage);
@@ -596,6 +599,7 @@ pub(crate) struct ToneHist {
     doc: photocraft_doc::DocId,
     layer: LayerId,
     rev: u64,
+    scratch: u64,
     hist: Arc<Histograms>,
     masks: u64,
     // The fingerprint holds the tile addresses of the layer mask or gray plane counted. A weak
@@ -679,6 +683,7 @@ pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace)
 pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Arc<Histograms> {
     let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
     let (doc_id, rev) = (st.doc.id, st.revision);
+    let scratch = crate::scratch_reads::generation();
     let sel = if scope == HistScope::Selection { selection_key(&st.doc) } else { 0 };
     let want = tag(source, space, scope, sel);
     let layer = match source {
@@ -689,6 +694,7 @@ pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource,
         && c.doc == doc_id
         && c.layer == layer
         && c.hist.tag == want
+        && c.scratch == scratch
         // A pixel-free revision can still edit a counted mask or gray plane. Fingerprint
         // only when reusing the count across revisions, never on every frame.
         && (c.rev == rev || (pixels_kept_since(st, c.rev) && mask_fingerprint(&st.doc, source) == c.masks))
@@ -701,7 +707,17 @@ pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource,
     app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
     let masks = mask_fingerprint(&st.doc, source);
     let tiles = fingerprint_tiles(&st.doc, source);
-    app.tone_hist = Some(ToneHist { doc: doc_id, layer, rev, hist: hist.clone(), masks, _tiles: tiles });
+    // Scratch reads can yield placeholder zeros and recover without a document revision.
+    // Reject both an already unreadable input and a transition during the count.
+    app.tone_hist = (st.doc.scratch_health().is_ok() && crate::scratch_reads::generation() == scratch).then(|| ToneHist {
+        doc: doc_id,
+        layer,
+        rev,
+        scratch,
+        hist: hist.clone(),
+        masks,
+        _tiles: tiles,
+    });
     hist
 }
 
@@ -1468,6 +1484,21 @@ mod tests {
         let after = compute_histograms(&s.active().unwrap().doc, source, ToneSpace::Rgb, HistScope::WholeInput);
         assert_eq!(before.ch, after.ch, "removing an all-white mask leaves the input bins unchanged");
         assert_eq!(before.pixel_count, after.pixel_count);
+    }
+
+    #[test]
+    fn masked_histograms_are_recounted_after_scratch_read_transitions() {
+        let (s, id) = masked_adjustment(64, 64, 32, true);
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        let source = HistSource::BelowLayer(id);
+        let first = histograms(&mut app, source, ToneSpace::Rgb);
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        let failed = histograms(&mut app, source, ToneSpace::Rgb);
+        assert!(!Arc::ptr_eq(&first, &failed));
+        crate::scratch_reads::tests::simulate_read_error_transition();
+        let recovered = histograms(&mut app, source, ToneSpace::Rgb);
+        assert!(!Arc::ptr_eq(&failed, &recovered));
+        assert!(Arc::ptr_eq(&recovered, &histograms(&mut app, source, ToneSpace::Rgb)));
     }
 
     #[test]
