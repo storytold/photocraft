@@ -188,6 +188,8 @@ fn click(h: &mut AppHarness, label: &str) {
 #[test]
 fn folder_radios_enable_the_destination_controls_together() {
     use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
     let (mut h, id, _, _) = harness();
     set(&mut h, id, "source", json!("folder"));
     h.run_steps(4);
