@@ -25,6 +25,7 @@ pub mod clone_source;
 pub mod curves;
 pub mod gradients;
 pub mod patterns;
+pub mod selective_color;
 pub mod shapes;
 pub mod styles;
 pub mod swatches;
@@ -174,6 +175,8 @@ pub struct PresetState {
     pub curves_presets: Vec<curves::CurvePreset>,
     /// The curve preset the Curves dialog has selected; `None` is the Default curve.
     pub curves_preset: Option<String>,
+    /// Saved Selective Color settings. The selection belongs to each open dialog.
+    pub selective_color_presets: Vec<selective_color::Preset>,
 }
 
 impl Default for PresetState {
@@ -198,6 +201,7 @@ impl Default for PresetState {
             contours: Vec::new(),
             curves_presets: Vec::new(),
             curves_preset: None,
+            selective_color_presets: Vec::new(),
         }
     }
 }
@@ -247,6 +251,8 @@ struct Persisted {
     /// leaves the session's choice alone.
     #[serde(default)]
     curves_preset: Option<Value>,
+    #[serde(default)]
+    selective_color_presets: Option<Value>,
 }
 
 /// The libraries a new session starts with, built once: [`PresetState::to_saved_json`] compares
@@ -314,6 +320,7 @@ impl PresetState {
             contours: Some(crate::contour_lib_cmds::to_json(&self.contours)),
             curves_presets: Some(curves::to_json(&self.curves_presets)),
             curves_preset: self.curves_preset.clone().map(Value::String),
+            selective_color_presets: Some(json!(self.selective_color_presets)),
         };
         serde_json::to_value(p).unwrap_or(Value::Null)
     }
@@ -394,6 +401,7 @@ impl PresetsExt for Session {
             // Read as it stands, null included: the difference between a null and no key at all is
             // the difference between "no preset is selected" and "this file says nothing".
             curves_preset: m.remove("curves_preset"),
+            selective_color_presets: take(&mut m, "selective_color_presets"),
         };
         if let Some(c) = p.custom_shapes {
             self.edit_state.custom_shapes = c;
@@ -467,6 +475,9 @@ impl PresetsExt for Session {
         }
         if let Some(c) = p.curves_presets.filter(Value::is_array) {
             st.curves_presets = curves::from_json(&c);
+        }
+        if let Some(Value::Array(saved)) = p.selective_color_presets {
+            st.selective_color_presets = selective_color::from_json(saved);
         }
         // The selection is read three ways, because the file says three things: a name selects that
         // preset, an explicit null (what saving with the Default curve writes) clears the selection,
@@ -805,6 +816,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(tools::specs());
     v.extend(clone_source::specs());
     v.extend(curves::specs());
+    v.extend(selective_color::specs());
     v
 }
 

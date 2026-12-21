@@ -769,6 +769,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
         curves_current: (kind == "curves").then(|| app.session.presets().curves_preset.clone()).flatten(),
+        selective: Default::default(),
         white_balance: None,
     }
 }
@@ -1042,6 +1043,10 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
                 let r = curves_preset_ask(app, id, row);
                 preset_report(app, r);
             }
+            AdjustAsk::SelectivePreset(row, confirmed) => {
+                let r = selective_preset_ask(app, id, row, confirmed);
+                preset_report(app, r);
+            }
             AdjustAsk::PickColor(request) => {
                 crate::color_picker_ui::open_for_request(app, id, request);
             }
@@ -1082,6 +1087,93 @@ fn preset_curves(app: &PhotocraftApp) -> Option<Value> {
         }
     }
     Some(params)
+}
+
+fn selective_preset_ask(app: &mut PhotocraftApp, id: DialogId, row: CurvesPresetAsk, confirmed: Option<String>) -> Result<Value, String> {
+    use craft::host::PickRequest;
+    use photocraft_engine::presets::selective_color::EXT;
+
+    let request = match row {
+        CurvesPresetAsk::Delete => {
+            let name = confirmed.ok_or("no preset selected")?;
+            return app.run("selectiveColor.presets.delete", json!({"name": name}));
+        }
+        CurvesPresetAsk::Save => {
+            PickRequest::save("selectiveColor").title(tl!("Save Preset")).file_name(format!("{}.{EXT}", tl!("Untitled"))).suggested_extension(EXT)
+        }
+        CurvesPresetAsk::Load => PickRequest::open("selectiveColor").title(tl!("Load")),
+    };
+    if app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Use Selective Color preset data for automation.").to_string());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let request = match app.services.settings.as_ref().and_then(|(store, _)| store.dir()).map(|root| root.join("Presets")) {
+        Some(dir) if dir.join("Selective Color").is_dir() => request.directory(dir.join("Selective Color")),
+        Some(dir) if dir.is_dir() => request.directory(dir),
+        _ => request,
+    };
+    let open = app.adjust_open.as_ref().filter(|open| open.id == id).ok_or("the Selective Color dialog closed")?;
+    let setup = Arc::clone(&open.setup);
+    app.ask_file(request.filter(tl!("Selective Color Settings"), &[EXT]), move |app, picked| {
+        // The picker can return after a close and reopen, even with the same dialog id.
+        if !app.adjust_open.as_ref().is_some_and(|open| open.id == id && Arc::ptr_eq(&open.setup, &setup)) {
+            return Ok(Value::Null);
+        }
+        if app.automation_input || app.session.authorize.is_some() {
+            return Err(tl!("Use Selective Color preset data for automation.").to_string());
+        }
+        let dialog = hosted(app, id).ok_or("the Selective Color dialog closed")?;
+        let result = if row == CurvesPresetAsk::Save {
+            let settings = values::to_params(&dialog.value().value, &ValueCx::default(), true);
+            save_selective_preset(app, picked, settings)?
+        } else {
+            load_selective_preset(app, id, picked)?
+        };
+        if let Some(dialog) = hosted(app, id)
+            && let AdjustValue::SelectiveColor { value } = &dialog.value().value
+            && let Some(name) = result["name"].as_str()
+            && let Ok(shared) = setup.lock()
+            && let Ok(mut presets) = shared.selective.lock()
+        {
+            presets.follow(&app.session);
+            presets.saved(name.to_owned(), *value);
+        }
+        Ok(result)
+    })
+}
+
+fn save_selective_preset(app: &mut PhotocraftApp, picked: craft::host::Picked, settings: Value) -> Result<Value, String> {
+    let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or(crate::file_dialog::CANCELLED)?;
+    let name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).ok_or("missing preset name")?;
+    let preview = app.run("selectiveColor.presets.save", json!({"name": name, "settings": settings, "record": false}))?;
+    let bytes = preview["data"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("missing preset data")?;
+    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    write(&path, &bytes)?;
+    // Record exactly what was written, only once the writer reports success.
+    app.run("selectiveColor.presets.load", json!({"data": preview["data"]}))
+}
+
+fn load_selective_preset(app: &mut PhotocraftApp, id: DialogId, picked: craft::host::Picked) -> Result<Value, String> {
+    use craft::host::Picked;
+    use photocraft_engine::presets::selective_color::MAX_FILE_BYTES;
+
+    let bytes = match picked {
+        Picked::Contents(files) => files.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?.1,
+        #[cfg(not(target_arch = "wasm32"))]
+        Picked::Paths(paths) => {
+            let path = paths.first().ok_or(crate::file_dialog::CANCELLED)?;
+            photocraft_format::read_file_limited(path, MAX_FILE_BYTES).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        _ => return Err(tl!("Could not read the Selective Color settings.").to_string()),
+    };
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(tl!("The Selective Color preset is too large.").to_string());
+    }
+    let loaded = app.run("selectiveColor.presets.load", json!({"data": photocraft_engine::paint::tile::b64_encode(&bytes)}))?;
+    if !apply_params(app, id, &loaded["settings"]) {
+        return Err(tl!("Could not apply the Selective Color settings.").to_string());
+    }
+    Ok(loaded)
 }
 
 /// Save Preset…: ask where to write, get the preset's bytes from `curves.presets.save` without
@@ -1233,6 +1325,12 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         && let Ok(mut shared) = open.setup.lock()
     {
         shared.curves_current.clone_from(&app.session.presets().curves_preset);
+    }
+    if open.kind == "selectiveColor"
+        && let Ok(shared) = open.setup.lock()
+        && let Ok(mut presets) = shared.selective.lock()
+    {
+        presets.follow(&app.session);
     }
     if open.unresolved {
         if resolved.is_err() {
