@@ -260,6 +260,22 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
     hasher.finish()
 }
 
+/// The complete memoization dependency set shared by every asset-browser panel. The browser's
+/// multi-selection and anchor are transient, so they must accompany the persisted panel key.
+pub(crate) fn browser_memo_key(app: &PhotocraftApp, panel: &str) -> u64 {
+    let browser = &app.ui.asset_browser_ui;
+    let mut hasher = DefaultHasher::new();
+    (
+        panel_key(app, panel),
+        super::region_versions::serialized(browser),
+        browser.browser_selection.get(panel),
+        browser.browser_selection_anchor.get(panel),
+        crate::pickers::browser::asset_browser::scroll_memo_key(app.ctx(), panel),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 /// What the pattern picker shows: the library's patterns and the picker's view state.
 pub(crate) fn pattern_picker_key(app: &PhotocraftApp) -> u64 {
     let state = app.ui.presets_ui.browsers.get(PATTERN_PICKER).map(super::region_versions::serialized);

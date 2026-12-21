@@ -272,24 +272,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => settings(app, (text_target(app), crate::type_tool::families_key(), super::type_panels_ui::glyphs::panel_key(app))),
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
-        "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
-        "gradients" => {
-            let browser = &app.ui.asset_browser_ui;
-            // The shared asset browser owns the live Gradients selection. Its multi-selection and
-            // anchor are transient (serde-skipped), so the serialized browser state alone cannot
-            // invalidate this memoized panel after a group/card click.
-            settings(
-                app,
-                (
-                    colours(app),
-                    super::preset_browser::panel_key(app, id),
-                    serialized(browser),
-                    browser.browser_selection.get(id),
-                    browser.browser_selection_anchor.get(id),
-                ),
-            )
-        }
-        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app), super::preset_browser::browser_memo_key(app, id))),
+        "gradients" => settings(app, (colours(app), super::preset_browser::browser_memo_key(app, id))),
+        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::browser_memo_key(app, id)),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),

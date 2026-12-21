@@ -1353,7 +1353,22 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
         },
         browser_ctx.tokens.accent,
     );
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("preset-browser-rect", panel)), scroll.inner_rect));
+    // A memoized parent otherwise prevents the ScrollArea from seeing subsequent frames after
+    // the wheel event. Keep its parent view live briefly so egui can finish the scroll naturally.
+    let (now, wheel_delta, pointer) = ui.ctx().input(|input| (input.time, input.smooth_scroll_delta, input.pointer.hover_pos()));
+    let previous_offset = ui.ctx().data(|data| data.get_temp::<egui::Vec2>(scroll_offset_id(panel)));
+    let offset = scroll.state.unclamped_offset();
+    let offset_changed = previous_offset.is_some_and(|previous| (previous - offset).length_sq() > 0.01);
+    let wheel_over_browser = wheel_delta != egui::Vec2::ZERO && pointer.is_some_and(|at| scroll.inner_rect.contains(at));
+    if offset_changed || wheel_over_browser {
+        ui.ctx().data_mut(|data| data.insert_temp(scroll_wheel_time_id(panel), now));
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(scroll_offset_id(panel), offset));
+    let scrolling = ui.ctx().data(|data| data.get_temp::<f64>(scroll_wheel_time_id(panel))).is_some_and(|at| now - at < 0.28);
+    if scrolling {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(browser_rect_id(panel), scroll.inner_rect));
     let recorded: Vec<(String, Rect)> = drag_state.headers.iter().map(|(_, r, n)| (n.clone(), *r)).collect();
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("preset-group-headers", panel)), recorded));
     if let Some((key, pos)) = drag_state.dropped {
@@ -1361,6 +1376,30 @@ pub(crate) fn browser(ui: &mut egui::Ui, st: &mut PresetUi, adapter: &mut Browse
     }
     ui.ctx().data_mut(|data| data.insert_temp(picker_registry_id, picker_ids));
     ev
+}
+
+fn scroll_wheel_time_id(panel: &str) -> egui::Id {
+    egui::Id::unique(("preset-browser-scroll-wheel", panel))
+}
+
+fn scroll_offset_id(panel: &str) -> egui::Id {
+    egui::Id::unique(("preset-browser-scroll-offset", panel))
+}
+
+fn browser_rect_id(panel: &str) -> egui::Id {
+    egui::Id::unique(("preset-browser-rect", panel))
+}
+
+/// A changing frame key while the wheel is active makes the enclosing PhotoCraft `MemoView`
+/// replay the existing browser each frame, without changing its layout or disabling memoization
+/// outside the short scroll window.
+pub(crate) fn scroll_memo_key(ctx: &egui::Context, panel: &str) -> Option<u64> {
+    let now = ctx.input(|input| input.time);
+    let (wheel_delta, pointer) = ctx.input(|input| (input.smooth_scroll_delta, input.pointer.hover_pos()));
+    let rect = ctx.data(|data| data.get_temp::<Rect>(browser_rect_id(panel)));
+    let wheel_over_browser = wheel_delta != egui::Vec2::ZERO && pointer.zip(rect).is_some_and(|(at, rect)| rect.contains(at));
+    let recently_scrolled = ctx.data(|data| data.get_temp::<f64>(scroll_wheel_time_id(panel))).is_some_and(|at| now - at < 0.28);
+    (wheel_over_browser || recently_scrolled).then(|| ctx.cumulative_frame_nr())
 }
 
 #[cfg(all(test, feature = "picker-tests"))]
