@@ -1178,13 +1178,300 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     rows.extend([
         folder("output", tl!("Output Folder"), format!("{dir}/batch")),
         batch_format_row(batch_pdf_action_options(app, recorded.is_none())),
-        Param::new("naming", tl!("File Naming"), ParamKind::text("")).hint("{name}").tooltip("{name} · {serial} · {date} (UTC)"),
+        batch_naming_row(),
         Param::new("startingSerial", tl!("Starting Serial Number"), ParamKind::int(Some(1), None, 1)),
         // Off sends no quality, which keeps the command's JPEG and lossless WebP defaults.
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
         batch_errors_row(&unowned),
     ]);
+    fields.set("compatibility", FieldValue::Json(json!({"windows":cfg!(windows),"macintosh":false,"unix":false})));
+    if let Some(recorded) = recorded.and_then(Value::as_object) {
+        let original: serde_json::Map<_, _> = recorded
+            .iter()
+            .filter(|(key, _)| matches!(key.as_str(), "naming" | "namingComponents" | "compatibility"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        fields.set(BATCH_NAMING_ORIGINAL, FieldValue::Json(Value::Object(original)));
+    }
     Some((rows, fields))
+}
+
+const BATCH_NAMING_ROWS: &str = "__batchNamingRows";
+const BATCH_NAMING_EDITED: &str = "__batchNamingEdited";
+const BATCH_NAMING_ORIGINAL: &str = "__batchNamingOriginal";
+const BATCH_NAMING_BEFORE: &str = "__batchNamingBefore";
+const BATCH_NAMING_RULES: [(&str, &str); 19] = [
+    ("name", "Document Name"),
+    ("nameLower", "document name"),
+    ("nameUpper", "DOCUMENT NAME"),
+    ("serial1", "1 Digit Serial Number"),
+    ("serial2", "2 Digit Serial Number"),
+    ("serial3", "3 Digit Serial Number"),
+    ("serial4", "4 Digit Serial Number"),
+    ("letter", "Serial Letter (a, b, c...)"),
+    ("LETTER", "Serial Letter (A, B, C...)"),
+    ("mmddyy", "mmddyy (date)"),
+    ("mmdd", "mmdd (date)"),
+    ("yyyymmdd", "yyyymmdd (date)"),
+    ("yymmdd", "yymmdd (date)"),
+    ("yyddmm", "yyddmm (date)"),
+    ("ddmmyy", "ddmmyy (date)"),
+    ("ddmm", "ddmm (date)"),
+    ("extension", "extension"),
+    ("EXTENSION", "EXTENSION"),
+    ("", "None"),
+];
+
+#[cfg(test)]
+#[path = "batch_naming_rows_tests.rs"]
+mod batch_naming_rows_tests;
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct BatchNameRow {
+    text: String,
+    rule: String,
+}
+
+fn batch_naming_value(fields: &DialogFields, key: &str) -> Value {
+    fields.get(key).and_then(|value| serde_json::to_value(value).ok()).unwrap_or(Value::Null)
+}
+
+fn batch_naming_rows(fields: &DialogFields) -> Vec<BatchNameRow> {
+    let cached = batch_naming_value(fields, BATCH_NAMING_ROWS);
+    if let Ok(rows) = serde_json::from_value::<Vec<BatchNameRow>>(cached)
+        && rows.len() == 6
+    {
+        return rows;
+    }
+    let mut rows = Vec::new();
+    if let Some(legacy) = fields.text("naming").filter(|value| !value.is_empty()) {
+        rows.push(BatchNameRow { text: legacy.to_owned(), rule: String::new() });
+    } else if let Value::Array(parts) = batch_naming_value(fields, "namingComponents") {
+        for part in parts.iter().take(6) {
+            if let Some(rule) = part.get("component").and_then(Value::as_str).and_then(|rule| BATCH_NAMING_RULES.iter().find(|(id, _)| *id == rule)) {
+                rows.push(BatchNameRow { text: tl!(rule.1).into(), rule: rule.0.into() });
+            } else {
+                rows.push(BatchNameRow { text: part.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(), rule: String::new() });
+            }
+        }
+    } else {
+        rows.extend(
+            BATCH_NAMING_RULES
+                .iter()
+                .filter(|(id, _)| matches!(*id, "name" | "extension"))
+                .map(|(id, label)| BatchNameRow { text: tl!(*label).into(), rule: (*id).into() }),
+        );
+    }
+    rows.resize_with(6, BatchNameRow::default);
+    rows
+}
+
+fn batch_naming_store(fields: &mut DialogFields, rows: &[BatchNameRow]) {
+    let mut parts: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            if !row.rule.is_empty() {
+                Some(json!({"component":row.rule}))
+            } else if !row.text.is_empty() {
+                Some(json!({"text":row.text}))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // A blank Example is not permission to write an empty filename: preserve explicit engine validation.
+    if parts.is_empty() {
+        parts.push(json!({"text":""}));
+    }
+    fields.set("namingComponents", FieldValue::Json(Value::Array(parts)));
+    fields.set("naming", FieldValue::Json(Value::Null));
+    fields.set(BATCH_NAMING_ROWS, FieldValue::Json(serde_json::to_value(rows).unwrap_or(Value::Null)));
+    fields.set(BATCH_NAMING_EDITED, true);
+}
+
+fn batch_naming_row() -> Param {
+    use craft::ui::contract::Entry;
+    use craft::ui::pickers::Select;
+    use craft::ui::text::TextField;
+    Param::custom("namingComponents", tl!("File Naming"), |ui, fields, _| {
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        let enabled = fields.text("destination").is_none_or(|value| value == "folder");
+        let mut rows = batch_naming_rows(fields);
+        let entries: Vec<_> = BATCH_NAMING_RULES.iter().map(|(id, label)| Entry::new((*id).to_owned(), tl!(*label))).collect();
+        let response = ui.vertical(|ui| {
+            let mut preview = json!({"startingSerial":fields.int("startingSerial").unwrap_or(1)});
+            if let Some(legacy) = fields.text("naming").filter(|value| !value.is_empty()) {
+                preview["naming"] = json!(legacy);
+            } else {
+                preview["namingComponents"] = batch_naming_value(fields, "namingComponents");
+            }
+            preview["compatibility"] = batch_naming_value(fields, "compatibility");
+            match photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &preview) {
+                Ok(example) => {
+                    Text::new(format!("{} {example}", tl!("Example:"))).show(ui);
+                }
+                Err(error) => {
+                    Text::new(error.to_string()).show(ui);
+                }
+            }
+            if fields.text("naming").is_some_and(|value| !value.is_empty()) {
+                Text::new(tl!("Existing naming template; editing a row replaces it with components. Compatibility is available after replacing the template."))
+                    .show(ui);
+            }
+            ui.add_enabled_ui(enabled, |ui| {
+                for index in 0..6 {
+                    ui.push_id(index, |ui| {
+                        ui.horizontal(|ui| {
+                            let Some(row) = rows.get(index) else { return };
+                            let text = TextField::new(format!("{} {}", tl!("File Naming text"), index + 1), Bind::given(row.text.clone()))
+                                .width_chars(20)
+                                .limit(255)
+                                .tooltip(tl!("Add literal text to the filename."))
+                                .show(ui);
+                            if !measuring && text.events.began() {
+                                fields.set(
+                                    BATCH_NAMING_BEFORE,
+                                    FieldValue::Json(json!({"rows":rows,"naming":batch_naming_value(fields,"naming"),
+                                "parts":batch_naming_value(fields,"namingComponents"),"edited":fields.bool(BATCH_NAMING_EDITED).unwrap_or(false)})),
+                                );
+                            }
+                            if !measuring && text.events.cancel_reason().is_some() {
+                                let before = batch_naming_value(fields, BATCH_NAMING_BEFORE);
+                                if let Ok(saved) = serde_json::from_value::<Vec<BatchNameRow>>(before["rows"].clone())
+                                    && saved.len() == 6
+                                {
+                                    rows = saved;
+                                    fields.set(BATCH_NAMING_ROWS, FieldValue::Json(before["rows"].clone()));
+                                    fields.set("namingComponents", FieldValue::Json(before["parts"].clone()));
+                                    fields.set("naming", FieldValue::Json(before["naming"].clone()));
+                                    fields.set(BATCH_NAMING_EDITED, before["edited"].as_bool().unwrap_or(false));
+                                }
+                            } else if !measuring
+                                && let Some(value) = text.value()
+                                && rows.get(index).is_some_and(|row| row.text != *value)
+                                && let Some(row) = rows.get_mut(index)
+                            {
+                                row.text = value.clone();
+                                row.rule.clear();
+                                batch_naming_store(fields, &rows);
+                            }
+                            let selected = rows.get(index).map_or_else(String::new, |row| row.rule.clone());
+                            let rule = Select::new(format!("{} {}", tl!("File Naming rule"), index + 1), Bind::given(selected), &entries)
+                                .tooltip(tl!("Choose a filename component."))
+                                .show(ui);
+                            if !measuring
+                                && let Some(value) = rule.value().cloned()
+                                && let Some(row) = rows.get_mut(index)
+                            {
+                                row.rule = value.clone();
+                                row.text = BATCH_NAMING_RULES
+                                    .iter()
+                                    .find(|(id, _)| *id == value.as_str())
+                                    .filter(|(id, _)| !id.is_empty())
+                                    .map_or_else(String::new, |(_, label)| tl!(*label).into());
+                                batch_naming_store(fields, &rows);
+                            }
+                            if index < 5 {
+                                Text::new("+").show(ui);
+                            }
+                        })
+                    });
+                }
+                let mut flags = batch_naming_value(fields, "compatibility");
+                if !flags.is_object() {
+                    flags = json!({"windows":cfg!(windows),"macintosh":false,"unix":false});
+                }
+                ui.horizontal(|ui| {
+                    Text::new(tl!("Compatibility:")).show(ui);
+                    let editable = !fields.text("naming").is_some_and(|value| !value.is_empty());
+                    for (key, label) in [("windows", "Windows"), ("macintosh", "Mac OS"), ("unix", "Unix")] {
+                        let value = flags[key].as_bool().unwrap_or(false) || (key == "windows" && cfg!(windows));
+                        let shown = Checkbox::new(Bind::given(value)).label(tl!(label)).enabled(editable && (key != "windows" || !cfg!(windows))).show(ui);
+                        if !measuring && let Some(value) = shown.value() {
+                            flags[key] = json!(value);
+                            fields.set("compatibility", FieldValue::Json(flags.clone()));
+                            fields.set(BATCH_NAMING_EDITED, true);
+                        }
+                    }
+                });
+            });
+        });
+        response.response
+    })
+    .opens_with(FieldValue::Json(json!([{"component":"name"},{"component":"extension"}])))
+    .companions(["naming", "compatibility", BATCH_NAMING_ORIGINAL])
+    .on_set(|fields, key, value| {
+        if key == "naming" && !value.is_null() && !value.as_str().is_some_and(|value| value.len() <= 255) {
+            return Err("naming must be text of at most 255 bytes".into());
+        }
+        if key == "namingComponents" && !value.is_null() {
+            photocraft_engine::file_cmds::validate_batch_naming_components(&value).map_err(|error| error.to_string())?;
+        }
+        if key == "compatibility" && !value.is_null() && fields.text("naming").is_some_and(|value| !value.is_empty()) {
+            return Err("Replace the existing naming template before editing compatibility.".into());
+        }
+        if key == "compatibility" && !value.is_null() {
+            photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &json!({"namingComponents":[{"component":"name"}],"compatibility":value}))
+                .map_err(|error| error.to_string())?;
+        }
+        let original = batch_naming_value(fields, BATCH_NAMING_ORIGINAL);
+        if original.get(key) != Some(&value) {
+            fields.set(BATCH_NAMING_EDITED, true);
+        }
+        if key == "namingComponents" && !value.is_null() {
+            if fields.text("naming").is_some_and(|value| !value.is_empty()) {
+                fields.set(BATCH_NAMING_EDITED, true);
+            }
+            fields.set("naming", FieldValue::Json(Value::Null));
+        }
+        fields.set(key, FieldValue::Json(value.clone()));
+        fields.remove(BATCH_NAMING_ROWS);
+        if key == "naming" && value.as_str().is_some_and(|value| !value.is_empty()) {
+            fields.set("namingComponents", FieldValue::Json(Value::Null));
+        }
+        Ok(())
+    })
+}
+
+fn batch_naming_params(map: &mut serde_json::Map<String, Value>) {
+    let edited = map.remove(BATCH_NAMING_EDITED).and_then(|value| value.as_bool()).unwrap_or(false);
+    let original = map.remove(BATCH_NAMING_ORIGINAL);
+    let recorded = original.is_some();
+    map.remove(BATCH_NAMING_ROWS);
+    map.remove(BATCH_NAMING_BEFORE);
+    if !edited && let Some(Value::Object(original)) = original {
+        for key in ["naming", "namingComponents", "compatibility"] {
+            map.remove(key);
+        }
+        map.extend(original);
+        return;
+    }
+    if !recorded
+        && !edited
+        && map.get("naming").is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+        && map.get("namingComponents") == Some(&json!([{"component":"name"},{"component":"extension"}]))
+        && map.get("compatibility") == Some(&json!({"windows":cfg!(windows),"macintosh":false,"unix":false}))
+    {
+        // The untouched native default uses the engine's existing stem/format naming and later-file-wins policy.
+        // An actual row/compatibility edit, or an explicit recorded step, remains a structured request.
+        for key in ["naming", "namingComponents", "compatibility", "flatOutput"] {
+            map.remove(key);
+        }
+        return;
+    }
+    if map.get("naming").and_then(Value::as_str).is_some_and(|value| !value.is_empty()) {
+        map.remove("namingComponents");
+        map.remove("compatibility");
+    } else {
+        map.remove("naming");
+        if map.get("namingComponents").is_none_or(Value::is_null) {
+            map.remove("namingComponents");
+            map.remove("compatibility");
+        } else if !recorded {
+            // Ordinary Batch has always flattened subfolders; structured recorded steps keep their own routing.
+            map.insert("flatOutput".into(), json!(true));
+        }
+    }
 }
 
 /// The Set row's "None": the step names an action outside any set, so no set is sent.
@@ -1236,7 +1523,7 @@ pub(crate) fn batch_format_confirmed(ctx: &egui::Context, fields: &DialogFields)
 }
 
 /// The keys the Batch form's own rows hold.
-const BATCH_FORM_KEYS: [&str; 13] = [
+const BATCH_FORM_KEYS: [&str; 15] = [
     "set",
     "action",
     "source",
@@ -1248,6 +1535,8 @@ const BATCH_FORM_KEYS: [&str; 13] = [
     "output",
     "format",
     "naming",
+    "namingComponents",
+    "compatibility",
     "startingSerial",
     "quality",
 ];
@@ -1451,6 +1740,7 @@ pub(crate) fn batch_recorded_values(values: &mut Value) {
 
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    batch_naming_params(map);
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
     let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
     let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);

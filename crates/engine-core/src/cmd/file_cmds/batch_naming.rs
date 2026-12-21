@@ -98,6 +98,15 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
 /// Bound structured fields before file processing; literals never pass through the legacy template parser.
 fn components(params: &Value) -> Result<Option<&[Value]>> {
     let Some(value) = params.get("namingComponents").filter(|v| !v.is_null()) else { return Ok(None) };
+    component_list(value).map(Some)
+}
+
+/// Validate structured naming independently of a sample filename; the planner checks each actual expanded name.
+pub fn validate_batch_naming_components(value: &Value) -> Result<()> {
+    component_list(value).map(|_| ())
+}
+
+fn component_list(value: &Value) -> Result<&[Value]> {
     let list = value.as_array().filter(|a| (1..=6).contains(&a.len())).ok_or_else(|| bad("namingComponents needs one to six components"))?;
     for item in list {
         let valid = item.as_object().is_some_and(|o| {
@@ -109,7 +118,7 @@ fn components(params: &Value) -> Result<Option<&[Value]>> {
             return Err(bad("each naming component needs one known component or literal text of at most 255 bytes"));
         }
     }
-    Ok(Some(list))
+    Ok(list)
 }
 
 /// Read explicit portability flags; path-containment and host-filesystem checks remain mandatory.
@@ -164,6 +173,43 @@ fn expand_components(parts: &[Value], name: &str, serial: u32, index: usize, ext
         }
     }
     Ok(out)
+}
+
+fn portable_name(name: String, unix: bool) -> String {
+    // #13661 measured compatibility on Windows only. Other hosts retain existing filename admission.
+    if cfg!(windows) {
+        let name = name.replace(':', "-");
+        if unix { name.replace(' ', "-") } else { name }
+    } else {
+        name
+    }
+}
+
+/// Pure first-file naming example, without filesystem admission or output planning. Zero is
+/// accepted here to show padding; actual Batch runs retain their positive serial validation.
+pub fn preview_batch_name(file: &str, params: &Value) -> Result<String> {
+    if file.len() > 255 {
+        return Err(bad("the example filename exceeds 255 bytes"));
+    }
+    let serial = match params.get("startingSerial") {
+        None => 1,
+        Some(value) => value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad("invalid example serial"))?,
+    };
+    let timestamp = crate::analysis_cmds::now_iso();
+    let ext = super::same_format(file);
+    if let Some(parts) = components(params)? {
+        let date = chrono::NaiveDate::parse_from_str(timestamp.get(..10).unwrap_or(""), "%Y-%m-%d").map_err(|_| bad("the current UTC date is unavailable"))?;
+        return Ok(portable_name(expand_components(parts, &stem(file), serial, 0, &ext, date)?, compatibility(params)?.2));
+    }
+    let template = params.get("naming").and_then(Value::as_str).unwrap_or_default();
+    if template.is_empty() {
+        return Ok(file.to_owned());
+    }
+    if template.len() > 255 {
+        return Err(bad("naming must be at most 255 bytes"));
+    }
+    let date = Date::from_iso(&timestamp).ok_or_else(|| bad("the current UTC date is unavailable"))?;
+    Ok(expand(&parse(template)?, &stem(file), &ext, serial, date))
 }
 
 fn parse(template: &str) -> Result<Vec<Part<'_>>> {
@@ -308,7 +354,7 @@ pub fn plan_counting(inputs: &[BatchInput], output: &str, format: &str, params: 
         };
         let ext = if format == "same" { super::same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
         let name = if let (Some(components), Some(calendar)) = (structured, calendar) {
-            expand_components(components, &stem(path), serial, index, &ext, calendar)?
+            portable_name(expand_components(components, &stem(path), serial, index, &ext, calendar)?, compat.2)
         } else {
             expand(&parts, &stem(path), &ext, serial, date)
         };
