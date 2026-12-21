@@ -1,7 +1,7 @@
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
 use photocraft_geom::Rect;
 
@@ -114,13 +114,30 @@ fn a_replaced_target_or_locked_layer_cannot_take_the_edit() {
     set(&mut app, "width", json!(7));
     app.run("layer.new.layer", json!({})).unwrap();
     let before = steps(&app);
-    testing::confirm(&mut app, id).unwrap();
+    assert!(testing::confirm(&mut app, id).unwrap_err().contains("target changed"));
+    assert_eq!(fields(&app)["width"], 7.0);
+    testing::cancel(&mut app, id).unwrap();
     assert_eq!(steps(&app), before);
     assert_eq!(last_width(&app), Unit::Px.width(1.0));
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     let ctx = app.ctx().clone();
     assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, Value::Null).is_err());
     assert!(!app.dialog_open());
+}
+
+#[test]
+fn removing_an_earlier_unrelated_entry_preserves_units_but_a_later_script_wins() {
+    let mut app = source();
+    let prior = app.session.journal.len();
+    app.session.journal.push(("type.edit".into(), json!({})));
+    let id = dialog(&mut app);
+    set(&mut app, "unit", json!("pt"));
+    set(&mut app, "width", json!(2));
+    testing::confirm(&mut app, id).unwrap();
+    app.session.journal.remove(prior);
+    assert_eq!(last_width(&app), Unit::Pt.width(2.0));
+    app.session.execute(COMMAND, json!({"width": 4})).unwrap();
+    assert_eq!(last_width(&app), Unit::Px.width(4.0));
 }
 
 type H = Harness<'static, Box<PhotocraftApp>>;

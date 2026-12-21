@@ -616,6 +616,11 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
+        crate::dialogs::trap_ui::COMMAND if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => Some(
+            crate::dialogs::trap_ui::open(app)
+                .map(dialog_reply)
+                .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }),
+        ),
         // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
             if params.get("layer").is_none()
@@ -765,9 +770,6 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             let r = app.run_typed(id, params)?;
             crate::panel_docking::show_panel(app, "properties", Some(true)).map_err(EngineError::Other)?;
             Ok(r)
-        }
-        crate::dialogs::trap_ui::COMMAND if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => {
-            crate::dialogs::trap_ui::open(app).map(dialog_reply).map_err(disabled)
         }
         // Edit › Stroke…: open its full options dialog when called from menus/context
         // menus. Explicit params from Actions, CLI, MCP and control channel execute directly.

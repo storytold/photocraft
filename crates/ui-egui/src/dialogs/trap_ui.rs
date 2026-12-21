@@ -3,7 +3,7 @@
 
 use craft::behavior::NumberCodec;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::FormDialog;
@@ -132,10 +132,11 @@ struct TrapDialog {
     target: Target,
     width: Width,
     open: bool,
+    held: HeldAnswer<Width>,
 }
 
 impl StackDialog for TrapDialog {
-    type Result = (Target, Width);
+    type Result = Width;
 
     fn id(&self) -> DialogId {
         dialog_id(COMMAND)
@@ -151,17 +152,28 @@ impl StackDialog for TrapDialog {
             .automation_key(COMMAND)
             .button_place(ButtonPlace::Side)
             .alt_resets(false)
+            .held(&mut self.held)
             .show(ui, |ui, cx, width| {
                 if width.row(ui) {
                     cx.accept();
                 }
                 true
             });
-        shown.accepted.map(|width| DialogResult::Ok((self.target, width))).or(shown.closed.map(|_| DialogResult::Cancel))
+        shown.accepted.map(DialogResult::Ok).or(shown.closed.map(|_| DialogResult::Cancel))
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<Self::Result> {
-        Some((self.target, self.width))
+        if self.held.is_accepted() {
+            return self.held.finish();
+        }
+        if !self.held.is_waiting() {
+            self.held.file(self.width);
+        }
+        None
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -178,14 +190,18 @@ impl StackDialog for TrapDialog {
     }
 }
 
-// The journal includes scripted runs too. Keep the displayed unit only for the specific
-// entry that OK created, even when a later script uses the very same pixel width.
+// Undo in another document can remove a preceding type edit. Count only Trap
+// runs so that removal cannot look like a new script with the same pixel width.
+fn trap_count(app: &PhotocraftApp) -> usize {
+    app.session.journal.iter().filter(|(id, _)| id == COMMAND).count()
+}
+
 fn last_width(app: &PhotocraftApp) -> Width {
-    let Some((index, (_, params))) = app.session.journal.iter().enumerate().rev().find(|(_, (id, _))| id == COMMAND) else {
+    let Some((_, params)) = app.session.journal.iter().rev().find(|(id, _)| id == COMMAND) else {
         return Unit::Px.width(1.0);
     };
     if let Some((saved, width)) = app.ctx().data(|d| d.get_temp::<(usize, Width)>(dialog_id(COMMAND)))
-        && saved == index
+        && saved == trap_count(app)
     {
         return width;
     }
@@ -193,7 +209,7 @@ fn last_width(app: &PhotocraftApp) -> Width {
 }
 
 pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let dialog = TrapDialog { target: target(app)?, width: last_width(app), open: true };
+    let dialog = TrapDialog { target: target(app)?, width: last_width(app), open: true, held: HeldAnswer::new() };
     Ok(app.framework.dialogs.open(dialog))
 }
 
@@ -212,19 +228,21 @@ fn apply(app: &mut PhotocraftApp, opened: Target, width: Width) -> Result<(), St
     let index = app.session.journal.len();
     app.run(COMMAND, params)?;
     if app.session.journal.get(index).is_some_and(|(id, _)| id == COMMAND) {
-        app.ctx().data_mut(|d| d.insert_temp(dialog_id(COMMAND), (index, width)));
+        let count = trap_count(app);
+        app.ctx().data_mut(|d| d.insert_temp(dialog_id(COMMAND), (count, width)));
     }
     Ok(())
 }
 
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
-    while let Some(result) = app.framework.dialogs.take::<TrapDialog>() {
-        if let DialogResult::Ok((opened, width)) = result
-            && let Err(error) = apply(app, opened, width)
-        {
-            app.ui.status = error;
-            app.ui.status_error = true;
-        }
+    // Only a pending OK runs the command. The eventual close must not run it again.
+    while app.framework.dialogs.take::<TrapDialog>().is_some() {}
+    let Some(dialog) = app.framework.dialogs.get_mut::<TrapDialog>() else { return };
+    let Some(width) = dialog.held.take() else { return };
+    let opened = dialog.target;
+    let answer = apply(app, opened, width);
+    if let Some(dialog) = app.framework.dialogs.get_mut::<TrapDialog>() {
+        dialog.held.answer(answer.map_err(Into::into));
     }
 }
 
