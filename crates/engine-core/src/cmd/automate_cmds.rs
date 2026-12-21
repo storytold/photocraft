@@ -198,10 +198,11 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------- Script Events Manager ----------
 
 /// Events a script can be bound to (Photoshop's Script Events Manager list).
-pub const EVENTS: [(&str, &str); 8] = [
+pub const EVENTS: [(&str, &str); 9] = [
     ("startApplication", "Start Application"),
     ("newDocument", "New Document"),
     ("openDocument", "Open Document"),
+    ("startSaveDocument", "Start Save Document"),
     ("saveDocument", "Save Document"),
     ("closeDocument", "Close Document"),
     ("print", "Print Document"),
@@ -313,6 +314,15 @@ pub(crate) fn after_command(s: &mut Session, id: &str) {
 /// App shell hooks for the events only it sees.
 pub fn document_opened(s: &mut Session) {
     fire_event(s, "openDocument");
+}
+
+/// Run Start Save Document before the shell takes its snapshot. Return the number of
+/// bindings run, or `None` if the save would now target a different tab or a closed one.
+pub fn document_save_started(s: &mut Session) -> Option<usize> {
+    let doc = s.active()?.doc.id;
+    let generation = s.active_generation();
+    let ran = fire_event(s, "startSaveDocument");
+    (s.active_generation() == generation && s.active()?.doc.id == doc).then_some(ran)
 }
 
 /// After the shell saved document `doc`: Save Document scripts and Image Assets.
@@ -1408,7 +1418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.scripts.scriptEventsManager",
             "Script Events Manager…",
             &["File", "Scripts"],
-            r##"{"enabled":bool?,"add":{"event":"startApplication|newDocument|openDocument|saveDocument|closeDocument|print|export|everything","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events}"##,
+            r##"{"enabled":bool?,"add":{"event":"startApplication|newDocument|openDocument|startSaveDocument|saveDocument|closeDocument|print|export|everything","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events}"##,
             |_| Ok(()),
             script_events
         ),
@@ -1436,6 +1446,10 @@ mod droplet_windows_shim_tests;
 #[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/start_save_tests.rs"]
+mod start_save_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]

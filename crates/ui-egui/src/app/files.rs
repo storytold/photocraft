@@ -672,6 +672,18 @@ impl PhotocraftApp {
         let state = self.session.active().ok_or("no document")?;
         let copy = copy || mockup_export_loses_editability(&state.doc, &path);
         self.check_mockup_export(&state.doc, &path, false)?;
+        if !copy {
+            let ran = photocraft_engine::automate_cmds::document_save_started(&mut self.session)
+                .ok_or_else(|| tl!("A Start Save Document script closed or switched documents. Save canceled.").to_string())?;
+            // A script can add layers after the format was chosen. A close prompt may be
+            // waiting for a real save, so never silently turn it into a flattened copy.
+            if ran > 0 {
+                let state = self.session.active().ok_or("no document")?;
+                if mockup_export_loses_editability(&state.doc, &path) || self.saves_copy(&path, None)? {
+                    return Err(tl!("A Start Save Document script changed the document. Use Save As to choose a format that keeps the edits.").to_string());
+                }
+            }
+        }
         if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
             crate::dialogs::save_all::writes_copy(self, doc);
         }
