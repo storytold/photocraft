@@ -62,6 +62,21 @@ fn fewer_than_two_user_slices_is_an_error_that_changes_nothing() {
 }
 
 #[test]
+fn a_refused_call_leaves_a_floating_piece_floating() {
+    let (mut s, [a, _, _]) = three_slices();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for p in [Value::Null, json!({}), json!({"slices": [a]})] {
+        assert!(s.execute("slice.combine", p.clone()).is_err(), "{p}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{p}: the selection still floats");
+        assert_eq!(st.history.past_len(), steps, "{p}");
+    }
+}
+
+#[test]
 fn the_enabled_check_with_the_selected_slices_greys_one_and_allows_two() {
     let (s, [a, b, _]) = three_slices();
     let with = |slices: Value| s.is_enabled_with("slice.combine", &json!({"slices": slices}));

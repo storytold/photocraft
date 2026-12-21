@@ -470,6 +470,12 @@ pub(crate) fn combine_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
     })())
 }
 
+/// Combine Slices without its `"slices"` is refused with the params, before dispatch drops a
+/// floating piece: a call with no params passes the menu-wide check in [`combine_enabled`].
+pub(crate) fn precheck_combine(p: &Value) -> Result<()> {
+    if p.get("slices").is_some_and(Value::is_array) { Ok(()) } else { Err(bad("slice.combine", "give \"slices\":[id, id]")) }
+}
+
 fn combine(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "slice.combine";
     let ids = p.get("slices").and_then(Value::as_array).ok_or_else(|| bad(cmd, "give \"slices\":[id, id]"))?;
