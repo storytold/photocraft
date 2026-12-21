@@ -218,9 +218,10 @@ impl VariablesState {
         None
     }
 
-    /// The state with every variable name, in the definitions and in the data sets' values, cut to the characters
-    /// the engine stores (#26717). A value for a name no variable has is kept, unless its cut name is a variable's
-    /// cut name: then it would stand in for that variable's own value, so it is dropped.
+    /// The state with every variable name in the definitions, and the name in each current variable's data-set
+    /// values, cut to the characters the engine stores (#26717). A value for a name no variable has is kept as it
+    /// is, unless its cut name is a variable's cut name: then it would stand in for that variable's own value, so
+    /// it is dropped.
     fn with_stored_names(&self) -> VariablesState {
         let cut = |name: &str| name.chars().take(photocraft_engine::variables_cmds::MAX_NAME_CHARS).collect::<String>();
         let mut state = self.clone();
@@ -234,8 +235,12 @@ impl VariablesState {
         for def in &mut state.defs {
             def.name = cut(&def.name);
         }
+        // Only a current variable's values are renamed: values for undefined names keep their own keys, so two of
+        // them never merge into one key, and none takes the place of a variable defined later.
         for value in state.data_sets.iter_mut().flat_map(|set| set.values.iter_mut()) {
-            value.variable = cut(&value.variable);
+            if current.iter().any(|(name, _)| *name == value.variable) {
+                value.variable = cut(&value.variable);
+            }
         }
         state
     }
@@ -591,6 +596,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     fresh.clamp();
                     dialog.state = fresh;
                 }
+            }
+            // A refused name is shown as the name alert, as on OK (#26717).
+            Err(error) if state.name_problem().is_some() => {
+                crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Variables"), error));
             }
             Err(error) => app.ui.status = error,
         }

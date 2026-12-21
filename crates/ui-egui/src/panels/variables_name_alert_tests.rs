@@ -201,3 +201,35 @@ fn a_value_for_an_undefined_name_is_kept() {
     let names: Vec<_> = set.values.iter().map(|v| v.variable.as_str()).collect();
     assert_eq!(names, ["headline", "later"]);
 }
+
+/// Two undefined names with the same first 255 characters stay two keys: neither merges into the other, and neither
+/// matches a variable defined later under the cut name.
+#[test]
+fn undefined_long_names_keep_their_own_keys() {
+    let (mut app, layer) = app_with_dialog();
+    let stem: String = std::iter::repeat_n('v', 255).collect();
+    let (a, b) = (format!("{stem}a"), format!("{stem}b"));
+    let value = |variable: &str, on: bool| SetValue { variable: variable.into(), kind: "visibility".into(), value: Cell::Flag(on) };
+    let state = VariablesState {
+        defs: vec![def("headline", layer, "visibility")],
+        data_sets: vec![DataSetRow { name: "One".into(), values: vec![value(&a, false), value(&b, true)] }],
+        ..Default::default()
+    };
+    save(&mut app, &state, None).unwrap();
+    let set = &app.session.active().unwrap().doc.variables.data_sets[0];
+    let names: Vec<_> = set.values.iter().map(|v| v.variable.as_str()).collect();
+    assert_eq!(names, [a.as_str(), b.as_str()]);
+}
+
+/// Apply with a refused name raises the name alert, as OK does, and saves nothing.
+#[test]
+fn apply_with_a_refused_name_raises_the_alert() {
+    let (mut app, layer) = app_with_dialog();
+    let ctx = egui::Context::default();
+    let dialog = app.framework.dialogs.get_mut::<VariablesDialog>().unwrap();
+    dialog.state.defs = vec![def("a b", layer, "visibility")];
+    dialog.apply = Some(0);
+    take(&mut app, &ctx);
+    assert_eq!(alerts(&app), [INVALID_NAME]);
+    assert!(app.session.active().unwrap().doc.variables.defs.is_empty());
+}
