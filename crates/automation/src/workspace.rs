@@ -80,16 +80,6 @@ impl AuthorizedWorkspace {
         self.write.as_ref().map(|root| root.configured_path.clone())
     }
 
-    /// Where a write request path lands on disk: the configured write root joined with the
-    /// request path resolved beneath the held capability. `None` without a write authority or
-    /// for a refused request path. It grants no access and creates nothing; callers compare it
-    /// with other on-disk paths to decide whether two requests name one file (#23913 review).
-    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
-        let root = self.write.as_ref()?;
-        let relative = request_path(path, Some(root)).ok()?;
-        Some(root.configured_path.join(relative))
-    }
-
     /// Read the first matching regular file, trying roots in their configured order.
     /// Only an open that reports NotFound tries the next root. Once opened, errors
     /// (including a non-regular file or a failed bounded read) never select another file.

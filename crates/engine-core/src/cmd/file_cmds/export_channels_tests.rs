@@ -160,12 +160,11 @@ fn channel_export_refuses_missing_layer_mask_and_kind() {
 #[test]
 fn indexed_document_exports_the_mask_and_pixels_without_its_palette() {
     let mut s = session();
-    // Indexed Color flattens the document into one layer; a layer added afterwards has a mask
-    // painted 0.25 on its left half.
+    // Indexed Color flattens the document into one layer and refuses New Layer afterwards
+    // (#17370), so the layer with the painted mask is added through the edit door.
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "blackWhite", "dither": "none", "transparency": false})).unwrap();
-    s.execute("layer.new.layer", json!({"name": "Masked"})).unwrap();
     s.edit("channels", |doc, _| {
-        let l = doc.layers.iter_mut().find(|l| l.name == "Masked").expect("Masked");
+        let mut l = Layer::raster("Masked", doc.pixel_format());
         let LayerContent::Raster(surface) = &mut l.content else { panic!("Masked is a pixel layer") };
         let mut px = [0.0f32; 8];
         let k = photocraft_raster::from_rgba_into(&surface.format(), [0.5, 0.5, 0.5, 1.0], &mut px);
@@ -173,6 +172,7 @@ fn indexed_document_exports_the_mask_and_pixels_without_its_palette() {
         let mut mask = photocraft_doc::LayerMask::reveal_all();
         mask.surface.write_region(Rect::new(5, 0, 15, 15), &vec![0.25f32; 10 * 15]);
         l.mask = Some(mask);
+        doc.layers.push(l);
         Ok(())
     })
     .unwrap();

@@ -2938,18 +2938,7 @@ fn layer_export_refuses_while_a_save_to_the_same_path_is_running() {
         record.borrow_mut().push(path.to_string());
         Ok(())
     }));
-    let running = crate::jobs_ui::SaveJob {
-        job: photocraft_engine::jobs::JobId(1),
-        doc,
-        revision: 1,
-        path: "shared.png".into(),
-        copy: false,
-        automation: false,
-        state: Default::default(),
-        ended: false,
-        foreground: false,
-    };
-    app.jobs.saves.push(running);
+    crate::jobs_ui::test_running_save(&mut app, doc, "shared.png");
     let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "shared.png"}));
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");
@@ -3023,17 +3012,7 @@ fn layer_export_refuses_bad_param_types_and_compares_the_workspace_destination()
 
     // A background save recorded with the raw relative request path is the same destination as
     // the absolute export path under the write root.
-    app.jobs.saves.push(crate::jobs_ui::SaveJob {
-        job: photocraft_engine::jobs::JobId(1),
-        doc,
-        revision: 1,
-        path: "shared.png".into(),
-        copy: false,
-        automation: false,
-        state: Default::default(),
-        ended: false,
-        foreground: false,
-    });
+    crate::jobs_ui::test_running_save(&mut app, doc, "shared.png");
     let r = call(&mut app, &ctx, "app.layerExport", json!({"layer": layer, "path": "/work/shared.png"}));
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap().contains("still running"), "{r}");

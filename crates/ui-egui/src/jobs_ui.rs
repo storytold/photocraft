@@ -441,6 +441,24 @@ pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
     }
 }
 
+/// Records a save still running to `path` on document `doc`, as [`start_save_typed`] does when
+/// its job starts, without a worker behind it: a test that needs a destination busy.
+#[cfg(test)]
+pub(crate) fn test_running_save(app: &mut PhotocraftApp, doc: DocId, path: &str) {
+    app.jobs.saves.push(SaveJob {
+        job: JobId(0),
+        doc,
+        revision: 1,
+        path: path.into(),
+        copy: false,
+        automation: false,
+        state: Arc::new(SaveState::default()),
+        ended: false,
+        foreground: false,
+        close_when_saved: false,
+    });
+}
+
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
 /// their prompt (memory, profile or damage), waiting for a prompt to clear, or queued behind the
 /// background job limit. A finished set's failures show as one grouped alert, not one modal per

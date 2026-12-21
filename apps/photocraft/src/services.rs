@@ -1083,7 +1083,8 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
             as photocraft_ui_egui::AutomationWriteFn
     });
     let write_image = workspace.clone().map(|workspace| {
-        Box::new(move |path: &str, bytes: &[u8]| workspace.write_image(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
+        Box::new(move |path: &str, bytes: &[u8]| workspace.write_image(path, bytes).map_err(photocraft_automation::AutomationError::into_engine_error))
+            as photocraft_ui_egui::AutomationWriteFn
     });
     let write_location = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.write_location(path).map(|location| location.to_string_lossy().into_owned()))

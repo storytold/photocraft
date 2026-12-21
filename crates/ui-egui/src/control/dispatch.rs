@@ -1834,10 +1834,10 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
                         params[key] = v.clone();
                     }
                 }
-                run_waiting(app, wait_param(p), move |app| {
+                run_waiting_command(app, wait_param(p), move |app| {
                     // As `app.save`: a Type box drag in progress applies its box before the layer is read.
                     crate::type_box_preview::end_drag(app);
-                    app.layer_export_automation(&path, params)
+                    app.layer_export_automation(&path, params).map_err(EngineError::Other)
                 })
             }
             (None, _) => err("missing `path`"),

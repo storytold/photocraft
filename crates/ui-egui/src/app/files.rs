@@ -1065,7 +1065,7 @@ impl PhotocraftApp {
         .map_err(|e| e.to_string())?;
         let bytes = captured.ok_or("the layer channel export wrote no file")?;
         let write = self.services.automation_write_image.as_mut().ok_or("automation write authority is not configured")?;
-        write(path, &bytes)?;
+        write(path, &bytes).map_err(|e| e.to_string())?;
         // The write replaced whatever file was at the destination: another tab bound to it no
         // longer matches its file (detached and marked unsaved, as after any save over it), and
         // the active document whose own file was replaced reads as unsaved, so closing it asks to
