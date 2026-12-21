@@ -198,10 +198,11 @@ fn browse(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------- Script Events Manager ----------
 
 /// Events a script can be bound to (Photoshop's Script Events Manager list).
-pub const EVENTS: [(&str, &str); 8] = [
+pub const EVENTS: [(&str, &str); 9] = [
     ("startApplication", "Start Application"),
     ("newDocument", "New Document"),
     ("openDocument", "Open Document"),
+    ("startSaveDocument", "Start Save Document"),
     ("saveDocument", "Save Document"),
     ("closeDocument", "Close Document"),
     ("print", "Print Document"),
@@ -274,11 +275,15 @@ pub fn fire_event(s: &mut Session, event: &str) -> usize {
         return 0;
     }
     let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
+    run_bindings(s, event, &jobs)
+}
+
+fn run_bindings(s: &mut Session, event: &str, jobs: &[ScriptBinding]) -> usize {
     if jobs.is_empty() {
         return 0;
     }
     s.file_menu.firing = true;
-    for b in &jobs {
+    for b in jobs {
         let steps = match (&b.steps, &b.script) {
             (Some(st), _) => parse_steps(st, "scriptEvent"),
             (None, Some(path)) => read_file(path).and_then(|bytes| parse_script(&String::from_utf8_lossy(&bytes))),
@@ -313,6 +318,64 @@ pub(crate) fn after_command(s: &mut Session, id: &str) {
 /// App shell hooks for the events only it sees.
 pub fn document_opened(s: &mut Session) {
     fire_event(s, "openDocument");
+}
+
+/// Run Start Save Document before the shell takes its snapshot. Return the number of
+/// bindings run, or `None` if the save would now target a different tab or a closed one.
+pub fn document_save_started(s: &mut Session) -> Option<usize> {
+    let target = s.active_tracked()?.source();
+    let ev = &s.prefs().script_events;
+    if s.file_menu.firing || !ev.enabled {
+        return Some(0);
+    }
+    // Existing Everything scripts expect the file to be safe on disk before they run.
+    // Only an explicit Start Save binding opts in to running before the write.
+    let jobs: Vec<_> = ev.bindings.iter().filter(|b| b.event == "startSaveDocument").cloned().collect();
+    if jobs.is_empty() {
+        return Some(0);
+    }
+    let depth = s.recording.script_depth;
+    if depth == 0 {
+        s.recording.script_steps = 0;
+    }
+    // Close (including from a nested action) discards without a prompt. Keep the
+    // pre-script edits and undo history for a retry, including other dirty tabs
+    // affected by Close All. A reopened file may reuse the same persisted DocId.
+    let protected: Vec<_> = s.documents().iter().filter(|st| st.source() == target || st.is_dirty()).map(|st| (st.source(), (**st).clone())).collect();
+    let generation = s.active_generation();
+    let tabs = s.documents_generation();
+    // All bindings share one script budget. A Browse step must see a running
+    // script, or it would reset the counter for every file it runs.
+    s.recording.script_depth = depth.max(1);
+    let ran = run_bindings(s, "startSaveDocument", &jobs);
+    s.recording.script_depth = depth;
+    // Check the script's own tab changes before recovery. Adding back dirty tabs
+    // closed by Close Others temporarily activates them, even when the script
+    // never left the save target.
+    let stayed = s.active_generation() == generation && s.active_tracked().is_some_and(|st| st.source() == target);
+    if s.documents_generation() != tabs {
+        for (source, mut state) in protected {
+            if let Some(open) = s.tracked(state.doc.id) {
+                if open.source() == source {
+                    continue;
+                }
+                // Don't give a recovered tab the reopened file's save destination.
+                state.path = None;
+            }
+            let index = s.add_document((*state.doc).clone(), state.path.clone());
+            let admitted = s.documents()[index].doc.id;
+            if admitted != state.doc.id {
+                std::sync::Arc::make_mut(state.doc_mut()).id = admitted;
+            }
+            *s.active_mut()? = state;
+            s.set_active(index);
+        }
+        if stayed && s.active_tracked()?.source() != target {
+            let index = s.documents().iter().position(|st| st.source() == target)?;
+            s.set_active(index);
+        }
+    }
+    stayed.then_some(ran)
 }
 
 /// After the shell saved document `doc`: Save Document scripts and Image Assets.
@@ -1408,7 +1471,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.scripts.scriptEventsManager",
             "Script Events Manager…",
             &["File", "Scripts"],
-            r##"{"enabled":bool?,"add":{"event":"startApplication|newDocument|openDocument|saveDocument|closeDocument|print|export|everything","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events}"##,
+            r##"{"enabled":bool?,"add":{"event":"startApplication|newDocument|openDocument|startSaveDocument|saveDocument|closeDocument|print|export|everything","script":path?|"steps":[…]?,"name":str?}?,"remove":index?,"removeAll":bool?} → {enabled, bindings, events}"##,
             |_| Ok(()),
             script_events
         ),
@@ -1436,6 +1499,10 @@ mod droplet_windows_shim_tests;
 #[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/start_save_tests.rs"]
+mod start_save_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]
