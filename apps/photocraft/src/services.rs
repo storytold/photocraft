@@ -194,7 +194,8 @@ fn save_through(
     let cancelled = || ctl.check().is_err();
     let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
-    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, path, &opts, &interrupt))).map_err(EngineError::Other)?;
+    let encode_path = settings.format_path.as_deref().and_then(|p| p.to_str()).unwrap_or(path);
+    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, encode_path, &opts, &interrupt))).map_err(EngineError::Other)?;
     let r = r.map_err(|error| match error {
         photocraft_io::IoError::Unsupported(_) | photocraft_io::IoError::UnknownFormat(_) => {
             photocraft_automation::AutomationError::from(error).into_engine_error()

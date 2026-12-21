@@ -19,16 +19,25 @@ pub(crate) struct HeldSave {
     pub(crate) path: String,
     flat: bool,
     choices: crate::FormatChoices,
+    chosen_format: Option<String>,
 }
 
 /// Opens the prompt instead of saving `doc` to its own file at `path` when another app changed
 /// that file; `None` saves as usual. `flat` is a flat file confirmed in the Save dialog, which
 /// is saved (and recorded) the way [`PhotocraftApp::save_dialog_flow`] does it.
-pub(crate) fn intercept(app: &mut PhotocraftApp, doc: DocId, path: &str, flat: bool, choices: crate::FormatChoices) -> Option<Result<Value, String>> {
+pub(crate) fn intercept(
+    app: &mut PhotocraftApp,
+    doc: DocId,
+    path: &str,
+    flat: bool,
+    choices: crate::FormatChoices,
+    chosen_format: Option<String>,
+) -> Option<Result<Value, String>> {
     if !app.changed_on_disk(doc, path) {
         return None;
     }
-    let prompt = StandardPrompt::changed_on_disk(crate::file_open::display_name(path)).tag(HeldSave { doc, path: path.to_owned(), flat, choices });
+    let prompt =
+        StandardPrompt::changed_on_disk(crate::file_open::display_name(path)).tag(HeldSave { doc, path: path.to_owned(), flat, choices, chosen_format });
     Some(Ok(match alerts::open_prompt(app, prompt) {
         Ok(id) => json!({"dialog": id.value(), "confirmationPending": true}),
         Err(_) => json!({"confirmationPending": true}),
@@ -55,11 +64,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Replace: the save the prompt held back.
 fn replace(app: &mut PhotocraftApp, held: HeldSave) -> Result<Value, String> {
-    let HeldSave { doc, path, flat, choices } = held;
+    let HeldSave { doc, path, flat, choices, chosen_format } = held;
     app.with_document(doc, |app| {
         if flat {
             let from = app.session.journal.len();
-            let r = app.save_to(path.clone(), choices)?;
+            let r = app.save_to_with_format(path.clone(), chosen_format.as_deref(), choices)?;
             app.journal_as_plain_save(&path, from);
             Ok(r)
         } else if app.session.active().is_some_and(|st| crate::saves_flat_in_place(&st.doc, &path)) {

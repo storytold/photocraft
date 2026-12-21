@@ -320,7 +320,7 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, None, move |app, path, _| then(app, path))
     }
 
     /// [`Self::pick_save`] with a picker titled `title` on every platform that shows one (Contact Sheet II's
@@ -331,7 +331,7 @@ impl PhotocraftApp {
         title: String,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, Some(PickerTitle::Everywhere(title)), then)
+        self.pick_save_in(suggested, SaveKind::Document, None, Listed::All, Some(PickerTitle::Everywhere(title)), move |app, path, _| then(app, path))
     }
 
     /// Use the download name for the file type and web downloads, but ask for a name on desktop.
@@ -340,20 +340,22 @@ impl PhotocraftApp {
         download: &str,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, then)
+        self.pick_save_in(download, SaveKind::Unnamed, None, Listed::All, None, move |app, path, _| then(app, path))
     }
 
     /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
     /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
     /// a name passes false and keeps every type (not measured). With a customised list, a layered
     /// document is not offered the types that can't keep its layers (measured on #18241). `title`
-    /// is the command label the dialog is titled with on every desktop OS (#26070).
+    /// is the command label the dialog is titled with on every desktop OS (#26070). `then` also
+    /// receives the chosen filter's primary extension when the dialog reported a file type whose
+    /// extensions disagree with the typed filename's extension (#26062).
     pub(crate) fn pick_save_as(
         &mut self,
         suggested: &str,
         listed: bool,
         title: Option<String>,
-        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+        then: impl FnOnce(&mut Self, String, Option<String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         self.pick_save_in(suggested, SaveKind::SaveAs, None, if listed { Listed::KeepingLayers } else { Listed::All }, title.map(PickerTitle::Command), then)
     }
@@ -373,7 +375,7 @@ impl PhotocraftApp {
             SaveCopyFormats::for_document(mode, depth),
             Listed::Enabled,
             Some(PickerTitle::Command(tl!("Save a Copy").to_string())),
-            then,
+            move |app, path, _| then(app, path),
         )
     }
 
@@ -381,7 +383,7 @@ impl PhotocraftApp {
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, then)
+        self.pick_save_in(suggested, SaveKind::Export, None, Listed::All, None, move |app, path, _| then(app, path))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -419,9 +421,10 @@ impl PhotocraftApp {
         copy: Option<SaveCopyFormats>,
         listed: Listed,
         title: Option<PickerTitle>,
-        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+        then: impl FnOnce(&mut Self, String, Option<String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let export = matches!(kind, SaveKind::Export);
+        let save_as = matches!(kind, SaveKind::SaveAs);
         let mut suggested = PathBuf::from(suggested);
         let doc = self.session.active().map(|d| d.doc.id);
         // Closed documents' folders are no longer needed.
@@ -460,8 +463,10 @@ impl PhotocraftApp {
         if let Some(title) = title {
             request = request.title(title);
         }
+        let filters = request.filters.clone();
         self.ask_file(request, move |app, picked| {
-            let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            let Some(mut path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            let chosen_format = if save_as { resolve_save_as_chosen_format(&mut path, &picked, &filters) } else { None };
             // Some pickers accept a typed extension outside their filter list.
             if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
                 return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
@@ -473,7 +478,7 @@ impl PhotocraftApp {
             if !export && let Some((doc, dir)) = dir.clone() {
                 app.save_dirs.insert(doc, dir);
             }
-            let exported = then(app, path.clone())?;
+            let exported = then(app, path.clone(), chosen_format)?;
             if export {
                 if let Some((doc, dir)) = dir {
                     app.save_dirs.insert(doc, dir);
@@ -993,3 +998,31 @@ mod scripts_browse_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_folder_tests.rs"]
 mod scripts_browse_folder_tests;
+
+/// Settles a Save As answer against the file type chosen in the dialog (#26062):
+/// - No reported filter: keeps today's behaviour (`None`).
+/// - Typed name without an extension: appends the chosen filter's primary extension and returns `None`.
+/// - Typed extension matching any extension listed by the chosen filter: keeps `path` unchanged and returns `None`.
+/// - Typed extension disagreeing with the chosen filter: keeps `path` exact as typed and returns the
+///   chosen filter's primary extension so the save writes in that format.
+fn resolve_save_as_chosen_format(path: &mut String, picked: &Picked, filters: &[craft::host::FileFilter]) -> Option<String> {
+    let Picked::Saved { file_type: Some(index), .. } = picked else { return None };
+    let filter = filters.get(*index)?;
+    let primary = filter.extensions.first().map(|e| e.trim_start_matches('.').to_ascii_lowercase()).filter(|e| !e.is_empty())?;
+    let typed_ext = Path::new(path.as_str()).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty());
+    let Some(typed_ext) = typed_ext else {
+        if !path.ends_with('.') {
+            path.push('.');
+        }
+        path.push_str(&primary);
+        return None;
+    };
+    if filter.extensions.iter().any(|e| typed_ext.eq_ignore_ascii_case(e.trim_start_matches('.'))) {
+        return None;
+    }
+    Some(primary)
+}
+
+#[cfg(test)]
+#[path = "file_dialog/save_as_chosen_type_tests.rs"]
+mod save_as_chosen_type_tests;

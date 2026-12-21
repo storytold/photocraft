@@ -314,18 +314,18 @@ impl PhotocraftApp {
         };
         let doc = st.doc.id;
         let title = (!plain_save).then(|| tl!("Save As").to_string());
-        self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
+        self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path, chosen_format| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).
                 if plain_save
                     && own.as_deref() == Some(path.as_str())
-                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices)
+                    && let Some(r) = crate::disk_change_prompt::intercept(app, doc, &path, true, choices, chosen_format.clone())
                 {
                     return r;
                 }
                 let from = app.session.journal.len();
-                let r = app.save_to(path.clone(), choices)?;
+                let r = app.save_to_with_format(path.clone(), chosen_format.as_deref(), choices)?;
                 if plain_save && own.as_deref() == Some(path.as_str()) {
                     app.journal_as_plain_save(&path, from);
                 }
@@ -336,6 +336,14 @@ impl PhotocraftApp {
 
     /// [`Self::save_as_with`] once the path is known.
     pub(crate) fn save_to(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+        self.save_to_with_format(path, None, choices)
+    }
+
+    /// [`Self::save_to`] with an optional chosen Save As format extension when the dialog's
+    /// selected file type disagrees with the typed filename's extension (#26062). Format-option
+    /// prompts keep checking `path`, and a selected format that would itself require an unmeasured
+    /// options dialog falls back to `path` so unmeasured mismatched pairs keep today's behaviour.
+    pub(crate) fn save_to_with_format(&mut self, path: String, chosen_format: Option<&str>, choices: FormatChoices) -> Result<Value, String> {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
@@ -365,21 +373,41 @@ impl PhotocraftApp {
             tiff_options_ui::park(self, path.clone(), copy, "file.saveAs")?;
             return Ok(serde_json::json!({"path": path, "warnings": []}));
         }
+        let chosen_format = chosen_format.filter(|ext| {
+            let format_path = std::path::Path::new(&path).with_extension(ext).to_string_lossy().into_owned();
+            !self.wants_save_options_prompt(&format_path, choices)
+        });
         let tiff_layers = choices.tiff.and_then(|t| t.layers);
-        self.save_as_step(path, tiff_layers, choices)
+        self.save_as_step_with_format(path, chosen_format, tiff_layers, choices)
+    }
+
+    /// Whether saving the active document as `path` without `choices` would open a format-options
+    /// dialog (Targa for non-grayscale documents, DDS, JPEG or TIFF).
+    fn wants_save_options_prompt(&self, path: &str, choices: FormatChoices) -> bool {
+        (choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, path))
+            || (choices.dds.is_none() && dds_options_ui::wants_prompt(path))
+            || (choices.jpeg.is_none() && jpeg_options_ui::wants_prompt(self, path))
+            || (choices.tiff.is_none() && tiff_options_ui::wants_prompt(self, path))
     }
 
     /// File › Save back to the document's own file, recorded as a `file.save` step with the
     /// Targa, DDS or JPEG answer in `choices` (a replayed or scripted Save of a flat file brings
     /// its own).
     pub(crate) fn save_in_place(&mut self, path: String, choices: FormatChoices) -> Result<Value, String> {
+        self.save_in_place_with_format(path, None, choices)
+    }
+
+    fn save_in_place_with_format(&mut self, path: String, chosen_format: Option<&str>, choices: FormatChoices) -> Result<Value, String> {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
-        let r = self.write_save(path, None, choices)?;
+        let r = self.write_save_with_format(path, chosen_format, None, choices)?;
         // JPEG Options are recorded only where they change something
         // ([`jpeg_options_ui::plain_save_step`]); the Targa and DDS answers as given.
         let mut step = jpeg_options_ui::plain_save_step(choices.jpeg);
+        if let Some(format) = chosen_format {
+            step["format"] = format.into();
+        }
         FormatChoices { jpeg: None, ..choices }.record(&mut step);
         photocraft_engine::actions_cmds::note_automation_step(&mut self.session, "file.save", &step);
         self.session.journal.push(("file.save".into(), step));
@@ -419,11 +447,20 @@ impl PhotocraftApp {
         self.save_in_place(path, choices)
     }
 
-    /// Writes the Save As and journals it as a `file.saveAs` step with its path (and TIFF,
-    /// Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032).
-    fn save_as_step(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
-        let mut step = self.save_as_record(&path);
-        let r = self.write_save(path, tiff_layers, choices)?;
+    /// Writes the Save As and journals it as a `file.saveAs` step with its path (and chosen format,
+    /// TIFF, Targa, DDS or JPEG answer), so an action being recorded keeps it (#2032, #26062).
+    fn save_as_step_with_format(
+        &mut self,
+        path: String,
+        chosen_format: Option<&str>,
+        tiff_layers: Option<bool>,
+        choices: FormatChoices,
+    ) -> Result<Value, String> {
+        let mut step = if chosen_format.is_some() { serde_json::json!({"path": &path}) } else { self.save_as_record(&path) };
+        let r = self.write_save_with_format(path, chosen_format, tiff_layers, choices)?;
+        if let Some(format) = chosen_format {
+            step["format"] = format.into();
+        }
         if let Some(layers) = tiff_layers {
             step["tiffLayers"] = layers.into();
         }
@@ -513,6 +550,7 @@ impl PhotocraftApp {
                     "path"
                         | "folder"
                         | "extension"
+                        | "format"
                         | "tgaBits"
                         | "ddsCompression"
                         | "ddsMipmaps"
@@ -546,6 +584,7 @@ impl PhotocraftApp {
             // just this one image (#5733). A flat file's recorded Targa, DDS or JPEG answer writes
             // the same way, without asking (#2223).
             let choices = FormatChoices::from_step(params, id)?;
+            let chosen_format = chosen_format_param(params, id)?;
             let st = self.session.active().ok_or("no document")?;
             let flat_own = |p: &str| {
                 !photocraft_engine::file_cmds::saves_in_place(p)
@@ -555,10 +594,20 @@ impl PhotocraftApp {
                         photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available)
                     })
             };
-            let path = st.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&st.doc, p) || flat_own(p)).ok_or(
-                "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
-            )?;
-            return self.save_in_place(path, choices);
+            let path = st
+                .path
+                .clone()
+                .filter(|p| {
+                    let target = match chosen_format {
+                        Some(ext) => std::path::Path::new(p).with_extension(ext).to_string_lossy().into_owned(),
+                        None => p.clone(),
+                    };
+                    photocraft_engine::file_cmds::holds_at(&st.doc, &target) || flat_own(&target)
+                })
+                .ok_or(
+                    "Save writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file (OpenRaster only when it holds everything), or to its own flat file while the document is a single plain layer and the file held only that image",
+                )?;
+            return self.save_in_place_with_format(path, chosen_format, choices);
         }
         if id == crate::export_dialog::COMMAND {
             // Export As has its own settings, its TGA bits included (#7207).
@@ -580,8 +629,9 @@ impl PhotocraftApp {
             }
             return crate::view_cmds::write_copy(self, &doc, path, choices);
         }
+        let chosen_format = chosen_format_param(params, id)?;
         let path = self.recorded_save_path(params)?;
-        self.save_as_step(path, params.get("tiffLayers").and_then(Value::as_bool), choices)
+        self.save_as_step_with_format(path, chosen_format, params.get("tiffLayers").and_then(Value::as_bool), choices)
     }
 
     /// What a save writes by default under the preferences: File Handling › Image Previews
@@ -634,24 +684,36 @@ impl PhotocraftApp {
     /// `Some(false)` discards the layers and saves a copy. `choices` are the Targa bits per pixel
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
-    fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: FormatChoices) -> Result<Value, String> {
-        let copy = self.saves_copy(&path, tiff_layers)?;
+    fn write_save_with_format(
+        &mut self,
+        path: String,
+        chosen_format: Option<&str>,
+        tiff_layers: Option<bool>,
+        choices: FormatChoices,
+    ) -> Result<Value, String> {
+        let format_path = chosen_format.map(|ext| std::path::Path::new(&path).with_extension(ext).to_string_lossy().into_owned());
+        let format_target = format_path.as_deref().unwrap_or(&path);
+        let copy = self.saves_copy(format_target, tiff_layers)?;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
-        match self.write_document(path.clone(), &settings, copy)? {
+        match self.write_document_with_format(path.clone(), format_path.as_deref(), &settings, copy)? {
             Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
             None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
         }
     }
 
     pub(crate) fn check_mockup_export(&self, doc: &photocraft_engine::doc::Document, path: &str, automation: bool) -> Result<(), String> {
-        if mockup_export_loses_editability(doc, path)
+        self.check_mockup_export_as(doc, path, path, automation)
+    }
+
+    fn check_mockup_export_as(&self, doc: &photocraft_engine::doc::Document, format_path: &str, destination: &str, automation: bool) -> Result<(), String> {
+        if mockup_export_loses_editability(doc, format_path)
             && let Some(source) = self.session.documents().iter().find(|state| state.doc.id == doc.id).and_then(|state| state.path.as_deref())
         {
-            let replaces_source = source == path
+            let replaces_source = source == destination
                 || if automation {
-                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
+                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(destination, source))
                 } else {
-                    photocraft_engine::file_cmds::same_destination(path, source)
+                    photocraft_engine::file_cmds::same_destination(destination, source)
                 };
             if replaces_source {
                 return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
@@ -666,30 +728,50 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        self.write_document_with_format(path, None, settings, copy)
+    }
+
+    fn write_document_with_format(
+        &mut self,
+        path: String,
+        format_path: Option<&str>,
+        settings: &ExportSettings,
+        copy: bool,
+    ) -> Result<Option<(String, Vec<String>)>, String> {
         // The file holds the committed text and its name, not the layer's provisional "Layer N"
         // (#12047).
         crate::type_tool::commit_before_reading(self);
+        let format_target = format_path.unwrap_or(&path);
         let state = self.session.active().ok_or("no document")?;
-        let copy = copy || mockup_export_loses_editability(&state.doc, &path);
-        self.check_mockup_export(&state.doc, &path, false)?;
+        let copy = copy || mockup_export_loses_editability(&state.doc, format_target);
+        self.check_mockup_export_as(&state.doc, format_target, &path, false)?;
+        if copy
+            && format_path.is_some()
+            && let Some(source) = state.path.as_deref()
+            && (source == path || photocraft_engine::file_cmds::same_destination(&path, source))
+        {
+            return Err(tl!("Save a copy in another format to a different file to preserve the editable original.").to_string());
+        }
         if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
             crate::dialogs::save_all::writes_copy(self, doc);
         }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
+            let mut job_settings = settings.clone();
+            job_settings.format_path = format_path.map(std::path::PathBuf::from);
             // `start_save` checks the memory itself: other callers reach it directly.
-            return jobs_ui::start_save(self, path, settings.clone(), copy, save, false);
+            return jobs_ui::start_save(self, path, job_settings, copy, save, false);
         }
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         if let Some(index) = self.session.active_index() {
             self.session.own_mask_overlay(index);
         }
         let st = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&st.doc, &path, settings)?;
+        ensure_memory_to_save(&st.doc, format_target, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, &path, settings)?;
+        let (bytes, warnings) = export(&st.doc, format_target, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
@@ -1010,6 +1092,14 @@ impl PhotocraftApp {
     pub(crate) fn new_document_clipboard(&mut self) -> Option<PixelSize> {
         self.import_os_clipboard().ok()?;
         self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()))
+    }
+}
+
+fn chosen_format_param<'a>(params: &'a Value, id: &str) -> Result<Option<&'a str>, String> {
+    match params.get("format") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(format)) if !format.is_empty() && format.bytes().all(|b| b.is_ascii_alphanumeric()) => Ok(Some(format.as_str())),
+        Some(other) => Err(format!("{id}: `format` must be a non-empty file extension, got {other}")),
     }
 }
 
