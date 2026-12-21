@@ -61,9 +61,10 @@ fn order(h: &PageHarness) -> Vec<String> {
     rows.into_iter().map(|(_, name)| name).collect()
 }
 
+#[track_caller]
 fn sorted(h: &PageHarness, header: &str, direction: SortDirection, expected: [&str; 3]) {
-    assert_eq!(h.get_by_role_and_label(Role::ColumnHeader, header).accesskit_node().sort_direction(), Some(direction));
-    assert_eq!(order(h), expected);
+    assert_eq!(h.get_by_role_and_label(Role::ColumnHeader, header).accesskit_node().sort_direction(), Some(direction), "{header}");
+    assert_eq!(order(h), expected, "{header} {direction:?}");
 }
 
 fn click_header(h: &mut PageHarness, name: &str) {
@@ -92,6 +93,9 @@ fn sorting_uses_the_displayed_cells_and_never_reorders_saved_values() {
     sorted(&h, "Value", Ascending, ["Title", "Photo", "Badge"]);
     click_header(&mut h, "Layer");
     sorted(&h, "Layer", Ascending, ["Photo", "Title", "Badge"]);
+    // Route Enter to the header explicitly. A pointer pick alone need not move keyboard focus.
+    h.get_by_role_and_label(Role::ColumnHeader, "Layer").focus();
+    h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
     sorted(&h, "Layer", Descending, ["Badge", "Title", "Photo"]);
@@ -118,7 +122,29 @@ fn edit_title(h: &mut PageHarness) {
     h.run_steps(1);
     h.event(Event::Text("Zulu".into()));
     h.run_steps(2);
+    let title = h.get_by_role_and_label(Role::TextInput, "Title");
+    assert!(title.is_focused());
+    assert_eq!(title.accesskit_node().value().as_deref(), Some("Zulu"));
     assert!(has_cell(h, "Alpha") && !has_cell(h, "Zulu"));
+}
+
+#[test]
+fn enter_without_blur_keeps_the_summary_and_value_order_frozen() {
+    let mut h = page();
+    click_header(&mut h, "Value");
+    edit_title(&mut h);
+    h.key_down(Key::Enter);
+    h.step();
+    assert!(h.get_by_role_and_label(Role::TextInput, "Title").is_focused());
+    assert_eq!(h.state().table.editing.as_deref(), Some("Alpha"));
+    h.key_up(Key::Enter);
+    h.run_steps(2);
+    assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Zulu"));
+    assert_eq!(order(&h), ["Title", "Photo", "Badge"]);
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run_steps(3);
+    assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
+    assert_eq!(order(&h), ["Photo", "Badge", "Title"]);
 }
 
 #[test]

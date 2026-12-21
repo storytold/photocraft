@@ -485,8 +485,8 @@ impl ValueTable {
                         }
                         Cell::Text(text) => {
                             let edit = TextField::new(label(&row.def.name), Bind::bound(text)).show(ui);
-                            // Escape can cancel typing while leaving the editor focused.
-                            editing = edit.response.has_focus() && !edit.submitted && !edit.text_lost_focus;
+                            // The text part holds egui focus for the field, even across Enter or Escape.
+                            editing = craft::ui::runtime::focus::is_focused(ui.ctx(), edit.response.id);
                         }
                     }
                 });
