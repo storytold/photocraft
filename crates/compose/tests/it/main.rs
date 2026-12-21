@@ -11,6 +11,7 @@ mod buffer_reuse;
 mod clipped_pass_through_group;
 mod darker_lighter_levels;
 mod hdr_pass_through;
+mod hostile;
 mod interrupt_surface;
 mod sampled_reduction;
 mod shape_split_cache;
