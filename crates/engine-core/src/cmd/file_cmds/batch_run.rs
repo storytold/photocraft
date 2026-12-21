@@ -466,8 +466,15 @@ fn process_outputs<'a>(
     for (path, out) in outputs {
         let notices = std::cell::RefCell::new(Vec::new());
         let input = prepare.map(|prepare| InputPolicy { prepare, notices: &notices, export_notice_sources: false });
-        let options =
-            ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: input.as_ref(), unique, rename: None, check_before_open: true };
+        let options = ProcessOptions {
+            format: None,
+            written: (!unique).then_some(&written),
+            ctx: None,
+            input: input.as_ref(),
+            unique,
+            rename: None,
+            check_before_open: true,
+        };
         let r = process_one(raw_ppi, path, &out, save, options, &run);
         opening_notices.extend(notices.into_inner());
         match r {

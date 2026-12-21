@@ -79,7 +79,7 @@ pub(super) fn request(options: &Options, inputs: &[BatchInput]) -> Result<Option
         }
         return Ok(None);
     }
-    let Ok(bytes) = read_file(&first.path) else { return Ok(None) };
+    let bytes = read_file(&first.path)?;
     if photocraft_io::raw::is_raw(&bytes) { Ok(Some(json!({"pending":true,"rawSettingsRequired":{"path":first.path}}))) } else { Ok(None) }
 }
 

@@ -11,6 +11,7 @@ struct Pending {
     document: DocId,
     previous: Option<DocId>,
     path: String,
+    gate: Option<crate::AutomationAuthorizeFn>,
     implicit_sidecars: bool,
     workspace: Option<Weak<super::super::camera_raw_ui::PcRawSource>>,
 }
@@ -62,7 +63,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Res
         .and_then(|index| usize::try_from(index).ok())
         .and_then(|index| app.session.documents().get(index))
         .map(|state| state.doc.id)
-        .ok_or("the first RAW preview is missing")?;
+        .ok_or_else(|| String::from(tl!("The first RAW preview is missing.")))?;
     if before.contains(&document) {
         return Err(tl!("The first RAW preview could not be opened separately.").into());
     }
@@ -71,6 +72,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Res
         document,
         previous,
         path: path.into(),
+        gate: app.session.authorize,
         implicit_sidecars: !app.automation_input && app.session.authorize.is_none(),
         workspace: None,
     };
@@ -129,8 +131,7 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     }
 }
 
-/// Open applies the chosen settings to this captured run only. Done and Cancel retain their
-/// ordinary non-open meaning; no processor files are written and no sidecar is changed here.
+/// Open and Done confirm the settings for this run only. Neither writes a sidecar.
 pub(crate) fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Option<Result<Value, String>> {
     let held = pending(app)?;
     if !owns_workspace(app, &held) {
@@ -158,7 +159,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Opti
     let mut params = held.params.as_ref().clone();
     let Some(fields) = params.as_object_mut() else {
         cleanup(app, &held);
-        return Some(Ok(json!({"failed":true,"error":"the captured Image Processor parameters are missing"})));
+        return Some(Ok(json!({"failed":true,"error":tl!("The captured Image Processor parameters are missing.")})));
     };
     let crop = app
         .raw
@@ -168,11 +169,16 @@ pub(crate) fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Opti
         .map(|crop| json!({"top":crop.top,"left":crop.left,"bottom":crop.bottom,"right":crop.right}));
     fields.insert("rawSettings".into(), json!({"firstPath":held.path,"settings":result.settings,"defaults":defaults,"crop":crop}));
     cleanup(app, &held);
-    if result.finish != RawFinish::Open {
+    if !matches!(result.finish, RawFinish::Open | RawFinish::Done) {
+        app.ui.status_error = false;
         app.ui.status = tl!("Image Processor was canceled before processing any files.").into();
         return Some(Ok(json!({"cancelled":true})));
     }
+    // A person confirming the preview does not authorize the automation client's action steps.
+    let previous = app.session.authorize;
+    app.session.authorize = previous.or(held.gate);
     let outcome = app.run(COMMAND, params);
+    app.session.authorize = previous;
     Some(match outcome {
         Ok(reply) => {
             super::super::filter_dialog::report_file_errors(app, COMMAND, &reply);

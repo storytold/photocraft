@@ -51,6 +51,19 @@ fn option_is_strictly_boolean_before_any_file_reads_or_writes() {
 }
 
 #[test]
+fn unreadable_first_input_stops_before_later_raw_exports() {
+    let root = tempfile::tempdir().unwrap();
+    let later = root.path().join("later.dng");
+    raw(&later).unwrap();
+    let output = root.path().join("out");
+    let mut p = params(&[root.path().join("missing.dng"), later], &output);
+    p["openFirstImage"] = json!(true);
+    let error = session().unwrap().execute(IMAGE_PROCESSOR, p).unwrap_err();
+    assert!(error.to_string().contains("missing.dng"), "{error}");
+    assert!(!output.exists());
+}
+
+#[test]
 fn first_raw_requests_settings_before_any_mutation_in_both_output_modes() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("a.dng");
@@ -219,14 +232,15 @@ fn unavailable_profile_exports_with_fallback_notice_in_both_output_modes() {
         p["rawSettings"] = selected;
         if multi {
             p.as_object_mut().unwrap().remove("format");
+            p["jpeg"] = json!({});
             p["tiff"] = json!({});
         }
         let result = s.execute(IMAGE_PROCESSOR, p.clone()).unwrap();
         assert_eq!(result["errors"], json!([]), "{result}");
-        assert_eq!(result["files"].as_array().unwrap().len(), 1);
-        let notices = result["notices"].as_array().unwrap();
-        assert_eq!(notices.len(), 1);
-        assert_eq!(notices[0]["file"], json!(first));
+        assert_eq!(result["files"].as_array().unwrap().len(), if multi { 2 } else { 1 });
+        // Other notices may be specific to an encoder. The source fallback is shared.
+        let notices: Vec<_> = result["notices"].as_array().unwrap().iter().filter(|notice| notice["file"] == json!(first)).collect();
+        assert_eq!(notices.len(), 1, "{result}");
         assert_eq!(notices[0]["warnings"], json!([super::super::raw_open::RAW_PROFILE_FALLBACK]));
         defaults.color_space = crate::prefs::RawColorSpace::DisplayP3;
         p["rawSettings"]["defaults"] = serde_json::to_value(defaults).unwrap();

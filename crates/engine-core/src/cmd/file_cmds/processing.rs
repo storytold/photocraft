@@ -538,6 +538,7 @@ fn run_processor_formats_with(
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut notices = Vec::new();
+    let mut seen_notices = std::collections::HashSet::new();
     let opened = Cell::new(false);
     for format in formats {
         // The existing runners prepare fresh scratch documents for each output.
@@ -571,7 +572,8 @@ fn run_processor_formats_with(
             files.extend(written);
         }
         if let Some(Value::Array(opened)) = result.get_mut("notices").map(Value::take) {
-            notices.extend(opened);
+            // Each format opens the same inputs again. Keep distinct diagnostics in first-seen order.
+            notices.extend(opened.into_iter().filter(|notice| seen_notices.insert(notice.clone())));
         }
         if let Some(Value::Array(failed)) = result.get_mut("errors").map(Value::take) {
             errors.extend(failed.into_iter().map(|mut failure| {

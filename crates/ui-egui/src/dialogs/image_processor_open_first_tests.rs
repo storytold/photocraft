@@ -196,6 +196,50 @@ fn open_document_sources_never_start_a_raw_prompt_even_with_the_option_on() {
 }
 
 #[test]
+fn human_confirmation_keeps_the_automation_gate_for_action_steps() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    app.session.actions_mut().list.push(Action::new("Add layer", vec![ActionStep::new("layer.new.layer", json!({}))])).unwrap();
+    app.services.automation_authorize = Some(|id, _| {
+        if id == "layer.new.layer" {
+            return Err(photocraft_engine::EngineError::Other("denied processor step".into()));
+        }
+        Ok(())
+    });
+    let mut request = params(&[first], &root.path().join("out"));
+    request["action"] = json!("Add layer");
+    app.automation_input = true;
+    assert_eq!(app.run(COMMAND, request).unwrap()["pending"], true);
+    app.automation_input = false;
+    assert!(app.session.authorize.is_none());
+    let result = ui(&mut app, json!({"commit":true})).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert!(result["errors"][0]["error"].as_str().unwrap().contains("denied processor step"), "{result}");
+    assert!(app.session.authorize.is_none());
+}
+
+#[test]
+fn done_applies_the_chosen_settings_to_the_run_without_writing_a_sidecar() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    app.run(COMMAND, params(std::slice::from_ref(&first), &root.path().join("out"))).unwrap();
+    let result = ui(&mut app, json!({"set":{"exposure":1.25},"waitPreview":true,"done":true})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(result["files"].as_array().unwrap().len(), 1);
+    assert!(!app.ui.status_error);
+    assert!(!first.with_extension("xmp").exists());
+    assert!(app.raw.is_none());
+    app.run(COMMAND, params(&[first], &root.path().join("default"))).unwrap();
+    let unchanged = ui(&mut app, json!({"commit":true})).unwrap();
+    assert_ne!(pixels(result["files"][0].as_str().unwrap()).unwrap(), pixels(unchanged["files"][0].as_str().unwrap()).unwrap());
+}
+
+#[test]
 fn gated_first_preview_does_not_read_implicit_sidecars_and_keeps_source_identity() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
