@@ -110,21 +110,26 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
+    if layers.is_empty() {
+        return None;
+    }
+    // The layers Free Transform's box takes, as in `begin`: a selected group's selected children left
+    // out, then each layer's linked layers added, so one linked layer frames its whole link group.
+    let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    let ids = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
+    // A link group is framed whole below, so only a layer that stays alone after the links is checked here.
     if let [l] = layers.as_slice()
+        && ids.len() < 2
         && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
-        // An overset paragraph has no pixels but its box moves, unless it is one of a link group `begin` frames whole.
-        && !(crate::type_transform::paragraph_frame_without_ink(l).is_some()
-            && (l.link_group.is_none() || photocraft_engine::transform_cmds::box_targets(&st.doc, &[l.id]) == [l.id]))
+        // An overset paragraph has no pixels but its box moves.
+        && crate::type_transform::paragraph_frame_without_ink(l).is_none()
     {
         return None;
     }
     // The box Free Transform opens on them: a lone point type layer's text box, else the
     // content's frames joined (#20036). Several layers frame them whole, which a selection does not clip (#25373).
-    // A layer's linked layers count, as in `begin`: one linked layer opens the box on its whole link group.
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let ids = photocraft_engine::transform_cmds::box_targets(&st.doc, &ids);
     let b = if ids.len() > 1 {
         photocraft_engine::transform_cmds::whole_frame_of(&st.doc, &ids)
     } else {
@@ -134,11 +139,19 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         return None;
     }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
-    // selection they were cut with; a frame round other selected layers too keeps them all.
-    let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));
-    let b = app.session.active_index().filter(|_| alone).and_then(|idx| floating_outline(app, idx)).map_or(b, |o| o.content_bounds());
+    // selection they were cut with. Over several selected or linked layers, `begin` drops the piece
+    // and opens on the whole layers, so the frame is those layers with the piece where it lands.
     let (dx, dy) = crate::move_ui::floating_offset(app).unwrap_or((0, 0));
-    let b = b.translate(dx, dy);
+    let piece = app.session.active_index().and_then(|idx| floating_outline(app, idx)).map(|o| o.content_bounds().translate(dx, dy));
+    let b = if ids.len() > 1 {
+        piece.map_or(b, |p| b.union(&p))
+    } else if let (Some(p), [l]) = (piece, layers.as_slice())
+        && photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id)
+    {
+        p
+    } else {
+        b.translate(dx, dy)
+    };
     if b.is_empty() {
         return None;
     }

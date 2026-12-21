@@ -61,3 +61,43 @@ fn one_layer_box_is_still_the_selection() {
     let mut app = document(&[0]);
     assert_eq!(opened_box(&mut app), [150.0, 150.0, 700.0, 450.0]);
 }
+
+/// [`document`] with A and B linked, only A selected and the selection replaced by `selection`
+/// (`[x, y, width, height]`): Free Transform's box takes the whole link group.
+fn linked(selection: [i32; 4]) -> Box<PhotocraftApp> {
+    let mut app = document(&[0, 1]);
+    app.session.execute("layer.linkLayers", json!({})).unwrap();
+    let [x, y, width, height] = selection;
+    app.session.execute("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
+    let st = app.session.active().unwrap();
+    let a = *st.selected_layers().iter().find(|&&id| Some(id) != st.active_layer).unwrap();
+    app.session.execute("layer.select", json!({"layer": a.0})).unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    app
+}
+
+/// The Move tool's transform controls, then the box a press on them opens: both `[x0, y0, x1, y1]`.
+fn controls_then_box(app: &mut PhotocraftApp) -> ([f64; 4], [f64; 4]) {
+    let b = crate::canvas::transform_controls_frame(app).expect("the controls show a box");
+    ([b.x0, b.y0, b.x1, b.y1], opened_box(app))
+}
+
+/// The selection misses the selected layer A but meets its linked layer B: the controls still show the
+/// box Free Transform opens over the link group.
+#[test]
+fn linked_layer_outside_the_selection_still_shows_the_link_groups_box() {
+    let mut app = linked([600, 350, 100, 100]);
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(shown, opened);
+}
+
+/// A piece floating on the selected layer A, which is linked to B: a press drops it and opens on the
+/// whole link group, so the controls frame that, not the piece alone.
+#[test]
+fn a_floating_piece_on_a_linked_layer_shows_the_link_groups_box() {
+    let mut app = linked([150, 150, 100, 100]);
+    app.session.execute("select.float", json!({"dx": 10, "dy": 5})).unwrap();
+    let (shown, opened) = controls_then_box(&mut app);
+    assert_eq!(shown, opened);
+}
