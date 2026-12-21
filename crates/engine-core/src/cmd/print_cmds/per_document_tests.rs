@@ -704,3 +704,37 @@ fn print_completion_does_not_discard_a_locked_document_job() {
         assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, scale);
     }
 }
+
+#[test]
+fn one_copy_keeps_document_layout_out_of_the_never_printed_fallback() {
+    let mut s = session();
+    *s.printer_source_mut() = Some(Arc::new(Vec::new));
+    let temp = tempfile::tempdir().unwrap();
+    remember_print(&mut s, &json!({"scale": 75.0, "labels": false, "paper": "a4"})).unwrap();
+
+    document(&mut s, "Saved layout");
+    per_document::remember_layout(&mut s, &json!({"scale": 40.0, "labels": true})).unwrap();
+    let a = s.active().unwrap().doc.id;
+    assert!(super::one_copy_uses_labels(&s));
+    let first_file = temp.path().join("first.pdf");
+    let first = s.execute("file.printOneCopy", json!({"output": first_file, "send": false})).unwrap();
+    assert_eq!(first["scale"], 40.0, "the job still prints the active document's actual layout");
+    assert_eq!(first["sent"], false);
+    assert!(std::fs::read(&first_file).unwrap().starts_with(b"%PDF-"));
+
+    document(&mut s, "Never printed");
+    assert_eq!(s.active().unwrap().doc.print_settings, None);
+    assert!(!super::one_copy_uses_labels(&s), "saved document labels must not change the legacy fallback");
+    let second = s.execute("file.printOneCopy", json!({"output": temp.path().join("second.pdf"), "send": false})).unwrap();
+    assert_eq!(second["scale"], 75.0);
+    assert_eq!(super::last_print(&s).unwrap()["paper"], "a4");
+
+    let index = s.documents().iter().position(|state| state.doc.id == a).unwrap();
+    s.set_active(index);
+    let explicit = s.execute("file.printOneCopy", json!({"output": temp.path().join("explicit.pdf"), "send": false, "scale": 55.0})).unwrap();
+    assert!((explicit["scale"].as_f64().unwrap() - 55.0).abs() < 1e-9, "PDF layout uses the explicit scale");
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 55.0);
+    document(&mut s, "Another new document");
+    assert_eq!(per_document::seed_one_copy(&s)["scale"], 55.0, "an explicit command override still updates the fallback");
+    assert!(!super::one_copy_uses_labels(&s));
+}

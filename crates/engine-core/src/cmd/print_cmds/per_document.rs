@@ -93,16 +93,22 @@ pub(super) fn remember_layout(s: &mut crate::Session, p: &serde_json::Value) -> 
 }
 
 pub(super) fn remember(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value) -> crate::Result<()> {
-    remember_with_provenance(s, document, p, false)
+    remember_with_provenance(s, document, p, false, &[])
 }
 
 /// A successfully completed Print establishes durable document ownership even at defaults.
 /// Done without a change stays untouched, including its legacy never-printed One Copy behavior.
-pub(super) fn printed(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value) -> crate::Result<()> {
-    remember_with_provenance(s, document, p, true)
+pub(super) fn printed(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value, borrowed_layout: &[&str]) -> crate::Result<()> {
+    remember_with_provenance(s, document, p, true, borrowed_layout)
 }
 
-fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value, printed: bool) -> crate::Result<()> {
+fn remember_with_provenance(
+    s: &mut crate::Session,
+    document: Option<photocraft_doc::DocId>,
+    p: &serde_json::Value,
+    printed: bool,
+    borrowed_layout: &[&str],
+) -> crate::Result<()> {
     let settings = settings(p)?;
     // Validation precedes both mutations, and a closed asynchronous print source must never
     // write into the tab that happens to be active when the printer finishes.
@@ -125,8 +131,21 @@ fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_
             fields.remove(key);
         }
     }
-    // This complete snapshot remains solely for Print One Copy's unmeasured never-printed
-    // fallback. Dialog seeding always filters its document keys above.
+    // Implicit document settings are only for that job. Read the previous fallback now, so an
+    // asynchronous completion also cannot undo a newer explicit global layout choice.
+    if !borrowed_layout.is_empty()
+        && let Some(fields) = remembered.as_object_mut()
+    {
+        let previous = super::last_print(s);
+        for &key in borrowed_layout {
+            if let Some(value) = previous.as_ref().and_then(|previous| previous.get(key)) {
+                fields.insert(key.into(), value.clone());
+            } else {
+                fields.remove(key);
+            }
+        }
+    }
+    // Ordinary Print dialog seeding always filters the document keys from this snapshot.
     if s.prefs().dialogs.get(super::REMEMBERED) != Some(&remembered) {
         let kept = remembered.clone();
         s.prefs.edit(|prefs| {

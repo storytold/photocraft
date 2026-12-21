@@ -1091,11 +1091,11 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    do_print_remembering(s, p, p, cmd)
+    do_print_remembering(s, p, p, cmd, Vec::new())
 }
 
 /// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
-fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str) -> Result<Value> {
+fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str, borrowed_layout: Vec<&'static str>) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1133,7 +1133,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 let settings_target = original
                     .filter(|st| st.print_settings_generation == print_settings_generation && st.doc.print_settings == print_settings_at_start)
                     .map(|st| st.doc.id);
-                per_document::printed(s, settings_target, &remembered)?;
+                per_document::printed(s, settings_target, &remembered, &borrowed_layout)?;
                 // A user can switch tabs while printing. Hooks belong to the same open source;
                 // global successful choices are remembered even if that source has closed.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1150,7 +1150,7 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     // A diagnostic preview can update shared repeat preferences but cannot claim or change document layout.
-    per_document::printed(s, (!dry).then_some(doc_id), &remembered)?;
+    per_document::printed(s, (!dry).then_some(doc_id), &remembered, &borrowed_layout)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1779,7 +1779,13 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     {
         o.insert("printerProfile".into(), fitted["printerProfile"].clone());
     }
-    do_print_remembering(s, &fitted, &q, "file.printOneCopy")
+    // Only fields inherited implicitly from the document are kept out of the machine-wide fallback.
+    let borrowed_layout = if s.active().is_some_and(|state| state.doc.print_settings.is_some()) {
+        per_document::KEYS.iter().copied().filter(|key| p.get(key).is_none()).collect()
+    } else {
+        Vec::new()
+    };
+    do_print_remembering(s, &fitted, &q, "file.printOneCopy", borrowed_layout)
 }
 
 // ---------- Package ----------
