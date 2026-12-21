@@ -1,4 +1,9 @@
-//! Shared picker dialogs for delete confirmation and group creation.
+﻿//! Shared picker dialogs for delete confirmation and group creation.
+
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::text::TextField;
 
 use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemPaintState, PaintItem};
 
@@ -18,7 +23,6 @@ pub(crate) fn request_new_group(ctx: &egui::Context, panel: &str) {
         // Recompute the suggested unique name each time dialog opens. Keeping a temp name
         // across requests can show a stale or already-used group name after library changes.
         data.remove::<String>(request_id.with("name"));
-        data.remove::<bool>(request_id.with("name").with("focused"));
         data.insert_temp(request_id, true);
     });
 }
@@ -59,7 +63,7 @@ pub(crate) fn show_new_preset_dialog(ui: &mut egui::Ui, panel: &str, actions: &m
     let title = super::labels::PickerAsset::from_panel(panel)
         .map(|asset| super::labels::label(super::labels::PickerAction::NewPresetTitle, asset))
         .unwrap_or_else(|| "New Preset".into());
-    show_group_name_editor(&ctx, request_id, &title, &mut name, &mut decision);
+    show_group_name_editor(ui, request_id.with(("dialog", ui.scope_id())), &title, &mut name, &mut decision);
     match decision {
         Some(true) if !name.trim().is_empty() => {
             actions.push(BrowserAction::NewNamed(name.trim().to_owned()));
@@ -84,7 +88,7 @@ pub(crate) fn request_rename_selection(ctx: &egui::Context, panel: &str, action:
 /// Queue a selection deletion for the browser's shared confirmation layer. The panel command
 /// only records the request; `confirm_deletions` renders and resolves it on the next browser pass.
 pub(crate) fn request_delete_selection(ctx: &egui::Context, panel: &str, actions: Vec<BrowserAction>) {
-    let id = egui::Id::new((PENDING, panel));
+    let id = egui::Id::unique((PENDING, panel));
     ctx.data_mut(|data| data.insert_temp(id, actions));
 }
 
@@ -104,7 +108,7 @@ pub(crate) fn show_new_group_dialog(ui: &mut egui::Ui, panel: &str, groups: &[Gr
     let suggested_name = suggested_group_name(crate::i18n::current(), groups);
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| suggested_name.clone());
     let mut decision = None;
-    show_group_name_editor(&ctx, request_id, tl!("Group Name"), &mut name, &mut decision);
+    show_group_name_editor(ui, request_id.with(("dialog", ui.scope_id())), tl!("Group Name"), &mut name, &mut decision);
 
     match decision {
         Some(true) if !name.trim().is_empty() => {
@@ -163,7 +167,7 @@ fn show_next_group_rename(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], 
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| target_name.clone());
     let mut decision = None;
     let title = if matches!(&target, super::selection::SelectionTarget::Folder { .. }) { tl!("Rename Folder") } else { tl!("Rename Group") };
-    show_group_name_editor(&ctx, request_id, title, &mut name, &mut decision);
+    show_group_name_editor(ui, request_id.with(("dialog", ui.scope_id(), format!("{target:?}"))), title, &mut name, &mut decision);
 
     match decision {
         Some(true) if !name.trim().is_empty() => {
@@ -243,7 +247,18 @@ fn show_next_item_rename(
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| item.name.clone());
     let mut decision = None;
     let title = format!("{} Name", card_type_name(panel));
-    show_card_name_editor(&ctx, request_id, &title, &group, &item, groups, paint_item, tiny_thumbnail_border, &mut name, &mut decision);
+    show_card_name_editor(
+        ui,
+        request_id.with(("dialog", ui.scope_id(), &group, &item.key, &item.group_path)),
+        &title,
+        &group,
+        &item,
+        groups,
+        paint_item,
+        tiny_thumbnail_border,
+        &mut name,
+        &mut decision,
+    );
 
     match decision {
         Some(true) if !name.trim().is_empty() => {
@@ -282,7 +297,6 @@ pub(crate) fn request_named_dialog(ctx: &egui::Context, request_id: egui::Id, in
     ctx.data_mut(|data| {
         data.insert_temp(request_id, true);
         data.insert_temp(request_id.with("name"), initial_name.to_owned());
-        data.remove::<bool>(request_id.with("name").with("focused"));
     });
 }
 
@@ -296,7 +310,7 @@ pub(crate) fn show_named_dialog(ui: &mut egui::Ui, request_id: egui::Id, title: 
     let name_id = request_id.with("name");
     let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| initial_name.to_owned());
     let mut decision = None;
-    show_group_name_editor(&ctx, request_id, title, &mut name, &mut decision);
+    show_group_name_editor(ui, request_id.with(("dialog", ui.scope_id())), title, &mut name, &mut decision);
     match decision {
         Some(true) if !name.trim().is_empty() => {
             clear_group_name_dialog(&ctx, request_id, name_id);
@@ -313,46 +327,29 @@ pub(crate) fn show_named_dialog(ui: &mut egui::Ui, request_id: egui::Id, title: 
     }
 }
 
-fn show_group_name_editor(ctx: &egui::Context, request_id: egui::Id, title: &str, name: &mut String, decision: &mut Option<bool>) {
-    let name_id = request_id.with("name");
-    show_popup_dialog(ctx, request_id.with("modal"), title, egui::vec2(340.0, 63.0), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let button_width = 72.0;
-            let left_width = (ui.available_width() - button_width - 12.0).max(80.0);
-            ui.allocate_ui_with_layout(egui::vec2(left_width, ui.available_height()), egui::Layout::top_down(egui::Align::Min), |ui| {
+fn show_group_name_editor(ui: &mut egui::Ui, id: egui::Id, title: &str, name: &mut String, decision: &mut Option<bool>) {
+    let mut open = true;
+    let output = Dialog::new(title.to_owned())
+        .id_salt(id)
+        .opened(Bind::bound(&mut open))
+        .close_on_enter(true)
+        .buttons([FooterButton::new(tl!("OK"), DialogRole::Accept), FooterButton::new(tl!("Cancel"), DialogRole::Cancel)])
+        .show(ui, |ui, _| {
+            ui.set_min_width(340.0);
+            ui.horizontal(|ui| {
                 ui.label(tl!("Name"));
-                let output = egui::TextEdit::singleline(name).desired_width(left_width).cursor_at_end(true).show(ui);
-                if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
-                    output.response.request_focus();
-                    let mut state = output.state;
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
-                    state.store(ctx, output.response.id);
-                    ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
-                }
-            });
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                let ok = ui.add_sized(egui::vec2(button_width, 24.0), egui::Button::new(tl!("OK")));
-                if ok.clicked() {
-                    *decision = Some(true);
-                }
-                let cancel = ui.add_sized(egui::vec2(button_width, 24.0), egui::Button::new(tl!("Cancel")));
-                if cancel.clicked() {
-                    *decision = Some(false);
-                }
-                apply_dialog_keyboard(ctx, decision, &ok, &cancel);
+                TextField::new("Name", Bind::bound(name)).select_on_focus().sizing(Sizing::FillWidth).show(ui);
             });
         });
-    });
+    if output.output.closed.is_some() {
+        *decision = Some(output.output.picked == Some(0));
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // The editor's independent UI, validation, and decision state stays explicit.
 fn show_card_name_editor(
-    ctx: &egui::Context,
-    request_id: egui::Id,
+    ui: &mut egui::Ui,
+    id: egui::Id,
     title: &str,
     group: &str,
     item: &crate::pickers::browser::asset_browser::ItemView,
@@ -362,52 +359,40 @@ fn show_card_name_editor(
     name: &mut String,
     decision: &mut Option<bool>,
 ) {
-    let name_id = request_id.with("name");
-    show_popup_dialog(ctx, request_id.with("modal"), title, egui::vec2(420.0, 88.0), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let preview_size = egui::vec2(88.0, 88.0);
-            let (preview_rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
-            if let Some((group_index, item_index)) = groups.iter().enumerate().find_map(|(group_index, view)| {
-                (view.name == group)
-                    .then(|| {
-                        view.items
-                            .iter()
-                            .position(|candidate| candidate.key == item.key && candidate.group_path == item.group_path)
-                            .map(|item_index| (group_index, item_index))
-                    })
-                    .flatten()
-            }) {
-                paint_item(ui, preview_rect, group_index, item_index, ItemPaintState::Item { selected: false });
-            }
-            let middle_width = 220.0;
-            ui.allocate_ui_with_layout(egui::vec2(middle_width, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(tl!("Name"));
-                let input_width = (ui.available_width() - 6.0).max(40.0);
-                let output = egui::TextEdit::singleline(name).desired_width(input_width).cursor_at_end(true).show(ui);
-                if !ctx.data(|data| data.get_temp::<bool>(name_id.with("focused")).unwrap_or(false)) {
-                    output.response.request_focus();
-                    let mut state = output.state;
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
-                    state.store(ctx, output.response.id);
-                    ctx.data_mut(|data| data.insert_temp(name_id.with("focused"), true));
+    let mut open = true;
+    let output = Dialog::new(title.to_owned())
+        .id_salt(id)
+        .opened(Bind::bound(&mut open))
+        .close_on_enter(true)
+        .buttons([FooterButton::new(tl!("OK"), DialogRole::Accept), FooterButton::new(tl!("Cancel"), DialogRole::Cancel)])
+        .show(ui, |ui, _| {
+            ui.set_min_width(420.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let preview_size = egui::vec2(88.0, 88.0);
+                let (preview_rect, _) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
+                if let Some((group_index, item_index)) = groups.iter().enumerate().find_map(|(group_index, view)| {
+                    (view.name == group)
+                        .then(|| {
+                            view.items
+                                .iter()
+                                .position(|candidate| candidate.key == item.key && candidate.group_path == item.group_path)
+                                .map(|item_index| (group_index, item_index))
+                        })
+                        .flatten()
+                }) {
+                    paint_item(ui, preview_rect, group_index, item_index, ItemPaintState::Item { selected: false });
                 }
-            });
-            ui.vertical(|ui| {
-                let ok = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("OK")));
-                if ok.clicked() {
-                    *decision = Some(true);
-                }
-                let cancel = ui.add_sized(egui::vec2(72.0, 24.0), egui::Button::new(tl!("Cancel")));
-                if cancel.clicked() {
-                    *decision = Some(false);
-                }
-                apply_dialog_keyboard(ctx, decision, &ok, &cancel);
+                let middle_width = 220.0;
+                ui.allocate_ui_with_layout(egui::vec2(middle_width, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.label(tl!("Name"));
+                    TextField::new("Name", Bind::bound(name)).select_on_focus().sizing(Sizing::FillWidth).show(ui);
+                });
             });
         });
-    });
+    if output.output.closed.is_some() {
+        *decision = Some(output.output.picked == Some(0));
+    }
 }
 
 fn card_type_name(panel: &str) -> String {
@@ -430,7 +415,6 @@ fn next_copy_name(base: &str, groups: &[GroupView]) -> String {
 fn advance_card_rename(ctx: &egui::Context, panel: &str, request_id: egui::Id, name_id: egui::Id, confirmed: bool) {
     ctx.data_mut(|data| {
         data.remove::<String>(name_id);
-        data.remove::<bool>(name_id.with("focused"));
         let mut queue = data.get_temp::<Vec<(String, crate::pickers::browser::asset_browser::ItemView)>>(request_id.with("targets")).unwrap_or_default();
         if confirmed && !queue.is_empty() {
             let (group, item) = queue.remove(0);
@@ -460,7 +444,6 @@ fn advance_card_rename(ctx: &egui::Context, panel: &str, request_id: egui::Id, n
 fn clear_group_name_dialog(ctx: &egui::Context, request_id: egui::Id, name_id: egui::Id) {
     ctx.data_mut(|data| {
         data.remove::<String>(name_id);
-        data.remove::<bool>(name_id.with("focused"));
         data.remove::<bool>(request_id);
     });
 }
@@ -468,7 +451,6 @@ fn clear_group_name_dialog(ctx: &egui::Context, request_id: egui::Id, name_id: e
 fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui::Id, confirmed: bool, groups: &[GroupView]) {
     ctx.data_mut(|data| {
         data.remove::<String>(name_id);
-        data.remove::<bool>(name_id.with("focused"));
         data.remove::<super::selection::SelectionTarget>(request_id.with(RENAME_TARGET));
         let mut queue = data.get_temp::<Vec<super::selection::SelectionTarget>>(request_id.with(RENAME_QUEUE)).unwrap_or_default();
         if confirmed && !queue.is_empty() {
@@ -489,18 +471,6 @@ fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui
             data.remove::<bool>(request_id);
         }
     });
-}
-
-/// Enter confirms the active picker dialog unless a dialog button owns keyboard focus; in that
-/// case egui's focused button handles Enter itself. Escape always aborts the dialog.
-pub(crate) fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confirm: &egui::Response, cancel: &egui::Response) {
-    let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let enter = !confirm.has_focus() && !cancel.has_focus() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    if escape {
-        *decision = Some(false);
-    } else if enter {
-        *decision = Some(true);
-    }
 }
 
 fn next_group_number(groups: &[GroupView]) -> u64 {
@@ -528,7 +498,7 @@ fn suggested_group_name(lang: crate::i18n::Lang, groups: &[GroupView]) -> String
 /// panel menus, and footer controls so none of those entry points can bypass confirmation.
 pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupView], actions: Vec<BrowserAction>) -> Vec<BrowserAction> {
     let ctx = ui.ctx().clone();
-    let id = egui::Id::new((PENDING, panel));
+    let id = egui::Id::unique((PENDING, panel));
     let has_pending = ctx.data(|data| data.get_temp::<Vec<BrowserAction>>(id).is_some());
     let mut passthrough = Vec::new();
     if !has_pending && actions.iter().any(is_delete) {
@@ -546,7 +516,7 @@ pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupV
     let (one, other) = delete_confirmation_messages(&kind, single_group);
     let message = crate::i18n::fmt(&crate::i18n::trn(lang, pending.len() as u64, &one, &other), &[("name", &name)]);
 
-    let decision = show_confirmation_dialog(&ctx, id.with("modal"), "PhotoCraft", &message, tl!("OK"), tl!("Cancel"));
+    let decision = show_confirmation_dialog(ui, id.with(("modal", ui.scope_id())), "PhotoCraft", &message);
     match decision {
         Some(true) => {
             let mut confirmed = ctx.data_mut(|data| data.remove_temp::<Vec<BrowserAction>>(id).unwrap_or_default());
@@ -565,109 +535,38 @@ pub(crate) fn confirm_deletions(ui: &mut egui::Ui, panel: &str, groups: &[GroupV
 /// succeeded. Kept in shared picker state so every picker adapter uses the same modal.
 pub(crate) fn show_picker_error_dialog(ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi, panel: &str) {
     let Some(message) = state.pending_error_dialogs.get(panel).cloned() else { return };
-    let ctx = ui.ctx().clone();
-    let id = egui::Id::unique(("picker-operation-error", panel));
-    let mut acknowledged = false;
-    show_popup_dialog(&ctx, id, "PhotoCraft", egui::vec2(300.0, 76.0), |ui| {
-        ui.vertical(|ui| {
-            ui.label(message);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 75.0) * 0.5);
-                let ok = ui.add_sized(egui::vec2(75.0, 20.0), egui::Button::new(tl!("OK")));
-                acknowledged = ok.clicked();
-                let mut decision = acknowledged.then_some(true);
-                apply_dialog_keyboard(&ctx, &mut decision, &ok, &ok);
-                acknowledged = decision.is_some();
-            });
+    let mut open = true;
+    let output = Dialog::new("PhotoCraft")
+        .id_salt(egui::Id::unique(("picker-operation-error", panel, ui.scope_id())))
+        .opened(Bind::bound(&mut open))
+        .buttons([FooterButton::new(tl!("OK"), DialogRole::Accept)])
+        .close_on_enter(true)
+        .show(ui, |ui, _| {
+            ui.set_min_width(300.0);
+            ui.label(message.as_str());
         });
-    });
-    if acknowledged {
+    if output.output.closed.is_some() {
         state.pending_error_dialogs.remove(panel);
     }
 }
 
-/// Show a compact, draggable popup with the standard card frame and title band.
-pub(crate) fn show_popup_dialog<T>(ctx: &egui::Context, id: egui::Id, title: &str, content_size: egui::Vec2, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
-    const MARGIN: f32 = 12.0;
-    const BORDER: f32 = 1.0;
-    const TITLE_HEIGHT: f32 = 32.0;
-    const TITLE_INSET: f32 = 10.0;
-
-    let position_id = id.with("position");
-    let frame_size = content_size + egui::vec2(2.0 * (MARGIN + BORDER), 2.0 * (MARGIN + BORDER));
-    let screen = ctx.content_rect();
-    let default_pos = (screen.size() - frame_size) * 0.5;
-    let position = ctx.data_mut(|data| data.get_persisted::<egui::Vec2>(position_id)).unwrap_or(default_pos);
-    let theme = crate::theme::Tokens::get(ctx);
-    let frame = egui::Frame::NONE.fill(theme.card).stroke(egui::Stroke::new(BORDER, theme.card_border)).inner_margin(egui::Margin::same(MARGIN as i8));
-    let area = egui::Modal::default_area(id).anchor(egui::Align2::LEFT_TOP, position);
-    let mut drag_delta = egui::Vec2::ZERO;
-    // Reserve a full title band plus a 12 px gap before laying out dialog contents.
-    // The frame's own inner margin supplies the matching left/right/bottom inset.
-    let layout_size = content_size + egui::vec2(0.0, TITLE_HEIGHT - BORDER);
-    let response = egui::Modal::new(id).area(area).frame(frame).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
-        ui.set_min_size(layout_size);
-        ui.set_max_size(layout_size);
-        let content_rect = ui.max_rect();
-        let original_clip = ui.clip_rect();
-        // The title band intentionally extends through the frame margin to the outer top-left edge.
-        ui.set_clip_rect(original_clip.expand(MARGIN + BORDER));
-        let title_bar_rect = egui::Rect::from_min_size(
-            content_rect.min - egui::vec2(MARGIN + BORDER, MARGIN + BORDER),
-            egui::vec2(content_rect.width() + 2.0 * (MARGIN + BORDER), TITLE_HEIGHT),
-        );
-        ui.painter().rect_filled(title_bar_rect, 0.0, theme.dock);
-        ui.painter().text(
-            title_bar_rect.left_center() + egui::vec2(TITLE_INSET, 0.0),
-            egui::Align2::LEFT_CENTER,
-            title,
-            egui::FontId::proportional(14.0),
-            theme.text,
-        );
-        // A separate child keeps the full title band draggable without expanding the frame's
-        // content min_rect. Interacting directly on the content UI would shift the frame itself.
-        let title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_bar_rect));
-        drag_delta = title_ui.interact(title_bar_rect, id.with("title-bar"), egui::Sense::drag()).drag_delta();
-        ui.set_clip_rect(original_clip);
-        ui.add_space(TITLE_HEIGHT - BORDER);
-        contents(ui)
-    });
-    if drag_delta != egui::Vec2::ZERO {
-        ctx.data_mut(|data| data.insert_persisted(position_id, position + drag_delta));
-    }
-    response.inner
-}
-
-/// Returns `Some(true)` for OK, `Some(false)` for Cancel, and `None` while still open.
-fn show_confirmation_dialog(ctx: &egui::Context, id: egui::Id, title: &str, message: &str, ok_label: &str, cancel_label: &str) -> Option<bool> {
-    let mut decision = None;
-    show_popup_dialog(ctx, id, title, egui::vec2(256.0, 64.0), |ui| {
-        ui.vertical(|ui| {
+/// Returns `Some(true)` for OK, `Some(false)` for Cancel/Escape, and `None` while still open.
+fn show_confirmation_dialog(ui: &mut egui::Ui, id: egui::Id, title: &str, message: &str) -> Option<bool> {
+    let mut open = true;
+    let output = Dialog::new(title.to_owned())
+        .id_salt(id)
+        .opened(Bind::bound(&mut open))
+        .close_on_enter(true)
+        .buttons([FooterButton::new(tl!("OK"), DialogRole::Accept), FooterButton::new(tl!("Cancel"), DialogRole::Cancel)])
+        .show(ui, |ui, _| {
+            ui.set_min_width(320.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.label(egui::RichText::new("⚠").size(20.0));
                 ui.add_space(8.0);
-                let message_width = ui.available_width();
-                ui.add_sized(egui::vec2(message_width, ui.available_height()), egui::Label::new(message).wrap());
-            });
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.add_space((ui.available_width() - 162.0) * 0.5);
-                let ok = ui.add_sized(egui::vec2(75.0, 20.0), egui::Button::new(ok_label));
-                if ok.clicked() {
-                    decision = Some(true);
-                }
-                let cancel = ui.add_sized(egui::vec2(75.0, 20.0), egui::Button::new(cancel_label));
-                if cancel.clicked() {
-                    decision = Some(false);
-                }
-                apply_dialog_keyboard(ctx, &mut decision, &ok, &cancel);
+                ui.label(message);
             });
         });
-    });
-    decision
+    output.output.closed.map(|_| output.output.picked == Some(0))
 }
 
 fn is_delete(action: &BrowserAction) -> bool {
@@ -714,7 +613,7 @@ mod tests {
 
     use super::{
         delete_confirmation_messages, describe, next_copy_name, next_group_number, request_new_group, request_new_preset, show_new_group_dialog,
-        show_new_preset_dialog, show_popup_dialog, show_rename_selection_dialog,
+        show_new_preset_dialog, show_rename_selection_dialog,
     };
     use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
 
@@ -875,6 +774,10 @@ mod tests {
         harness.run_steps(3);
 
         assert!(harness.state().iter().any(|action| matches!(action, super::BrowserAction::CreateGroup(name) if name == "Group 5")));
+
+        request_new_group(&harness.ctx, "test-panel");
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Name").is_some(), "the same dialog identity can be opened again after it closes");
     }
 
     #[test]
@@ -1006,107 +909,5 @@ mod tests {
         harness.get_by_label("OK").click();
         harness.run_steps(4);
         assert!(harness.state().iter().any(|action| matches!(action, BrowserAction::RenameGroup(group, _) if group == "B")));
-    }
-
-    #[test]
-    fn delete_popup_title_bar_covers_the_full_frame_when_the_message_wraps() {
-        let mut harness = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
-            super::show_confirmation_dialog(
-                ui.ctx(),
-                egui::Id::unique("delete-title-width-test"),
-                "PhotoCraft",
-                "Delete the selected groups and all of their gradients? This message is intentionally long enough to wrap onto multiple lines.",
-                "OK",
-                "Cancel",
-            );
-        });
-        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::AppTheme::pro_medium());
-        harness.run_steps(3);
-
-        let tokens = crate::theme::Tokens::get(&harness.ctx);
-        let card = harness
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Rect(rect) if rect.fill == tokens.card && rect.rect.width() > 250.0 => Some(rect.rect),
-                _ => None,
-            })
-            .min_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("delete popup frame");
-        let title_bar = harness
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Rect(rect) if rect.fill == tokens.dock && rect.rect.width() > 250.0 => Some(rect.rect),
-                _ => None,
-            })
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("delete popup title bar");
-        assert!((title_bar.right() - card.right()).abs() < 1.0, "title bar reaches the popup's right edge: title={title_bar:?}, frame={card:?}");
-    }
-
-    #[test]
-    fn title_bar_is_flush_with_the_popup_frame_top_and_left() {
-        let mut h = Harness::builder().with_size(vec2(640.0, 480.0)).build_ui(|ui| {
-            show_popup_dialog(ui.ctx(), egui::Id::unique("popup-title-alignment-test"), "PhotoCraft", vec2(256.0, 96.0), |ui| {
-                ui.label("Dialog content");
-            });
-        });
-        crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro_medium());
-        h.run_steps(3);
-
-        let tokens = crate::theme::Tokens::get(&h.ctx);
-        let card = h
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Rect(rect) if rect.fill == tokens.card && rect.rect.width() > 250.0 => Some(rect.rect),
-                _ => None,
-            })
-            .min_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("popup card frame");
-        let title_band = h
-            .output()
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::epaint::Shape::Rect(rect) if rect.fill == tokens.dock && rect.rect.width() > 250.0 => Some(rect.rect),
-                _ => None,
-            })
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("popup title band");
-        let content = h.get_by_label("Dialog content").rect();
-
-        assert!((title_band.left() - card.left()).abs() < 1.0, "title band left {:?} != card left {:?}", title_band, card);
-        assert!((title_band.top() - card.top()).abs() < 1.0, "title band top {:?} != card top {:?}", title_band, card);
-        assert!((title_band.right() - card.right()).abs() < 1.0, "title band right {:?} != card right {:?}", title_band, card);
-        assert!(content.top() - title_band.bottom() >= 11.0, "delete dialog content is separated from title bar: title={title_band:?}, content={content:?}");
-    }
-
-    #[test]
-    fn shared_dialog_consumes_enter_and_escape() {
-        for (key, expected) in [(egui::Key::Enter, true), (egui::Key::Escape, false)] {
-            let ctx = egui::Context::default();
-            let mut decision = None;
-            let mut still_pressed = true;
-            ctx.run_ui(
-                egui::RawInput {
-                    events: vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
-                    ..Default::default()
-                },
-                |ui| {
-                    let confirm = ui.button("OK");
-                    let cancel = ui.button("Cancel");
-                    super::apply_dialog_keyboard(ui.ctx(), &mut decision, &confirm, &cancel);
-                    still_pressed = ui.input(|input| input.key_pressed(key));
-                },
-            )
-            .drop_without_applying_deltas();
-            assert_eq!(decision, Some(expected), "{key:?} activates only the dialog decision");
-            assert!(!still_pressed, "{key:?} is consumed by the dialog");
-        }
     }
 }
