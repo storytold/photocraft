@@ -71,7 +71,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         if st.doc.effective_locks(id).transparency && color.alpha != original.alpha {
             return Err(bad("the layer's transparency is locked"));
         }
-        s.edit("Solid Color", |doc, _| {
+        s.edit("Modify Color Fill Layer", |doc, _| {
             let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             layer.content = LayerContent::Fill(Fill::Solid(color));
             Ok(())
