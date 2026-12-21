@@ -594,6 +594,19 @@ fn svg_clipboard_source_preserves_markup_and_bounds_its_size() {
 }
 
 #[test]
+fn artwork_paste_prefers_the_native_svg_clipboard_flavor() {
+    use craft::platform::clipboard::{Flavor, MemoryClipboard};
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let _ = clipboard.write(&[Flavor::new(SVG, HALF_RED.as_bytes().to_vec())]).unwrap();
+    let native = clipboard_svg(&mut clipboard, || Err("text was read instead of the SVG offer".into())).unwrap();
+    assert_eq!(native.as_deref(), Some(HALF_RED.as_bytes()));
+
+    let _ = clipboard.write(&[Flavor::new(SVG, b"invalid SVG".to_vec())]).unwrap();
+    let fallback = clipboard_svg(&mut clipboard, || Ok(Some(HALF_RED.into()))).unwrap();
+    assert_eq!(fallback.as_deref(), Some(HALF_RED.as_bytes()));
+}
+
+#[test]
 fn a_panicking_svg_clipboard_read_is_reported_and_can_be_retried() {
     let panics = Rc::new(Cell::new(true));
     let fail = panics.clone();

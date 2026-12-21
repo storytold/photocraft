@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipboard_reads::{Answer, Request};
+use craft::platform::clipboard::{Clipboard, SVG, SystemClipboard};
 
 // Built everywhere so it is tested everywhere; only Linux and the BSDs read through its worker.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
@@ -675,14 +676,27 @@ fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>
 
 /// Keep SVG source for Paste As without accepting an unbounded clipboard string as a new copy.
 fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
-    let Some(text) = text else { return Ok(None) };
-    if !photocraft_io::svg::is_svg(text.as_bytes()) {
+    text.map(String::into_bytes).map_or(Ok(None), checked_clipboard_svg)
+}
+
+fn checked_clipboard_svg(bytes: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+    if !photocraft_io::svg::is_svg(&bytes) {
         return Ok(None);
     }
-    if text.len() > 16 << 20 {
+    if bytes.len() > 16 << 20 {
         return Err("SVG clipboard data exceeds the 16 MiB limit".into());
     }
-    Ok(Some(text.into_bytes()))
+    Ok(Some(bytes))
+}
+
+/// Prefer the system SVG flavor. Other readers may provide SVG markup only as text.
+fn clipboard_svg(clipboard: &mut Clipboard, read_text: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<Vec<u8>>, String> {
+    if let Ok(Some(native)) = clipboard.read(&[SVG])
+        && let Some(bytes) = checked_clipboard_svg(native.data)?
+    {
+        return Ok(Some(bytes));
+    }
+    svg_clipboard_source(read_text()?)
 }
 
 /// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
@@ -1247,9 +1261,12 @@ pub fn native(
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();
+            let mut vector_clipboard = Clipboard::new(SystemClipboard::new());
             guarded_clipboard_svg(move || {
-                let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                svg_clipboard_source(os.read(Request::Text).text()?)
+                clipboard_svg(&mut vector_clipboard, || {
+                    let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
+                    os.read(Request::Text).text()
+                })
             })
         }),
         type_clipboard: Some(Box::new(type_clipboard::Native::new())),
