@@ -51,7 +51,9 @@ fn fewer_than_two_user_slices_is_an_error_that_changes_nothing() {
     let layer_slice = s.execute("layer.newLayerBasedSlice", json!({})).unwrap()["slice"].as_u64().unwrap() as u32;
     let slices = s.active().unwrap().doc.slices.clone();
     let steps = s.active().unwrap().history.past_len();
-    for p in [json!({"slices": [a]}), json!({"slices": [a, a]}), json!({"slices": [a, layer_slice]}), json!({"slices": [a, 999]}), json!({"slices": []})] {
+    for p in
+        [json!({"slices": [a]}), json!({"slices": [a, a]}), json!({"slices": [a, layer_slice]}), json!({"slices": [a, 999]}), json!({"slices": []}), json!({})]
+    {
         assert!(s.execute("slice.combine", p.clone()).is_err(), "{p}");
         assert_eq!(s.active().unwrap().doc.slices, slices, "{p}");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "{p}");
@@ -65,4 +67,6 @@ fn the_enabled_check_with_the_selected_slices_greys_one_and_allows_two() {
     let with = |slices: Value| s.is_enabled_with("slice.combine", &json!({"slices": slices}));
     assert!(!with(json!([a])), "one selected slice, though the document has three");
     assert!(with(json!([a, b])));
+    assert!(s.is_enabled("slice.combine"), "the menu-wide query, with no selection, sees the document's slices");
+    assert!(!s.is_enabled_with("slice.combine", &json!({})), "a call without slices is refused before it runs");
 }

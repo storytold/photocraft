@@ -453,14 +453,15 @@ fn combined(doc: &Document, ids: &[u32]) -> std::result::Result<(u32, Rect), Str
 
 /// Combine Slices asked about the slices it would combine (`"slices"`, the selected ones): greyed
 /// unless they are two user slices, so the right-click entry is greyed with one slice selected.
-/// `None` for other commands and for a call without `"slices"`, which the menu-wide check judges.
+/// A call without them is refused here too, before dispatch drops a floating piece. `None` for
+/// other commands and for the menu-wide query (no params), which [`has_slices_to_combine`] judges.
 pub(crate) fn combine_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
-    if id != "slice.combine" {
+    if id != "slice.combine" || !p.is_object() {
         return None;
     }
-    let ids = p.get("slices")?.as_array()?;
     Some((|| {
         unlocked(s)?;
+        let ids = p.get("slices").and_then(Value::as_array).ok_or("give \"slices\":[id, id]")?;
         let ids: Vec<u32> = ids
             .iter()
             .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("`slices` = {v} is not a slice id")))
