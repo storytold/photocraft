@@ -4,6 +4,7 @@
 //! headless and scriptable, so an agent can bind a template once and batch-render many files over
 //! the CLI/MCP (`file.export.dataSetsAsFiles`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -130,6 +131,40 @@ fn set_vars(s: &mut Session, f: impl FnOnce(&mut Variables)) -> Result<()> {
     Ok(())
 }
 
+/// The layers a variable is bound to that the document holds, read by a layer delete before it removes anything,
+/// for [`drop_unbound`].
+pub(crate) fn bound_layers(doc: &Document) -> HashSet<LayerId> {
+    doc.variables.defs.iter().map(|d| d.layer).filter(|&id| doc.layer(id).is_some()).collect()
+}
+
+/// Drops the variables of the layers in `bound` (from [`bound_layers`]) that the edit removed, and the data set values
+/// that named them, as deleting a layer does in the reference application (#26707). A variable whose layer was
+/// already missing before the edit is not the delete's to drop. The layer deletes call this inside their own edit,
+/// so Undo brings both back.
+pub(crate) fn drop_unbound(doc: &mut Document, bound: &HashSet<LayerId>) {
+    let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) =
+        std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| bound.contains(&d.layer) && doc.layer(d.layer).is_none());
+    doc.variables.defs = kept;
+    if gone.is_empty() {
+        return;
+    }
+    drop_values_of(&mut doc.variables, gone.into_iter().map(|d| d.name).collect());
+}
+
+/// Removes from every data set the values of the variables named in `gone`, but a name a variable in `vars.defs` still
+/// has keeps its values.
+fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
+    for d in &vars.defs {
+        gone.remove(&d.name);
+    }
+    if gone.is_empty() {
+        return;
+    }
+    for set in &mut vars.data_sets {
+        set.values.retain(|v| !gone.contains(&v.variable));
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -140,6 +175,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         let name = d.get("name").and_then(Value::as_str).ok_or_else(|| bad("image.variables.define", "a def needs `name`"))?;
         let layer = LayerId(d.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("image.variables.define", "a def needs `layer`"))?);
         if doc.layer(layer).is_none() {
+            // A variable the document still holds for a deleted layer (an older file) comes back from a client, renamed
+            // or not: it goes instead of failing the whole define (#26707). A layer no variable was bound to stays an error.
+            if doc.variables.defs.iter().any(|e| e.layer == layer) {
+                continue;
+            }
             return Err(EngineError::NoLayer(layer));
         }
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
@@ -148,7 +188,13 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
-    set_vars(s, |v| v.defs = defs)?;
+    // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
+    // them up (#26707).
+    let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
+    set_vars(s, |v| {
+        v.defs = defs;
+        drop_values_of(v, stale);
+    })?;
     list(s)
 }
 
@@ -1167,3 +1213,6 @@ mod apply_history_name_tests;
 
 #[cfg(test)]
 mod smart_object_pixels_tests;
+
+#[cfg(test)]
+mod delete_layer_tests;
