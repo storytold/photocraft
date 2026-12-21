@@ -133,6 +133,35 @@ fn a_moving_pen_is_not_taken_for_a_held_one() {
     assert!(pts.windows(2).all(|w| w[0][6] <= w[1][6]), "times never go back: {pts:?}");
 }
 
+/// The points a held airbrush commits when its release comes a while after its last point, with or without a hover
+/// move after the release in the same pass.
+fn released_after_a_hold(hover: bool) -> usize {
+    let mut h = harness();
+    h.state_mut().run("tools.setBrush", json!({"buildUp": true, "smoothing": {"amount": 0.0}})).unwrap();
+    let app = h.state_mut();
+    crate::canvas::testing::shown(app);
+    let [start, held, away] = [[20.0, 50.0], [30.0, 50.0], [60.0, 50.0]].map(|p| crate::canvas::testing::to_screen(app, p));
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(start), button(start, true)]);
+    crate::canvas::testing::raw_frame(app, vec![egui::Event::PointerMoved(held)]);
+    for _ in 0..3 {
+        crate::canvas::testing::raw_frame(app, Vec::new());
+    }
+    let mut last = vec![button(held, false)];
+    if hover {
+        last.push(egui::Event::PointerMoved(away));
+    }
+    crate::canvas::testing::raw_frame(app, last);
+    crate::canvas::testing::raw_frame(app, Vec::new());
+    committed_points(&h).len()
+}
+
+/// A hover after the release is not the stroke's move: the held point due at the release is still repeated.
+#[test]
+fn a_hover_after_the_release_keeps_the_held_points_last_repeat() {
+    assert_eq!(released_after_a_hold(true), released_after_a_hold(false));
+}
+
 /// Points of the live stroke in progress.
 fn live_points(h: &Harness<'static, Box<PhotocraftApp>>) -> usize {
     crate::canvas::paint_tool::stroking(h.state()).map_or(0, |s| s.points.len())

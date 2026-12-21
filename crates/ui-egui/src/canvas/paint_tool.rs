@@ -555,8 +555,14 @@ impl CanvasTool for PaintTool<'_> {
             rebase_live_stroke(app, stroke);
             // A pass that moves the pointer brings the stroke's time itself. Its repeat would come before the moves, at
             // the old place: on a 60 Hz screen a pass comes more than the wait after the last move, so every moving pen
-            // would be taken for a held one and its curve broken at each frame (#22398).
-            let moves = app.ctx().input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+            // would be taken for a held one and its curve broken at each frame (#22398). Only the stroke's own moves
+            // count: a hover after the release in the same pass does not reach it.
+            let moves = app.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .take_while(|e| !matches!(e, egui::Event::PointerButton { pressed: false, .. }))
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_)))
+            });
             if stroke.tool != Tool::HistoryBrush && !moves {
                 repeat_held_point(app, stroke, now_ms);
             }
