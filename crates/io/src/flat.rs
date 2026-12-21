@@ -161,6 +161,8 @@ fn import_flat_impl_with_options(
 ) -> Result<ImportResult, IoError> {
     // Detected once; every step below branches on it.
     let format = codecs::detect(bytes);
+    let one_plane = if format == Some(Format::Bmp) { bmp_with_one_plane(bytes) } else { None };
+    let bytes = one_plane.as_deref().unwrap_or(bytes);
     if format == Some(Format::Tiff) {
         // The banded decoder checks the cancellation between groups; a decode error is reported
         // as itself, not as the cancel that follows it.
@@ -193,6 +195,29 @@ fn import_flat_impl_with_options(
         read_png_indices(&mut r, bytes, ctl)?;
     }
     Ok(r)
+}
+
+/// A BMP whose header says it has 0 colour planes, with the count read as 1: the decoder refuses
+/// any count but 1, while other readers take 0 as the one plane a BMP always has (#26850). Only
+/// that field changes; `None` when the header already says 1 (or another count, still refused).
+fn bmp_with_one_plane(bytes: &[u8]) -> Option<Vec<u8>> {
+    // The DIB header follows the 14-byte file header; its size says where the plane count is: 8
+    // bytes in for the old `BITMAPCOREHEADER` (12 bytes), 12 in for `BITMAPINFOHEADER` and later.
+    let header = u32::from_le_bytes(bytes.get(14..18)?.try_into().ok()?);
+    let at = match header {
+        12 => 22,
+        40.. => 26,
+        _ => return None,
+    };
+    if bytes.get(at..at + 2)? != [0, 0] {
+        return None;
+    }
+    // Reserved fallibly, as the import's other buffers are: a copy that doesn't fit is the decoder's error, not an abort.
+    let mut fixed = Vec::new();
+    fixed.try_reserve_exact(bytes.len()).ok()?;
+    fixed.extend_from_slice(bytes);
+    fixed[at] = 1;
+    Some(fixed)
 }
 
 /// An image becoming a document's surface a bounded band of rows and a bounded batch of empty
@@ -2918,8 +2943,8 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
                 warnings.extend(gif_dropped_metadata(doc, opts));
                 return Ok(Some(ExportResult { bytes, warnings }));
             }
-            // Same rule as the ordinary PNG encoder: the resolution goes into `pHYs` with the metadata.
-            let dpi = opts.encode.embed_metadata.then_some((doc.resolution_dpi, doc.resolution_dpi));
+            // Same rule as the ordinary PNG encoder: the resolution always goes into `pHYs`.
+            let dpi = Some((doc.resolution_dpi, doc.resolution_dpi));
             let bytes = codecs::encode_png_indexed(doc.size.width, doc.size.height, &idx, &table.colors, table.transparent, dpi, opts.encode.png_stereo)?;
             let mut warnings = vec![format!("written as an 8-bit palette PNG ({} colours)", table.colors.len())];
             if opts.encode.png_interlaced {
@@ -3289,6 +3314,19 @@ mod streamed_png_tests {
             let r = same_as_whole(&doc, 256, &ExportOptions { xmp, ..Default::default() });
             assert_eq!(decoded(&r.bytes).layout(), ChannelLayout::Rgb);
         }
+    }
+
+    /// Export As with Metadata "None" keeps the resolution in a streamed PNG too (#10105).
+    #[test]
+    fn a_streamed_png_keeps_the_resolution_with_metadata_off() {
+        let mut doc = Document::new("print", Size::new(40, 300), ColorMode::Rgb, SampleType::U8);
+        doc.resolution_dpi = 300.0;
+        doc.metadata.xmp = Some("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".into());
+        doc.layers = vec![layer(&doc, &[(doc.bounds(), &[0.9, 0.5, 0.1, 1.0])])].into();
+        let opts = ExportOptions { encode: codecs::EncodeOptions { embed_metadata: false, ..Default::default() }, xmp: XmpEmbed::None, ..Default::default() };
+        let back = decoded(&same_as_whole(&doc, 64, &opts).bytes);
+        assert_eq!(back.meta.dpi, Some((300.0, 300.0)));
+        assert!(back.meta.xmp.is_none());
     }
 
     #[test]

@@ -97,8 +97,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Edit", "Paste Special"], "Paste Outside", None, "edit.pasteSpecial.pasteOutside"),
     (&["Edit"], "Clear", None, "edit.clear"),
     (&["Edit"], "---", None, "---"),
-    (&["Edit"], "Search…", Some("Cmd+F"), "edit.search"),
-    (&["Edit"], "---", None, "---"),
+    (&["Edit"], "Search", Some("Cmd+F"), "edit.search"),
     (&["Edit"], "Check Spelling…", None, "edit.checkSpelling"),
     (&["Edit"], "Find and Replace Text…", None, "edit.findAndReplaceText"),
     (&["Edit"], "---", None, "---"),
@@ -836,6 +835,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window"], "---", None, "---"),
     (&["Window"], "Actions", Some("Alt+F9"), "window.panel.actions"),
     (&["Window"], "Adjustments", None, "window.panel.adjustments"),
+    (&["Window"], "Agent", None, "window.panel.agent"),
     (&["Window"], "Brush Settings", Some("F5"), "window.panel.brushSettings"),
     (&["Window"], "Brushes", None, "window.panel.brushes"),
     (&["Window"], "Channels", None, "window.panel.channels"),
@@ -901,3 +901,7 @@ mod convert_to_frame_entry_tests;
 #[cfg(test)]
 #[path = "menu_catalog/customize_save_formats_position_tests.rs"]
 mod customize_save_formats_position_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "edit_menu_search_entry_tests.rs"]
+mod edit_menu_search_entry_tests;

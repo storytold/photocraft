@@ -23,6 +23,7 @@ const CONTROLS: &[(Role, &str)] = &[
     (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
     (Role::SpinButton, "Effect cache mb"),
     (Role::ComboBox, "Rendering Mode"),
+    (Role::CheckBox, "Foreground composite caching"),
 ];
 
 /// Where the pointer rests away from every control: outside the Preferences window.
