@@ -137,6 +137,24 @@ fn captured_print_origin_cannot_mutate_another_active_document() {
 }
 
 #[test]
+fn automation_can_remember_layout_without_printing_or_changing_local_preferences() {
+    let mut s = session();
+    remember_print(&mut s, &json!({"paper":"a4", "printer":"Local fixture"})).unwrap();
+    let prefs = s.prefs().dialogs.clone();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("not-printed.pdf");
+    s.execute("file.print.remember", json!({"settings":{"scale":75.0,"labels":true,"send":true,"output":path}})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert_eq!(before.print_settings.unwrap().scale, 75.0);
+    assert!(before.print_settings.unwrap().labels);
+    assert_eq!(s.prefs().dialogs, prefs);
+    assert!(!path.exists());
+    assert!(s.execute("file.print.remember", json!({"settings":{"bleed":-1.0,"paper":"letter"},"rememberLocalPreferences":true})).is_err());
+    assert!(Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    assert_eq!(s.prefs().dialogs, prefs);
+}
+
+#[test]
 fn malformed_done_or_failed_print_cannot_partly_change_document_or_preferences() {
     let mut s = session();
     let before = s.active().unwrap().doc.clone();

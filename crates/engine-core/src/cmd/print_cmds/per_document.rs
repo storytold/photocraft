@@ -13,7 +13,7 @@ pub(crate) fn carry(current: &Document, incoming: &mut Arc<Document>) {
 
 /// Document-owned keys must never leak from the legacy last-job snapshot into another
 /// document's Print dialog. Unknown keys retain their existing application-wide behavior.
-const KEYS: &[&str] = &[
+pub(super) const KEYS: &[&str] = &[
     "center",
     "top",
     "left",
@@ -82,6 +82,14 @@ pub(super) fn seed(s: &crate::Session) -> serde_json::Value {
         fields.extend(owned);
     }
     last
+}
+
+/// Sets the active document's portable layout without changing this machine's Print preferences.
+pub(super) fn remember_layout(s: &mut crate::Session, p: &serde_json::Value) -> crate::Result<()> {
+    let settings = settings(p)?;
+    let st = s.active_mut().ok_or(crate::EngineError::NoDocument)?;
+    apply_settings(st, settings, false);
+    Ok(())
 }
 
 pub(super) fn remember(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value) -> crate::Result<()> {

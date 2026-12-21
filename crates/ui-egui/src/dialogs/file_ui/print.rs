@@ -945,14 +945,14 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
                 app.ui.status_error = true;
             }
         }
-        PrintFinish::Done | _ => match photocraft_engine::print_cmds::remember_print(&mut app.session, &print_params(&fields)) {
-            Ok(()) => {
+        PrintFinish::Done | _ => match app.run("file.print.remember", json!({"settings": print_params(&fields), "rememberLocalPreferences": true})) {
+            Ok(_) => {
                 if let Some(unit) = print_unit(&fields) {
                     remember_unit(app, unit);
                 }
             }
             Err(e) => {
-                app.ui.status = e.to_string();
+                app.ui.status = e;
                 app.ui.status_error = true;
             }
         },

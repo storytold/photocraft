@@ -146,3 +146,38 @@ fn global_paper_change_with_fit_on_updates_derived_size_without_dirtying_the_doc
     assert_eq!(h.state().session.active().unwrap().revision, revision);
     assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
 }
+
+#[test]
+fn done_records_portable_layout_and_replays_without_printing() {
+    let (app, first) = app_with_document(json!({"width": 600, "height": 400, "name": "First"}), None);
+    let mut h = harness(app);
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("must-not-print.pdf");
+    set_fields(h.state_mut(), first, json!({"scale": 75.0, "cornerCropMarks": true, "paper": "a4", "output": output, "units": "pt"}));
+    h.state_mut().session.execute("actions.record", json!({"name":"Save print layout"})).unwrap();
+    click(&mut h, "Done");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let s = &mut h.state_mut().session;
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 75.0);
+    assert_eq!(s.prefs().dialogs.get(photocraft_engine::print_cmds::REMEMBERED).unwrap()["paper"], "a4");
+    let (_, step) = s.journal.iter().find(|(id, _)| id == "file.print.remember").expect("the dialog records its layout");
+    assert_eq!(step["settings"]["scale"], 75.0);
+    assert!(
+        step.get("rememberLocalPreferences").is_none()
+            && step["settings"].get("paper").is_none()
+            && step["settings"].get("output").is_none()
+            && step["settings"].get("units").is_none()
+    );
+
+    s.execute("file.new", json!({"width": 600, "height": 400, "name":"Playback"})).unwrap();
+    photocraft_engine::print_cmds::remember_print(s, &json!({"paper": "a5"})).unwrap();
+    let preferences = s.prefs().dialogs.clone();
+    let reply = s.execute("actions.play", json!({"action":"Save print layout"})).unwrap();
+    assert!(reply.get("failed").is_none(), "{reply}");
+    let layout = s.active().unwrap().doc.print_settings.unwrap();
+    assert_eq!(layout.scale, 75.0);
+    assert!(layout.corner_crop_marks);
+    assert_eq!(s.prefs().dialogs, preferences, "playback cannot replace local printer preferences");
+    assert!(!output.exists(), "Done and playback never print");
+}

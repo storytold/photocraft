@@ -1380,13 +1380,21 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
-/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the desktop
-/// passed. That is the title of the document printed then; played on another document, the label is its own.
+/// Record the layout, but not display units, output or machine-specific preferences from Done.
+/// A replayed Print also gets its label from the document it is run on, not the one recorded on.
 pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
-    if matches!(id, "file.print" | "file.printOneCopy")
-        && let Some(o) = p.as_object_mut()
-    {
-        o.remove("labelText");
+    let Some(fields) = p.as_object_mut() else { return };
+    match id {
+        "file.print.remember" => {
+            fields.remove("rememberLocalPreferences");
+            if let Some(settings) = fields.get_mut("settings").and_then(Value::as_object_mut) {
+                settings.retain(|key, _| per_document::KEYS.contains(&key.as_str()));
+            }
+        }
+        "file.print" | "file.printOneCopy" => {
+            fields.remove("labelText");
+        }
+        _ => {}
     }
 }
 
@@ -1398,6 +1406,16 @@ pub const REMEMBERED: &str = "file.print";
 pub fn remember_print(s: &mut Session, p: &Value) -> Result<()> {
     let document = s.active().map(|st| st.doc.id);
     per_document::remember(s, document, p)
+}
+
+fn remember_print_command(s: &mut Session, p: &Value) -> Result<Value> {
+    let settings = p.get("settings").filter(|value| value.is_object()).ok_or_else(|| bad("file.print.remember", "expected a Print layout object"))?;
+    if p.get("rememberLocalPreferences").and_then(Value::as_bool) == Some(true) {
+        remember_print(s, settings)?;
+    } else {
+        per_document::remember_layout(s, settings)?;
+    }
+    Ok(Value::Null)
 }
 
 /// Global choices overlaid with the active document's layout and marks, or document defaults.
@@ -2207,6 +2225,15 @@ pub fn specs() -> Vec<CommandSpec> {
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
+        spec!(
+            "file.print.remember",
+            "Remember Print Layout",
+            &[],
+            None,
+            r#"{"settings":object (Print layout and marks: center, top/left in inches, scale in percent, scaleToFit, cornerCropMarks, centerCropMarks, registrationMarks, description, labels, emulsionDown, bleed in inches),"rememberLocalPreferences":bool=false (also remember any app-wide choices in settings, without recording them)} (sets the current document's layout without printing)"#,
+            native_doc,
+            remember_print_command
+        ),
         CommandSpec {
             id: "file.print.printers",
             label: "Printers",
